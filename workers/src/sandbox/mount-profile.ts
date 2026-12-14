@@ -51,3 +51,20 @@ export const LayerfsCommitOutputSchema = Type.Object({
   commit: Type.Union([Type.String(), Type.Null()]),
   timing: Type.Optional(CommitHelperTimingSchema),
 }, strict);
+
+export const ExecLayerfsCommitSchema = Type.Union([
+  Type.Object({
+    status: Type.Union([Type.Literal("committed"), Type.Literal("unchanged"), Type.Literal("unknown")]),
+    committed: Type.Boolean(),
+    commit: Type.Union([Type.String(), Type.Null()]),
+    timing: Type.Optional(CommitHelperTimingSchema),
+  }, strict),
+  Type.Object({
+    status: Type.Union([Type.Literal("failed"), Type.Literal("unknown")]),
+    committed: Type.Literal(false),
+    commit: Type.Null(),
+    error: Type.Union([Type.Literal("persistence_failed"), Type.Literal("sandbox_unavailable")]),
+    timing: Type.Optional(CommitHelperTimingSchema),
+  }, strict),
+]);
+export type ExecLayerfsCommit = Static<typeof ExecLayerfsCommitSchema>;

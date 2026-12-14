@@ -34,6 +34,9 @@ export type LayerfsCommitResult = {
   timing?: LayerfsCommitTiming;
   spans?: MountSpan[];
 };
+export type InlineLayerfsCommit =
+  | { kind: "ok"; status: Extract<LayerfsCommitStatus, "committed" | "unchanged" | "unknown">; committed: boolean; commit: string | null; timing?: LayerfsCommitTiming }
+  | { kind: "error"; status: Extract<LayerfsCommitStatus, "failed" | "unknown">; error: "persistence_failed" | "sandbox_unavailable"; timing?: LayerfsCommitTiming };
 export const workspaceRootFor = (storage: WorkspaceStorageKind): string => storage === "layerfs" ? WORKSPACE_ROOT : SCRATCH_ROOT;
 export const SANDBOX_FAILURES = [
   "sandbox_unavailable", "path_denied", "not_found", "is_directory", "not_a_directory", "binary_file", "too_large", "output_limit",
@@ -260,7 +263,7 @@ export interface SandboxClient {
   clearOut?(): Promise<void>;
   restoreCachedDir?(cacheKey: string, targetDir: string): Promise<boolean>;
   saveCachedDir?(cacheKey: string, sourceDir: string): Promise<void>;
-  exec(cmd: string, options: { cwd?: string; timeoutMs: number; timing?: boolean; onTiming?: (timing: SandboxOpTiming) => void }): Promise<ExecResult>;
+  exec(cmd: string, options: { cwd?: string; timeoutMs: number; timing?: boolean; onTiming?: (timing: SandboxOpTiming) => void; layerfsCommitMessage?: string; onLayerfsCommit?: (commit: InlineLayerfsCommit) => void }): Promise<ExecResult>;
   readFile(path: string, options?: { offset?: number; limit?: number; timing?: boolean; onTiming?: (timing: SandboxOpTiming) => void }): Promise<ReadResult>;
   writeFile(path: string, content: string | Uint8Array, options?: { timing?: boolean; onTiming?: (timing: SandboxOpTiming) => void }): Promise<{ bytes: number }>;
   editFile(path: string, edits: FileEdit[], options?: { timing?: boolean; onTiming?: (timing: SandboxOpTiming) => void }): Promise<{ replaced: number }>;

@@ -2,8 +2,8 @@ import { type DirectoryBackup, type DirectoryBackupRecord, Files, SandboxFileErr
 import { Type, type Static, type TSchema } from "typebox";
 import { Check } from "typebox/value";
 import { FILE_MAX_BYTES } from "../media/model";
-import { decodeFileRead, EXEC_MAX_TIMEOUT_MS, OUT_ROOT, parseWorkspaceSetupFailure, relativeSandboxPath, SandboxError, sandboxFailure, sandboxPath, SCRATCH_ROOT, SKILL_OUT_ROOT, WORKSPACE_ROOT, type LayerfsMountConfig, type SandboxClient, type SandboxOpTiming } from "./client";
-import { LayerfsCommitOutputSchema, MountProfile, OpHelperTimingSchema } from "./mount-profile";
+import { decodeFileRead, EXEC_MAX_TIMEOUT_MS, OUT_ROOT, parseWorkspaceSetupFailure, relativeSandboxPath, SandboxError, sandboxFailure, sandboxPath, SCRATCH_ROOT, SKILL_OUT_ROOT, WORKSPACE_ROOT, type InlineLayerfsCommit, type LayerfsMountConfig, type SandboxClient, type SandboxOpTiming } from "./client";
+import { ExecLayerfsCommitSchema, LayerfsCommitOutputSchema, MountProfile, OpHelperTimingSchema } from "./mount-profile";
 
 export type NativeContainer = Pick<Container, "exec">;
 export type NativeFiles = Pick<Files, "readFile" | "writeFile" | "stat" | "mkdir" | "remove">;
@@ -16,9 +16,10 @@ type Dependencies = {
   files?(container: NativeContainer): NativeFiles;
 };
 const user = "1000:1000", strict = { additionalProperties: false }, sha = Type.String({ pattern: "^[a-f0-9]{64}$" });
+const LAYERFS_COMMIT_TIMEOUT_MS = 60_000;
 const SkillOutput = Type.Object({ path: Type.String(), bytes: Type.Integer({ minimum: 0 }), sha256: sha }, strict);
 const ScratchFingerprint = Type.Object({ empty: Type.Boolean(), signature: sha, totalBytes: Type.Integer({ minimum: 0 }), fileCount: Type.Integer({ minimum: 0 }), overLimit: Type.Boolean() }, strict);
-const Exec = Type.Object({ stdout: Type.String(), stderr: Type.String(), code: Type.Union([Type.Integer(), Type.Null()]), timedOut: Type.Boolean(), truncated: Type.Boolean(), oomKilled: Type.Optional(Type.Boolean()), outFiles: Type.Optional(Type.Array(SkillOutput)), outError: Type.Optional(Type.String()), scratch: Type.Optional(ScratchFingerprint), timing: Type.Optional(OpHelperTimingSchema) }, strict);
+const Exec = Type.Object({ stdout: Type.String(), stderr: Type.String(), code: Type.Union([Type.Integer(), Type.Null()]), timedOut: Type.Boolean(), truncated: Type.Boolean(), oomKilled: Type.Optional(Type.Boolean()), outFiles: Type.Optional(Type.Array(SkillOutput)), outError: Type.Optional(Type.String()), scratch: Type.Optional(ScratchFingerprint), timing: Type.Optional(OpHelperTimingSchema), layerfsCommit: Type.Optional(ExecLayerfsCommitSchema) }, strict);
 const ResolvedPath = Type.String({ pattern: "^/(?:scratch|workspace|out)(?:/|$)" });
 const ResolvedTimed = Type.Union([
   ResolvedPath,
@@ -122,27 +123,33 @@ export function nativeSandboxClient(deps: Dependencies): SandboxClient {
     if (result.byteLength > FILE_MAX_BYTES) throw new SandboxError("too_large");
     return result;
   }
-  const bytes = async (path: string, onTiming?: (t: SandboxOpTiming) => void) => {
+  const readResolvedBytes = async (path: string, onTiming?: (t: SandboxOpTiming) => void) => {
     const resolved = await resolve(path, Boolean(onTiming));
     const ioStart = onTiming ? Date.now() : 0;
     const data = await bytesAt(resolved.path);
     if (onTiming) {
       onTiming({ ...(resolved.timing ?? {}), ioMs: Math.max(0, Date.now() - ioStart) });
     }
-    return data;
+    return { path: resolved.path, data };
   };
+  const bytes = async (path: string, onTiming?: (t: SandboxOpTiming) => void) => (await readResolvedBytes(path, onTiming)).data;
+  async function writeAt(absolute: string, content: string | Uint8Array, resolveTiming?: SandboxOpTiming, onTiming?: (t: SandboxOpTiming) => void) {
+    const size = typeof content === "string" ? encoder.encode(content).byteLength : content.byteLength;
+    if (size > FILE_MAX_BYTES) throw new SandboxError("too_large");
+    const ioStart = onTiming ? Date.now() : 0;
+    const fs = await files();
+    await fs.mkdir(absolute.slice(0, absolute.lastIndexOf("/")), { recursive: true, user });
+    await fs.writeFile(absolute, content, { user });
+    if (onTiming) {
+      onTiming({ ...(resolveTiming ?? {}), ioMs: Math.max(0, Date.now() - ioStart) });
+    }
+    return { bytes: size };
+  }
   async function write(path: string, content: string | Uint8Array, onTiming?: (t: SandboxOpTiming) => void) {
     const size = typeof content === "string" ? encoder.encode(content).byteLength : content.byteLength;
     if (size > FILE_MAX_BYTES) throw new SandboxError("too_large");
     const resolved = await resolve(path, Boolean(onTiming));
-    const ioStart = onTiming ? Date.now() : 0;
-    const fs = await files();
-    await fs.mkdir(resolved.path.slice(0, resolved.path.lastIndexOf("/")), { recursive: true, user });
-    await fs.writeFile(resolved.path, content, { user });
-    if (onTiming) {
-      onTiming({ ...(resolved.timing ?? {}), ioMs: Math.max(0, Date.now() - ioStart) });
-    }
-    return { bytes: size };
+    return writeAt(resolved.path, content, resolved.timing, onTiming);
   }
   return {
     readBlob: path => boundary(() => bytes(path)),
@@ -169,7 +176,7 @@ export function nativeSandboxClient(deps: Dependencies): SandboxClient {
     },
     layerfsCommit: async (message: string, options?: { timing?: boolean }) => {
       const clocks = options?.timing ? { containerMs: 0, execRequestMs: 0, roundTripMs: 0 } : undefined;
-      const raw = await helper("layerfsCommit", { message, ...(options?.timing ? { timing: true } : {}) }, LayerfsCommitOutputSchema, 60_000, "0:0", clocks);
+      const raw = await helper("layerfsCommit", { message, ...(options?.timing ? { timing: true } : {}) }, LayerfsCommitOutputSchema, LAYERFS_COMMIT_TIMEOUT_MS, "0:0", clocks);
       const status = raw.status ?? (raw.committed === false ? "unchanged" : "unknown");
       const timing = clocks && raw.timing
         ? {
@@ -208,21 +215,56 @@ export function nativeSandboxClient(deps: Dependencies): SandboxClient {
     exec: async (command, options) => {
       if (!Number.isFinite(options.timeoutMs)) return Promise.reject(new SandboxError("invalid_request"));
       const timeoutMs = Math.min(EXEC_MAX_TIMEOUT_MS, Math.max(1, Math.trunc(options.timeoutMs)));
+      const commitMessage = resolveRoot() === WORKSPACE_ROOT && typeof options.layerfsCommitMessage === "string" && options.layerfsCommitMessage.trim()
+        ? options.layerfsCommitMessage
+        : undefined;
       const wantTiming = Boolean(options.timing || options.onTiming);
       const clocks = wantTiming ? { containerMs: 0, execRequestMs: 0, roundTripMs: 0 } : undefined;
-      const raw = await helper("exec", { command, cwd: targetPath(options.cwd ?? resolveRoot()), timeoutMs, ...(wantTiming ? { timing: true } : {}) }, Exec, timeoutMs, workspaceHelperUser(), clocks);
-      const { timing: helperTiming, ...clean } = raw;
+      const raw = await helper(
+        "exec",
+        {
+          command,
+          cwd: targetPath(options.cwd ?? resolveRoot()),
+          timeoutMs,
+          ...(wantTiming ? { timing: true } : {}),
+          ...(commitMessage ? { commitMessage } : {}),
+        },
+        Exec,
+        timeoutMs + (commitMessage ? LAYERFS_COMMIT_TIMEOUT_MS : 0),
+        workspaceHelperUser(),
+        clocks,
+      );
+      const { timing: helperTiming, layerfsCommit: inlineCommit, ...clean } = raw;
+      const execHelperMs = helperTiming?.helperMs ?? 0;
+      const commitHelperMs = inlineCommit?.timing?.helperMs ?? 0;
       if (clocks && options.onTiming) {
         options.onTiming({
           containerMs: clocks.containerMs,
           execRequestMs: clocks.execRequestMs,
           ...(helperTiming ? {
-            ipcMs: computeIpcMs(clocks, helperTiming.helperMs, helperTiming.startupMs),
+            ipcMs: computeIpcMs(clocks, execHelperMs + commitHelperMs, helperTiming.startupMs),
             ...(helperTiming.startupMs !== undefined ? { startupMs: helperTiming.startupMs } : {}),
             helperMs: helperTiming.helperMs,
             ...(helperTiming.commandMs !== undefined ? { commandMs: helperTiming.commandMs } : {}),
           } : {}),
         });
+      }
+      if (inlineCommit && options.onLayerfsCommit) {
+        const reportedCommit: InlineLayerfsCommit = "error" in inlineCommit
+          ? {
+              kind: "error",
+              status: inlineCommit.status,
+              error: inlineCommit.error,
+              ...(inlineCommit.timing ? { timing: inlineCommit.timing } : {}),
+            }
+          : {
+              kind: "ok",
+              status: inlineCommit.status,
+              committed: inlineCommit.committed,
+              commit: inlineCommit.commit,
+              ...(inlineCommit.timing ? { timing: inlineCommit.timing } : {}),
+            };
+        options.onLayerfsCommit(reportedCommit);
       }
       return clean;
     },
@@ -234,9 +276,9 @@ export function nativeSandboxClient(deps: Dependencies): SandboxClient {
     editFile: (path, edits, options) => boundary(async () => {
       if (!edits.length || edits.some(e => !e.oldText)) throw new SandboxError("invalid_request");
       let readTiming: SandboxOpTiming = {};
-      const original = await bytes(path, options?.timing || options?.onTiming ? t => { readTiming = t; } : undefined);
-      if (original.includes(0)) throw new SandboxError("binary_file");
-      const content = decoder.decode(original);
+      const original = await readResolvedBytes(path, options?.timing || options?.onTiming ? t => { readTiming = t; } : undefined);
+      if (original.data.includes(0)) throw new SandboxError("binary_file");
+      const content = decoder.decode(original.data);
       const spans = edits.map(({ oldText, newText }) => {
         const at = content.indexOf(oldText);
         if (at < 0) throw new SandboxError("edit_not_found");
@@ -247,7 +289,7 @@ export function nativeSandboxClient(deps: Dependencies): SandboxClient {
       let result = "", cursor = 0;
       for (const s of spans) { result += content.slice(cursor, s.at) + s.newText; cursor = s.end; }
       let writeTiming: SandboxOpTiming = {};
-      await write(path, result + content.slice(cursor), options?.timing || options?.onTiming ? t => { writeTiming = t; } : undefined);
+      await writeAt(original.path, result + content.slice(cursor), undefined, options?.timing || options?.onTiming ? t => { writeTiming = t; } : undefined);
       if (options?.onTiming) options.onTiming(mergeOpTiming(readTiming, writeTiming));
       return { replaced: spans.length };
     }),

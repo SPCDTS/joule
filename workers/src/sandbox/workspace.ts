@@ -3,7 +3,7 @@ import { FILE_MAX_BYTES } from "../media/model";
 import { scopePrefix } from "../media/repository";
 import { classifyError } from "../shared/diagnostics";
 import { sha256Hex } from "../shared/hash";
-import { extractWorkspaceSetupFailure, isUnexpectedSandboxFailure, OUT_ROOT, relativeSandboxPath, SandboxError, sandboxFailure, sandboxPath, SCRATCH_ROOT, WORKSPACE_ROOT, workspaceRootFor, workspaceSetupDiagDetail, type ExecResult, type ExportedOutput, type FileEdit, type LayerfsMountConfig, type ReadResult, type SandboxClient, type SandboxFailure, type ScratchStamp, type SkillDirPackage, type WorkspaceStorageKind } from "./client";
+import { extractWorkspaceSetupFailure, isUnexpectedSandboxFailure, OUT_ROOT, relativeSandboxPath, SandboxError, sandboxFailure, sandboxPath, SCRATCH_ROOT, WORKSPACE_ROOT, workspaceRootFor, workspaceSetupDiagDetail, type ExecResult, type ExportedOutput, type FileEdit, type InlineLayerfsCommit, type LayerfsMountConfig, type ReadResult, type SandboxClient, type SandboxFailure, type ScratchStamp, type SkillDirPackage, type WorkspaceStorageKind } from "./client";
 import { LayerfsOpTimer, parseLayerfsTimingState, recordColdSample, recordWarmSample, summarizeWarmTiming, type ColdStart, type LayerfsTimingState, type LayerfsWarmSummary, type WarmOperationSample } from "./startup";
 
 export const SCRATCH_TTL_MS = 48 * 3600_000;
@@ -404,10 +404,14 @@ export class WorkspaceManager {
     const { outFiles: _f, outError: _e, scratch: _s, ...clean } = exec;
     return { ...clean, outputs };
   }
-  private execute(op: WorkspaceOperation, timer?: LayerfsOpTimer): Promise<WorkspaceOperationResult> {
+  private execute(
+    op: WorkspaceOperation,
+    timer?: LayerfsOpTimer,
+    execCommit?: { layerfsCommitMessage: string; onLayerfsCommit: (commit: InlineLayerfsCommit) => void },
+  ): Promise<WorkspaceOperationResult> {
     const timingOpts = timer ? { timing: true as const, onTiming: (detail: NonNullable<LayerfsOpTimer["executeDetail"]>) => { timer.executeDetail = detail; } } : {};
     switch (op.kind) {
-      case "exec": return this.deps.runtime.exec(op.command, { cwd: op.cwd ? this.resolvePath(op.cwd) : this.rootPath(), timeoutMs: op.timeoutMs ?? 60000, ...timingOpts });
+      case "exec": return this.deps.runtime.exec(op.command, { cwd: op.cwd ? this.resolvePath(op.cwd) : this.rootPath(), timeoutMs: op.timeoutMs ?? 60000, ...timingOpts, ...(execCommit ?? {}) });
       case "read": return this.deps.runtime.readFile(this.resolvePath(op.path), { offset: op.offset, limit: op.limit, ...timingOpts });
       case "write": return this.deps.runtime.writeFile(this.resolvePath(op.path), op.text, timingOpts);
       case "writeBytes": return this.deps.runtime.writeFile(this.resolvePath(op.path), op.data, timingOpts);
@@ -478,9 +482,14 @@ export class WorkspaceManager {
         const epoch = (await this.deps.storage.get<number>(EPOCH) ?? 0) + 1;
         await this.deps.storage.put(EPOCH, epoch); this.saveOp(key, { fingerprint, state: "executing" });
         let executed = false, pendingScratch: ScratchSyncPlan = { kind: "noop" }, exportedOutputs: ExportedOutput[] = [];
+        let inlineCommit: InlineLayerfsCommit | undefined;
+        const commitMsg = `op:${input.operationId.slice(0, 64)}`;
+        const execCommit = input.operation.kind === "exec" && this.mode() === "layerfs"
+          ? { layerfsCommitMessage: commitMsg, onLayerfsCommit: (commit: InlineLayerfsCommit) => { inlineCommit = commit; } }
+          : undefined;
         try {
           stage = "execute";
-          const rawResult = timer ? await timer.measure("execute", () => this.execute(input.operation, timer)) : await this.execute(input.operation);
+          const rawResult = timer ? await timer.measure("execute", () => this.execute(input.operation, timer, execCommit)) : await this.execute(input.operation, undefined, execCommit);
           executed = true;
           stage = "persist";
           const execAborted = input.operation.kind === "exec" && "stdout" in rawResult && (rawResult.timedOut || rawResult.code === null);
@@ -489,12 +498,22 @@ export class WorkspaceManager {
             this.clearRuntimeState();
             await this.deps.resetRuntime().catch(() => {});
           } else if (this.mode() === "layerfs") {
-            if (input.operation.kind === "exec" || isWorkspacePath(this.resolvePath(input.operation.path))) {
+            if (inlineCommit) {
+              if (timer) {
+                const combinedMs = timer.phases.execute ?? 0;
+                const commitMs = Math.max(0, Math.round((inlineCommit.timing?.helperMs ?? 0) * 100) / 100);
+                timer.phases.execute = Math.max(0, Math.round((combinedMs - commitMs) * 100) / 100);
+                timer.phases.commit = commitMs;
+                timer.commitStatus = inlineCommit.status;
+                if (inlineCommit.timing) timer.commitDetail = inlineCommit.timing;
+                if (inlineCommit.kind === "error") timer.failedAt = "commit";
+              }
+              if (inlineCommit.kind === "error") throw new Error(inlineCommit.error);
+            } else if (input.operation.kind === "exec" || isWorkspacePath(this.resolvePath(input.operation.path))) {
               if (this.deps.runtime.layerfsCommit) {
-                const msg = `op:${input.operationId.slice(0, 64)}`;
                 if (timer) {
                   try {
-                    const commitRes = await timer.measure("commit", () => this.deps.runtime.layerfsCommit!(msg, { timing: true }));
+                    const commitRes = await timer.measure("commit", () => this.deps.runtime.layerfsCommit!(commitMsg, { timing: true }));
                     timer.commitStatus = commitRes.status ?? (commitRes.committed ? "committed" : "unchanged");
                     if (commitRes.timing) timer.commitDetail = commitRes.timing;
                   } catch (commitError) {
@@ -503,7 +522,7 @@ export class WorkspaceManager {
                     throw commitError;
                   }
                 } else {
-                  await this.deps.runtime.layerfsCommit(msg);
+                  await this.deps.runtime.layerfsCommit(commitMsg);
                 }
               }
             }

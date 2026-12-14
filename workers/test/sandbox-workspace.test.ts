@@ -1722,4 +1722,337 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
       nowSpy.mockRestore();
     }
   });
+
+  it("merges LayerFS exec + commit into a single container.exec call, deduplicates edit resolve, and preserves invariants across restarts, conflicts, and replays", async () => {
+    resetDiagRateLimiterForTest();
+    const encoder = new TextEncoder();
+
+    // 1. nativeSandboxClient: single-call exec+commit, ipcMs without double-counting commitHelperMs, single-resolve editFile, and legacy fallback
+    const containerActions: Array<{ action: string; user: string | undefined; commitMessage?: string }> = [];
+    const fileMap = new Map<string, string>([["/workspace/notes.txt", "alpha"]]);
+    let legacyNoInlineCommit = false;
+    let inlineCommitMode: "committed" | "unchanged" | "conflict" | "timeout" = "unchanged";
+    const mockNativeContainer: NativeContainer = {
+      async exec(cmd, opts) {
+        const action = String(cmd.at(-1) ?? "");
+        const inp = await new Response(opts?.stdin as ReadableStream).json() as { path?: string; timing?: boolean; commitMessage?: string };
+        containerActions.push({ action, user: opts?.user, ...(inp.commitMessage ? { commitMessage: inp.commitMessage } : {}) });
+        let payload: unknown;
+        if (action === "exec") {
+          payload = {
+            stdout: "ok\n",
+            stderr: "",
+            code: 0,
+            timedOut: false,
+            truncated: false,
+            ...(inp.timing ? { timing: { helperMs: 4, startupMs: 1.5, commandMs: 2 } } : {}),
+            ...(!legacyNoInlineCommit && inp.commitMessage
+              ? inlineCommitMode === "conflict"
+                ? { layerfsCommit: { status: "failed", committed: false, commit: null, error: "persistence_failed", ...(inp.timing ? { timing: { helperMs: 5, cliMs: 4 } } : {}) } }
+                : inlineCommitMode === "timeout"
+                  ? { layerfsCommit: { status: "unknown", committed: false, commit: null, error: "sandbox_unavailable", ...(inp.timing ? { timing: { helperMs: 6, cliMs: 5.5 } } : {}) } }
+                  : {
+                      layerfsCommit: {
+                        status: inlineCommitMode,
+                        committed: inlineCommitMode === "committed",
+                        commit: inlineCommitMode === "committed" ? "c-inline-1" : "base-0",
+                        ...(inp.timing ? { timing: { helperMs: 6, cliMs: 5, daemonMs: 3 } } : {}),
+                      },
+                    }
+              : {}),
+          };
+        } else if (action === "resolve") {
+          const resolved = inp.path ?? "/workspace/notes.txt";
+          payload = inp.timing ? { path: resolved, timing: { helperMs: 1, startupMs: 1 } } : resolved;
+        } else if (action === "layerfsCommit") {
+          payload = { status: "unchanged", committed: false, commit: "base-legacy" };
+        } else if (action === "layerfsMount") {
+          payload = { mounted: true, path: "/workspace" };
+        } else {
+          payload = { unmounted: true };
+        }
+        return {
+          stdin: null, stdout: null, stderr: null, pid: 1, isPty: false, exitCode: Promise.resolve(0), kill() {}, resize() {},
+          async output() { return { stdout: await new Blob([JSON.stringify(payload)]).arrayBuffer(), stderr: new ArrayBuffer(0), exitCode: 0 }; },
+        };
+      },
+    };
+    const mockNativeFiles: NativeFiles = {
+      readFile: vi.fn(async p => new Response(encoder.encode(fileMap.get(p) ?? ""))),
+      writeFile: vi.fn(async (p, v) => { fileMap.set(p, typeof v === "string" ? v : new TextDecoder().decode(v)); }),
+      stat: vi.fn(async () => ({ type: "file" as const, size: 5n, mode: 420, uid: 1000, gid: 1000, accessedAt: new Date(), modifiedAt: new Date(), changedAt: new Date() })),
+      mkdir: vi.fn(async () => {}),
+      remove: vi.fn(async () => {}),
+    };
+    const nativeClient = nativeSandboxClient({
+      container: async () => mockNativeContainer,
+      files: () => mockNativeFiles,
+      workspaceRoot: () => "/workspace",
+    });
+
+    const reportedTimings: unknown[] = [];
+    const reportedCommits: unknown[] = [];
+    const inlineExecOut = await nativeClient.exec("printf hi", {
+      timeoutMs: 5000,
+      timing: true,
+      onTiming: t => reportedTimings.push(t),
+      layerfsCommitMessage: "op:inline-ro",
+      onLayerfsCommit: c => reportedCommits.push(c),
+    });
+    expect("layerfsCommit" in inlineExecOut).toBe(false);
+    expect(containerActions).toEqual([{ action: "exec", user: "1000:1000", commitMessage: "op:inline-ro" }]);
+    expect(reportedTimings[0]).toMatchObject({ helperMs: 4, startupMs: 1.5, commandMs: 2 });
+    expect(reportedCommits[0]).toEqual({
+      kind: "ok",
+      status: "unchanged",
+      committed: false,
+      commit: "base-0",
+      timing: { helperMs: 6, cliMs: 5, daemonMs: 3 },
+    });
+
+    for (const [mode, expected] of [
+      ["committed", { kind: "ok", status: "committed", committed: true, commit: "c-inline-1", timing: { helperMs: 6, cliMs: 5, daemonMs: 3 } }],
+      ["conflict", { kind: "error", status: "failed", error: "persistence_failed", timing: { helperMs: 5, cliMs: 4 } }],
+      ["timeout", { kind: "error", status: "unknown", error: "sandbox_unavailable", timing: { helperMs: 6, cliMs: 5.5 } }],
+    ] as const) {
+      reportedCommits.length = 0;
+      inlineCommitMode = mode;
+      await nativeClient.exec(`printf ${mode}`, {
+        timeoutMs: 5000,
+        timing: true,
+        layerfsCommitMessage: `op:inline-${mode}`,
+        onLayerfsCommit: c => reportedCommits.push(c),
+      });
+      expect(reportedCommits[0]).toEqual(expected);
+    }
+    inlineCommitMode = "unchanged";
+
+    // editFile resolves only once instead of twice
+    containerActions.length = 0;
+    expect(await nativeClient.editFile("notes.txt", [{ oldText: "alpha", newText: "beta" }], { timing: true })).toEqual({ replaced: 1 });
+    expect(containerActions).toEqual([{ action: "resolve", user: "1000:1000" }]);
+    expect(fileMap.get("/workspace/notes.txt")).toBe("beta");
+
+    // Legacy container without layerfsCommit omits onLayerfsCommit cleanly
+    containerActions.length = 0;
+    reportedCommits.length = 0;
+    legacyNoInlineCommit = true;
+    await nativeClient.exec("printf legacy", {
+      timeoutMs: 5000,
+      layerfsCommitMessage: "op:legacy-fallback",
+      onLayerfsCommit: c => reportedCommits.push(c),
+    });
+    expect(reportedCommits).toHaveLength(0);
+    legacyNoInlineCommit = false;
+
+    // 2. End-to-end SandboxDO + WorkspaceManager + nativeSandboxClient with stateful backing store
+    const sbx = env.SANDBOX.getByName("layerfs-single-call-e2e");
+    const backing = new Map<string, string>();
+    let overlay = new Map<string, string>();
+    let branchHead: string | null = null;
+    const commitHistory: Array<{ commit: string; files: Record<string, string> }> = [];
+    const execTrace: Array<{ action: string; command?: string }> = [];
+    let containerReady = false;
+    let transportFailNextExec = false;
+    let nextExecInlineCommitMode: "normal" | "conflict" | "timeout" = "normal";
+
+    const e2eContainer: NativeContainer = {
+      async exec(cmd, opts) {
+        const action = String(cmd.at(-1) ?? "");
+        const inp = await new Response(opts?.stdin as ReadableStream).json() as { command?: string; path?: string; timeoutMs?: number; timing?: boolean; commitMessage?: string };
+        execTrace.push({ action, ...(inp.command ? { command: inp.command } : {}) });
+        if (action === "layerfsMount") {
+          containerReady = true;
+          overlay = new Map(backing);
+          return {
+            stdin: null, stdout: null, stderr: null, pid: 1, isPty: false, exitCode: Promise.resolve(0), kill() {}, resize() {},
+            async output() { return { stdout: await new Blob([JSON.stringify({ mounted: true, path: "/workspace", ...(inp.timing ? { timing: { ms: 15, startupMs: 1, steps: [] } } : {}) })]).arrayBuffer(), stderr: new ArrayBuffer(0), exitCode: 0 }; },
+          };
+        }
+        if (action === "layerfsUnmount") {
+          return {
+            stdin: null, stdout: null, stderr: null, pid: 1, isPty: false, exitCode: Promise.resolve(0), kill() {}, resize() {},
+            async output() { return { stdout: await new Blob([JSON.stringify({ unmounted: true })]).arrayBuffer(), stderr: new ArrayBuffer(0), exitCode: 0 }; },
+          };
+        }
+        if (action === "resolve") {
+          const resolved = inp.path ?? "/workspace";
+          const payload = inp.timing ? { path: resolved, timing: { helperMs: 1, startupMs: 1 } } : resolved;
+          return {
+            stdin: null, stdout: null, stderr: null, pid: 1, isPty: false, exitCode: Promise.resolve(0), kill() {}, resize() {},
+            async output() { return { stdout: await new Blob([JSON.stringify(payload)]).arrayBuffer(), stderr: new ArrayBuffer(0), exitCode: 0 }; },
+          };
+        }
+        if (action === "exec") {
+          if (transportFailNextExec) {
+            transportFailNextExec = false;
+            throw new Error("sandbox_unavailable");
+          }
+          const c = inp.command ?? "";
+          let timedOut = false;
+          let code: number | null = 0;
+          let stdout = "";
+          if (c.startsWith("write:")) {
+            const [, name, body] = c.split(":");
+            overlay.set(`/workspace/${name}`, body ?? "");
+            stdout = "wrote\n";
+          } else if (c.startsWith("nonzero:")) {
+            const [, name, body] = c.split(":");
+            overlay.set(`/workspace/${name}`, body ?? "");
+            code = 7;
+            stdout = "failed-after-write\n";
+          } else if (c.startsWith("timeout:")) {
+            const [, name, body] = c.split(":");
+            overlay.set(`/workspace/${name}`, body ?? "");
+            timedOut = true;
+            code = null;
+          } else {
+            stdout = "ro\n";
+          }
+          let layerfsCommit: unknown;
+          if (!timedOut && code !== null && inp.commitMessage) {
+            if (nextExecInlineCommitMode === "conflict") {
+              layerfsCommit = { status: "failed", committed: false, commit: null, error: "persistence_failed", ...(inp.timing ? { timing: { helperMs: 4, cliMs: 3 } } : {}) };
+            } else if (nextExecInlineCommitMode === "timeout") {
+              layerfsCommit = { status: "unknown", committed: false, commit: null, error: "sandbox_unavailable", ...(inp.timing ? { timing: { helperMs: 5, cliMs: 4 } } : {}) };
+            } else {
+              const changed = overlay.size !== backing.size || [...overlay.entries()].some(([k, v]) => backing.get(k) !== v);
+              if (changed) {
+                const nextCommit = `c-${commitHistory.length + 1}`;
+                branchHead = nextCommit;
+                for (const [k, v] of overlay.entries()) backing.set(k, v);
+                commitHistory.push({ commit: nextCommit, files: Object.fromEntries(backing.entries()) });
+                layerfsCommit = { status: "committed", committed: true, commit: nextCommit, ...(inp.timing ? { timing: { helperMs: 6, cliMs: 5, daemonMs: 2 } } : {}) };
+              } else {
+                layerfsCommit = { status: "unchanged", committed: false, commit: branchHead ?? "base-layer", ...(inp.timing ? { timing: { helperMs: 3, cliMs: 2, daemonMs: 1 } } : {}) };
+              }
+            }
+          }
+          const payload = {
+            stdout,
+            stderr: "",
+            code,
+            timedOut,
+            truncated: false,
+            ...(inp.timing ? { timing: { helperMs: 4, startupMs: 1.5, commandMs: 2 } } : {}),
+            ...(layerfsCommit ? { layerfsCommit } : {}),
+          };
+          return {
+            stdin: null, stdout: null, stderr: null, pid: 1, isPty: false, exitCode: Promise.resolve(0), kill() {}, resize() {},
+            async output() { return { stdout: await new Blob([JSON.stringify(payload)]).arrayBuffer(), stderr: new ArrayBuffer(0), exitCode: 0 }; },
+          };
+        }
+        throw new Error(`unexpected action ${action}`);
+      },
+    };
+    const e2eMissing = (op: string, p: string) => Object.assign(new Error("missing"), { name: "SandboxFileError", code: "ENOENT", operation: op, path: p, detail: "missing" });
+    const e2eFiles: NativeFiles = {
+      readFile: vi.fn(async p => {
+        const text = overlay.get(p);
+        if (text === undefined) throw e2eMissing("readFile", p);
+        return new Response(encoder.encode(text));
+      }),
+      writeFile: vi.fn(async (p, v) => { overlay.set(p, typeof v === "string" ? v : new TextDecoder().decode(v)); }),
+      stat: vi.fn(async p => {
+        const text = overlay.get(p);
+        if (text === undefined) throw e2eMissing("stat", p);
+        return { type: "file" as const, size: BigInt(encoder.encode(text).byteLength), mode: 420, uid: 1000, gid: 1000, accessedAt: new Date(), modifiedAt: new Date(), changedAt: new Date() };
+      }),
+      mkdir: vi.fn(async () => {}),
+      remove: vi.fn(async () => {}),
+    };
+    const e2eClient = nativeSandboxClient({
+      container: async () => e2eContainer,
+      files: () => e2eFiles,
+      workspaceRoot: () => "/workspace",
+    });
+
+    await runInDurableObject(sbx, async inst => {
+      Object.assign((inst as unknown as { env: Record<string, unknown> }).env, {
+        LAYERFS_STORE: { async fetch() { return Response.json({ ok: true }); } },
+        LAYERFS_STORE_TOKEN: "tok",
+        LAYERFS_SIGNING_KEY: "signing-key",
+        PUBLIC_ORIGIN: "https://joule.test",
+      });
+      const wsDeps = (inst as unknown as { workspace: { deps: Record<string, unknown> } }).workspace.deps;
+      Object.assign(wsDeps, {
+        runtime: e2eClient,
+        runtimeReady: () => containerReady,
+        resetRuntime: async () => { const prev = containerReady; containerReady = false; overlay = new Map(); return prev; },
+      });
+    });
+    expect(await sbx.setStorageMode("layerfs")).toEqual({ storage: "layerfs", reset: false });
+
+    // Cold read-only exec -> 1 mount + 1 merged exec (0 separate layerfsCommit), unchanged, 0 commits
+    const roRes = await sbx.run({ operationId: "e2e-ro-1", operation: { kind: "exec", command: "ro:printf" } });
+    expect(roRes).toEqual({ status: "committed", result: { stdout: "ro\n", stderr: "", code: 0, timedOut: false, truncated: false } });
+    expect(commitHistory).toHaveLength(0);
+    expect(execTrace.map(e => e.action)).toEqual(["layerfsMount", "exec"]);
+
+    // Warm write (code 0) + warm write with non-zero exit (code 7) -> both persist in 1 exec call each
+    const wrRes = await sbx.run({ operationId: "e2e-wr-1", operation: { kind: "exec", command: "write:a.txt:ok-v1" } });
+    expect(wrRes.status).toBe("committed");
+    const nzRes = await sbx.run({ operationId: "e2e-nz-1", operation: { kind: "exec", command: "nonzero:b.txt:nonzero-v1" } });
+    expect(nzRes).toEqual({ status: "committed", result: { stdout: "failed-after-write\n", stderr: "", code: 7, timedOut: false, truncated: false } });
+    expect(commitHistory).toHaveLength(2);
+    expect(execTrace.filter(e => e.action === "layerfsCommit")).toHaveLength(0);
+
+    // Timeout skips commit and resets container; restart/remount reads back committed exit-0 and exit-7 writes while discarding timed-out write
+    const toRes = await sbx.run({ operationId: "e2e-to-1", operation: { kind: "exec", command: "timeout:dropped.txt:bad" } });
+    expect(toRes).toEqual({ status: "committed", result: { stdout: "", stderr: "", code: null, timedOut: true, truncated: false } });
+    expect(commitHistory).toHaveLength(2);
+    expect(containerReady).toBe(false);
+
+    // Snapshot summary right after initial cold + warm ops before subsequent remounts overwrite lastColdStart
+    const adminApi = createWorkspaceAdminApi({ sandbox: () => sbx });
+    const midSummary = (await adminApi.summary()).layerfs!;
+    expect(midSummary.lastColdStart).toMatchObject({
+      operation: "exec",
+      commitStatus: "unchanged",
+      committed: false,
+      executeDetail: { startupMs: 1.5, helperMs: 4, commandMs: 2 },
+      commitDetail: { helperMs: 3, cliMs: 2, daemonMs: 1 },
+    });
+    expect(midSummary.lastColdStart?.phases.commit).toBe(3);
+
+    // After container stop/remount, read back both a.txt and b.txt; dropped.txt must be absent
+    expect(await sbx.readFile("a.txt")).toMatchObject({ text: "ok-v1" });
+    expect(await sbx.readFile("b.txt")).toMatchObject({ text: "nonzero-v1" });
+    await expect((async () => await sbx.readFile("dropped.txt"))()).rejects.toThrow("not_found");
+
+    // Head conflict / persistence failure after exec -> returns persistence_failed (NOT operation_unknown), resets runtime, and idempotent replay does not rerun
+    nextExecInlineCommitMode = "conflict";
+    const conflictCountBefore = execTrace.filter(e => e.action === "exec").length;
+    const conflictRun = await sbx.run({ operationId: "e2e-conflict-1", operation: { kind: "exec", command: "write:c.txt:conflict" } });
+    expect(conflictRun).toEqual({ status: "failed", error: "persistence_failed" });
+    expect(containerReady).toBe(false);
+    expect(await sbx.run({ operationId: "e2e-conflict-1", operation: { kind: "exec", command: "write:c.txt:conflict" } })).toEqual({ status: "failed", error: "persistence_failed" });
+    await expect((async () => await sbx.run({ operationId: "e2e-conflict-1", operation: { kind: "exec", command: "write:c.txt:other" } }))()).rejects.toThrow("operation_conflict");
+    expect(execTrace.filter(e => e.action === "exec").length).toBe(conflictCountBefore + 1);
+
+    // Commit CLI timeout after exec -> returns persistence_failed with commitStatus=unknown
+    nextExecInlineCommitMode = "timeout";
+    expect(await sbx.run({ operationId: "e2e-commit-to-1", operation: { kind: "exec", command: "write:d.txt:ctimeout" } })).toEqual({ status: "failed", error: "persistence_failed" });
+
+    // Transport drop before exec response -> operation_unknown, replay does not rerun
+    nextExecInlineCommitMode = "normal";
+    transportFailNextExec = true;
+    const unknownCountBefore = execTrace.filter(e => e.action === "exec").length;
+    expect(await sbx.run({ operationId: "e2e-unknown-1", operation: { kind: "exec", command: "write:e.txt:maybe" } })).toEqual({ status: "unknown", operationId: "e2e-unknown-1" });
+    expect(await sbx.run({ operationId: "e2e-unknown-1", operation: { kind: "exec", command: "write:e.txt:maybe" } })).toEqual({ status: "unknown", operationId: "e2e-unknown-1" });
+    expect(execTrace.filter(e => e.action === "exec").length).toBe(unknownCountBefore + 1);
+
+    // Verify LayerFS timing & commitCounts summary reflect merged calls accurately without separate commit container calls
+    const lfsSummary = (await adminApi.summary()).layerfs!;
+    expect(lfsSummary.lastColdStart).toMatchObject({
+      operation: "exec",
+      failedAt: "execute",
+      commitStatus: "skipped",
+      committed: false,
+    });
+    expect(lfsSummary.warm?.commitCounts).toEqual({ committed: 2, unchanged: 0, skipped: 3, failed: 1, unknown: 0 });
+    expect(lfsSummary.warm?.coldCommitCounts).toEqual({ committed: 0, unchanged: 1, skipped: 2, failed: 0, unknown: 1 });
+    expect(lfsSummary.warm?.byOperation.exec?.breakdown.startupMs?.p50).toBe(1.5);
+    expect(lfsSummary.warm?.byOperation.exec?.breakdown.cliMs?.p50).toBe(5);
+  });
 });
