@@ -1,4 +1,5 @@
 import type { D7State, SandboxFileView, SandboxResourceView } from "../d7-state";
+import type { LayerfsColdStartView, LayerfsCommitStatus, LayerfsOpDetailView, LayerfsPercentileStats, LayerfsWarmGroupView, LayerfsWarmSummaryView } from "../types";
 import {
   emptyPlateHTML,
   escapeHtml,
@@ -105,6 +106,140 @@ function renderBreadcrumb(key: string): string {
   const fileName = parts.pop() ?? key;
   const dirs = parts.length ? `<span class="sb-crumb-dir">${parts.map((p) => escapeHtml(p)).join(" / ")} /</span>` : "";
   return `${dirs}<span class="sb-crumb-file">${escapeHtml(fileName)}</span>`;
+}
+
+const COMMIT_STATUS_META: Record<LayerfsCommitStatus, { label: string; tone: string }> = {
+  committed: { label: "实际提交", tone: "ok" },
+  unchanged: { label: "无变更", tone: "muted" },
+  skipped: { label: "未调用", tone: "dim" },
+  failed: { label: "提交失败", tone: "err" },
+  unknown: { label: "结果未知", tone: "warn" },
+};
+
+const OP_GROUP_LABELS: Record<"read" | "exec" | "mutate", string> = {
+  read: "只读 read",
+  exec: "命令 exec",
+  mutate: "写入/编辑",
+};
+
+const fmtMs = (n?: number): string => (typeof n === "number" && Number.isFinite(n) ? `${Math.round(n * 10) / 10} ms` : "—");
+const fmtPair = (s?: LayerfsPercentileStats): string => (s ? `P50 ${fmtMs(s.p50)} · P95 ${fmtMs(s.p95)}` : "—");
+
+function formatOpDetailTokens(detail?: LayerfsOpDetailView): string {
+  if (!detail) return "";
+  const parts: string[] = [];
+  if (detail.startupMs !== undefined) parts.push(`启动 ${fmtMs(detail.startupMs)}`);
+  if (detail.helperMs !== undefined) parts.push(`助手 ${fmtMs(detail.helperMs)}`);
+  if (detail.ipcMs !== undefined) parts.push(`IPC ${fmtMs(detail.ipcMs)}`);
+  if (detail.cliMs !== undefined) parts.push(`CLI ${fmtMs(detail.cliMs)}`);
+  if (detail.daemonMs !== undefined) parts.push(`daemon ${fmtMs(detail.daemonMs)}`);
+  if (detail.commandMs !== undefined) parts.push(`命令 ${fmtMs(detail.commandMs)}`);
+  if (detail.resolveMs !== undefined) parts.push(`解析 ${fmtMs(detail.resolveMs)}`);
+  if (detail.ioMs !== undefined) parts.push(`FUSE I/O ${fmtMs(detail.ioMs)}`);
+  return parts.join(" · ");
+}
+
+function renderColdStartBlock(cold: LayerfsColdStartView | null): string {
+  if (!cold) return `<div class="sb-diag-col"><div class="sb-diag-sub">最近冷启动</div><div class="muted mono">暂无冷启动记录</div></div>`;
+  const meta = COMMIT_STATUS_META[cold.commitStatus] ?? COMMIT_STATUS_META.unknown;
+  const phases = (["reset", "credentials", "mount", "execute", "commit"] as const)
+    .filter((k) => cold.phases[k] !== undefined)
+    .map((k) => `${k} ${fmtMs(cold.phases[k])}`)
+    .join(" · ");
+  const execTokens = formatOpDetailTokens(cold.executeDetail);
+  const commitTokens = formatOpDetailTokens(cold.commitDetail);
+  const mountTokens = cold.helper
+    ? [
+        `助手 ${fmtMs(cold.helper.ms)}`,
+        ...(cold.helper.startupMs !== undefined ? [`启动 ${fmtMs(cold.helper.startupMs)}`] : []),
+        ...(cold.helper.ipcMs !== undefined ? [`IPC ${fmtMs(cold.helper.ipcMs)}`] : []),
+      ].join(" · ")
+    : "";
+  const failure = cold.setupFailure
+    ? `<div class="sb-diag-err mono">挂载失败：${escapeHtml(cold.setupFailure.failedStep)}（上一步 ${escapeHtml(cold.setupFailure.lastCompletedStep)} · ${escapeHtml(cold.setupFailure.errorClass)}）</div>`
+    : cold.failedAt
+      ? `<div class="sb-diag-err mono">失败阶段：${escapeHtml(cold.failedAt)}</div>`
+      : "";
+  return `
+    <div class="sb-diag-col">
+      <div class="sb-diag-sub">
+        <span>最近冷启动</span>
+        <span class="sb-diag-badge is-${meta.tone}">${escapeHtml(meta.label)}</span>
+        <span class="mono muted">${escapeHtml(cold.operation)} · ${escapeHtml(fmtMs(cold.totalMs))}</span>
+      </div>
+      ${phases ? `<div class="sb-diag-line mono">阶段：${escapeHtml(phases)}</div>` : ""}
+      ${mountTokens ? `<div class="sb-diag-line mono muted">挂载拆分：${escapeHtml(mountTokens)}</div>` : ""}
+      ${execTokens ? `<div class="sb-diag-line mono muted">执行拆分：${escapeHtml(execTokens)}</div>` : ""}
+      ${commitTokens ? `<div class="sb-diag-line mono muted">提交拆分：${escapeHtml(commitTokens)}</div>` : ""}
+      ${failure}
+    </div>`;
+}
+
+function renderWarmGroupRow(label: string, group: LayerfsWarmGroupView): string {
+  const b = group.breakdown;
+  const split = [
+    b.startupMs ? `启动 P50 ${fmtMs(b.startupMs.p50)}` : "",
+    b.cliMs ? `CLI P50 ${fmtMs(b.cliMs.p50)}` : "",
+    b.daemonMs ? `daemon P50 ${fmtMs(b.daemonMs.p50)}` : "",
+    b.ioMs ? `I/O P50 ${fmtMs(b.ioMs.p50)}` : "",
+  ].filter(Boolean).join(" · ");
+  return `
+    <div class="sb-diag-row mono">
+      <span class="sb-diag-row-k">${escapeHtml(label)} (${group.count})</span>
+      <span class="sb-diag-row-v">${escapeHtml(fmtPair(group.totalMs))}${group.commitMs ? ` · 提交 ${escapeHtml(fmtPair(group.commitMs))}` : ""}${split ? ` · ${escapeHtml(split)}` : ""}</span>
+    </div>`;
+}
+
+function renderWarmBlock(warm: LayerfsWarmSummaryView | null): string {
+  if (!warm) return "";
+  const opRows = (["read", "exec", "mutate"] as const)
+    .filter((k) => Boolean(warm.byOperation[k]))
+    .map((k) => renderWarmGroupRow(OP_GROUP_LABELS[k], warm.byOperation[k]!))
+    .join("");
+  const statusRows = (["committed", "unchanged", "skipped", "failed", "unknown"] as const)
+    .filter((k) => Boolean(warm.byCommitStatus[k]))
+    .map((k) => renderWarmGroupRow(COMMIT_STATUS_META[k].label, warm.byCommitStatus[k]!))
+    .join("");
+  const overhead = warm.samplingOverheadMs ? `采样开销 ${fmtPair(warm.samplingOverheadMs)}` : "";
+  return `
+    <div class="sb-diag-col">
+      <div class="sb-diag-sub">
+        <span>热调用聚合</span>
+        <span class="mono muted">${warm.totalOps} 次（窗口 ${warm.windowSize} · 冷启动 ${warm.coldStarts}）</span>
+        ${overhead ? `<span class="mono muted">· ${escapeHtml(overhead)}</span>` : ""}
+      </div>
+      ${opRows || `<div class="muted mono">暂无热调用样本</div>`}
+      ${statusRows ? `<div class="sb-diag-split-rows">${statusRows}</div>` : ""}
+    </div>`;
+}
+
+function renderLayerfsDiagnosticsHTML(cold: LayerfsColdStartView | null, warm: LayerfsWarmSummaryView | null): string {
+  if (!cold && !warm) return "";
+  const counts: Record<LayerfsCommitStatus, number> = { committed: 0, unchanged: 0, skipped: 0, failed: 0, unknown: 0 };
+  if (warm) {
+    for (const key of Object.keys(counts) as LayerfsCommitStatus[]) {
+      counts[key] = (warm.commitCounts[key] ?? 0) + (warm.coldCommitCounts[key] ?? 0);
+    }
+  } else if (cold) {
+    counts[cold.commitStatus] = 1;
+  }
+  const pills = (Object.keys(counts) as LayerfsCommitStatus[])
+    .map((k) => {
+      const m = COMMIT_STATUS_META[k];
+      return `<span class="sb-diag-badge is-${m.tone}">${escapeHtml(m.label)} ${counts[k]}</span>`;
+    })
+    .join("");
+  return `
+    <section class="fs-card sb-layerfs-diag m-stagger" style="--row-i:1">
+      <div class="sb-diag-head">
+        <span class="sb-diag-title">LayerFS 提交与分段计时</span>
+        <div class="sb-diag-pills">${pills}</div>
+      </div>
+      <div class="sb-diag-grid">
+        ${renderColdStartBlock(cold)}
+        ${renderWarmBlock(warm)}
+      </div>
+    </section>`;
 }
 
 export function renderSandbox(el: HTMLElement, state: D7State, ctx: ModCtx): void {
@@ -323,6 +458,7 @@ export function renderSandbox(el: HTMLElement, state: D7State, ctx: ModCtx): voi
         <button type="button" class="px-btn sm" id="sb-refresh">刷新</button>
       </div>
     </section>
+    ${storageMode === "layerfs" ? renderLayerfsDiagnosticsHTML(sb.layerfsLastColdStart, sb.layerfsWarm) : ""}
     <div class="fs-canvas is-fill m-stagger" style="--row-i:2">
       <div class="fs-split is-fill sb-split">
         <aside class="fs-card sb-tree-pane">

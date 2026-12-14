@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { buildRruleFromPreset, formatRelativeTime, formatRruleZh, formatScheduleRuleZh, formatUtcToBeijingInput, parseBeijingInputToUtc, parseRruleToPreset } from "../browser/ops-format";
 import { buildPairingPayload } from "../src/cua/pairing";
 import { BASH_OUTPUT_MAX_BYTES, classifyContainerExit, extractWorkspaceSetupFailure, formatBashOutput, formatSandboxFailure, parseWorkspaceSetupFailure, workspaceSetupDiagDetail, type WorkspaceSetupFailure } from "../src/sandbox/client";
+import { createEmptyTimingState, MAX_WARM_BUCKET_SAMPLES, parseLayerfsTimingState, recordColdSample, recordWarmSample, summarizeWarmTiming } from "../src/sandbox/startup";
 import { classifyError } from "../src/shared/diagnostics";
 import { beijingUtcMsToLunar, formatLunarRuleZh, lunarDateLabelAt, lunarToBeijingUtcMs, missedLunarFires, nextLunarFireAt, validateLunarRule } from "../src/shared/lunar";
 import { renderQrPng } from "../src/shared/qrcode-png";
@@ -346,5 +347,101 @@ describe("workspace setup failure schema & formatting", () => {
     const unknownMsg = formatSandboxFailure("operation_unknown");
     expect(unknownMsg).toContain("命令执行状态未知");
     expect(unknownMsg).toContain("不要盲目重试有副作用的命令");
+  });
+});
+
+describe("layerfs cold/warm timing aggregation and bounded storage", () => {
+  it("tracks 5-state commitCounts, coldStart details, per-group bounded P50/P95 without cross-eviction, and recovers from corrupt storage", () => {
+    const state = createEmptyTimingState();
+    recordColdSample(state, {
+      startedAt: 1000,
+      operation: "exec",
+      totalMs: 420,
+      phases: { reset: 10, credentials: 5, mount: 310, execute: 50, commit: 45 },
+      commitStatus: "unchanged",
+      committed: false,
+      samplingOverheadMs: 1,
+    });
+
+    for (let i = 1; i <= 150; i++) {
+      recordWarmSample(state, {
+        startedAt: 2000 + i,
+        operation: "read",
+        outcome: "ok",
+        commitStatus: "skipped",
+        committed: false,
+        totalMs: i,
+        executeMs: i - 0.5,
+        executeDetail: { containerMs: 1, execRequestMs: 2, ipcMs: 3, startupMs: 20, helperMs: 4, resolveMs: 29, ioMs: 2 },
+        samplingOverheadMs: 0.5,
+      });
+    }
+    for (let i = 1; i <= 40; i++) {
+      recordWarmSample(state, {
+        startedAt: 3000 + i,
+        operation: "write",
+        outcome: "ok",
+        commitStatus: "committed",
+        committed: true,
+        totalMs: 100 + i,
+        executeMs: 20,
+        commitMs: 80 + i,
+        commitDetail: { containerMs: 1, execRequestMs: 2, ipcMs: 4, startupMs: 25, helperMs: 50 + i, cliMs: 48 + i, daemonMs: 30 },
+        samplingOverheadMs: 1,
+      });
+    }
+    recordWarmSample(state, {
+      startedAt: 4000,
+      operation: "exec",
+      outcome: "ok",
+      commitStatus: "unknown",
+      committed: false,
+      totalMs: 60,
+      executeMs: 25,
+      commitMs: 35,
+      samplingOverheadMs: 0.5,
+    });
+    recordWarmSample(state, {
+      startedAt: 4001,
+      operation: "exec",
+      outcome: "failed",
+      commitStatus: "failed",
+      committed: false,
+      totalMs: 70,
+      executeMs: 20,
+      commitMs: 50,
+      samplingOverheadMs: 0.5,
+    });
+
+    const summary = summarizeWarmTiming(state)!;
+    expect(summary.coldStarts).toBe(1);
+    expect(summary.totalOps).toBe(192);
+    expect(summary.windowSize).toBe(MAX_WARM_BUCKET_SAMPLES);
+    expect(summary.coldCommitCounts).toEqual({ committed: 0, unchanged: 1, skipped: 0, failed: 0, unknown: 0 });
+    expect(summary.commitCounts).toEqual({ committed: 40, unchanged: 0, skipped: 150, failed: 1, unknown: 1 });
+
+    // Bounded window keeps last 128 reads (23..150) while preserving exact count=150 and full avg=75.5, without evicting mutate/exec
+    const readStats = summary.byOperation.read!;
+    expect(readStats.count).toBe(150);
+    expect(readStats.windowCount).toBe(128);
+    expect(readStats.totalMs.min).toBe(23);
+    expect(readStats.totalMs.max).toBe(150);
+    expect(readStats.totalMs.avg).toBe(75.5);
+    expect(readStats.totalMs.p50).toBe(86);
+    expect(readStats.totalMs.p95).toBe(144);
+    expect(readStats.breakdown.ioMs?.p50).toBe(2);
+
+    const mutateStats = summary.byOperation.mutate!;
+    expect(mutateStats.count).toBe(40);
+    expect(mutateStats.windowCount).toBe(40);
+    expect(mutateStats.commitCounts.committed).toBe(40);
+    expect(mutateStats.breakdown.cliMs?.p50).toBe(68);
+    expect(mutateStats.breakdown.daemonMs?.p50).toBe(30);
+    expect(summary.byCommitStatus.unknown?.count).toBe(1);
+    expect(summary.byCommitStatus.failed?.failedCount).toBe(1);
+
+    const roundTrip = parseLayerfsTimingState(JSON.stringify(state));
+    expect(summarizeWarmTiming(roundTrip)).toEqual(summary);
+    expect(parseLayerfsTimingState("{corrupt")).toEqual(createEmptyTimingState());
   });
 });

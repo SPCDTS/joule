@@ -2,13 +2,38 @@ import type { DirectoryBackupRecord } from "@cloudflare/sandbox";
 import { Buffer } from "node:buffer";
 import { Type, type Static } from "typebox";
 import { Check } from "typebox/value";
+import type { CommitHelperTiming, MountSpan, MountTiming } from "./mount-profile";
 import { imageMime } from "../media/model";
 import { classifyError } from "../shared/diagnostics";
 import { containsSecret } from "../shared/redact";
 
 export const SCRATCH_ROOT = "/scratch", WORKSPACE_ROOT = "/workspace", OUT_ROOT = "/out", SKILL_STATE_ROOT = "/opt/skill-state", SKILL_OUT_ROOT = "/opt/skill-out", EXEC_MAX_TIMEOUT_MS = 120_000, BASH_OUTPUT_MAX_BYTES = 48 * 1024;
 export type WorkspaceStorageKind = "scratch" | "layerfs";
-export type LayerfsMountConfig = { storeBaseUrl: string; storeKey: string; r2Endpoint: string; r2Bucket: string; r2Prefix: string; storeToken: string; r2AccessKey: string; r2SecretKey: string; project?: string; branch?: string };
+export type LayerfsMountConfig = { timing?: boolean; invalidMountBranch?: boolean; storeBaseUrl: string; storeKey: string; r2Endpoint: string; r2Bucket: string; r2Prefix: string; storeToken: string; r2AccessKey: string; r2SecretKey: string; project?: string; branch?: string };
+export const LAYERFS_COMMIT_STATUSES = ["committed", "unchanged", "skipped", "failed", "unknown"] as const;
+export type LayerfsCommitStatus = typeof LAYERFS_COMMIT_STATUSES[number];
+export type SandboxOpTiming = {
+  containerMs?: number;
+  execRequestMs?: number;
+  ipcMs?: number;
+  startupMs?: number;
+  helperMs?: number;
+  commandMs?: number;
+  resolveMs?: number;
+  ioMs?: number;
+};
+export type LayerfsCommitTiming = CommitHelperTiming & {
+  containerMs?: number;
+  execRequestMs?: number;
+  ipcMs?: number;
+};
+export type LayerfsCommitResult = {
+  status?: Extract<LayerfsCommitStatus, "committed" | "unchanged" | "unknown">;
+  committed: boolean;
+  commit?: string | null;
+  timing?: LayerfsCommitTiming;
+  spans?: MountSpan[];
+};
 export const workspaceRootFor = (storage: WorkspaceStorageKind): string => storage === "layerfs" ? WORKSPACE_ROOT : SCRATCH_ROOT;
 export const SANDBOX_FAILURES = [
   "sandbox_unavailable", "path_denied", "not_found", "is_directory", "not_a_directory", "binary_file", "too_large", "output_limit",
@@ -235,18 +260,18 @@ export interface SandboxClient {
   clearOut?(): Promise<void>;
   restoreCachedDir?(cacheKey: string, targetDir: string): Promise<boolean>;
   saveCachedDir?(cacheKey: string, sourceDir: string): Promise<void>;
-  exec(cmd: string, options: { cwd?: string; timeoutMs: number }): Promise<ExecResult>;
-  readFile(path: string, options?: { offset?: number; limit?: number }): Promise<ReadResult>;
-  writeFile(path: string, content: string | Uint8Array): Promise<{ bytes: number }>;
-  editFile(path: string, edits: FileEdit[]): Promise<{ replaced: number }>;
+  exec(cmd: string, options: { cwd?: string; timeoutMs: number; timing?: boolean; onTiming?: (timing: SandboxOpTiming) => void }): Promise<ExecResult>;
+  readFile(path: string, options?: { offset?: number; limit?: number; timing?: boolean; onTiming?: (timing: SandboxOpTiming) => void }): Promise<ReadResult>;
+  writeFile(path: string, content: string | Uint8Array, options?: { timing?: boolean; onTiming?: (timing: SandboxOpTiming) => void }): Promise<{ bytes: number }>;
+  editFile(path: string, edits: FileEdit[], options?: { timing?: boolean; onTiming?: (timing: SandboxOpTiming) => void }): Promise<{ replaced: number }>;
   materializeSkill?(input: { files: Record<string, string>; revision: string; installNpmDeps?: boolean; depsHash?: string }): Promise<void>;
   execSkillBash?(input: { command: string; timeoutMs: number }): Promise<SkillExecResult>;
   skillStateSnapshot?(): Promise<RuntimeSnapshot>;
   skillStateRestore?(snapshot: RuntimeSnapshot, readBlob: (file: RuntimeFile) => Promise<Uint8Array>): Promise<void>;
   readSkillOutBlob?(path: string): Promise<Uint8Array>;
   clearSkillOut?(): Promise<void>;
-  layerfsMount?(config: LayerfsMountConfig): Promise<{ mounted: boolean; path: string }>;
-  layerfsCommit?(message: string): Promise<{ committed: boolean; commit?: string | null }>;
+  layerfsMount?(config: LayerfsMountConfig): Promise<{ mounted: boolean; path: string; timing?: MountTiming }>;
+  layerfsCommit?(message: string, options?: { timing?: boolean }): Promise<LayerfsCommitResult>;
   layerfsUnmount?(): Promise<void>;
 }
 

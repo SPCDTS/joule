@@ -1,4 +1,5 @@
 import type { LunarRule } from "../src/shared/lunar";
+import type { LayerfsColdStartView, LayerfsWarmSummaryView } from "./types";
 
 export interface ToolCategoryMeta {
   id: string;
@@ -653,6 +654,8 @@ export interface D7State {
     layerfsObjects: number;
     layerfsBytes: number;
     layerfsMaxBytes: number;
+    layerfsLastColdStart: LayerfsColdStartView | null;
+    layerfsWarm: LayerfsWarmSummaryView | null;
     resources: SandboxResourceView[];
     scope: "all" | "home" | "other";
     query: string;
@@ -1037,6 +1040,8 @@ export function createInitialState(): D7State {
       layerfsObjects: 0,
       layerfsBytes: 0,
       layerfsMaxBytes: 0,
+      layerfsLastColdStart: null,
+      layerfsWarm: null,
       resources: [
         { id: "owner", label: "owner", storage: "scratch", runningSubagents: 0, status: "stopped", size: "0 B", isDefault: true },
       ],

@@ -2,7 +2,8 @@ import { type DirectoryBackup, type DirectoryBackupRecord, Files, SandboxFileErr
 import { Type, type Static, type TSchema } from "typebox";
 import { Check } from "typebox/value";
 import { FILE_MAX_BYTES } from "../media/model";
-import { decodeFileRead, EXEC_MAX_TIMEOUT_MS, OUT_ROOT, parseWorkspaceSetupFailure, relativeSandboxPath, SandboxError, sandboxFailure, sandboxPath, SCRATCH_ROOT, SKILL_OUT_ROOT, WORKSPACE_ROOT, type LayerfsMountConfig, type SandboxClient } from "./client";
+import { decodeFileRead, EXEC_MAX_TIMEOUT_MS, OUT_ROOT, parseWorkspaceSetupFailure, relativeSandboxPath, SandboxError, sandboxFailure, sandboxPath, SCRATCH_ROOT, SKILL_OUT_ROOT, WORKSPACE_ROOT, type LayerfsMountConfig, type SandboxClient, type SandboxOpTiming } from "./client";
+import { LayerfsCommitOutputSchema, MountProfile, OpHelperTimingSchema } from "./mount-profile";
 
 export type NativeContainer = Pick<Container, "exec">;
 export type NativeFiles = Pick<Files, "readFile" | "writeFile" | "stat" | "mkdir" | "remove">;
@@ -17,13 +18,33 @@ type Dependencies = {
 const user = "1000:1000", strict = { additionalProperties: false }, sha = Type.String({ pattern: "^[a-f0-9]{64}$" });
 const SkillOutput = Type.Object({ path: Type.String(), bytes: Type.Integer({ minimum: 0 }), sha256: sha }, strict);
 const ScratchFingerprint = Type.Object({ empty: Type.Boolean(), signature: sha, totalBytes: Type.Integer({ minimum: 0 }), fileCount: Type.Integer({ minimum: 0 }), overLimit: Type.Boolean() }, strict);
-const Exec = Type.Object({ stdout: Type.String(), stderr: Type.String(), code: Type.Union([Type.Integer(), Type.Null()]), timedOut: Type.Boolean(), truncated: Type.Boolean(), oomKilled: Type.Optional(Type.Boolean()), outFiles: Type.Optional(Type.Array(SkillOutput)), outError: Type.Optional(Type.String()), scratch: Type.Optional(ScratchFingerprint) }, strict);
+const Exec = Type.Object({ stdout: Type.String(), stderr: Type.String(), code: Type.Union([Type.Integer(), Type.Null()]), timedOut: Type.Boolean(), truncated: Type.Boolean(), oomKilled: Type.Optional(Type.Boolean()), outFiles: Type.Optional(Type.Array(SkillOutput)), outError: Type.Optional(Type.String()), scratch: Type.Optional(ScratchFingerprint), timing: Type.Optional(OpHelperTimingSchema) }, strict);
+const ResolvedPath = Type.String({ pattern: "^/(?:scratch|workspace|out)(?:/|$)" });
+const ResolvedTimed = Type.Object({ path: ResolvedPath, timing: Type.Optional(OpHelperTimingSchema) }, strict);
 const SkillExec = Type.Object({ stdout: Type.String(), stderr: Type.String(), code: Type.Union([Type.Integer(), Type.Null()]), timedOut: Type.Boolean(), truncated: Type.Boolean(), oomKilled: Type.Optional(Type.Boolean()), outputs: Type.Array(SkillOutput) }, strict);
 const SkillDirPackage = Type.Object({ files: Type.Array(Type.Object({ path: Type.String({ minLength: 1 }), bytes: Type.Integer({ minimum: 0 }), sha256: sha, text: Type.String() }, strict)), packageHash: sha }, strict);
 const BackupRecordSchema = Type.Object({ id: Type.String({ minLength: 1 }), dir: Type.String({ minLength: 1 }), size: Type.Integer({ minimum: 0 }), name: Type.Optional(Type.String()), sha256: sha, format: Type.Literal("tar+zstd/1") }, { additionalProperties: true });
 const Ready = Type.Object({ ready: Type.Literal(true) }, strict), Cleared = Type.Object({ cleared: Type.Literal(true) }, strict);
 const Failure = Type.Object({ error: Type.String(), issues: Type.Optional(Type.Unknown()) }, strict), Restored = Type.Object({ restored: Type.Literal(true) }, strict);
 const decoder = new TextDecoder("utf-8", { ignoreBOM: true, fatal: false }), encoder = new TextEncoder();
+type HelperClocks = { containerMs: number; execRequestMs: number; roundTripMs: number };
+const roundMs = (n: number) => Math.max(0, Math.round(n * 100) / 100);
+const sumOpt = (a?: number, b?: number) => a === undefined && b === undefined ? undefined : roundMs((a ?? 0) + (b ?? 0));
+function mergeOpTiming(a: SandboxOpTiming, b: SandboxOpTiming): SandboxOpTiming {
+  return {
+    ...(sumOpt(a.containerMs, b.containerMs) !== undefined ? { containerMs: sumOpt(a.containerMs, b.containerMs) } : {}),
+    ...(sumOpt(a.execRequestMs, b.execRequestMs) !== undefined ? { execRequestMs: sumOpt(a.execRequestMs, b.execRequestMs) } : {}),
+    ...(sumOpt(a.ipcMs, b.ipcMs) !== undefined ? { ipcMs: sumOpt(a.ipcMs, b.ipcMs) } : {}),
+    ...(sumOpt(a.startupMs, b.startupMs) !== undefined ? { startupMs: sumOpt(a.startupMs, b.startupMs) } : {}),
+    ...(sumOpt(a.helperMs, b.helperMs) !== undefined ? { helperMs: sumOpt(a.helperMs, b.helperMs) } : {}),
+    ...(sumOpt(a.commandMs, b.commandMs) !== undefined ? { commandMs: sumOpt(a.commandMs, b.commandMs) } : {}),
+    ...(sumOpt(a.resolveMs, b.resolveMs) !== undefined ? { resolveMs: sumOpt(a.resolveMs, b.resolveMs) } : {}),
+    ...(sumOpt(a.ioMs, b.ioMs) !== undefined ? { ioMs: sumOpt(a.ioMs, b.ioMs) } : {}),
+  };
+}
+function computeIpcMs(clocks: HelperClocks, helperMs: number, startupMs?: number): number {
+  return roundMs(clocks.roundTripMs - clocks.containerMs - helperMs - (startupMs ?? 0));
+}
 
 export function nativeSandboxClient(deps: Dependencies): SandboxClient {
   function failure(error: unknown): never {
@@ -41,12 +62,21 @@ export function nativeSandboxClient(deps: Dependencies): SandboxClient {
   const resolveRoot = () => deps.workspaceRoot ? deps.workspaceRoot() : SCRATCH_ROOT;
   const targetPath = (path: string) => { const root = resolveRoot(); return sandboxPath(path, root, [root, OUT_ROOT]); };
   const files = async (): Promise<NativeFiles> => { const c = await deps.container(); return deps.files ? deps.files(c) : new Files(c); };
-  const helper = <S extends TSchema>(action: string, input: object, schema: S, timeoutMs = EXEC_MAX_TIMEOUT_MS, helperUser = "0:0"): Promise<Static<S>> => boundary(async () => {
-    const proc = await (await deps.container()).exec(["/usr/local/bin/node", "/opt/sandbox/runtime.mjs", action], {
+  const helper = <S extends TSchema>(action: string, input: object, schema: S, timeoutMs = EXEC_MAX_TIMEOUT_MS, helperUser = "0:0", clocks?: HelperClocks): Promise<Static<S>> => boundary(async () => {
+    const begin = clocks ? Date.now() : 0;
+    const container = await deps.container();
+    const requested = clocks ? Date.now() : 0;
+    const proc = await container.exec(["/usr/local/bin/node", "/opt/sandbox/runtime.mjs", action], {
       user: helperUser, cwd: "/", env: { PATH: "/usr/local/bin:/usr/bin:/bin", SANDBOX_WORKSPACE_ROOT: resolveRoot() }, signal: AbortSignal.timeout(timeoutMs + 3000),
       stdin: new Blob([JSON.stringify(input)]).stream(), stdout: "pipe", stderr: "pipe",
     });
+    const execReturned = clocks ? Date.now() : 0;
     const output = await proc.output();
+    if (clocks) {
+      clocks.containerMs = Math.max(0, requested - begin);
+      clocks.execRequestMs = Math.max(0, execReturned - requested);
+      clocks.roundTripMs = Math.max(0, Date.now() - begin);
+    }
     let value: unknown;
     try { value = JSON.parse(decoder.decode(output.stdout)); } catch { throw new SandboxError("sandbox_unavailable"); }
     if (Check(Failure, value)) {
@@ -57,7 +87,25 @@ export function nativeSandboxClient(deps: Dependencies): SandboxClient {
     return value;
   });
   const workspaceHelperUser = () => resolveRoot() === WORKSPACE_ROOT ? user : "0:0";
-  const resolve = (path: string) => helper("resolve", { path: targetPath(path) }, Type.String({ pattern: "^/(?:scratch|workspace|out)(?:/|$)" }), EXEC_MAX_TIMEOUT_MS, workspaceHelperUser());
+  const resolve = async (path: string, timing?: boolean): Promise<{ path: string; timing?: SandboxOpTiming }> => {
+    if (!timing) {
+      return { path: await helper("resolve", { path: targetPath(path) }, ResolvedPath, EXEC_MAX_TIMEOUT_MS, workspaceHelperUser()) };
+    }
+    const clocks: HelperClocks = { containerMs: 0, execRequestMs: 0, roundTripMs: 0 };
+    const out = await helper("resolve", { path: targetPath(path), timing: true }, ResolvedTimed, EXEC_MAX_TIMEOUT_MS, workspaceHelperUser(), clocks);
+    const helperMs = out.timing?.helperMs ?? 0;
+    return {
+      path: out.path,
+      timing: {
+        containerMs: clocks.containerMs,
+        execRequestMs: clocks.execRequestMs,
+        ipcMs: computeIpcMs(clocks, helperMs, out.timing?.startupMs),
+        ...(out.timing?.startupMs !== undefined ? { startupMs: out.timing.startupMs } : {}),
+        ...(out.timing ? { helperMs } : {}),
+        resolveMs: clocks.roundTripMs,
+      },
+    };
+  };
   async function bytesAt(absolute: string): Promise<Uint8Array> {
     const fs = await files(), stat = await fs.stat(absolute, { user });
     if (stat.type === "directory") throw new SandboxError("is_directory");
@@ -67,13 +115,26 @@ export function nativeSandboxClient(deps: Dependencies): SandboxClient {
     if (result.byteLength > FILE_MAX_BYTES) throw new SandboxError("too_large");
     return result;
   }
-  const bytes = async (path: string) => bytesAt(await resolve(path));
-  async function write(path: string, content: string | Uint8Array) {
+  const bytes = async (path: string, onTiming?: (t: SandboxOpTiming) => void) => {
+    const resolved = await resolve(path, Boolean(onTiming));
+    const ioStart = onTiming ? Date.now() : 0;
+    const data = await bytesAt(resolved.path);
+    if (onTiming) {
+      onTiming({ ...(resolved.timing ?? {}), ioMs: Math.max(0, Date.now() - ioStart) });
+    }
+    return data;
+  };
+  async function write(path: string, content: string | Uint8Array, onTiming?: (t: SandboxOpTiming) => void) {
     const size = typeof content === "string" ? encoder.encode(content).byteLength : content.byteLength;
     if (size > FILE_MAX_BYTES) throw new SandboxError("too_large");
-    const absolute = await resolve(path), fs = await files();
-    await fs.mkdir(absolute.slice(0, absolute.lastIndexOf("/")), { recursive: true, user });
-    await fs.writeFile(absolute, content, { user });
+    const resolved = await resolve(path, Boolean(onTiming));
+    const ioStart = onTiming ? Date.now() : 0;
+    const fs = await files();
+    await fs.mkdir(resolved.path.slice(0, resolved.path.lastIndexOf("/")), { recursive: true, user });
+    await fs.writeFile(resolved.path, content, { user });
+    if (onTiming) {
+      onTiming({ ...(resolved.timing ?? {}), ioMs: Math.max(0, Date.now() - ioStart) });
+    }
     return { bytes: size };
   }
   return {
@@ -84,8 +145,40 @@ export function nativeSandboxClient(deps: Dependencies): SandboxClient {
     scratchFingerprint: () => helper("scratchFingerprint", {}, ScratchFingerprint),
     readOutBlob: path => boundary(() => { const n = sandboxPath(path.startsWith("/") ? path : `${OUT_ROOT}/${path}`, OUT_ROOT, [OUT_ROOT]); return bytes(n); }),
     clearOut: async () => { await helper("clearOut", {}, Cleared); },
-    layerfsMount: (config: LayerfsMountConfig) => helper("layerfsMount", config, Type.Object({ mounted: Type.Literal(true), path: Type.String() }, strict), 60_000),
-    layerfsCommit: (message: string) => helper("layerfsCommit", { message }, Type.Object({ committed: Type.Boolean(), commit: Type.Union([Type.String(), Type.Null()]) }, strict), 60_000),
+    layerfsMount: async (config: LayerfsMountConfig) => {
+      const clocks = config.timing ? { containerMs: 0, execRequestMs: 0, roundTripMs: 0 } : undefined;
+      const result = await helper("layerfsMount", config, MountProfile, 60_000, "0:0", clocks);
+      return clocks && result.timing
+        ? {
+            ...result,
+            timing: {
+              ...result.timing,
+              containerMs: clocks.containerMs,
+              execRequestMs: clocks.execRequestMs,
+              ipcMs: computeIpcMs(clocks, result.timing.ms, result.timing.startupMs),
+            },
+          }
+        : result;
+    },
+    layerfsCommit: async (message: string, options?: { timing?: boolean }) => {
+      const clocks = options?.timing ? { containerMs: 0, execRequestMs: 0, roundTripMs: 0 } : undefined;
+      const raw = await helper("layerfsCommit", { message, ...(options?.timing ? { timing: true } : {}) }, LayerfsCommitOutputSchema, 60_000, "0:0", clocks);
+      const status = raw.status ?? (raw.committed === false ? "unchanged" : "unknown");
+      const timing = clocks && raw.timing
+        ? {
+            ...raw.timing,
+            containerMs: clocks.containerMs,
+            execRequestMs: clocks.execRequestMs,
+            ipcMs: computeIpcMs(clocks, raw.timing.helperMs, raw.timing.startupMs),
+          }
+        : undefined;
+      return {
+        status,
+        committed: status === "committed",
+        commit: raw.commit,
+        ...(timing ? { timing } : {}),
+      };
+    },
     layerfsUnmount: async () => { await helper("layerfsUnmount", {}, Type.Object({ unmounted: Type.Literal(true) }, strict), 30_000); },
     ...(deps.dirCache ? {
       restoreCachedDir: async (cacheKey: string, targetDir: string) => {
@@ -105,16 +198,36 @@ export function nativeSandboxClient(deps: Dependencies): SandboxClient {
         await cache.bucket.put(`${cache.prefix}${cacheKey}.json`, JSON.stringify(record), { httpMetadata: { contentType: "application/json" } });
       },
     } : {}),
-    exec: (command, options) => {
+    exec: async (command, options) => {
       if (!Number.isFinite(options.timeoutMs)) return Promise.reject(new SandboxError("invalid_request"));
       const timeoutMs = Math.min(EXEC_MAX_TIMEOUT_MS, Math.max(1, Math.trunc(options.timeoutMs)));
-      return helper("exec", { command, cwd: targetPath(options.cwd ?? resolveRoot()), timeoutMs }, Exec, timeoutMs, workspaceHelperUser());
+      const wantTiming = Boolean(options.timing || options.onTiming);
+      const clocks = wantTiming ? { containerMs: 0, execRequestMs: 0, roundTripMs: 0 } : undefined;
+      const raw = await helper("exec", { command, cwd: targetPath(options.cwd ?? resolveRoot()), timeoutMs, ...(wantTiming ? { timing: true } : {}) }, Exec, timeoutMs, workspaceHelperUser(), clocks);
+      const { timing: helperTiming, ...clean } = raw;
+      if (clocks && options.onTiming) {
+        options.onTiming({
+          containerMs: clocks.containerMs,
+          execRequestMs: clocks.execRequestMs,
+          ...(helperTiming ? {
+            ipcMs: computeIpcMs(clocks, helperTiming.helperMs, helperTiming.startupMs),
+            ...(helperTiming.startupMs !== undefined ? { startupMs: helperTiming.startupMs } : {}),
+            helperMs: helperTiming.helperMs,
+            ...(helperTiming.commandMs !== undefined ? { commandMs: helperTiming.commandMs } : {}),
+          } : {}),
+        });
+      }
+      return clean;
     },
-    readFile: (path, options = {}) => boundary(async () => decodeFileRead(await bytes(path), options)),
-    writeFile: (path, text) => boundary(() => write(path, text)),
-    editFile: (path, edits) => boundary(async () => {
+    readFile: (path, options = {}) => boundary(async () => {
+      const content = await bytes(path, options.timing || options.onTiming ? options.onTiming : undefined);
+      return decodeFileRead(content, options);
+    }),
+    writeFile: (path, text, options) => boundary(() => write(path, text, options?.timing || options?.onTiming ? options?.onTiming : undefined)),
+    editFile: (path, edits, options) => boundary(async () => {
       if (!edits.length || edits.some(e => !e.oldText)) throw new SandboxError("invalid_request");
-      const original = await bytes(path);
+      let readTiming: SandboxOpTiming = {};
+      const original = await bytes(path, options?.timing || options?.onTiming ? t => { readTiming = t; } : undefined);
       if (original.includes(0)) throw new SandboxError("binary_file");
       const content = decoder.decode(original);
       const spans = edits.map(({ oldText, newText }) => {
@@ -126,7 +239,9 @@ export function nativeSandboxClient(deps: Dependencies): SandboxClient {
       if (spans.some((s, i) => i > 0 && s.at < spans[i - 1]!.end)) throw new SandboxError("edit_overlap");
       let result = "", cursor = 0;
       for (const s of spans) { result += content.slice(cursor, s.at) + s.newText; cursor = s.end; }
-      await write(path, result + content.slice(cursor));
+      let writeTiming: SandboxOpTiming = {};
+      await write(path, result + content.slice(cursor), options?.timing || options?.onTiming ? t => { writeTiming = t; } : undefined);
+      if (options?.onTiming) options.onTiming(mergeOpTiming(readTiming, writeTiming));
       return { replaced: spans.length };
     }),
     materializeSkill: async input => { await helper("materializeSkill", input, Ready, 95_000); },

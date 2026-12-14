@@ -172,7 +172,38 @@ function fixtures(messages, commitSha) {
     }
     if (path === "/admin/threads/owner/workspace") {
       if (u.searchParams.get("sandboxId") === wsExtraId) {
-        return Response.json({ container: "stopped", storage: "layerfs", scratch: { hasBackup: false, sizeBytes: 0, updatedAt: null, expiresAt: null }, layerfs: { configured: true, objects: 0, bytes: 0, maxBytes: 1048576 }, objects: { files: [], totalBytes: 0, truncated: false } });
+        return Response.json({
+          container: "stopped", storage: "layerfs",
+          scratch: { hasBackup: false, sizeBytes: 0, updatedAt: null, expiresAt: null },
+          layerfs: {
+            configured: true, objects: 3, bytes: 2048, maxBytes: 1048576, truncated: false,
+            lastColdStart: {
+              startedAt: Date.UTC(2026, 11, 1, 2, 10), operation: "exec", totalMs: 412,
+              phases: { reset: 8, credentials: 6, mount: 310, execute: 52, commit: 36 },
+              helper: { ms: 295, startupMs: 45, containerMs: 4, execRequestMs: 6, ipcMs: 10, steps: [{ name: "mount", ms: 180, spans: [] }] },
+              executeDetail: { containerMs: 1, execRequestMs: 4, ipcMs: 7, startupMs: 28, helperMs: 12, commandMs: 8 },
+              commitDetail: { containerMs: 1, execRequestMs: 3, ipcMs: 5, startupMs: 22, helperMs: 5, cliMs: 27, daemonMs: 14 },
+              commitStatus: "unchanged", committed: false, samplingOverheadMs: 1,
+            },
+            warm: {
+              updatedAt: Date.UTC(2026, 11, 1, 2, 11), windowSize: 128, totalOps: 5, coldStarts: 1,
+              commitCounts: { committed: 2, unchanged: 1, skipped: 2, failed: 0, unknown: 0 },
+              coldCommitCounts: { committed: 0, unchanged: 1, skipped: 0, failed: 0, unknown: 0 },
+              byOperation: {
+                read: { count: 2, windowCount: 2, failedCount: 0, commitCounts: { committed: 0, unchanged: 0, skipped: 2, failed: 0, unknown: 0 }, totalMs: { count: 2, windowCount: 2, p50: 14, p95: 18, min: 10, max: 18, avg: 14 }, executeMs: { count: 2, windowCount: 2, p50: 13, p95: 17, min: 9, max: 17, avg: 13 }, breakdown: { ioMs: { count: 2, windowCount: 2, p50: 3, p95: 4, min: 2, max: 4, avg: 3 } } },
+                exec: { count: 1, windowCount: 1, failedCount: 0, commitCounts: { committed: 0, unchanged: 1, skipped: 0, failed: 0, unknown: 0 }, totalMs: { count: 1, windowCount: 1, p50: 38, p95: 38, min: 38, max: 38, avg: 38 }, executeMs: { count: 1, windowCount: 1, p50: 18, p95: 18, min: 18, max: 18, avg: 18 }, commitMs: { count: 1, windowCount: 1, p50: 19, p95: 19, min: 19, max: 19, avg: 19 }, breakdown: { cliMs: { count: 1, windowCount: 1, p50: 15, p95: 15, min: 15, max: 15, avg: 15 } } },
+                mutate: { count: 2, windowCount: 2, failedCount: 0, commitCounts: { committed: 2, unchanged: 0, skipped: 0, failed: 0, unknown: 0 }, totalMs: { count: 2, windowCount: 2, p50: 44, p95: 52, min: 36, max: 52, avg: 44 }, executeMs: { count: 2, windowCount: 2, p50: 16, p95: 20, min: 12, max: 20, avg: 16 }, commitMs: { count: 2, windowCount: 2, p50: 27, p95: 31, min: 23, max: 31, avg: 27 }, breakdown: { cliMs: { count: 2, windowCount: 2, p50: 21, p95: 25, min: 17, max: 25, avg: 21 }, daemonMs: { count: 2, windowCount: 2, p50: 11, p95: 13, min: 9, max: 13, avg: 11 } } },
+              },
+              byCommitStatus: {
+                committed: { count: 2, windowCount: 2, failedCount: 0, commitCounts: { committed: 2, unchanged: 0, skipped: 0, failed: 0, unknown: 0 }, totalMs: { count: 2, windowCount: 2, p50: 44, p95: 52, min: 36, max: 52, avg: 44 }, commitMs: { count: 2, windowCount: 2, p50: 27, p95: 31, min: 23, max: 31, avg: 27 }, breakdown: {} },
+                unchanged: { count: 1, windowCount: 1, failedCount: 0, commitCounts: { committed: 0, unchanged: 1, skipped: 0, failed: 0, unknown: 0 }, totalMs: { count: 1, windowCount: 1, p50: 38, p95: 38, min: 38, max: 38, avg: 38 }, commitMs: { count: 1, windowCount: 1, p50: 19, p95: 19, min: 19, max: 19, avg: 19 }, breakdown: {} },
+                skipped: { count: 2, windowCount: 2, failedCount: 0, commitCounts: { committed: 0, unchanged: 0, skipped: 2, failed: 0, unknown: 0 }, totalMs: { count: 2, windowCount: 2, p50: 14, p95: 18, min: 10, max: 18, avg: 14 }, breakdown: {} },
+              },
+              samplingOverheadMs: { count: 5, windowCount: 5, p50: 0, p95: 1, min: 0, max: 1, avg: 0.2 },
+            },
+          },
+          objects: { files: [], totalBytes: 0, truncated: false },
+        });
       }
       return Response.json({
         container: "stopped", storage: "scratch",
@@ -412,12 +443,17 @@ async function test({ call, evaluate, errors }) {
   await click("#pol-save");
   await waitFor(() => Boolean(window.qaPolicyUpdate && Array.isArray(window.qaPolicyUpdate.value?.autonomous)));
 
-  // 6. Sandbox: pool switcher + file tree + preview
+  // 6. Sandbox: pool switcher + file tree + preview + LayerFS commit/timing diagnostics
   await evaluate(() => { location.hash = "#v=sandbox"; });
   await waitFor(() => Boolean(document.querySelector('[data-sb-file="home/notes/demo.md"]')));
   assert.match(await evaluate(() => document.getElementById("module-stage").textContent), /代码审计/);
   await click('[data-sb-file="home/notes/demo.md"]');
   await waitFor(() => (document.getElementById("sb-editor")?.value || "").includes("示例笔记"));
+  await click(`[data-ws="sbx:${"2".repeat(64)}"]`);
+  await waitFor(() => Boolean(document.querySelector(".sb-layerfs-diag")));
+  assert.match(await evaluate(() => document.querySelector(".sb-layerfs-diag").textContent), /实际提交 2/);
+  assert.match(await evaluate(() => document.querySelector(".sb-layerfs-diag").textContent), /无变更 2/);
+  await assertNoOverflow("desktop-sandbox-layerfs");
 
   // 7. Chat: trace drawer, compact POST, WS live invalidation triggering chat reload
   await evaluate(() => { location.hash = "#v=chat"; });
@@ -455,6 +491,11 @@ async function test({ call, evaluate, errors }) {
     await evaluate(() => { location.hash = "#v=diag/policy"; });
     await waitForModuleReady("diag");
     await assertNoOverflow(`mobile-${width}-diag-policy`);
+    await evaluate(() => { location.hash = "#v=sandbox"; });
+    await waitForModuleReady("sandbox");
+    await click(`[data-ws="sbx:${"2".repeat(64)}"]`);
+    await waitFor(() => Boolean(document.querySelector(".sb-layerfs-diag")));
+    await assertNoOverflow(`mobile-${width}-sandbox-layerfs`);
     await key("Escape");
     await waitFor(() => !document.body.classList.contains("in-module"));
   }
