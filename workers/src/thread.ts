@@ -8,6 +8,7 @@ import { MESSAGE_SCHEMA, recall, recordMessage, withReplyContext, type RecallOpt
 import { ThreadDeliveryHost, type DeliverySource } from "./delivery";
 import type { Env } from "./env";
 import { ownerQqId } from "./identity";
+import { isExternalIsolated } from "./auth/policy";
 import { DEFAULT_TOOL_POLICY, isCapabilityEnabled, type ToolPolicyConfig } from "./auth/tool-policy";
 import type { EventRunStatus } from "./events/model";
 import { runConsolidate } from "./maintenance/consolidate";
@@ -28,6 +29,7 @@ import { effectiveSettings, threadOpsSettings, type ModelSelection, type Setting
 import { wakeBy as wakeAlarmBy } from "./shared/alarm";
 import { classifyError, logDiag } from "./shared/diagnostics";
 import { safeClip } from "./shared/redact";
+import { defaultSandboxLifecyclePolicy, resolvePrewarmIntent } from "./sandbox/lifecycle";
 import { SkillCatalog } from "./skills";
 import { RETENTION_MS, subagentName } from "./subagent/model";
 import { ParentSubagents, SUBAGENT_SCHEMA } from "./subagent/parent";
@@ -35,10 +37,11 @@ import { AGENT_WAKE, RECOVERY_MS, RUNTIME_WAKE, canCoalesceSubagentRows, dropLeg
 import { ThreadPolicy } from "./thread/policy";
 import { applyToolProfile, openThreadRuntime, readAnswerText, type Runtime } from "./thread/runtime";
 import { ThreadSubagentRuntime } from "./thread/subagent";
-import { injectTurnContexts, prepareTurnContexts, type TurnContextDeps } from "./thread/turn-context";
+import { injectTurnContexts, prepareTurnContexts, type PreparedTurnContext, type TurnContextDeps } from "./thread/turn-context";
 import { modelHistory, queryChatView, queryEvents, queryMcpHealth } from "./thread/views";
 
 const context = BACKGROUND_CONTEXT, SETTINGS_TTL_MS = 60_000, TOOL_POLICY_TTL_MS = 5_000, SUBAGENT_COALESCE_KEY = "subagent_coalesce_until", SUBAGENT_COALESCE_MS = 2_500;
+const ACTIVE_WORKSPACE_KEY = "active_workspace", PREWARM_TARGETS_KEY = "active_prewarm_targets";
 const readCoalesceUntil = (storage: Partial<DurableObjectStorage>) =>
   typeof storage.get === "function" ? storage.get<number>(SUBAGENT_COALESCE_KEY) : Promise.resolve(undefined);
 const clearCoalesce = async (storage: Partial<DurableObjectStorage>) => {
@@ -87,6 +90,7 @@ export class ThreadDO extends DurableObject<Env> {
   private currentSearchAllowed = true;
   private runtime?: Promise<Runtime>; private admissions: Promise<void> = Promise.resolve();
   private readonly waiters = new Map<string, (admission: Admission | undefined) => void>(); private readonly settling = new Map<string, Admission>(); private readonly alarmCommands: (() => Promise<void>)[] = [];
+  private readonly activePrewarms = new Map<string, Promise<unknown>>();
   private runtimeStarted = false; private extracting?: Promise<void>; private idleWait?: Promise<void>; private switchCompacting?: Promise<void>;
   private subagentCoalesceMs = SUBAGENT_COALESCE_MS;
   private readonly skills = new SkillCatalog(() => this.env.REGISTRY.getByName("main"));
@@ -195,6 +199,9 @@ export class ThreadDO extends DurableObject<Env> {
       env: this.env, ctx: this.ctx, database: this.database, skills: this.skills, subagents: this.subagents, namespace: () => this.namespace(), models: () => this.models(), modelFetch: this.modelAlarm.fetch, loadSettings: f => this.loadSettings(f), loadToolPolicy: f => this.loadToolPolicy(f), searchAllowed: () => this.currentSearchAllowed,
       currentInput: (h, r, id, c) => this.currentInput(h, r, id, c), currentRunInputId: (h, r, id, c) => this.currentRunInputId(h, r, id, c),
       prepareTurnContexts: (h, r, id, c) => prepareTurnContexts(this.turnContextDeps(), h, r, id, c), injectTurnContexts: (id, msgs) => injectTurnContexts(this.database, id, msgs, this.env),
+      schedulePrewarm: t => this.schedulePrewarm(t),
+      onWorkspaceUsed: name => this.recordWorkspaceUsed(name),
+      onSandboxDeleted: name => this.handleSandboxDeleted(name),
       sessionGeneration: () => this.sessionGeneration(),
       ownerTurnKind: i => this.ownerTurnKind(i), codingPrincipal: i => this.policy.codingPrincipalForInput(i), policyPrincipal: i => this.policy.resolvePolicyPrincipal(i),
       subagentCaller: (i, sel) => this.subagentHost.subagentCaller(i, sel), scheduleAccess: i => this.scheduleAccess(i), mcpAuthority: i => this.policy.mcpAuthority(i),
@@ -544,8 +551,126 @@ export class ThreadDO extends DurableObject<Env> {
   agentReceive(message: AgentMessage) { return this.subagentHost.agentReceive(message); }
   subagentContext(id: string, options: RecallOptions) { return this.subagentHost.subagentContext(id, options); }
   subagentMemory(...args: Parameters<ThreadSubagentRuntime["subagentMemory"]>) { return this.subagentHost.subagentMemory(...args); }
+  private async recordWorkspaceUsed(sandboxName: string): Promise<void> {
+    const generation = await this.sessionGeneration();
+    await this.ctx.storage.put(ACTIVE_WORKSPACE_KEY, { name: sandboxName, at: Date.now(), generation });
+  }
+  private async handleSandboxDeleted(sandboxName: string): Promise<void> {
+    const cur = await this.ctx.storage.get<{ name: string }>(ACTIVE_WORKSPACE_KEY);
+    if (cur?.name === sandboxName) await this.ctx.storage.delete(ACTIVE_WORKSPACE_KEY);
+    await this.removePrewarmTargets(name => name === sandboxName);
+  }
+  private async trackPrewarmTarget(sandboxName: string, threadId: string): Promise<void> {
+    const prev = (await this.ctx.storage.get<Array<[string, string]>>(PREWARM_TARGETS_KEY)) ?? [];
+    const filtered = prev.filter(([s, t]) => !(s === sandboxName && t === threadId));
+    filtered.push([sandboxName, threadId]);
+    await this.ctx.storage.put(PREWARM_TARGETS_KEY, filtered.slice(-16));
+  }
+  private async removePrewarmTargets(match: (sandboxName: string, threadId: string) => boolean): Promise<Array<[string, string]>> {
+    const prev = (await this.ctx.storage.get<Array<[string, string]>>(PREWARM_TARGETS_KEY)) ?? [];
+    if (!prev.length) return [];
+    const removed: Array<[string, string]> = [];
+    const kept: Array<[string, string]> = [];
+    for (const entry of prev) {
+      if (match(entry[0], entry[1])) removed.push(entry);
+      else kept.push(entry);
+    }
+    if (!removed.length) return [];
+    if (kept.length) await this.ctx.storage.put(PREWARM_TARGETS_KEY, kept);
+    else await this.ctx.storage.delete(PREWARM_TARGETS_KEY);
+    return removed;
+  }
+  private async cancelPrewarms(threadIdFilter?: string): Promise<void> {
+    const targets = await this.removePrewarmTargets((_s, t) => !threadIdFilter || t === threadIdFilter);
+    await Promise.all(targets.map(([sandboxName, threadId]) =>
+      this.env.SANDBOX.getByName(sandboxName).cancelPrewarm({ threadId }).catch(() => {}),
+    ));
+  }
+  private async dispatchPrewarm(sandboxName: string, lease: { threadId: string; turnId?: string; reason: string }, maxConcurrency: number): Promise<void> {
+    if (this.activePrewarms.has(sandboxName)) return;
+    if (this.activePrewarms.size >= Math.max(1, maxConcurrency)) return;
+    await this.trackPrewarmTarget(sandboxName, lease.threadId);
+    const run = this.env.SANDBOX.getByName(sandboxName).prewarm(lease).catch(() => undefined).finally(() => {
+      if (this.activePrewarms.get(sandboxName) === run) this.activePrewarms.delete(sandboxName);
+    });
+    this.activePrewarms.set(sandboxName, run);
+    await run;
+  }
+  private async schedulePrewarm(turn: PreparedTurnContext): Promise<void> {
+    if (!turn.row || !turn.principal || turn.row.revoked || turn.row.kind === "event" || turn.principal.inboundMail || turn.principal.eventTriage) return;
+    const coding = await this.policy.codingPrincipalForInput(turn.row);
+    if (!coding) return;
+    const generation = await this.sessionGeneration();
+    if (turn.row.session_generation !== generation) return;
+    const ops = await this.env.REGISTRY.getByName("main").opsSettings().catch(() => null);
+    const prewarmPolicy = ops?.value?.sandbox?.prewarm ?? defaultSandboxLifecyclePolicy(this.env).prewarm;
+    if (!prewarmPolicy.enabled) return;
+    const recentWorkspace = await this.ctx.storage.get<{ name: string; at: number; generation: number }>(ACTIVE_WORKSPACE_KEY);
+    const intent = resolvePrewarmIntent({
+      text: turn.row.text,
+      kind: turn.row.kind,
+      inboundMail: turn.principal.inboundMail,
+      recentWorkspace,
+      currentGeneration: generation,
+      recentWindowMs: prewarmPolicy.recentWindowMs,
+    });
+    if (!intent) return;
+    const ns = await this.namespace();
+    let sandboxName: string | null = null;
+    if (isExternalIsolated(coding)) {
+      if (intent.kind === "resource") return;
+      sandboxName = "ext:" + scopeOf(targetOf(turn.row));
+    } else if (intent.kind === "resource") {
+      const resource = await this.env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner").get(ns, intent.resourceId);
+      sandboxName = resource?.name ?? null;
+    } else if (intent.kind === "named") {
+      if (intent.sandboxName === ns) sandboxName = ns;
+      else {
+        const listed = await this.env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner").list(ns);
+        sandboxName = listed.resources.some(i => i.name === intent.sandboxName) ? intent.sandboxName : null;
+      }
+    } else {
+      sandboxName = ns;
+    }
+    if (!sandboxName) return;
+    if (await this.sessionGeneration() !== generation) return;
+    if (await this.database.get("SELECT 1 FROM inbound WHERE message_id=? AND revoked=1", turn.row.message_id)) return;
+    if (!await this.policy.codingPrincipalForInput(turn.row)) return;
+    await this.dispatchPrewarm(sandboxName, {
+      threadId: ns,
+      turnId: turn.row.turn_id ?? turn.row.message_id,
+      reason: intent.reason,
+    }, prewarmPolicy.maxConcurrency);
+  }
+  async prewarmSubagentWorkspace(id: string): Promise<void> {
+    await this.initialize();
+    const access = await this.subagentHost.validateSubagentAccess(id);
+    if (!access?.capabilities.coding) return;
+    const ops = await this.env.REGISTRY.getByName("main").opsSettings().catch(() => null);
+    const prewarmPolicy = ops?.value?.sandbox?.prewarm ?? defaultSandboxLifecyclePolicy(this.env).prewarm;
+    if (!prewarmPolicy.enabled) return;
+    const row = await this.database.get<{ task: string; revoked: number }>("SELECT task, revoked FROM subagents WHERE id=?", id);
+    if (!row || row.revoked) return;
+    const explicitOrCodedIntent = access.capabilities.sandboxExplicit || Boolean(resolvePrewarmIntent({
+      text: row.task,
+      kind: "agent",
+      currentGeneration: 0,
+      recentWindowMs: prewarmPolicy.recentWindowMs,
+    }));
+    if (!explicitOrCodedIntent) return;
+    const ns = await this.namespace();
+    const sandboxName = access.sandboxName ?? access.sandbox?.name ?? subagentName(ns, id);
+    if (!await this.subagentHost.validateSubagentAccess(id)) return;
+    await this.dispatchPrewarm(sandboxName, {
+      threadId: `${ns}:sub:${id}`,
+      turnId: `sub:${id}`,
+      reason: "subagent_targeted",
+    }, prewarmPolicy.maxConcurrency);
+  }
   async cancelSubagent(id: string) {
     const res = await this.subagentHost.cancelSubagent(id);
+    const ns = await this.namespace();
+    if (ns) this.ctx.waitUntil(this.cancelPrewarms(`${ns}:sub:${id}`).catch(() => {}));
     if (await readCoalesceUntil(this.ctx.storage) !== undefined) await this.requestPump();
     return res;
   }
@@ -697,6 +822,7 @@ export class ThreadDO extends DurableObject<Env> {
       const gen = await this.sessionGeneration();
       await this.env.BRIDGE.getByName("napcat").cancelQueued({ thread, generation: gen });
       await Promise.all((await this.subagents.list()).filter(i => i.status === "running").map(i => this.subagents.cancel(i.id)));
+      await Promise.all([this.cancelPrewarms(), this.ctx.storage.delete(ACTIVE_WORKSPACE_KEY)]);
       await this.database.transaction(async tx => { await tx.run("INSERT INTO session_resets VALUES (?,?,?,?,'pending')", requestId, gen + 1, normalized, Date.now()); await tx.run("UPDATE session_state SET generation=? WHERE id=1", gen + 1); });
       await this.recoverSessionReset(runtime.root); await this.audit("session_reset", { requestId, generation: gen + 1 });
       notifyAdmin(this.env, this.ctx, { topics: ["chat", "subagents"], thread, actor: "thread" });
@@ -726,6 +852,7 @@ export class ThreadDO extends DurableObject<Env> {
       await tx.run("UPDATE subagents SET revoked=1 WHERE revoked=0");
     });
     const children = (await this.subagents.list()).filter(c => c.status === "running"); await Promise.all(children.map(c => this.subagents.cancel(c.id)));
+    this.ctx.waitUntil(this.cancelPrewarms().catch(() => {}));
     if (!await this.database.get("SELECT 1 FROM inbound WHERE status='queued' LIMIT 1")) {
       const nsIdle = await this.namespace();
       if (nsIdle && children.length > 0) notifyAdmin(this.env, this.ctx, { topics: ["chat", "subagents"], thread: nsIdle, actor: "thread" });

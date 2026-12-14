@@ -363,6 +363,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     alertThrottleMinutes: number;
     ownerAlertThrottleMinutes: number;
     threads: Record<string, MaintenanceOverride>;
+    sandbox?: import("./types").SandboxLifecyclePolicy;
   } | null = null;
   let cuaRevision = "absent";
   let mailIdempotency: { sig: string; key: string } | null = null;
@@ -743,6 +744,10 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         note = h.alerts.active > 0 ? `告警 ${h.alerts.active}` : "12ms";
       } else if (key === "bridge") {
         note = status === "ready" ? "28ms" : status === "unconfigured" ? "未配置" : "1006";
+      } else if (key === "sandbox" && h.sandbox?.lifecycle) {
+        const lc = h.sandbox.lifecycle;
+        const p50 = lc.firstOpP50Ms !== null ? `P50 ${lc.firstOpP50Ms}ms` : "无采样";
+        note = `冷启 ${Math.round(lc.coldStartRatio * 100)}% · ${p50} · +${lc.extraContainerSeconds}s`;
       } else if (key === "mcp" && Array.isArray(h.mcp)) {
         const enabled = h.mcp.filter((m) => m.enabled);
         const issues = enabled.filter((m) => m.issue);
@@ -1658,6 +1663,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     state.sandbox.layerfsWarm = summary.layerfs?.warm ?? null;
     state.sandbox.containerStatus = summary.container === "running" ? "运行中" : "已停止";
     state.sandbox.sizeLabel = fmtBytes(totalBytes);
+    state.sandbox.lifecycle = summary.lifecycle ?? null;
 
     const prevMap = new Map(state.sandbox.files.filter((f) => f.ws === wsId).map((f) => [f.key, f]));
     const nextForWs: SandboxFileView[] = summary.objects.files.map((f): SandboxFileView => {
@@ -1886,6 +1892,8 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
   const loadOpsSettings = async () => {
     const snap = await readApi(G.ops, "GET", "/admin/ops-settings");
     const v = snap.value;
+    const ka = v.sandbox?.keepalive;
+    const pw = v.sandbox?.prewarm;
     opsRaw = {
       defaults: { ...v.defaults },
       sendLimits: { ...v.sendLimits },
@@ -1893,6 +1901,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       alertThrottleMinutes: v.alertThrottleMinutes,
       ownerAlertThrottleMinutes: v.ownerAlertThrottleMinutes,
       threads: structuredClone(v.threads),
+      ...(v.sandbox ? { sandbox: structuredClone(v.sandbox) } : {}),
     };
     state.diag.opsSettings = {
       revision: snap.revision,
@@ -1910,6 +1919,21 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       summaryDays: v.defaults.summaryDays,
       eventsDays: v.defaults.eventsDays,
       consolidateNightly: v.defaults.consolidate,
+      keepaliveEnabled: ka?.enabled ?? false,
+      keepaliveIdleMin: Math.round((ka?.idleMs ?? 600_000) / 60_000),
+      keepaliveWindowMin: Math.round((ka?.activeWindowMs ?? 900_000) / 60_000),
+      keepaliveMinOps: ka?.minRecentOps ?? 2,
+      keepaliveMaxExt: ka?.maxConsecutiveExtensions ?? 4,
+      keepaliveBudgetMin: Math.round((ka?.maxExtraRuntimeMs ?? 1_800_000) / 60_000),
+      keepaliveScope: ka?.storageScope ?? "all",
+      prewarmEnabled: pw?.enabled ?? false,
+      prewarmIdleSec: Math.round((pw?.idleMs ?? 120_000) / 1000),
+      prewarmTtlMin: Math.round((pw?.credentialTtlMs ?? 900_000) / 60_000),
+      prewarmConcurrency: pw?.maxConcurrency ?? 1,
+      prewarmCooldownSec: Math.round((pw?.cooldownMs ?? 60_000) / 1000),
+      prewarmBudgetMin: Math.round((pw?.maxExtraRuntimeMs ?? 900_000) / 60_000),
+      prewarmRecentWindowMin: Math.round((pw?.recentWindowMs ?? 900_000) / 60_000),
+      prewarmScope: pw?.storageScope ?? "all",
       threads: structuredClone(v.threads),
     };
   };
@@ -3615,6 +3639,27 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         alertThrottleMinutes: os.alertThrottleMinutes,
         ownerAlertThrottleMinutes: os.ownerAlertThrottleMinutes,
         threads: opsRaw?.threads ?? os.threads,
+        sandbox: {
+          keepalive: {
+            enabled: os.keepaliveEnabled,
+            idleMs: Math.min(1_800_000, Math.max(180_000, Math.round(os.keepaliveIdleMin * 60_000))),
+            activeWindowMs: Math.min(3_600_000, Math.max(60_000, Math.round(os.keepaliveWindowMin * 60_000))),
+            minRecentOps: Math.min(20, Math.max(1, Math.round(os.keepaliveMinOps))),
+            maxConsecutiveExtensions: Math.min(20, Math.max(1, Math.round(os.keepaliveMaxExt))),
+            maxExtraRuntimeMs: Math.min(7_200_000, Math.max(60_000, Math.round(os.keepaliveBudgetMin * 60_000))),
+            storageScope: os.keepaliveScope,
+          },
+          prewarm: {
+            enabled: os.prewarmEnabled,
+            idleMs: Math.min(300_000, Math.max(30_000, Math.round(os.prewarmIdleSec * 1000))),
+            credentialTtlMs: Math.min(7_200_000, Math.max(180_000, Math.round(os.prewarmTtlMin * 60_000))),
+            maxConcurrency: Math.min(4, Math.max(1, Math.round(os.prewarmConcurrency))),
+            cooldownMs: Math.min(900_000, Math.max(5_000, Math.round(os.prewarmCooldownSec * 1000))),
+            maxExtraRuntimeMs: Math.min(3_600_000, Math.max(60_000, Math.round(os.prewarmBudgetMin * 60_000))),
+            recentWindowMs: Math.min(3_600_000, Math.max(60_000, Math.round(os.prewarmRecentWindowMin * 60_000))),
+            storageScope: os.prewarmScope,
+          },
+        },
       };
       try {
         await readApi(G.anyRec, "PUT", "/admin/ops-settings", {

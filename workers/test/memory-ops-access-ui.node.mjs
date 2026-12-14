@@ -431,12 +431,46 @@ test("sandbox、diag 与 proposals 模块覆盖存储模式切换/GC、文件编
           },
         },
         objects: { files: [{ key: "reports/a.txt", bytes: fileContent.length, uploadedAt: Date.now() }], totalBytes: fileContent.length, truncated: false },
+        lifecycle: {
+          phase: "running_keepalive",
+          keepaliveActive: true,
+          keepaliveArmed: true,
+          prewarmedPending: false,
+          idleTimeoutMs: 600_000,
+          baseExpiresAt: 1000,
+          idleExpiresAt: 2000,
+          recentActiveOps: 3,
+          workspaceOpCount: 4,
+          coldStartCount: 1,
+          coldStartRatio: 0.25,
+          warmHitCount: 3,
+          workspaceErrorCount: 0,
+          workspaceErrorRate: 0,
+          keepaliveArmedCount: 1,
+          keepaliveHitCount: 1,
+          keepaliveCappedCount: 0,
+          keepaliveExtraSec: 45,
+          prewarmAttempts: 1,
+          prewarmCoalesced: 0,
+          prewarmHits: 1,
+          prewarmWasted: 0,
+          prewarmFailures: 0,
+          prewarmErrorRate: 0,
+          prewarmHitRate: 1,
+          prewarmExtraSec: 0,
+          extraContainerSeconds: 45,
+          firstOpCount: 1,
+          lastFirstOpMs: 380,
+          firstOpP50Ms: 380,
+          firstOpP95Ms: 380,
+        },
       });
     }
     if (url === "/admin/health") return Response.json({ overall: "ready", sampledAt: 1, commit: "a".repeat(40), components: { worker: "ready", bridge: "ready", model: "ready", requests: "ready", r2: "ready", events: "ready", schedule: "ready", sandbox: "ready", mcp: "ready" }, alerts: null, requests: null, r2: null });
     if (url.startsWith("/admin/logs?")) return Response.json({ logs: [{ seq: 1, at: Date.now(), level: "error", subsystem: "events", event: "gmail_poll_failed", code: "upstream_503", fingerprint: "deadbeef", thread: "owner", actor: "thread" }] });
     if (url.startsWith("/admin/alerts")) return Response.json({ alerts: [] });
-    if (url === "/admin/ops-settings") return Response.json({ revision: "r1", value: { sendLimits: { perChatMinute: 6, perChatHour: 60, chatBreakerMinutes: 10, globalMinute: 30, globalBreakerMinutes: 5 }, alertOwner: true, alertThrottleMinutes: 10, ownerAlertThrottleMinutes: 10, defaults: { rawDays: 7, rawHardMaxDays: 30, summaryDays: 30, eventsDays: 7, consolidate: true }, threads: {} } });
+    if (url === "/admin/ops-settings" && method === "GET") return Response.json({ revision: "r1", value: { sendLimits: { perChatMinute: 6, perChatHour: 60, chatBreakerMinutes: 10, globalMinute: 30, globalBreakerMinutes: 5 }, alertOwner: true, alertThrottleMinutes: 10, ownerAlertThrottleMinutes: 10, defaults: { rawDays: 7, rawHardMaxDays: 30, summaryDays: 30, eventsDays: 7, consolidate: true }, threads: {} } });
+    if (url === "/admin/ops-settings" && method === "PUT") return Response.json({ ok: true });
     if (url === "/admin/tool-policy" && method === "GET") {
       return Response.json({
         revision: "pol-r1", updatedAt: null,
@@ -467,6 +501,10 @@ test("sandbox、diag 与 proposals 模块覆盖存储模式切换/GC、文件编
     await sb.sync.loadModuleData("sandbox");
     sb.render();
     await settle();
+    assert.match(sb.stage.textContent, /保温中/);
+    assert.match(sb.stage.textContent, /冷启 25%/);
+    assert.match(sb.stage.textContent, /P50 380ms/);
+    assert.match(sb.stage.textContent, /\+45s/);
     assert.equal(sb.stage.querySelector("#sb-editor").value, "初始正文");
     sb.stage.querySelector("#sb-editor").value = "更新后的正文";
     sb.stage.querySelector("#sb-editor").dispatchEvent(new window.Event("input", { bubbles: true }));
@@ -512,6 +550,19 @@ test("sandbox、diag 与 proposals 模块覆盖存储模式切换/GC、文件编
     await click(dg.stage.querySelector("#pol-save"));
     await settle();
     assert.ok(calls.some(c => c.method === "PUT" && c.url === "/admin/tool-policy" && c.body?.value?.autonomous?.includes("subagent")));
+
+    dg.state.diag.subtab = "ops";
+    dg.render();
+    await settle();
+    await click(dg.stage.querySelector("#ops-ka-tog"));
+    await click(dg.stage.querySelector("#ops-pw-tog"));
+    dg.stage.querySelector("#ops-ka-idle").value = "12";
+    dg.stage.querySelector("#ops-set-form").dispatchEvent(new window.Event("submit", { cancelable: true }));
+    await settle();
+    const opsPut = calls.find(c => c.method === "PUT" && c.url === "/admin/ops-settings");
+    assert.equal(opsPut?.body?.value?.sandbox?.keepalive?.enabled, true);
+    assert.equal(opsPut?.body?.value?.sandbox?.keepalive?.idleMs, 12 * 60_000);
+    assert.equal(opsPut?.body?.value?.sandbox?.prewarm?.enabled, true);
 
     // 3. Proposals & external inbox
     const pr = setupStage(document, d7Bundle.renderProposal, "proposals");

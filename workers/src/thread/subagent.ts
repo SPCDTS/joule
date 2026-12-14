@@ -80,7 +80,7 @@ export class ThreadSubagentRuntime {
     const v = await this.verifiedChild(id, completed); if (!v) return;
     const policy = await this.deps.loadToolPolicy();
     if (!completed && !isCapabilityEnabled(policy, v.domain, "subagent")) return;
-    const { access, as, scope, replyChannel, domain } = v, { sandboxId, coding, mcp, skillRuntime } = access.origin.capabilities ?? {};
+    const { access, as, scope, replyChannel, domain } = v, { sandboxId, sandboxExplicit, coding, mcp, skillRuntime } = access.origin.capabilities ?? {};
     const isExternal = domain === "external" || !as.owner;
     const sandboxName = isExternal ? "ext:" + scopeOf(access.origin.target) : undefined;
     const sandbox = !isExternal && sandboxId !== undefined ? await this.deps.env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner").get(scope, sandboxId) : null;
@@ -90,7 +90,7 @@ export class ThreadSubagentRuntime {
     return {
       sourceInputId: access.origin.sourceInputId!, ...(sandbox ? { sandbox } : {}), ...(sandboxName ? { sandboxName } : {}), origin: access.origin, identity: access.identity,
       authority: { kind: "subagent" as const, scope, actor: as.userId, owner: as.owner, generation: access.origin.generation!, replyChannel, subagentId: id },
-      capabilities: { ...(!isExternal && sandboxId !== undefined ? { sandboxId } : {}), ...(mcpAllowed ? { mcp } : {}), ...(skillAllowed ? { skillRuntime } : {}), coding: !!coding && scopeCoding && (isExternal || sandboxId === undefined || !!sandbox) },
+      capabilities: { ...(!isExternal && sandboxId !== undefined ? { sandboxId, ...(sandboxExplicit ? { sandboxExplicit: true } : {}) } : {}), ...(mcpAllowed ? { mcp } : {}), ...(skillAllowed ? { skillRuntime } : {}), coding: !!coding && scopeCoding && (isExternal || sandboxId === undefined || !!sandbox) },
     };
   }
   async subagentMcp(id: string, call: { name: string; args: unknown; operationId: string }): ReturnType<SubagentCapabilityHost["subagentMcp"]> {
@@ -152,7 +152,7 @@ export class ThreadSubagentRuntime {
     try { op = operation.kind === "write" ? { kind: "write", path: normalizeToolPath(operation.path), text: operation.content } : operation.kind === "exec" ? { kind: "exec", command: operation.command, ...(operation.cwd !== undefined ? { cwd: normalizeToolPath(operation.cwd) } : {}), timeoutMs: operation.timeoutMs } : { ...operation, path: normalizeToolPath(operation.path) }; }
     catch (e) { return errOut(sandboxFailure(e)); }
     let result: WorkspaceRunResult;
-    try { result = await sandbox.run({ operationId: "sub:" + id + ":" + operation.operationId, operation: op }) as unknown as WorkspaceRunResult; }
+    try { result = await sandbox.run({ operationId: "sub:" + id + ":" + operation.operationId, operation: op, turnId: `sub:${id}` }) as unknown as WorkspaceRunResult; }
     catch (e) {
       const code = sandboxFailure(e);
       logFailure(`subagent_${operation.kind}`, code, e);
@@ -207,10 +207,11 @@ export class ThreadSubagentRuntime {
     if (spawn) {
       const authority = isExt ? undefined : await this.deps.mcpAuthority(input), mcp = isExt ? undefined : await this.deps.openMcp(), codingPrincipal = await this.deps.codingPrincipalForInput(input), coding = !!codingPrincipal, scope = principal.scope;
       let resource;
+      const sandboxExplicit = Boolean(sandboxId || sourceAccess?.capabilities.sandboxExplicit);
       if (coding && !isExt) { const resources = this.deps.env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner"); resource = await resources.get(scope, sandboxId ?? sourceAccess?.capabilities.sandboxId ?? (await resources.list(scope)).assignedSandboxId); if (!resource) throw new Error("sandbox_not_assigned"); }
       else if (sandboxId) throw new Error("permission_denied");
       const freshMcp = authority && mcp ? await mcp.captureCapabilities(authority, mcpTools, principal.domain === "autonomous" ? { readOnlyOnly: true } : undefined) : undefined, skillRuntime = !isExt && canUseSkillRuntime(principal, policy) ? await this.deps.env.REGISTRY.getByName("main").skillRuntimeSnapshot(scope) : undefined;
-      capabilities = { coding, ...(!isExt && resource ? { sandboxId: resource.id } : {}), ...(freshMcp && (freshMcp.tools.length || freshMcp.resourceAllow?.length) ? { mcp: freshMcp } : {}), ...(skillRuntime?.grants.length ? { skillRuntime } : {}) };
+      capabilities = { coding, ...(!isExt && resource ? { sandboxId: resource.id, ...(sandboxExplicit ? { sandboxExplicit: true } : {}) } : {}), ...(freshMcp && (freshMcp.tools.length || freshMcp.resourceAllow?.length) ? { mcp: freshMcp } : {}), ...(skillRuntime?.grants.length ? { skillRuntime } : {}) };
     }
     return {
       identity: { turn: !principal.delegated && (principal.domain === "owner" || principal.domain === "external") ? "message" : "subagent", as: { userId: principal.actor, nickname: input?.nickname ?? "", owner: principal.owner, ...(principal.admin ? { admin: true as const } : {}) } },

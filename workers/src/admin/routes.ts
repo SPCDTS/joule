@@ -231,15 +231,31 @@ const ADMIN_ROUTES: AdminRoute[] = [
     catch (e) { if (e instanceof Error && e.message.includes("invalid_persona")) throw new HttpError(400, "invalid_persona"); throw e; }
   } },
   { method: "GET", path: "/admin/ops-settings", handle: async ({ env }) => json(await env.REGISTRY.getByName("main").opsSettings()) },
-  { method: "PUT", path: "/admin/ops-settings", handle: async ({ env, request }) => {
+  { method: "PUT", path: "/admin/ops-settings", handle: async ({ env, ctx, request }) => {
     const input = await body(request, Type.Object({ value: OpsSettingsSchema, expected: Type.String({ minLength: 1, maxLength: 100 }) }, strict), 1048576);
     const res = await env.REGISTRY.getByName("main").putOpsSettings(input.value, input.expected);
+    if (res.ok) {
+      const ownerSb = env.SANDBOX.getByName("owner");
+      const bg = (async () => {
+        await ownerSb.invalidateLifecyclePolicy().catch(() => {});
+        if (!res.current.value.sandbox?.prewarm.enabled) {
+          await ownerSb.cancelPrewarm().catch(() => {});
+        }
+      })();
+      if (ctx) ctx.waitUntil(bg);
+      else await bg;
+    }
     return json(res, res.ok ? 200 : 409);
   } },
   { method: "GET", path: "/admin/tool-policy", handle: async ({ env }) => json(await env.REGISTRY.getByName("main").toolPolicy()) },
-  { method: "PUT", path: "/admin/tool-policy", handle: async ({ env, request }) => {
+  { method: "PUT", path: "/admin/tool-policy", handle: async ({ env, ctx, request }) => {
     const input = await body(request, Type.Object({ value: ToolPolicyConfigSchema, expected: Type.String({ minLength: 1, maxLength: 100 }) }, strict), 65536);
     const res = await env.REGISTRY.getByName("main").putToolPolicy(input.value, input.expected);
+    if (res.ok && !res.current.value.autonomous.includes("coding")) {
+      const bg = env.SANDBOX.getByName("owner").cancelPrewarm().catch(() => {});
+      if (ctx) ctx.waitUntil(bg);
+      else await bg;
+    }
     return json(res, res.ok ? 200 : 409);
   } },
   { method: "GET", path: "/admin/alerts", handle: async ({ env, url }) => { const rows = await env.REGISTRY.getByName("main").alerts(ADMIN_PAGE_SIZE + 1, cursorParam(url)); return json({ alerts: rows.slice(0, ADMIN_PAGE_SIZE), next: nextAdminCursor(rows, r => ({ at: r.updatedAt, id: r.id })) }); } },

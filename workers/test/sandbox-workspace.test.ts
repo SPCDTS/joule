@@ -16,7 +16,8 @@ import { createCodingExtension, sandboxResourceTools } from "../src/tools/coding
 import { createMediaExtension } from "../src/tools/media";
 import { inspectWorkspaceSkill } from "../src/tools/workspace-admin";
 import worker from "../src/index";
-import { TOKEN, input, sandboxRuntimeFixture, scriptedModel } from "./helpers";
+import { defaultSandboxLifecyclePolicy } from "../src/sandbox/lifecycle";
+import { TOKEN, gate, input, sandboxRuntimeFixture, scriptedModel } from "./helpers";
 
 afterEach(async () => {
   await reset();
@@ -1490,5 +1491,235 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     await sbx.purge();
     expect((await sbx.layerfsSummary())?.bytes).toBe(0);
     expect((await sbx.layerfsSummary())?.objects).toBe(0);
+  });
+
+  it("maintains 3m baseline when disabled, extends active keepalive safely across 3m, and isolates/coalesces prewarm lifecycles", async () => {
+    let now = 1_700_000_000_000;
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => now);
+    const prevPrewarm = gate();
+    let holdMountGate: ReturnType<typeof gate> | null = null;
+    try {
+      let running = false;
+      const timeouts: number[] = [];
+      let resolveMonitor: ((code?: unknown) => void) | null = null;
+      let mountCalls = 0;
+      let unmountCalls = 0;
+      let existingOnlyMounts = 0;
+      let mountEntered = false;
+      let failMount = false;
+      let failConfig = false;
+      let credTtl = 2 * 3600_000;
+
+      const fakeContainer = {
+        images: { sandbox: "lite", sandbox_layerfs: "basic" },
+        get running() { return running; },
+        start() { running = true; },
+        monitor() {
+          return new Promise(resolve => { resolveMonitor = resolve; });
+        },
+        async setInactivityTimeout(ms: number) { timeouts.push(ms); },
+        async destroy() { running = false; resolveMonitor?.(0); resolveMonitor = null; },
+      };
+
+      const sbx = env.SANDBOX.getByName("owner");
+      await runInDurableObject(sbx, async (inst, state) => {
+        Object.defineProperty(state, "container", { configurable: true, get: () => fakeContainer });
+        const wsDeps = (inst as unknown as { workspace: { deps: Record<string, unknown> } }).workspace.deps;
+        Object.assign(wsDeps, {
+          storageMode: () => "layerfs",
+          layerfsConfig: async (opts?: { ttlMs?: number; existingOnly?: boolean }) => {
+            if (failConfig) throw new Error("layerfs_unconfigured");
+            return {
+              storeBaseUrl: "https://joule.test/_internal/layerfs", storeKey: "0".repeat(32), r2Endpoint: "https://r2.test", r2Bucket: "b", r2Prefix: "p",
+              storeToken: "tok", r2AccessKey: "ak", r2SecretKey: "sk", project: "workspace", branch: "work",
+              expiresAt: now + (opts?.ttlMs ?? credTtl),
+              ...(opts?.existingOnly ? { existingOnly: true } : {}),
+            };
+          },
+          runtime: {
+            layerfsMount: async (cfg: { existingOnly?: boolean }) => {
+              if (holdMountGate) {
+                mountEntered = true;
+                await holdMountGate.promise;
+              }
+              mountCalls++;
+              if (cfg.existingOnly) existingOnlyMounts++;
+              if (failMount) throw new Error("workspace_setup_failed");
+              await (inst as unknown as { startRuntime(): Promise<unknown> }).startRuntime();
+              return { mounted: true as const, path: "/workspace" };
+            },
+            layerfsCommit: async () => ({ committed: true, commit: "c-1" }),
+            layerfsUnmount: async () => { unmountCalls++; },
+            exec: async (cmd: string) => {
+              await (inst as unknown as { startRuntime(): Promise<unknown> }).startRuntime();
+              return { stdout: `ok:${cmd}`, stderr: "", code: 0, timedOut: false, truncated: false };
+            },
+            readFile: async () => ({ text: "", startLine: 1, endLine: 1, totalLines: 1 }),
+            writeFile: async () => ({ bytes: 1 }),
+            editFile: async () => ({ replaced: 1 }),
+            readBlob: async () => new Uint8Array([1]),
+          },
+        });
+      });
+
+      // 1. Baseline control (keepalive=false, prewarm=false): uses 3m IDLE_MS (180_000) and settles stopped container
+      expect((await sbx.run({ operationId: "op-base-1", operation: { kind: "exec", command: "ls" }, turnId: "t1", turnFirst: true })).status).toBe("committed");
+      expect(timeouts.at(-1)).toBe(180_000);
+      now += 60_000;
+      expect((await sbx.run({ operationId: "op-base-2", operation: { kind: "exec", command: "pwd" }, turnId: "t1", turnFirst: false })).status).toBe("committed");
+      expect(timeouts.at(-1)).toBe(180_000);
+
+      // Simulate container idle stop past 3m threshold inside DO context
+      now += 185_000;
+      await runInDurableObject(sbx, async () => {
+        running = false;
+        resolveMonitor?.(0);
+        resolveMonitor = null;
+        await Promise.resolve();
+      });
+      const afterBaseStop = await sbx.telemetry();
+      expect(afterBaseStop.lifecycle.phase).toBe("stopped");
+      expect(afterBaseStop.lifecycle.coldStartCount).toBe(1);
+      expect(afterBaseStop.lifecycle.warmHitCount).toBe(1);
+
+      // 2. Enable activity keepalive in REGISTRY.opsSettings -> active window extends timeout to 10m across 3m boundary
+      const reg = env.REGISTRY.getByName("main");
+      const opsSnap = await reg.opsSettings();
+      const kaPolicy = defaultSandboxLifecyclePolicy();
+      kaPolicy.keepalive.enabled = true;
+      kaPolicy.keepalive.maxConsecutiveExtensions = 1;
+      await reg.putOpsSettings({ ...opsSnap.value, sandbox: kaPolicy }, opsSnap.revision);
+      await sbx.invalidateLifecyclePolicy();
+
+      // Re-arm credentials fresh (ttl 2h) across long keepalive window
+      credTtl = 2 * 3600_000;
+      now += 10_000;
+      expect((await sbx.run({ operationId: "op-ka-1", operation: { kind: "exec", command: "op1" }, turnId: "t2", turnFirst: true })).status).toBe("committed");
+      now += 30_000;
+      expect((await sbx.run({ operationId: "op-ka-2", operation: { kind: "exec", command: "op2" }, turnId: "t2", turnFirst: false })).status).toBe("committed");
+      expect(timeouts.at(-1)).toBe(600_000);
+
+      // Advance 4 minutes (past 3m base threshold while container stays running under keepalive)
+      now += 240_000;
+      const duringKa = await sbx.lifecycleStatus();
+      expect(duringKa.phase).toBe("running_keepalive");
+      expect(duringKa.keepaliveActive).toBe(true);
+      expect((await sbx.run({ operationId: "op-ka-3", operation: { kind: "exec", command: "op3" }, turnId: "t3", turnFirst: true })).status).toBe("committed");
+      const afterKa = await sbx.telemetry();
+      expect(afterKa.lifecycle.keepaliveHitCount).toBe(1);
+      expect(afterKa.lifecycle.keepaliveExtraSec).toBe(60);
+      // Max consecutive extensions = 1 reached, next op falls back to 180_000 baseline
+      expect(timeouts.at(-1)).toBe(180_000);
+
+      // 3. Purge resets initialized LayerFS flag; prewarm on uninitialized LayerFS boots container_only cleanly and coalesces with run()
+      await sbx.purge();
+      expect(running).toBe(false);
+      const pwSnap = await reg.opsSettings();
+      const pwPolicy = defaultSandboxLifecyclePolicy();
+      pwPolicy.prewarm.enabled = true;
+      pwPolicy.prewarm.cooldownMs = 5_000;
+      await reg.putOpsSettings({ ...pwSnap.value, sandbox: pwPolicy }, pwSnap.revision);
+      await sbx.invalidateLifecyclePolicy();
+
+      mountCalls = 0;
+      const [pw1, pw2] = await Promise.all([
+        sbx.prewarm({ threadId: "owner", reason: "explicit_workspace_path" }),
+        sbx.prewarm({ threadId: "owner", reason: "explicit_workspace_path" }),
+      ]);
+      expect(pw1).toEqual({ status: "warmed", mode: "container_only" });
+      expect(pw2).toEqual({ status: "coalesced" });
+      expect(mountCalls).toBe(0);
+
+      now += 15_000;
+      expect((await sbx.run({ operationId: "op-pw-hit-1", operation: { kind: "exec", command: "run1" }, turnId: "t4", turnFirst: true })).status).toBe("committed");
+      expect(mountCalls).toBe(1);
+      const afterPwHit = await sbx.lifecycleStatus();
+      expect(afterPwHit.prewarmHits).toBe(1);
+      expect(afterPwHit.prewarmCoalesced).toBe(1);
+      expect(afterPwHit.prewarmExtraSec).toBe(15);
+
+      // 4. Initialized LayerFS prewarm uses existingOnly mount; concurrent run() coalesces behind in-flight prewarm; cancelPrewarm does NOT reset used container
+      expect(await sbx.cancelPrewarm({ threadId: "owner" })).toEqual({ cancelled: false, reset: false });
+      await sbx.resetRuntime();
+      expect(running).toBe(false);
+
+      now += 10_000;
+      mountEntered = false;
+      holdMountGate = gate();
+      const prewarmPromise = sbx.prewarm({ threadId: "owner", reason: "recent_workspace" });
+      await vi.waitFor(() => expect(mountEntered).toBe(true), { timeout: 3_000 });
+      const concurrentRunPromise = sbx.run({ operationId: "op-pw-conc", operation: { kind: "exec", command: "conc" }, turnId: "t5", turnFirst: true });
+      await runInDurableObject(sbx, async () => {
+        holdMountGate?.open();
+        holdMountGate = null;
+      });
+      const [pwInitRes, concRunRes] = await Promise.all([prewarmPromise, concurrentRunPromise]);
+      expect(pwInitRes).toMatchObject({ status: "warmed", mode: "mounted" });
+      expect(concRunRes.status).toBe("committed");
+      expect(existingOnlyMounts).toBe(1);
+      expect((await sbx.lifecycleStatus()).prewarmHits).toBe(2);
+
+      // 5. Unused prewarm stop records waste & triggers cooldown; failure before boot never spawns unmount or double-counts waste
+      await sbx.resetRuntime();
+      now += 10_000;
+      expect(await sbx.prewarm({ threadId: "owner", reason: "recent_workspace" })).toMatchObject({ status: "warmed", mode: "mounted" });
+      now += 20_000;
+      expect(await sbx.cancelPrewarm({ threadId: "owner" })).toEqual({ cancelled: true, reset: true });
+      const wasted = await sbx.lifecycleStatus();
+      expect(wasted.prewarmWasted).toBe(1);
+      expect(await sbx.prewarm({ threadId: "owner" })).toEqual({ status: "skipped", reason: "cooldown" });
+
+      now += 10_000;
+      const unmountsBeforeFail = unmountCalls;
+      failConfig = true;
+      const failPw = await sbx.prewarm({ threadId: "owner" });
+      expect(failPw).toMatchObject({ status: "failed" });
+      failConfig = false;
+      expect(unmountCalls).toBe(unmountsBeforeFail);
+      expect(running).toBe(false);
+      const afterFailStats = await sbx.lifecycleStatus();
+      expect(afterFailStats.prewarmFailures).toBe(1);
+      expect(afterFailStats.prewarmWasted).toBe(1);
+
+      now += 10_000;
+      failMount = true;
+      expect(await sbx.prewarm({ threadId: "owner" })).toMatchObject({ status: "failed" });
+      failMount = false;
+      const afterMountFail = await sbx.lifecycleStatus();
+      expect(afterMountFail.prewarmFailures).toBe(2);
+      expect(afterMountFail.prewarmWasted).toBe(1);
+
+      // 5b. Prior committed ops on scratch must NOT mark a newly switched layerfs workspace as layerfs-initialized
+      await runInDurableObject(sbx, async inst => {
+        const hostInst = inst as unknown as { currentStorage: string; layerfsInitializedFlag: boolean; workspace: { hasPriorCommittedOps(): boolean; deps: Record<string, unknown> } };
+        expect(hostInst.workspace.hasPriorCommittedOps()).toBe(true);
+        hostInst.layerfsInitializedFlag = false;
+        expect((hostInst.workspace.deps.layerfsInitialized as () => boolean)()).toBe(false);
+      });
+      now += 10_000;
+      const mountsBeforeSwitchPw = mountCalls;
+      expect(await sbx.prewarm({ threadId: "owner", reason: "switched_layerfs" })).toEqual({ status: "warmed", mode: "container_only" });
+      expect(mountCalls).toBe(mountsBeforeSwitchPw);
+      await sbx.resetRuntime();
+
+      // 6. Real demand op succeeds cleanly after prewarm failure and remounts when credentials near expiry
+      now += 10_000;
+      credTtl = 180_000;
+      await sbx.purge();
+      expect((await sbx.run({ operationId: "op-cred-1", operation: { kind: "exec", command: "c1" }, turnId: "t6", turnFirst: true })).status).toBe("committed");
+      const mountsBeforeExpiry = mountCalls;
+      now += 130_000; // within 60s expiry window (50s left) -> remount required
+      expect((await sbx.run({ operationId: "op-cred-2", operation: { kind: "exec", command: "c2" }, turnId: "t7", turnFirst: true })).status).toBe("committed");
+      expect(mountCalls).toBe(mountsBeforeExpiry + 1);
+      prevPrewarm.open();
+    } finally {
+      if (holdMountGate) {
+        await runInDurableObject(env.SANDBOX.getByName("owner"), () => {
+          holdMountGate?.open();
+        }).catch(() => {});
+      }
+      prevPrewarm.open();
+      nowSpy.mockRestore();
+    }
   });
 });

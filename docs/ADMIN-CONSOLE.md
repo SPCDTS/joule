@@ -20,10 +20,10 @@
 - **「记忆」**（`#v=memory`）：分「记忆」「大脑」「承诺」「技能」「会话」五个子标签，涵盖统一长期记忆筛选、增删改、遗忘恢复与触发整理（编辑或恢复与同范围有效记忆重复时返回 `409`）、`MindDO` 自我认知与主人画像和联系人图谱、承诺待办创建与完成或取消、技能 `SKILL.md` 编辑启停与加密登录态清理，以及活跃会话与运行中子任务概览（详见 [记忆系统](MEMORY-SYSTEM.md)）。
 - **「事件源」**（`#v=events`）：分「来源」「Joule 邮箱」「审计」三个子标签，涵盖 Gmail 与 Outlook OAuth 绑定和轮询参数配置（含静默时段与过滤规则）、GitHub App 授权连接与能力刷新和仓库事件配置、Joule 自有邮箱收发与 `.eml` 下载，以及线程审计事件时间轴。
 - **「定时任务」**（`#v=cron`）：支持一次性公历（`at`）、RRULE 周期规则与农历定时规则（`lunar`：`yearly` 每年、`monthly` 每月、`once` 一次性，按 GB/T 33661-2017 北京时间换算，支持「跳过闰月」「含闰月」「仅闰月」策略与实时校验预览），提供暂停、恢复、立即触发、编辑与已完成任务「复用新建」。
-- **「沙箱」**（`#v=sandbox`）：支持 `?sandboxId=` 同步切换 `owner` 主工作区与隔离沙箱池（新建 `/scratch` 或 `layerfs` 池、回收闲置池），可在 `/scratch` 暂存与 `r2:// LayerFS` 持久化模式间切换，支持停止容器、清空 `/scratch` 或在 LayerFS 模式下执行「GC」存储回收，并提供目录树浏览、文本在线编辑保存、图片或二进制预览、上传、重命名、下载与删除。
+- **「沙箱」**（`#v=sandbox`）：支持 `?sandboxId=` 同步切换 `owner` 主工作区与隔离沙箱池（新建 `/scratch` 或 `layerfs` 池、回收闲置池），可在 `/scratch` 暂存与 `r2:// LayerFS` 持久化模式间切换，展示当前容器生命周期阶段与拆分遥测（冷启动比例、首条工具 P50/P95、预热命中及额外容器秒数），支持停止容器、清空 `/scratch` 或在 LayerFS 模式下执行「GC」存储回收，并提供目录树浏览、文本在线编辑保存、图片或二进制预览、上传、重命名、下载与删除。
 - **「MCP」**（`#v=mcp`）：分「MCP」「设备」「Cloudflare」三个子标签，涵盖动态 MCP 服务增删改、凭据配置、工具白名单与 OAuth 登录或登出、Cua 桥接首次启用、配对码签发与桌面或 Android ARC 设备管理（含 ARC OAuth 与连通探测），以及 Cloudflare 账户 OAuth 授权与资源变更审批。
 - **「提案」**（`#v=proposals`）：分「提案」「收件箱」两个子标签，用于审核并批准或拒绝 Tier 2 高风险 `ActionProposal`，以及确认已读或忽略外部通道转交的收件箱条目。
-- **「诊断」**（`#v=diag`）：分「健康」「权限」「告警」「配额」四个子标签，涵盖系统组件健康探测与结构化诊断日志筛选、「主人直连」「后台自主」「外部通道」三大执行域的工具能力矩阵 CAS 配置、系统告警确认与关闭，以及发送限流与数据保留期运维设置。
+- **「诊断」**（`#v=diag`）：分「健康」「权限」「告警」「配额」四个子标签，涵盖系统组件健康探测与结构化诊断日志筛选、「主人直连」「后台自主」「外部通道」三大执行域的工具能力矩阵 CAS 配置、系统告警确认与关闭，以及发送限流、数据保留期与沙箱活动保温/预启动策略运维设置。
 
 聊天、大脑与管理配置模块直接向对应权威 DO 查询与提交修改；用量、请求与工具轨迹和诊断日志从 `RequestsDO` 集中读取。
 
@@ -43,7 +43,7 @@
 | MCP 与设备 | `GET /admin/mcp/servers`、`POST /admin/mcp/manage`、`PUT /admin/mcp/servers/:id/credentials`、`POST /admin/mcp/:server/{login-link,logout,refresh}` | 动态 MCP 服务配置、凭据更新、OAuth 登录登出与目录刷新 |
 | Cua 设备目录 | `GET /admin/cua/devices`、`POST /admin/cua/pair`、`PUT /admin/cua/setup`、`PUT /admin/cua/name`、`PUT /admin/cua/android/devices`、`DELETE/POST /admin/cua/android/devices/:space[/test\|oauth/start]` | 查看桥接状态、配对码签发、首次启用、设备改名与桌面/Android ARC 设备管理（仅主人线程使用） |
 | Cloudflare 账户管理 | `GET /admin/cloudflare`、`POST /admin/cloudflare/{start,complete}`、`GET /admin/cloudflare/changes`、`POST /admin/cloudflare/changes/:id/{approve,reject}`、`GET /admin/devices/cloudflare/callback` | 查看账户授权、OAuth 回调完成及审核模型提交的资源变更 |
-| 工作区与媒体 | `GET/POST /admin/threads/:thread/workspace/resources`、`DELETE /admin/threads/:thread/workspace/resources/:id`、`GET /admin/threads/:thread/workspace`、`PUT /admin/threads/:thread/workspace/storage`、`GET/PUT/DELETE /admin/threads/:thread/workspace/file?key=...`、`POST /admin/threads/:thread/workspace/{reset-runtime,clear-scratch,gc}`、`POST/GET /media/assets/:scope[/:id]` | 隔离沙箱池列举/创建/回收、`/scratch` 与 `layerfs` 存储模式切换、LayerFS 提交状态与冷热分段计时诊断、LayerFS 存储回收、`/scratch` 备份查看与清空、`r2://` 持久对象分组查看/在线预览（`inline=1`）/上传编辑/下载/删除、容器停止与私有媒体 |
+| 工作区与媒体 | `GET/POST /admin/threads/:thread/workspace/resources`、`DELETE /admin/threads/:thread/workspace/resources/:id`、`GET /admin/threads/:thread/workspace`、`PUT /admin/threads/:thread/workspace/storage`、`GET/PUT/DELETE /admin/threads/:thread/workspace/file?key=...`、`POST /admin/threads/:thread/workspace/{reset-runtime,clear-scratch,gc}`、`POST/GET /media/assets/:scope[/:id]` | 隔离沙箱池列举/创建/回收、`/scratch` 与 `layerfs` 存储模式切换、LayerFS 提交状态与冷热分段计时诊断、工作区生命周期指标与阶段查询、LayerFS 存储回收、`/scratch` 备份查看与清空、`r2://` 持久对象分组查看/在线预览（`inline=1`）/上传编辑/下载/删除、容器停止与私有媒体 |
 | Outlook 与 Joule 邮箱 | `POST /admin/outlook/{start,complete}`、`GET/POST /admin/mailboxes`、`GET /admin/mail/messages[/:id[/raw]]`、`POST /admin/mail/send` | 微软 Outlook 授权绑定，以及 Joule 自有邮箱地址创建、收发历史、`.eml` 下载与发信 |
 
 ### LayerFS 提交状态与分段计时

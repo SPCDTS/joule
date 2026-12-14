@@ -418,6 +418,50 @@ function renderOpsTab(state: D7State): string {
             }
           </section>
         </div>
+        <section class="fs-card diag-ops-card" style="margin-top:12px">
+          <div class="fs-card-head">
+            <span class="fs-card-title">沙箱保温与预启动（默认关闭，保留 3m 基线对照）</span>
+            <span class="hw-sub-pill">sandbox lifecycle</span>
+          </div>
+          <div class="diag-ops-rows">
+            <div class="diag-ops-row">
+              <div class="diag-ops-label"><span>活动窗口延长保温</span><span class="diag-ops-hint">keepalive.enabled · 按近期工作区操作延长空闲停机</span></div>
+              <div class="diag-ops-ctrl"><button type="button" class="px-switch ${ops.keepaliveEnabled ? "is-on" : ""}" id="ops-ka-tog" aria-label="活动窗口延长保温"></button></div>
+            </div>
+            <label class="diag-ops-row">
+              <div class="diag-ops-label"><span>保温空闲阈值</span><span class="diag-ops-hint">keepalive.idleMs（默认 10m，对照组 3m）</span></div>
+              <div class="diag-ops-ctrl"><input class="px-input diag-ops-num" type="number" min="3" max="30" id="ops-ka-idle" value="${ops.keepaliveIdleMin}"><span class="diag-ops-unit">min</span></div>
+            </label>
+            <label class="diag-ops-row">
+              <div class="diag-ops-label"><span>活跃判定窗口 / 最少操作</span><span class="diag-ops-hint">activeWindowMs · minRecentOps</span></div>
+              <div class="diag-ops-ctrl"><input class="px-input diag-ops-num" type="number" min="1" max="60" id="ops-ka-win" value="${ops.keepaliveWindowMin}"><span class="diag-ops-unit">min</span><input class="px-input diag-ops-num" type="number" min="1" max="20" id="ops-ka-ops" value="${ops.keepaliveMinOps}"><span class="diag-ops-unit">ops</span></div>
+            </label>
+            <label class="diag-ops-row">
+              <div class="diag-ops-label"><span>单次上限与额外时长预算</span><span class="diag-ops-hint">maxConsecutiveExtensions · maxExtraRuntimeMs</span></div>
+              <div class="diag-ops-ctrl"><input class="px-input diag-ops-num" type="number" min="1" max="20" id="ops-ka-ext" value="${ops.keepaliveMaxExt}"><span class="diag-ops-unit">次</span><input class="px-input diag-ops-num" type="number" min="1" max="120" id="ops-ka-bud" value="${ops.keepaliveBudgetMin}"><span class="diag-ops-unit">min</span></div>
+            </label>
+            <label class="diag-ops-row">
+              <div class="diag-ops-label"><span>保温适用存储</span><span class="diag-ops-hint">keepalive.storageScope</span></div>
+              <div class="diag-ops-ctrl"><select class="px-select" id="ops-ka-scope"><option value="all" ${ops.keepaliveScope === "all" ? "selected" : ""}>all</option><option value="layerfs" ${ops.keepaliveScope === "layerfs" ? "selected" : ""}>layerfs</option></select></div>
+            </label>
+            <div class="diag-ops-row">
+              <div class="diag-ops-label"><span>推理期定向预启动</span><span class="diag-ops-hint">prewarm.enabled · 仅对已授权目标非阻塞启动</span></div>
+              <div class="diag-ops-ctrl"><button type="button" class="px-switch ${ops.prewarmEnabled ? "is-on" : ""}" id="ops-pw-tog" aria-label="推理期定向预启动"></button></div>
+            </div>
+            <label class="diag-ops-row">
+              <div class="diag-ops-label"><span>预热保持与凭据 TTL</span><span class="diag-ops-hint">prewarm.idleMs · credentialTtlMs</span></div>
+              <div class="diag-ops-ctrl"><input class="px-input diag-ops-num" type="number" min="30" max="300" id="ops-pw-idle" value="${ops.prewarmIdleSec}"><span class="diag-ops-unit">s</span><input class="px-input diag-ops-num" type="number" min="3" max="120" id="ops-pw-ttl" value="${ops.prewarmTtlMin}"><span class="diag-ops-unit">min</span></div>
+            </label>
+            <label class="diag-ops-row">
+              <div class="diag-ops-label"><span>并发上限、冷却与预算</span><span class="diag-ops-hint">maxConcurrency · cooldownMs · maxExtraRuntimeMs</span></div>
+              <div class="diag-ops-ctrl"><input class="px-input diag-ops-num" type="number" min="1" max="4" id="ops-pw-conc" value="${ops.prewarmConcurrency}"><span class="diag-ops-unit">并发</span><input class="px-input diag-ops-num" type="number" min="5" max="900" id="ops-pw-cd" value="${ops.prewarmCooldownSec}"><span class="diag-ops-unit">s</span><input class="px-input diag-ops-num" type="number" min="1" max="60" id="ops-pw-bud" value="${ops.prewarmBudgetMin}"><span class="diag-ops-unit">min</span></div>
+            </label>
+            <label class="diag-ops-row">
+              <div class="diag-ops-label"><span>预启动适用存储</span><span class="diag-ops-hint">prewarm.storageScope</span></div>
+              <div class="diag-ops-ctrl"><select class="px-select" id="ops-pw-scope"><option value="all" ${ops.prewarmScope === "all" ? "selected" : ""}>all</option><option value="layerfs" ${ops.prewarmScope === "layerfs" ? "selected" : ""}>layerfs</option></select></div>
+            </label>
+          </div>
+        </section>
         <div class="diag-ops-bar">
           <span class="mono muted" style="font-size:12px">配额修订 r${ops.revNum} · 覆盖 ${threadEntries.length} 个会话</span>
           <button type="submit" class="px-btn accent" id="ops-save-btn">保存配置</button>
@@ -584,6 +628,14 @@ export function renderDiag(el: HTMLElement, state: D7State, ctx: ModCtx): void {
       dg.opsSettings.alertOwner = !dg.opsSettings.alertOwner;
       ctx.refresh();
     });
+    el.querySelector("#ops-ka-tog")?.addEventListener("click", () => {
+      dg.opsSettings.keepaliveEnabled = !dg.opsSettings.keepaliveEnabled;
+      ctx.refresh();
+    });
+    el.querySelector("#ops-pw-tog")?.addEventListener("click", () => {
+      dg.opsSettings.prewarmEnabled = !dg.opsSettings.prewarmEnabled;
+      ctx.refresh();
+    });
     el.querySelector("#ops-set-form")?.addEventListener("submit", (e) => {
       e.preventDefault();
       const ops = dg.opsSettings;
@@ -598,6 +650,18 @@ export function renderDiag(el: HTMLElement, state: D7State, ctx: ModCtx): void {
       ops.rawHardMaxDays = Number(el.querySelector<HTMLInputElement>("#ops-rhm")?.value) || ops.rawHardMaxDays;
       ops.summaryDays = Number(el.querySelector<HTMLInputElement>("#ops-sd")?.value) || ops.summaryDays;
       ops.eventsDays = Number(el.querySelector<HTMLInputElement>("#ops-ed")?.value) || ops.eventsDays;
+      ops.keepaliveIdleMin = Number(el.querySelector<HTMLInputElement>("#ops-ka-idle")?.value) || ops.keepaliveIdleMin;
+      ops.keepaliveWindowMin = Number(el.querySelector<HTMLInputElement>("#ops-ka-win")?.value) || ops.keepaliveWindowMin;
+      ops.keepaliveMinOps = Number(el.querySelector<HTMLInputElement>("#ops-ka-ops")?.value) || ops.keepaliveMinOps;
+      ops.keepaliveMaxExt = Number(el.querySelector<HTMLInputElement>("#ops-ka-ext")?.value) || ops.keepaliveMaxExt;
+      ops.keepaliveBudgetMin = Number(el.querySelector<HTMLInputElement>("#ops-ka-bud")?.value) || ops.keepaliveBudgetMin;
+      ops.keepaliveScope = el.querySelector<HTMLSelectElement>("#ops-ka-scope")?.value === "layerfs" ? "layerfs" : "all";
+      ops.prewarmIdleSec = Number(el.querySelector<HTMLInputElement>("#ops-pw-idle")?.value) || ops.prewarmIdleSec;
+      ops.prewarmTtlMin = Number(el.querySelector<HTMLInputElement>("#ops-pw-ttl")?.value) || ops.prewarmTtlMin;
+      ops.prewarmConcurrency = Number(el.querySelector<HTMLInputElement>("#ops-pw-conc")?.value) || ops.prewarmConcurrency;
+      ops.prewarmCooldownSec = Number(el.querySelector<HTMLInputElement>("#ops-pw-cd")?.value) || ops.prewarmCooldownSec;
+      ops.prewarmBudgetMin = Number(el.querySelector<HTMLInputElement>("#ops-pw-bud")?.value) || ops.prewarmBudgetMin;
+      ops.prewarmScope = el.querySelector<HTMLSelectElement>("#ops-pw-scope")?.value === "layerfs" ? "layerfs" : "all";
       void ctx.sync.saveOpsSettings();
     });
   }

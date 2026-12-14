@@ -12,4 +12,5 @@ export interface Env extends Omit<Cloudflare.Env, "MODEL_PROVIDER" | "MODEL_ID" 
   GMAIL_CLIENT_ID?: string; GMAIL_CLIENT_SECRET?: string; GMAIL_REFRESH_TOKEN?: string;
   SANDBOX_COLD_TIMING?: string;
   LAYERFS_STORE?: Fetcher; LAYERFS_STORE_TOKEN?: string; LAYERFS_SIGNING_KEY?: string; LAYERFS_MAX_BYTES?: string;
+  SANDBOX_KEEPALIVE_ENABLED?: string; SANDBOX_PREWARM_ENABLED?: string;
 }

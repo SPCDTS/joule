@@ -48,6 +48,7 @@ npm run check
 - 模型：DeepSeek 使用 `DEEPSEEK_API_KEY`，Gemini 使用 `GEMINI_API_KEY`；ChatGPT 订阅在管理台用一次性本机助手完成 Codex 原生授权。流程与诊断见 [模型与登录](../workers/README.md#模型与-chatgpt-登录)。
 - Gmail：按需提供 `GMAIL_CLIENT_ID`、`GMAIL_CLIENT_SECRET`、`GMAIL_REFRESH_TOKEN`，推送来源配置在 Wrangler vars。
 - LayerFS 持久化工作区（可选）：如需启用 `storage="layerfs"` 工作区，需先部署绑定相同 R2 桶的 `layerfs-store-worker` 并在 `deployments/<档案>.json` 的 `services` 中绑定 `LAYERFS_STORE`，同时配置相同口令 `LAYERFS_STORE_TOKEN`（与 `layerfs-store-worker` 的 `LAYERFS_AUTH_TOKEN` 一致）及 `LAYERFS_SIGNING_KEY`；单工作区存储上限默认 1 GiB，可通过 `LAYERFS_MAX_BYTES` 调整。版本配套与旧对象升级边界见 [LayerFS 存储服务与升级条件](#layerfs-存储服务与升级条件)。
+- 工作区保温与定向预启动开关（可选）：可在 `deployments/<档案>.json` 的 `vars` 中配置 `SANDBOX_KEEPALIVE_ENABLED`（设为 `"true"` 或 `"1"` 开启活动延长保温）与 `SANDBOX_PREWARM_ENABLED`（设为 `"true"` 或 `"1"` 开启模型推理期定向预启动）；两者默认均关闭，保留 3 分钟空闲停机对照组，并可通过管理台「诊断 → 配额」动态覆盖，策略口径见 [云端功能与契约](CLOUD-PARITY.md#32-沙箱工作区与持久文件)。
 - MCP：默认服务目录为空，全局限额位于 `workers/src/mcp/config.ts`（`DEFAULT_MCP_LIMITS`）。已有 Registry 中保存的服务与凭据不会被新部署覆盖；新实例通过主人会话或管理台接入，Token 加密保存在 Registry，无需逐个上传 Cloudflare Secret。见 [动态 MCP 接入](MCP-SETUP.md)；Workshop 本机连接见 [本机说明](WORKSHOP-LOCAL.md)。
 
 批量上传脚本会校验两项 QQ 配置。接入 QQ 时，在仓库根目录准备好 `.env` 和私有 `secrets/` 目录，使用 Bash、Node.js 和已登录的 Wrangler 执行 `bash workers/scripts/put-secrets.sh deployments/my.local.json`。脚本仅在本机密钥文件缺失时生成管理员口令和 OAuth 加密密钥，并通过标准输入上传。

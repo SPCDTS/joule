@@ -49,6 +49,7 @@ import { clearThreadSteps, createStepsExtension } from "../tools/steps";
 import { createWebPageTool } from "../tools/web-page";
 import { createWorkspaceAdminExtension } from "../tools/workspace-admin";
 import { EXTERNAL_MAIL_TOOLS, isInboundMail, isWeb, isWebAdmin, parseMailMeta, targetOf, type InboundRow, type ToolProfile } from "./model";
+import type { PreparedTurnContext } from "./turn-context";
 
 const context = BACKGROUND_CONTEXT;
 const EVENT_MODEL_TOOLS = new Set(["send_message", "qq_read", "mind_recall", "mail_read", "web_page", "read_skill"]);
@@ -112,8 +113,11 @@ interface ThreadRuntimeHost {
   loadToolPolicy(fresh?: boolean): Promise<ToolPolicyConfig>; searchAllowed(): boolean;
   currentInput(harness: Harness, read: Pick<Harness, "snapshot">, conversationId: Conversation["id"], context: Context): Promise<InboundRow | undefined>;
   currentRunInputId(harness: Harness, read: Pick<Harness, "snapshot">, conversationId: Conversation["id"], context: Context): Promise<string | undefined>;
-  prepareTurnContexts(harness: Harness, read: Pick<Harness, "snapshot">, conversationId: Conversation["id"], context: Context): Promise<void>;
+  prepareTurnContexts(harness: Harness, read: Pick<Harness, "snapshot">, conversationId: Conversation["id"], context: Context): Promise<PreparedTurnContext | undefined>;
   injectTurnContexts(conversationId: Conversation["id"], messages: readonly Message[]): Promise<{ messages: readonly Message[] } | undefined>;
+  schedulePrewarm?(turn: PreparedTurnContext): Promise<void>;
+  onWorkspaceUsed?(sandboxName: string): Promise<void>;
+  onSandboxDeleted?(sandboxName: string): Promise<void>;
   policyPrincipal(input: InboundRow | undefined): Promise<PolicyPrincipal | undefined>;
   sessionGeneration(): Promise<number>; ownerTurnKind(input: InboundRow): Promise<TurnKind | undefined>; codingPrincipal(input: InboundRow | undefined): Promise<PolicyPrincipal | undefined>;
   subagentCaller(input: InboundRow | undefined, selection: { spawn?: boolean; sandboxId?: string; mcpTools?: McpToolSelection }): Promise<SubagentCaller | undefined>;
@@ -234,11 +238,15 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
         const p = await host.policyPrincipal(await curInput(api, c));
         return Boolean(ns === "owner" && p && p.owner && p.domain !== "external");
       };
+      const turnSeenContainerOps = new Set<string>();
       registry.install(defineExtension({
         name: "cs-turn-context",
         hooks: [hook(GenerationTask, {
           beforeRequest: async ({ messages }, api, c) => {
-            await host.prepareTurnContexts(getHarness(), api, api.conversationId, c);
+            const active = await host.prepareTurnContexts(getHarness(), api, api.conversationId, c);
+            if (active && host.schedulePrewarm) {
+              host.ctx.waitUntil(Promise.resolve().then(() => host.schedulePrewarm!(active)).catch(() => {}));
+            }
             return host.injectTurnContexts(api.conversationId, messages);
           },
         })],
@@ -423,6 +431,23 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
         sectionAllowed: async () => true,
         resourceInstructions: true, sandbox: workspaceFor,
         readWorkspace: async ({ workspace, path, ...opts }, api, c) => { if (!await ownerTaskAllowed(api, c)) throw new Error("permission_denied"); if (path.endsWith("/")) throw new Error("is_directory"); return decodeFileRead(await host.env.SANDBOX.getByName(workspace).readObject("r2://" + fileKey(path)), opts); },
+        turnInfo: async (api, c) => {
+          const row = await curInput(api, c);
+          const turnId = row?.turn_id ?? row?.message_id;
+          if (!turnId) return {};
+          const turnFirst = !turnSeenContainerOps.has(turnId);
+          turnSeenContainerOps.add(turnId);
+          if (turnSeenContainerOps.size > 64) {
+            const oldest = turnSeenContainerOps.values().next().value;
+            if (oldest !== undefined) turnSeenContainerOps.delete(oldest);
+          }
+          return { turnId, turnFirst };
+        },
+        onContainerUse: async ({ sandboxId }, api, c) => {
+          if (!host.onWorkspaceUsed) return;
+          const name = await sandboxNameForInput(await curInput(api, c), sandboxId).catch(() => undefined);
+          if (name) await host.onWorkspaceUsed(name);
+        },
         record: (kind, detail) => host.audit(kind, detail),
         onError: (info, api, c) => logSandboxError({ tool: info.kind, code: info.code, error: info.error, ms: info.ms, sandboxId: info.sandboxId }, api, c),
       }));
@@ -462,6 +487,7 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
               if ((await host.subagents.list()).some(s => s.status === "running" && s.sandboxId === sandboxId)) throw new Error("sandbox_in_use");
               await host.env.SANDBOX.getByName(resource.name).purge();
               await resources.delete(ns, sandboxId);
+              await host.onSandboxDeleted?.(resource.name);
               await host.audit("sandbox_delete", { sandboxId, name: resource.name });
               return { deleted: true as const, sandboxId };
             },
