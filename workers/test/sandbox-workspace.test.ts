@@ -2286,4 +2286,341 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     expect(logs.some(l => l.event === "workspace_op_failed" && l.level === "error" && l.code === "operation_unknown" && l.detail?.commitErrorClass === "oom_killed" && l.detail?.oomKilled === true)).toBe(true);
     expect(logs.some(l => l.event === "sandbox_tool_failed" && l.level === "error" && l.code === "operation_unknown" && l.detail?.exitCode === 137)).toBe(true);
   });
+
+  it("quantifies queue/setup/execute/commit timings, serializes shared container reads while keeping r2:// and isolated sandboxes parallel, and isolates timeout/rollback across scratch and layerfs", async () => {
+    for (const mode of ["scratch", "layerfs"] as const) {
+      resetDiagRateLimiterForTest();
+      const sharedSbx = env.SANDBOX.getByName(`shared-${mode}`);
+      let sharedExecStarted = false;
+      let releaseSharedExec: (() => void) | undefined;
+      let sharedExecReleased = false;
+      let sharedReady = false;
+      let sharedInFlight = 0;
+      let sharedPeakInFlight = 0;
+      let sharedReadsStarted = 0;
+      let sharedCommits = 0;
+      let sharedResets = 0;
+      const sharedFiles = new Map<string, string>();
+      const markerRoot = mode === "layerfs" ? "/workspace" : "/scratch";
+      sharedFiles.set(`${markerRoot}/marker.txt`, `${mode}-marker-ok`);
+      await sharedSbx.writeObject("shared/marker.txt", `${mode}-r2-marker-ok`);
+
+      await runInDurableObject(sharedSbx, async inst => {
+        const wsDeps = (inst as unknown as { workspace: { deps: Record<string, unknown> } }).workspace.deps;
+        Object.assign(wsDeps, {
+          storageMode: () => mode,
+          queueWarnMs: 15,
+          ...(mode === "layerfs" ? {
+            layerfsConfig: async () => ({
+              storeBaseUrl: "https://joule.test/_internal/layerfs", storeKey: "0".repeat(32), r2Endpoint: "https://r2.test", r2Bucket: "b", r2Prefix: "p",
+              storeToken: "tok", r2AccessKey: "ak", r2SecretKey: "sk", project: "workspace", branch: "work",
+            }),
+          } : {}),
+          runtimeReady: () => sharedReady,
+          resetRuntime: async () => { sharedResets += 1; const prev = sharedReady; sharedReady = false; return prev; },
+          runtime: {
+            ...sandboxRuntimeFixture().client,
+            ...(mode === "layerfs" ? {
+              layerfsMount: async () => { sharedReady = true; return { mounted: true as const, path: "/workspace" }; },
+              layerfsCommit: async () => { sharedCommits += 1; return { committed: true, commit: `c-${sharedCommits}` }; },
+              layerfsUnmount: async () => {},
+            } : {
+              scratchFingerprint: async () => ({ empty: false, signature: `sig-${sharedFiles.size}`, totalBytes: 64, fileCount: sharedFiles.size }),
+              backupScratch: async () => ({ id: "b-shared", dir: "/scratch", size: 64 } as never),
+              restoreScratch: async () => { sharedReady = true; },
+            }),
+            exec: async (cmd: string) => {
+              sharedInFlight += 1;
+              sharedPeakInFlight = Math.max(sharedPeakInFlight, sharedInFlight);
+              try {
+                if (cmd.includes("long-build")) {
+                  sharedExecStarted = true;
+                  await new Promise<void>(resolve => {
+                    releaseSharedExec = resolve;
+                  });
+                }
+                return { stdout: `ran:${cmd}`, stderr: "", code: 0, timedOut: false, truncated: false, ...(mode === "scratch" ? { scratch: { empty: false, signature: "sig-build", totalBytes: 64, fileCount: 1 } } : {}) };
+              } finally {
+                sharedInFlight -= 1;
+              }
+            },
+            readFile: async (p: string) => {
+              sharedReadsStarted += 1;
+              sharedInFlight += 1;
+              sharedPeakInFlight = Math.max(sharedPeakInFlight, sharedInFlight);
+              try {
+                const text = sharedFiles.get(p);
+                if (text === undefined) throw new Error("not_found");
+                return { text, startLine: 1, endLine: 1, totalLines: 1 };
+              } finally {
+                sharedInFlight -= 1;
+              }
+            },
+            writeFile: async (p: string, data: string | Uint8Array) => {
+              sharedFiles.set(p, typeof data === "string" ? data : new TextDecoder().decode(data));
+              return { bytes: 8 };
+            },
+          },
+        });
+      });
+
+      // Warm up container first
+      await sharedSbx.exec("warmup", { timeoutMs: 5000, operationId: `warm-${mode}` });
+      expect(sharedResets).toBe(1);
+
+      // Prepare 7 isolated workspaces of the exact same backend mode
+      const isoStubs = Array.from({ length: 7 }, (_, i) => env.SANDBOX.getByName(`iso-${mode}-${i}`));
+      let isoActive = 0;
+      let isoPeakActive = 0;
+      const isoEnteredFlags = Array<boolean>(7).fill(false);
+      const isoResolvers = Array<(() => void) | undefined>(7).fill(undefined);
+      for (const [idx, iso] of isoStubs.entries()) {
+        await runInDurableObject(iso, async inst => {
+          let isoReady = true;
+          const wsDeps = (inst as unknown as { workspace: { deps: Record<string, unknown> } }).workspace.deps;
+          Object.assign(wsDeps, {
+            storageMode: () => mode,
+            ...(mode === "layerfs" ? {
+              layerfsConfig: async () => ({
+                storeBaseUrl: "https://joule.test/_internal/layerfs", storeKey: "1".repeat(32), r2Endpoint: "https://r2.test", r2Bucket: "b", r2Prefix: "p",
+                storeToken: "tok", r2AccessKey: "ak", r2SecretKey: "sk", project: "workspace", branch: "work",
+              }),
+            } : {}),
+            runtimeReady: () => isoReady,
+            resetRuntime: async () => { const prev = isoReady; isoReady = false; return prev; },
+            runtime: {
+              ...sandboxRuntimeFixture().client,
+              ...(mode === "layerfs" ? {
+                layerfsMount: async () => { isoReady = true; return { mounted: true as const, path: "/workspace" }; },
+                layerfsCommit: async () => ({ committed: true, commit: `iso-c-${idx}` }),
+                layerfsUnmount: async () => {},
+              } : {}),
+              readFile: async () => {
+                isoActive += 1;
+                isoPeakActive = Math.max(isoPeakActive, isoActive);
+                isoEnteredFlags[idx] = true;
+                await new Promise<void>(resolve => {
+                  isoResolvers[idx] = resolve;
+                });
+                isoActive -= 1;
+                return { text: `${mode}-iso-marker-${idx}`, startLine: 1, endLine: 1, totalLines: 1 };
+              },
+              exec: async (cmd: string) => ({ stdout: `iso:${cmd}`, stderr: "", code: 0, timedOut: false, truncated: false }),
+            },
+          });
+        });
+      }
+
+      try {
+        // 1) Pin long exec inside execute() BEFORE dispatching reads
+        const longExecPromise = sharedSbx.runWithTiming({
+          operationId: `long-${mode}`,
+          operation: { kind: "exec", command: "long-build-secret-token", timeoutMs: 10_000 },
+        });
+        await vi.waitFor(() => {
+          expect(sharedExecStarted).toBe(true);
+        }, { timeout: 3_000, interval: 10 });
+
+        // 2) Dispatch 7 shared container reads, 7 r2:// reads on same shared DO, and 7 isolated reads
+        const sharedReadPromises = Array.from({ length: 7 }, (_, i) =>
+          sharedSbx.runWithTiming({ operationId: `sread-${mode}-${i}`, operation: { kind: "read", path: "marker.txt" } }),
+        );
+        const r2ReadPromises = Array.from({ length: 7 }, () =>
+          sharedSbx.readObject("r2://shared/marker.txt").then(b => new TextDecoder().decode(b)),
+        );
+        const isoReadPromises = isoStubs.map((iso, i) =>
+          iso.runWithTiming({ operationId: `iread-${mode}-${i}`, operation: { kind: "read", path: "marker.txt" } }),
+        );
+
+        // Wait until all 7 isolated reads are concurrently inside their containers AND r2:// reads complete BEFORE long exec finishes
+        await vi.waitFor(() => {
+          expect(isoEnteredFlags.every(Boolean)).toBe(true);
+        }, { timeout: 3_000, interval: 10 });
+        expect(isoPeakActive).toBe(7);
+        expect(await Promise.all(r2ReadPromises)).toEqual(Array(7).fill(`${mode}-r2-marker-ok`));
+        expect(sharedReadsStarted).toBe(0);
+        expect(sharedPeakInFlight).toBe(1);
+
+        await Promise.all(isoStubs.map((iso, idx) => runInDurableObject(iso, () => {
+          isoResolvers[idx]?.();
+        })));
+        const isoResults = await Promise.all(isoReadPromises);
+        for (const [idx, r] of isoResults.entries()) {
+          expect(r.outcome).toEqual({ status: "committed", result: { text: `${mode}-iso-marker-${idx}`, startLine: 1, endLine: 1, totalLines: 1 } });
+          expect(r.timing.queueMs).toBe(0);
+          expect(r.timing.queuedAhead).toBe(0);
+        }
+
+        // Hold long exec >= 25ms so shared reads measure real queueMs > queueWarnMs (15ms)
+        await new Promise(resolve => setTimeout(resolve, 25));
+        sharedExecReleased = true;
+        await runInDurableObject(sharedSbx, () => {
+          releaseSharedExec?.();
+        });
+
+        const [longOut, ...sharedReadOuts] = await Promise.all([longExecPromise, ...sharedReadPromises]);
+        expect(longOut.outcome.status).toBe("committed");
+        expect(longOut.timing.queueMs).toBe(0);
+        expect(longOut.timing.queuedAhead).toBe(0);
+        expect(longOut.timing.commitMs).toBeGreaterThanOrEqual(0);
+        expect(sharedPeakInFlight).toBe(1);
+        for (const [idx, r] of sharedReadOuts.entries()) {
+          expect(r.outcome).toEqual({ status: "committed", result: { text: `${mode}-marker-ok`, startLine: 1, endLine: 1, totalLines: 1 } });
+          expect(r.timing.queuedAhead).toBe(idx + 1);
+          expect(r.timing.queueMs).toBeGreaterThanOrEqual(15);
+          expect(r.timing.commitMs).toBe(0);
+        }
+      } finally {
+        await Promise.all(isoStubs.map((iso, idx) => runInDurableObject(iso, () => {
+          isoResolvers[idx]?.();
+        }).catch(() => {})));
+        if (!sharedExecReleased) {
+          await runInDurableObject(sharedSbx, () => {
+            releaseSharedExec?.();
+          }).catch(() => {});
+        }
+      }
+
+      const summary = await sharedSbx.timingSummary();
+      expect(summary.contendedOps).toBe(7);
+      expect(summary.maxQueueMs).toBeGreaterThanOrEqual(15);
+      expect(summary.byOp.read?.contendedCount).toBe(7);
+      expect(summary.byOp.exec?.count).toBe(2);
+
+      const tel = await sharedSbx.telemetry();
+      expect(tel.contendedOps).toBe(7);
+      expect(tel.maxQueueMs).toBeGreaterThanOrEqual(15);
+      expect(tel.timing.contendedOps).toBe(7);
+
+      const adminWs = await createWorkspaceAdminApi({ sandbox: () => sharedSbx }).summary();
+      expect(adminWs.timing?.contendedOps).toBe(7);
+
+      await vi.waitFor(async () => {
+        const { logs } = await env.REQUESTS.getByName("main").queryLogs({ subsystem: "sandbox", event: "workspace_queue_wait", limit: 20 });
+        expect(logs.length).toBeGreaterThan(0);
+        expect(logs[0]?.detail).toMatchObject({ mode, op: "read" });
+        expect(JSON.stringify(logs[0])).not.toContain("long-build-secret-token");
+        expect(JSON.stringify(logs[0])).not.toContain("marker.txt");
+      }, { timeout: 5_000, interval: 25 });
+    }
+
+    // 2) Restart/eviction persistence + timeout/rollback isolation across two independent workspaces
+    for (const mode of ["scratch", "layerfs"] as const) {
+      const wsA = env.SANDBOX.getByName(`iso-fault-a-${mode}`);
+      const wsB = env.SANDBOX.getByName(`iso-fault-b-${mode}`);
+      let readyA = false, resetsA = 0, failPersistA = false, nextTimeoutA = false;
+      let readyB = false, resetsB = 0;
+      let committedA = new Map<string, string>(), workingA = new Map<string, string>();
+      const committedB = new Map<string, string>(), workingB = new Map<string, string>();
+      const root = mode === "layerfs" ? "/workspace" : "/scratch";
+
+      const wireFaultSandbox = (stub: DurableObjectStub<SandboxDO>, kind: "A" | "B") => runInDurableObject(stub, inst => {
+        const wsDeps = (inst as unknown as { workspace: { deps: Record<string, unknown> } }).workspace.deps;
+        Object.assign(wsDeps, {
+          storageMode: () => mode,
+          ...(mode === "layerfs" ? {
+            layerfsConfig: async () => ({
+              storeBaseUrl: "https://joule.test/_internal/layerfs", storeKey: (kind === "A" ? "a" : "b").repeat(32), r2Endpoint: "https://r2.test", r2Bucket: "b", r2Prefix: "p",
+              storeToken: "tok", r2AccessKey: "ak", r2SecretKey: "sk", project: "workspace", branch: "work",
+            }),
+          } : {}),
+          runtimeReady: () => kind === "A" ? readyA : readyB,
+          resetRuntime: async () => {
+            if (kind === "A") {
+              resetsA += 1; const prev = readyA; readyA = false;
+              workingA = new Map(committedA);
+              return prev;
+            }
+            resetsB += 1; const prev = readyB; readyB = false;
+            return prev;
+          },
+          runtime: {
+            ...sandboxRuntimeFixture().client,
+            ...(mode === "layerfs" ? {
+              layerfsMount: async () => {
+                if (kind === "A") { readyA = true; workingA = new Map(committedA); }
+                else { readyB = true; workingB.clear(); for (const [k, v] of committedB) workingB.set(k, v); }
+                return { mounted: true as const, path: "/workspace" };
+              },
+              layerfsCommit: async () => {
+                if (kind === "A" && failPersistA) throw new Error("commit_boom");
+                if (kind === "A") committedA = new Map(workingA);
+                else { committedB.clear(); for (const [k, v] of workingB) committedB.set(k, v); }
+                return { committed: true, commit: "c-ok" };
+              },
+              layerfsUnmount: async () => {},
+            } : {
+              scratchFingerprint: async () => ({ empty: false, signature: `sig-${kind}-${(kind === "A" ? workingA : workingB).size}-${[...(kind === "A" ? workingA : workingB).values()].join(",")}`, totalBytes: 64, fileCount: 1 }),
+              backupScratch: async () => {
+                if (kind === "A" && failPersistA) throw new Error("backup_boom");
+                if (kind === "A") committedA = new Map(workingA);
+                else { committedB.clear(); for (const [k, v] of workingB) committedB.set(k, v); }
+                return { id: `bak-${kind}`, dir: "/scratch", size: 64 } as never;
+              },
+              restoreScratch: async () => {
+                if (kind === "A") { readyA = true; workingA = new Map(committedA); }
+                else { readyB = true; workingB.clear(); for (const [k, v] of committedB) workingB.set(k, v); }
+              },
+            }),
+            writeFile: async (p: string, data: string | Uint8Array) => {
+              const text = typeof data === "string" ? data : new TextDecoder().decode(data);
+              if (kind === "A") { readyA = true; workingA.set(p, text); } else { readyB = true; workingB.set(p, text); }
+              return { bytes: text.length };
+            },
+            readFile: async (p: string) => {
+              const map = kind === "A" ? workingA : workingB;
+              const text = map.get(p);
+              if (text === undefined) throw new Error("not_found");
+              return { text, startLine: 1, endLine: 1, totalLines: 1 };
+            },
+            exec: async () => {
+              if (kind === "A") {
+                readyA = true;
+                workingA.set(`${root}/confirmed.txt`, "dirty-uncommitted");
+                if (nextTimeoutA) return { stdout: "", stderr: "", code: null, timedOut: true, truncated: false };
+                return { stdout: "ok", stderr: "", code: 0, timedOut: false, truncated: false, ...(mode === "scratch" ? { scratch: { empty: false, signature: "dirty", totalBytes: 32, fileCount: 1 } } : {}) };
+              }
+              readyB = true;
+              return { stdout: "b-ok", stderr: "", code: 0, timedOut: false, truncated: false };
+            },
+          },
+        });
+      });
+
+      await wireFaultSandbox(wsA, "A");
+      await wireFaultSandbox(wsB, "B");
+      await wsA.writeFile("confirmed.txt", `persisted-a-${mode}`, `w-a-${mode}`);
+      await wsB.writeFile("confirmed.txt", `persisted-b-${mode}`, `w-b-${mode}`);
+
+      // Reboot / DO eviction preserves confirmed writes
+      await evictDurableObject(wsA);
+      await evictDurableObject(wsB);
+      await wireFaultSandbox(wsA, "A");
+      await wireFaultSandbox(wsB, "B");
+      expect(await wsA.readFile("confirmed.txt")).toMatchObject({ text: `persisted-a-${mode}` });
+      expect(await wsB.readFile("confirmed.txt")).toMatchObject({ text: `persisted-b-${mode}` });
+      const resetsBBeforeFault = resetsB;
+      expect(readyB).toBe(true);
+
+      // Timeout on A discards uncommitted mutation & resets A without touching B
+      nextTimeoutA = true;
+      const timedOutA = await wsA.exec("mutate-and-timeout", { timeoutMs: 1000, operationId: `to-${mode}` });
+      expect(timedOutA.timedOut).toBe(true);
+      expect(readyA).toBe(false);
+      expect(readyB).toBe(true);
+      expect(resetsB).toBe(resetsBBeforeFault);
+      expect(await wsA.readFile("confirmed.txt")).toMatchObject({ text: `persisted-a-${mode}` });
+
+      // Persistence rollback on A fails closed & resets A without touching B
+      nextTimeoutA = false;
+      failPersistA = true;
+      const persistFailA = await wsA.run({ operationId: `pf-${mode}`, operation: { kind: "write", path: "confirmed.txt", text: "uncommitted-overwrite" } });
+      expect(persistFailA).toEqual({ status: "failed", error: "persistence_failed" });
+      expect(readyA).toBe(false);
+      expect(readyB).toBe(true);
+      expect(resetsB).toBe(resetsBBeforeFault);
+      expect(await wsA.readFile("confirmed.txt")).toMatchObject({ text: `persisted-a-${mode}` });
+      expect(await wsB.readFile("confirmed.txt")).toMatchObject({ text: `persisted-b-${mode}` });
+    }
+  });
 });

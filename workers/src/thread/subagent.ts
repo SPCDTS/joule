@@ -11,13 +11,15 @@ import type { MindDomain } from "../mind/types";
 import { isOwnerActor } from "../identity";
 import { ownerIds, scopeOf } from "../policy";
 import { commitFailureDiagDetail, decodeFileRead, extractCommitFailure, extractWorkspaceSetupFailure, formatSandboxFailure, isLoggableSandboxFailure, normalizeToolPath, sandboxFailure, workspaceSetupDiagDetail, type ReadResult, type SandboxFailure } from "../sandbox/client";
+import { layerfsConfigured } from "../sandbox/layerfs-gateway";
 import { fileKey } from "../sandbox/object-files";
 import type { WorkspaceOperation, WorkspaceRunResult } from "../sandbox/workspace";
 import { classifyError, logDiag } from "../shared/diagnostics";
+import { sha256Hex } from "../shared/hash";
 import { executeResolvedSkillBash, jsonToolResult, skillBashAuditOutcome, skillBashToolResult, skillRuntimeErrorCode } from "../skill-runtime/tools";
 import type { SkillCatalog } from "../skills";
 import { subagentName, type ParentSubagentStatus, type SubagentIdentity, type SubagentReport } from "../subagent/model";
-import type { ParentSubagents, SubagentCaller } from "../subagent/parent";
+import type { ParentSubagents, SubagentCaller, SubagentCallerSelection } from "../subagent/parent";
 import { isInboundMail, isWeb, isWebAdmin, subagentIdOfReport, targetOf, type InboundRow } from "./model";
 
 export interface ThreadSubagentDeps {
@@ -203,18 +205,34 @@ export class ThreadSubagentRuntime {
     const owner = isWebAdmin(input) ? this.deps.ctx.id.equals(this.deps.env.THREAD.idFromName("owner")) : ownerIds(this.deps.env).includes(input.user_id) || (input.user_id === "owner" && sourceAccess.authority.owner);
     if (sourceAccess.authority.actor === input.user_id && sourceAccess.authority.generation === input.session_generation && sourceAccess.authority.replyChannel === input.reply_channel && sourceAccess.authority.owner === owner) return { sourceId, sourceAccess, owner };
   }
-  async subagentCaller(input: InboundRow | undefined, { spawn = false, sandboxId, mcpTools }: { spawn?: boolean; sandboxId?: string; mcpTools?: McpToolSelection }): Promise<SubagentCaller | undefined> {
+  async subagentCaller(input: InboundRow | undefined, { spawn = false, sandboxId, sandbox, sandboxStorage, sandboxSeed, sandboxLabel, mcpTools }: SubagentCallerSelection): Promise<SubagentCaller | undefined> {
     const policy = await this.deps.loadToolPolicy(true);
     const principal = await this.deps.resolvePolicyPrincipal(input); if (!principal || !canOrchestrateSubagents(principal, policy)) return;
+    if (sandboxId && sandbox === "isolated") throw new Error("invalid_request");
+    if (sandboxStorage && sandbox !== "isolated") throw new Error("invalid_request");
     const sourceAccess = principal.sourceChildId ? await this.subagentAccess(principal.sourceChildId, true) : undefined;
     const isExt = isExternalIsolated(principal);
     let capabilities: SubagentCaller["origin"]["capabilities"] = { coding: false };
     if (spawn) {
       const authority = isExt ? undefined : await this.deps.mcpAuthority(input), mcp = isExt ? undefined : await this.deps.openMcp(), codingPrincipal = await this.deps.codingPrincipalForInput(input), coding = !!codingPrincipal, scope = principal.scope;
       let resource;
-      const sandboxExplicit = Boolean(sandboxId || sourceAccess?.capabilities.sandboxExplicit);
-      if (coding && !isExt) { const resources = this.deps.env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner"); resource = await resources.get(scope, sandboxId ?? sourceAccess?.capabilities.sandboxId ?? (await resources.list(scope)).assignedSandboxId); if (!resource) throw new Error("sandbox_not_assigned"); }
-      else if (sandboxId) throw new Error("permission_denied");
+      const sandboxExplicit = Boolean(sandbox === "isolated" || sandboxId || sourceAccess?.capabilities.sandboxExplicit);
+      if (sandbox === "isolated") {
+        if (!coding || isExt || principal.domain !== "owner" || !principal.owner || !isCapabilityEnabled(policy, "owner", "sandbox_manage")) {
+          throw new Error("permission_denied");
+        }
+        if (sandboxStorage === "layerfs" && !layerfsConfigured(this.deps.env)) throw new Error("layerfs_unconfigured");
+        const resources = this.deps.env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner");
+        const opId = "sub-" + sha256Hex(`${scope}:${sandboxSeed ?? crypto.randomUUID()}`).slice(0, 48);
+        const trimmedLabel = sandboxLabel?.trim();
+        const label = trimmedLabel ? trimmedLabel.slice(0, 80) : undefined;
+        resource = await resources.create(scope, opId, { ...(label ? { label } : {}), ...(sandboxStorage ? { storage: sandboxStorage } : {}) });
+        if (resource.storage === "layerfs") await this.deps.env.SANDBOX.getByName(resource.name).setStorageMode("layerfs");
+      } else if (coding && !isExt) {
+        const resources = this.deps.env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner");
+        resource = await resources.get(scope, sandboxId ?? sourceAccess?.capabilities.sandboxId ?? (await resources.list(scope)).assignedSandboxId);
+        if (!resource) throw new Error("sandbox_not_assigned");
+      } else if (sandboxId || sandboxStorage) throw new Error("permission_denied");
       const freshMcp = authority && mcp ? await mcp.captureCapabilities(authority, mcpTools, principal.domain === "autonomous" ? { readOnlyOnly: true } : undefined) : undefined, skillRuntime = !isExt && canUseSkillRuntime(principal, policy) ? await this.deps.env.REGISTRY.getByName("main").skillRuntimeSnapshot(scope) : undefined;
       capabilities = { coding, ...(!isExt && resource ? { sandboxId: resource.id, ...(sandboxExplicit ? { sandboxExplicit: true } : {}) } : {}), ...(freshMcp && (freshMcp.tools.length || freshMcp.resourceAllow?.length) ? { mcp: freshMcp } : {}), ...(skillRuntime?.grants.length ? { skillRuntime } : {}) };
     }

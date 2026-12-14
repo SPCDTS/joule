@@ -172,7 +172,7 @@ export function sandboxResourceTools(resources: { list(): Promise<Static<typeof 
     defineTool({ name: "sandbox_list", replay: "safe", callers: ["tools"], description: "List available Cloudflare sandbox workspaces (resources) and the default assignedSandboxId for this thread.",
       parameters: Type.Object({}, { additionalProperties: false }), structuredOutputSchema: ResourceListSchema,
       execute: async (_a, api, c) => await resources.allowed(api, c) ? resourceResult(ResourceListSchema, await resources.list()) : text(NOT_ALLOWED, true) }),
-    defineTool({ name: "sandbox_create", replay: "safe", callers: ["tools"], description: "Create an isolated Cloudflare sandbox workspace (optional label up to 80 chars; storage: \"scratch\" for 48h /scratch or \"layerfs\" for permanently durable /workspace). Pass the returned id to subagent.spawn.sandboxId to assign it to subagents.",
+    defineTool({ name: "sandbox_create", replay: "safe", callers: ["tools"], description: "Create an isolated Cloudflare sandbox workspace (optional label up to 80 chars; storage: \"scratch\" for 48h /scratch or \"layerfs\" for permanently durable /workspace). Pass the returned id to subagent.spawn.sandboxId to assign it to subagents (or pass sandbox=\"isolated\" directly to subagent.spawn for one-step isolated allocation).",
       parameters: CreateResourceSchema, structuredOutputSchema: SandboxResourceSchema,
       execute: async (args, api, c) => {
         if (!await resources.allowed(api, c)) return text(NOT_ALLOWED, true);

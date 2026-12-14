@@ -36,7 +36,7 @@ import { classifyError, logDiag } from "../shared/diagnostics";
 import { redactInPlace } from "../shared/redact";
 import { skillRuntimeExtension } from "../skill-runtime/tools";
 import type { SkillCatalog } from "../skills";
-import type { ParentSubagents, SubagentCaller } from "../subagent/parent";
+import type { ParentSubagents, SubagentCaller, SubagentCallerSelection } from "../subagent/parent";
 import { createCloudflareExtension } from "../tools/cloudflare";
 import { createCodingExtension, sandboxResourceTools } from "../tools/coding";
 import { createCuaPairingExtension } from "../tools/cua-pairing";
@@ -120,7 +120,7 @@ interface ThreadRuntimeHost {
   onSandboxDeleted?(sandboxName: string): Promise<void>;
   policyPrincipal(input: InboundRow | undefined): Promise<PolicyPrincipal | undefined>;
   sessionGeneration(): Promise<number>; ownerTurnKind(input: InboundRow): Promise<TurnKind | undefined>; codingPrincipal(input: InboundRow | undefined): Promise<PolicyPrincipal | undefined>;
-  subagentCaller(input: InboundRow | undefined, selection: { spawn?: boolean; sandboxId?: string; mcpTools?: McpToolSelection }): Promise<SubagentCaller | undefined>;
+  subagentCaller(input: InboundRow | undefined, selection: SubagentCallerSelection): Promise<SubagentCaller | undefined>;
   scheduleAccess(input: InboundRow | undefined): Promise<ScheduleAccess>; mcpAuthority(input: InboundRow | undefined): Promise<McpAuthority | undefined>;
   deliver(input: InboundRow, text: string, outputId: string, options?: { target?: Target; attachments?: AssetRef[] }): Promise<{ status: string; message_id?: string; reason?: string }>;
   hasPendingSubagentWork(current: Pick<InboundRow, "message_id" | "turn_id">): Promise<boolean>;
