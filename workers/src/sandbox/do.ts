@@ -19,6 +19,7 @@ import {
   defaultSandboxLifecyclePolicy,
   effectiveSandboxInlineCommit,
   effectiveSandboxScratchInstance,
+  episodeIdleDeadline,
   evaluateKeepalive,
   evaluatePrewarmEligibility,
   recordPrewarmFailure,
@@ -232,6 +233,9 @@ function mergeCancelSummaries(items: WorkspaceCancelSummary[]): WorkspaceCancelS
 
 export class SandboxDO extends DurableObject<Env> {
   static readonly IDLE_MS = SANDBOX_BASE_IDLE_MS;
+  private static readonly BUSY_ALARM_DEFER_MS = 5_000;
+  private static readonly MIN_IDLE_TIMEOUT_MS = 1_000;
+  private static readonly MAX_IDLE_TIMEOUT_MS = 21_600_000;
   private ready = false;
   private bootedInstance: SandboxScratchInstance | null = null;
   private runtimeGeneration = 0;
@@ -245,6 +249,10 @@ export class SandboxDO extends DurableObject<Env> {
   private readonly stackIdCache = new Map<string, string>();
   private activeOps = 0;
   private lastActivityAt = 0;
+  private lastRealActivityAt = 0;
+  private idleSweepInFlight: Promise<{ expired: boolean; settled: boolean }> | null = null;
+  private alarmEarlySuppressedTarget: number | null = null;
+  private lastEarlyAlarm: { target: number; observedAt: number } | null = null;
   private lifecycleCache: SandboxLifecycleState | null = null;
   private lifecycleQueue: Promise<void> = Promise.resolve();
   private cachedPolicy: { policy: SandboxLifecyclePolicy; at: number } | null = null;
@@ -332,6 +340,24 @@ export class SandboxDO extends DurableObject<Env> {
           readOnly: Boolean(sm.read_only),
           createdAt: sm.created_at,
         });
+      }
+      const c = this.ctx.container;
+      if (c?.running) {
+        const now = Date.now();
+        const state = await this.readLifecycleState().catch(() => cloneLifecycleState(undefined));
+        let deadline = this.effectiveIdleDeadline(state, true);
+        if (deadline === null) {
+          this.lastRealActivityAt = now;
+          deadline = now + SandboxDO.IDLE_MS;
+        }
+        const remainingMs = this.clampIdleTimeoutMs(deadline - now);
+        if (typeof c.setInactivityTimeout === "function") {
+          await c.setInactivityTimeout(remainingMs).catch(() => {});
+        }
+        if (typeof c.monitor === "function") {
+          this.observeContainerMonitor(c, this.runtimeGeneration);
+        }
+        await this.reconcileAlarm().catch(() => {});
       }
     });
   }
@@ -555,6 +581,7 @@ export class SandboxDO extends DurableObject<Env> {
       ready: async (prep, boot) => {
         const { keepalive } = prep as { keepalive: KeepaliveDecision };
         const now = Date.now();
+        this.lastRealActivityAt = Math.max(this.lastRealActivityAt, now);
         if (!boot.coldBoot && this.ctx.container?.running) {
           await this.ctx.container.setInactivityTimeout(keepalive.idleMs).catch(() => {});
         }
@@ -566,13 +593,17 @@ export class SandboxDO extends DurableObject<Env> {
           turnFirst: boot.turnFirst,
         }));
         if (transition.wasPrewarmHit || transition.wasColdStart) this.prewarmLease = null;
+        await this.reconcileAlarm().catch(() => {});
         return { transition };
       },
       finish: async (handle, outcome) => {
         this.nextIdleTimeoutMs = null;
         const { transition } = handle as { transition: WorkspaceOpTransition };
+        const finishedAt = Date.now();
+        if (this.ctx.container?.running) this.lastRealActivityAt = Math.max(this.lastRealActivityAt, finishedAt);
+        else this.lastRealActivityAt = 0;
+        let appliedIdleMs = SANDBOX_BASE_IDLE_MS;
         await this.mutateLifecycleState(s => {
-          const finishedAt = Date.now();
           recordWorkspaceOpEnd(s, {
             finishedAt,
             durationMs: outcome.durationMs,
@@ -581,8 +612,14 @@ export class SandboxDO extends DurableObject<Env> {
           });
           if (outcome.failed && !this.ctx.container?.running) {
             settleEpisodeOnStop(s, finishedAt, "observed_stopped");
+          } else if (s.episode) {
+            appliedIdleMs = s.episode.appliedIdleMs;
           }
         }).catch(() => {});
+        if (!outcome.failed && outcome.durationMs >= 5_000 && this.ctx.container?.running) {
+          await this.ctx.container.setInactivityTimeout(appliedIdleMs).catch(() => {});
+        }
+        await this.reconcileAlarm().catch(() => {});
       },
     },
   });
@@ -747,16 +784,142 @@ export class SandboxDO extends DurableObject<Env> {
     const usage = await computeLayerfsUsage(this.env.ASSETS, storeKey);
     return { ...timing, configured: layerfsConfigured(this.env), storeKey, ...scopeMeta, ...usage, maxBytes };
   }
-  private async reconcileAlarm(floor?: number | null): Promise<void> {
-    const raw = this.workspace.nextScratchExpiry(), next = raw === null ? null : (floor != null ? Math.max(raw, floor) : raw);
-    if (next === null) { await this.ctx.storage.deleteAlarm(); return; }
+  private clampIdleTimeoutMs(ms: number): number {
+    return Math.min(SandboxDO.MAX_IDLE_TIMEOUT_MS, Math.max(SandboxDO.MIN_IDLE_TIMEOUT_MS, Math.round(ms)));
+  }
+  private effectiveIdleDeadline(state: SandboxLifecycleState, containerRunning: boolean): number | null {
+    if (!containerRunning) return null;
+    const epDeadline = episodeIdleDeadline(state.episode);
+    const touchDeadline = this.lastRealActivityAt > 0 ? this.lastRealActivityAt + SandboxDO.IDLE_MS : null;
+    if (epDeadline === null) return touchDeadline;
+    if (touchDeadline === null) return epDeadline;
+    return Math.max(epDeadline, touchDeadline);
+  }
+  private computeNextAlarmAt(state: SandboxLifecycleState, containerRunning: boolean, floor?: number | null): number | null {
+    const scratchExpiry = this.workspace.nextScratchExpiry();
+    const idleDeadline = this.effectiveIdleDeadline(state, containerRunning);
+    const raw = scratchExpiry !== null && idleDeadline !== null
+      ? Math.min(scratchExpiry, idleDeadline)
+      : (scratchExpiry ?? idleDeadline);
+    if (raw === null) return floor ?? null;
+    return floor != null ? Math.max(raw, floor) : raw;
+  }
+  private async reconcileAlarm(floor?: number | null, options?: { fromAlarmEarlyCheck?: boolean }): Promise<void> {
+    if (!options?.fromAlarmEarlyCheck) {
+      this.alarmEarlySuppressedTarget = null;
+      this.lastEarlyAlarm = null;
+    }
+    const state = await this.readLifecycleState();
+    const next = this.computeNextAlarmAt(state, Boolean(this.ctx.container?.running), floor);
+    if (next === null) {
+      this.alarmEarlySuppressedTarget = null;
+      this.lastEarlyAlarm = null;
+      await this.ctx.storage.deleteAlarm();
+      return;
+    }
+    if (this.alarmEarlySuppressedTarget === next) {
+      await this.ctx.storage.deleteAlarm();
+      return;
+    }
     if (await this.ctx.storage.getAlarm() !== next) await this.ctx.storage.setAlarm(next);
   }
+  private reconcileIdleIfExpired(): Promise<{ expired: boolean; settled: boolean }> {
+    if (this.idleSweepInFlight) return this.idleSweepInFlight;
+    const run = this.reconcileIdleIfExpiredImpl().finally(() => {
+      if (this.idleSweepInFlight === run) this.idleSweepInFlight = null;
+    });
+    this.idleSweepInFlight = run;
+    return run;
+  }
+  private async reconcileIdleIfExpiredImpl(): Promise<{ expired: boolean; settled: boolean }> {
+    const c = this.ctx.container;
+    if (!c) return { expired: false, settled: false };
+    const now = Date.now();
+    if (!c.running) {
+      this.ready = false;
+      this.bootedInstance = null;
+      this.prewarmLease = null;
+      this.lastRealActivityAt = 0;
+      let settled = false;
+      const state = await this.readLifecycleState();
+      if (state.episode) {
+        ({ result: settled } = await this.mutateLifecycleState(s => settleEpisodeOnStop(s, now, "observed_stopped")));
+      }
+      if (settled) await this.reconcileAlarm().catch(() => {});
+      return { expired: false, settled };
+    }
+    if (this.activeOps > 0 || this.prewarmInFlightPromise || this.workspace.isPrewarmInFlight()) {
+      return { expired: false, settled: false };
+    }
+    const state = await this.readLifecycleState();
+    const deadline = this.effectiveIdleDeadline(state, true);
+    if (deadline === null || now < deadline) {
+      return { expired: false, settled: false };
+    }
+    const { stopped } = await this.workspace.stopIfIdle(
+      async () => {
+        if (this.activeOps > 0 || this.prewarmInFlightPromise || this.workspace.isPrewarmInFlight()) return false;
+        if (!this.ctx.container?.running) return false;
+        const latest = await this.readLifecycleState();
+        const latestDeadline = this.effectiveIdleDeadline(latest, true);
+        return latestDeadline !== null && Date.now() >= latestDeadline;
+      },
+      () => this.destroyRuntime("observed_stopped", "idle timeout reached"),
+    );
+    if (stopped) {
+      this.prewarmLease = null;
+      await this.reconcileAlarm().catch(() => {});
+      return { expired: true, settled: true };
+    }
+    const after = await this.readLifecycleState();
+    if (!this.ctx.container?.running && after.episode) {
+      this.prewarmLease = null;
+      this.lastRealActivityAt = 0;
+      const { result: settled } = await this.mutateLifecycleState(s => settleEpisodeOnStop(s, Date.now(), "observed_stopped"));
+      await this.reconcileAlarm().catch(() => {});
+      return { expired: false, settled };
+    }
+    return { expired: false, settled: false };
+  }
   override async alarm(): Promise<void> {
+    const isBusy = () => Boolean(
+      this.ctx.container?.running &&
+      (this.activeOps > 0 || this.prewarmInFlightPromise || this.workspace.isPrewarmInFlight()),
+    );
     let backoff: number | null = null;
-    try { await this.workspace.cleanupExpiredScratch(); }
-    catch (error) { backoff = Date.now() + 300_000; logDiag(this.env, this.ctx, { subsystem: "sandbox", actor: this.alertScope(), event: "workspace_scratch_cleanup_failed", error }); }
-    await this.reconcileAlarm(backoff);
+    let madeProgress = false;
+    const scratchBefore = this.workspace.nextScratchExpiry();
+    if (!isBusy() && scratchBefore !== null && Date.now() >= scratchBefore) {
+      try {
+        await this.workspace.cleanupExpiredScratch();
+        const scratchAfter = this.workspace.nextScratchExpiry();
+        if (scratchAfter !== scratchBefore) madeProgress = true;
+      } catch (error) {
+        backoff = Date.now() + 300_000;
+        logDiag(this.env, this.ctx, { subsystem: "sandbox", actor: this.alertScope(), event: "workspace_scratch_cleanup_failed", error });
+      }
+    }
+
+    const sweep = await this.reconcileIdleIfExpired().catch(() => ({ expired: false, settled: false }));
+    if (sweep.expired || sweep.settled) madeProgress = true;
+
+    const busyFloor = isBusy() ? Date.now() + SandboxDO.BUSY_ALARM_DEFER_MS : null;
+    const floor = backoff != null && busyFloor != null ? Math.max(backoff, busyFloor) : (backoff ?? busyFloor);
+    const now = Date.now();
+    const state = await this.readLifecycleState();
+    const next = this.computeNextAlarmAt(state, Boolean(this.ctx.container?.running), floor);
+
+    if (!madeProgress && next !== null && now < next) {
+      if (this.lastEarlyAlarm && this.lastEarlyAlarm.target === next && now <= this.lastEarlyAlarm.observedAt) {
+        this.alarmEarlySuppressedTarget = next;
+        await this.ctx.storage.deleteAlarm();
+        return;
+      }
+      this.lastEarlyAlarm = { target: next, observedAt: now };
+      await this.reconcileAlarm(floor, { fromAlarmEarlyCheck: true });
+      return;
+    }
+    await this.reconcileAlarm(floor);
   }
   private alertScope() { return "sandbox:" + this.ctx.id.toString().slice(0, 12); }
   private updateTelemetry(mutate: (current: SandboxTelemetry) => SandboxTelemetry): Promise<SandboxTelemetry> {
@@ -766,13 +929,25 @@ export class SandboxDO extends DurableObject<Env> {
       return next;
     });
   }
-  private async trackActivity<T>(work: () => Promise<T>): Promise<T> {
+  private async trackActivity<T>(work: () => Promise<T>, options?: { touchContainerIdle?: boolean }): Promise<T> {
     this.activeOps++;
-    this.lastActivityAt = Date.now();
+    const startedAt = Date.now();
+    this.lastActivityAt = startedAt;
+    if (options?.touchContainerIdle) {
+      this.lastRealActivityAt = Math.max(this.lastRealActivityAt, startedAt);
+      this.alarmEarlySuppressedTarget = null;
+      this.lastEarlyAlarm = null;
+    }
     try { return await work(); }
     finally {
       this.activeOps = Math.max(0, this.activeOps - 1);
-      this.lastActivityAt = Date.now();
+      const finishedAt = Date.now();
+      this.lastActivityAt = finishedAt;
+      if (options?.touchContainerIdle) {
+        if (this.ctx.container?.running) this.lastRealActivityAt = Math.max(this.lastRealActivityAt, finishedAt);
+        else this.lastRealActivityAt = 0;
+        await this.reconcileAlarm().catch(() => {});
+      }
     }
   }
   private markLayerfsInitialized(): void {
@@ -859,6 +1034,54 @@ export class SandboxDO extends DurableObject<Env> {
     }
     return this.startRuntimeImpl(idleTimeoutMsOverride);
   }
+  private observeContainerMonitor(container: Container, generation: number): void {
+    const scope = this.alertScope();
+    this.ctx.waitUntil(container.monitor().catch(async error => {
+      if (this.runtimeGeneration !== generation) return;
+      const active = this.activeOps > 0;
+      const idleMs = this.lastActivityAt > 0 ? Math.max(0, Date.now() - this.lastActivityAt) : undefined;
+      const exit = classifyContainerExit(error, { active });
+      logDiag(this.env, this.ctx, {
+        level: exit.expected ? "warn" : "error",
+        subsystem: "sandbox",
+        actor: scope,
+        event: "sandbox_container_exit",
+        code: exit.code,
+        error,
+        detail: {
+          reason: exit.reason,
+          expected: exit.expected,
+          active,
+          ...(exit.exitCode !== null ? { exitCode: exit.exitCode } : {}),
+          ...(exit.signal ? { signal: exit.signal } : {}),
+          ...(idleMs !== undefined ? { idleMs } : {}),
+          ...(exit.message ? { message: exit.message } : {}),
+        },
+      });
+      if (exit.expected) return;
+      await this.updateTelemetry(t => ({ ...t, exitCount: t.exitCount + 1, lastExitAt: Date.now(), lastExitCode: exit.code })).catch(() => {});
+      await this.env.REGISTRY.getByName("main").recordAlert({
+        kind: "sandbox_error",
+        scope,
+        origin: "web",
+        episode: `${this.ctx.id.toString()}:${generation}`,
+        message: `沙箱容器异常退出（${exit.summary}），后续调用将自动重建。`,
+      }).catch(() => {});
+    }).finally(() => {
+      if (this.runtimeGeneration === generation) {
+        this.ready = false;
+        this.bootedInstance = null;
+        this.prewarmLease = null;
+        this.lastRealActivityAt = 0;
+        for (const sub of this.subMounts.values()) sub.workspace.clearHydrated();
+        this.ctx.waitUntil(
+          this.mutateLifecycleState(s => { settleEpisodeOnStop(s, Date.now(), "observed_stopped"); })
+            .then(() => this.reconcileAlarm())
+            .catch(() => {}),
+        );
+      }
+    }));
+  }
   private async startRuntimeImpl(idleTimeoutMsOverride?: number): Promise<Container> {
     const container = this.container(), booting = !container.running, bootStarted = booting ? Date.now() : 0, scope = this.alertScope();
     if (booting) {
@@ -870,46 +1093,7 @@ export class SandboxDO extends DurableObject<Env> {
       const images = container.images as Record<string, Container["images"]["sandbox"]>;
       const image = (this.currentStorage === "layerfs" ? images.sandbox_layerfs : images.sandbox) ?? container.images.sandbox;
       container.start({ image, enableInternet: true, instance });
-      this.ctx.waitUntil(container.monitor().catch(async error => {
-        if (this.runtimeGeneration !== generation) return;
-        const active = this.activeOps > 0;
-        const idleMs = this.lastActivityAt > 0 ? Math.max(0, Date.now() - this.lastActivityAt) : undefined;
-        const exit = classifyContainerExit(error, { active });
-        logDiag(this.env, this.ctx, {
-          level: exit.expected ? "warn" : "error",
-          subsystem: "sandbox",
-          actor: scope,
-          event: "sandbox_container_exit",
-          code: exit.code,
-          error,
-          detail: {
-            reason: exit.reason,
-            expected: exit.expected,
-            active,
-            ...(exit.exitCode !== null ? { exitCode: exit.exitCode } : {}),
-            ...(exit.signal ? { signal: exit.signal } : {}),
-            ...(idleMs !== undefined ? { idleMs } : {}),
-            ...(exit.message ? { message: exit.message } : {}),
-          },
-        });
-        if (exit.expected) return;
-        await this.updateTelemetry(t => ({ ...t, exitCount: t.exitCount + 1, lastExitAt: Date.now(), lastExitCode: exit.code })).catch(() => {});
-        await this.env.REGISTRY.getByName("main").recordAlert({
-          kind: "sandbox_error",
-          scope,
-          origin: "web",
-          episode: `${this.ctx.id.toString()}:${generation}`,
-          message: `沙箱容器异常退出（${exit.summary}），后续调用将自动重建。`,
-        }).catch(() => {});
-      }).finally(() => {
-        if (this.runtimeGeneration === generation) {
-          this.ready = false;
-          this.bootedInstance = null;
-          this.prewarmLease = null;
-          for (const sub of this.subMounts.values()) sub.workspace.clearHydrated();
-          this.ctx.waitUntil(this.mutateLifecycleState(s => { settleEpisodeOnStop(s, Date.now(), "observed_stopped"); }).catch(() => {}));
-        }
-      }));
+      this.observeContainerMonitor(container, generation);
     }
     await container.setInactivityTimeout(idleTimeoutMsOverride ?? this.nextIdleTimeoutMs ?? SandboxDO.IDLE_MS);
     this.ready = true; this.lastActivityAt = Date.now();
@@ -921,6 +1105,7 @@ export class SandboxDO extends DurableObject<Env> {
   }
   private runTracked(input: { operationId: string; operation: WorkspaceOperation; turnId?: string; turnFirst?: boolean; mountKey?: string }): Promise<{ outcome: WorkspaceRunResult; timing: WorkspaceRunTiming }> {
     const manager = this.resolveManager(input.mountKey);
+    const isSubMount = Boolean(input.mountKey && input.mountKey !== "default");
     return this.trackActivity(async () => {
       let run: { outcome: WorkspaceRunResult; timing: WorkspaceRunTiming };
       try {
@@ -964,7 +1149,7 @@ export class SandboxDO extends DurableObject<Env> {
         }
       }
       return run;
-    });
+    }, { touchContainerIdle: isSubMount });
   }
   async run(input: { operationId: string; operation: WorkspaceOperation; turnId?: string; turnFirst?: boolean; mountKey?: string }): Promise<WorkspaceRunResult> {
     return (await this.runTracked(input)).outcome;
@@ -1039,7 +1224,10 @@ export class SandboxDO extends DurableObject<Env> {
   listObjects(prefix?: string, limit?: number) { return this.objects.list(prefix, limit); }
   createOutputPrefix(prefix = "output-") { return Promise.resolve(this.objects.outputPrefix(prefix)); }
   async editFile(path: string, edits: FileEdit[], operationId?: string, turn?: { turnId?: string; turnFirst?: boolean; mountKey?: string }): Promise<{ replaced: number }> { const r = await this.result({ kind: "edit", path, edits }, operationId, turn); if (!("replaced" in r)) throw new Error("sandbox_error"); return r; }
-  readBlob(path: string, maxBytes?: number, turn?: { turnId?: string; turnFirst?: boolean; mountKey?: string }) { return this.trackActivity(() => this.resolveManager(turn?.mountKey).readBlob(path, maxBytes, turn)); }
+  readBlob(path: string, maxBytes?: number, turn?: { turnId?: string; turnFirst?: boolean; mountKey?: string }) {
+    const isSubMount = Boolean(turn?.mountKey && turn.mountKey !== "default");
+    return this.trackActivity(() => this.resolveManager(turn?.mountKey).readBlob(path, maxBytes, turn), { touchContainerIdle: isSubMount });
+  }
   readSkillDir(path: string, turn?: { turnId?: string; turnFirst?: boolean }) { return this.trackActivity(() => this.workspace.readSkillDir(path, turn)); }
   async scratchStatus() { return this.workspace.scratchStatus(); }
   private assertLayerfsCapable(method: keyof Pick<SandboxClient, "layerfsBranchStatus" | "layerfsBranchFork" | "layerfsBranchDiff" | "layerfsBranchMerge" | "layerfsBranchPublish" | "layerfsBranchRemove" | "layerfsSnapshotRead">): void {
@@ -1118,12 +1306,12 @@ export class SandboxDO extends DurableObject<Env> {
       return this.trackActivity(() => sub.workspace.serialReady(async () => {
         await this.ensureDefaultLayerfsMounted();
         return runStatus(sub.client, sub.mountName, sub.mountPath, Boolean(sub.readOnly || this.storeBinding?.readOnly), project, branch);
-      }));
+      }), { touchContainerIdle: true });
     }
     const project = options.project ?? this.storeBinding?.project ?? "workspace";
     const branch = options.branch ?? this.storeBinding?.branch ?? "work";
     if (!isValidLayerfsBranchName(project) || !isValidLayerfsBranchName(branch)) throw new Error("invalid_request");
-    return this.trackActivity(() => this.workspace.serialReady(() => runStatus(this.client, "ws", undefined, Boolean(this.storeBinding?.readOnly), project, branch)));
+    return this.trackActivity(() => this.workspace.serialReady(() => runStatus(this.client, "ws", undefined, Boolean(this.storeBinding?.readOnly), project, branch)), { touchContainerIdle: true });
   }
   async forkChildBranch(input: {
     mountKey?: string;
@@ -1186,7 +1374,7 @@ export class SandboxDO extends DurableObject<Env> {
         ...(mountName ? { mountName } : {}),
         ...(mountPath ? { mountPath } : {}),
       };
-    }));
+    }), { touchContainerIdle: true });
   }
   async diffBranch(input: { project?: string; ref: string; from?: string; path?: string; withPatch?: boolean; limit?: number; cursor?: string }): Promise<LayerfsBranchDiffResult> {
     const project = input.project ?? "workspace";
@@ -1196,7 +1384,7 @@ export class SandboxDO extends DurableObject<Env> {
     this.assertLayerfsCapable("layerfsBranchDiff");
     return this.trackActivity(() => this.workspace.serialReady(async () => {
       return this.client.layerfsBranchDiff!({ ...input, project });
-    }));
+    }), { touchContainerIdle: true });
   }
   async mergeBranch(input: {
     fromBranch: string;
@@ -1254,7 +1442,7 @@ export class SandboxDO extends DurableObject<Env> {
         }
       }
       return res;
-    }));
+    }), { touchContainerIdle: true });
   }
   async publishBranch(input: { branch?: string; expected?: string; at?: string; project?: string } = {}): Promise<LayerfsBranchPublishResult> {
     const project = input.project ?? "workspace";
@@ -1268,7 +1456,7 @@ export class SandboxDO extends DurableObject<Env> {
     this.assertLayerfsCapable("layerfsBranchPublish");
     return this.trackActivity(() => this.workspace.serialReady(async () => {
       return this.client.layerfsBranchPublish!({ project, branch, ...(input.expected ? { expected: input.expected } : {}), ...(input.at ? { at: input.at } : {}) });
-    }));
+    }), { touchContainerIdle: true });
   }
   async removeBranch(input: { branch: string; project?: string }): Promise<LayerfsBranchRemoveResult> {
     const project = input.project ?? "workspace";
@@ -1278,7 +1466,7 @@ export class SandboxDO extends DurableObject<Env> {
     this.assertLayerfsCapable("layerfsBranchRemove");
     return this.trackActivity(() => this.workspace.serialReady(async () => {
       return this.client.layerfsBranchRemove!({ project, branch: input.branch });
-    }));
+    }), { touchContainerIdle: true });
   }
   async snapshotRead(input: { project?: string; branch: string; path: string; at?: string; mode?: "read" | "list" | "stat"; line?: number; limit?: number; cursor?: string }): Promise<LayerfsSnapshotReadResult> {
     const project = input.project ?? "workspace";
@@ -1288,7 +1476,7 @@ export class SandboxDO extends DurableObject<Env> {
     this.assertLayerfsCapable("layerfsSnapshotRead");
     return this.trackActivity(() => this.workspace.serialReady(async () => {
       return this.client.layerfsSnapshotRead!({ ...input, project });
-    }));
+    }), { touchContainerIdle: true });
   }
   async branchHead(input: { branch: string; project?: string; mountKey?: string }): Promise<LayerfsBranchStatus> {
     const project = input.project ?? "workspace";
@@ -1302,12 +1490,12 @@ export class SandboxDO extends DurableObject<Env> {
         await this.ensureDefaultLayerfsMounted();
         return this.trackActivity(() => sub.workspace.serialReady(async () => {
           return sub.client.layerfsBranchStatus!({ project, branch: input.branch, mountName: sub.mountName });
-        }));
+        }), { touchContainerIdle: true });
       }
     }
     return this.trackActivity(() => this.workspace.serialReady(async () => {
       return this.client.layerfsBranchStatus!({ project, branch: input.branch, mountName: "ws" });
-    }));
+    }), { touchContainerIdle: true });
   }
   async reclaimChildMount(input: { mountKey?: string; branch?: string; project?: string; discard?: boolean }): Promise<{ unmounted: boolean; branchRemoved?: boolean; alreadyMissing?: boolean }> {
     const project = input.project ?? "workspace";
@@ -1333,8 +1521,13 @@ export class SandboxDO extends DurableObject<Env> {
     const file = path.startsWith("r2://") ? { bytes: await this.readObject(path), name: path.split("/").at(-1)! } : await this.readBlob(path);
     return new MediaRepository({ bucket: this.env.ASSETS, scope }).put({ ...file, name: name ?? file.name, kind: imageMime(file.bytes) ? "image" : "file" });
   }
-  async status(): Promise<SandboxStatus> { const c = this.ctx.container; return !c ? "unavailable" : c.running ? "running" : "stopped"; }
+  async status(): Promise<SandboxStatus> {
+    await this.reconcileIdleIfExpired().catch(() => {});
+    const c = this.ctx.container;
+    return !c ? "unavailable" : c.running ? "running" : "stopped";
+  }
   private async snapshotLifecycle(now = Date.now()): Promise<SandboxLifecycleSnapshot> {
+    await this.reconcileIdleIfExpired().catch(() => {});
     const c = this.ctx.container;
     const containerAvailable = Boolean(c);
     const containerRunning = Boolean(c?.running);
@@ -1342,6 +1535,7 @@ export class SandboxDO extends DurableObject<Env> {
     let state = await this.readLifecycleState();
     if (!containerRunning && state.episode) {
       this.prewarmLease = null;
+      this.lastRealActivityAt = 0;
       ({ state } = await this.mutateLifecycleState(s => { settleEpisodeOnStop(s, now, "observed_stopped"); }));
     }
     return buildLifecycleSnapshot(state, policy, { containerAvailable, containerRunning, now });
@@ -1350,6 +1544,7 @@ export class SandboxDO extends DurableObject<Env> {
     return this.snapshotLifecycle();
   }
   async telemetry(): Promise<{ status: SandboxStatus } & SandboxTelemetry & { lifecycle: SandboxLifecycleSnapshot; timing: WorkspaceTimingSummary; instance?: WorkspaceInstanceInfo; resources?: SandboxResourceSnapshot }> {
+    await this.reconcileIdleIfExpired().catch(() => {});
     const [status, stored, lifecycle, instance, resources] = await Promise.all([
       this.status(),
       this.ctx.storage.get<SandboxTelemetry>(TELEMETRY_KEY),
@@ -1396,6 +1591,7 @@ export class SandboxDO extends DurableObject<Env> {
       }
       return outcome;
     }
+    await this.reconcileIdleIfExpired().catch(() => {});
     if (this.activeOps > 0 || this.ctx.container.running || this.workspace.isPrewarmReady()) {
       return { status: "already_warm" };
     }
@@ -1448,20 +1644,26 @@ export class SandboxDO extends DurableObject<Env> {
               return;
             }
             const nowDone = Date.now();
-            if (this.ctx.container?.running) {
-              await this.ctx.container.setInactivityTimeout(elig.idleMs).catch(() => {});
-            }
+            let remainingMs = elig.idleMs;
             await this.mutateLifecycleState(s => {
               if (s.episode?.origin === "prewarm" && s.episode.lastOpAt === null) {
                 s.episode.lastTimeoutSetAt = nowDone;
                 s.episode.appliedIdleMs = elig.idleMs;
+                const deadline = episodeIdleDeadline(s.episode);
+                if (deadline !== null) remainingMs = this.clampIdleTimeoutMs(deadline - nowDone);
               }
             }).catch(() => {});
+            if (this.ctx.container?.running) {
+              await this.ctx.container.setInactivityTimeout(remainingMs).catch(() => {});
+            }
+            await this.reconcileAlarm().catch(() => {});
             return;
           }
           if (res.status === "failed") {
             this.prewarmLease = null;
+            this.lastRealActivityAt = 0;
             await this.mutateLifecycleState(s => { recordPrewarmFailure(s, Date.now()); }).catch(() => {});
+            await this.reconcileAlarm().catch(() => {});
             logDiag(this.env, this.ctx, {
               level: "warn",
               subsystem: "sandbox",
@@ -1475,7 +1677,9 @@ export class SandboxDO extends DurableObject<Env> {
           }
           if (res.status === "cancelled") {
             this.prewarmLease = null;
+            this.lastRealActivityAt = 0;
             await this.mutateLifecycleState(s => { settleEpisodeOnStop(s, Date.now(), "explicit_stop"); }).catch(() => {});
+            await this.reconcileAlarm().catch(() => {});
           }
         },
       },
@@ -1502,6 +1706,9 @@ export class SandboxDO extends DurableObject<Env> {
       cancelled = true;
     }
     this.prewarmLease = null;
+    if (!this.prewarmInFlightPromise) {
+      await this.reconcileIdleIfExpired().catch(() => {});
+    }
     const { reset } = await this.workspace.cancelUnusedPrewarm(async () => {
       const state = await this.readLifecycleState();
       if (!state.episode || state.episode.origin !== "prewarm" || state.episode.lastOpAt !== null) return false;
@@ -1512,17 +1719,21 @@ export class SandboxDO extends DurableObject<Env> {
       cancelled = true;
       await this.mutateLifecycleState(s => { settleEpisodeOnStop(s, Date.now(), "explicit_stop"); }).catch(() => {});
     }
+    await this.reconcileAlarm().catch(() => {});
     return { cancelled, reset };
   }
-  private async destroyRuntime(reason: "explicit_stop" | "observed_stopped" = "explicit_stop"): Promise<boolean> {
+  private async destroyRuntime(reason: "explicit_stop" | "observed_stopped" = "explicit_stop", destroyReason = "reset sandbox container"): Promise<boolean> {
     const c = this.ctx.container;
     this.ready = false;
     this.bootedInstance = null;
+    this.prewarmLease = null;
+    this.lastRealActivityAt = 0;
     ++this.runtimeGeneration;
     for (const sub of this.subMounts.values()) sub.workspace.clearHydrated();
     const running = Boolean(c?.running);
-    if (running) await c!.destroy("reset sandbox container");
+    if (running) await c!.destroy(destroyReason);
     await this.mutateLifecycleState(s => { settleEpisodeOnStop(s, Date.now(), reason); }).catch(() => {});
+    await this.reconcileAlarm().catch(() => {});
     return running;
   }
   gc(options?: Parameters<WorkspaceManager["gc"]>[0]) { return this.workspace.gc(options); }
@@ -1582,8 +1793,8 @@ export class SandboxDO extends DurableObject<Env> {
     const obj = await this.objects.deleteAll();
     return { ...ws, deletedObjects: obj.deleted };
   }
-  skillBash(input: SkillBashInput): Promise<SkillRunOutcome> { return this.trackActivity(() => this.skillState.runBash(input)); }
-  skillStateList(skill: string): Promise<SkillStateSummary> { return this.trackActivity(() => this.skillState.list(skill)); }
-  skillStateImport(input: { skill: string; files: Array<{ path: string; bytes: Uint8Array }> }): Promise<SkillStateSummary> { return this.trackActivity(() => this.skillState.importFiles(input)); }
-  skillStateClear(skill: string): Promise<{ cleared: true }> { return this.trackActivity(() => this.skillState.clear(skill)); }
+  skillBash(input: SkillBashInput): Promise<SkillRunOutcome> { return this.trackActivity(() => this.skillState.runBash(input), { touchContainerIdle: true }); }
+  skillStateList(skill: string): Promise<SkillStateSummary> { return this.trackActivity(() => this.skillState.list(skill), { touchContainerIdle: true }); }
+  skillStateImport(input: { skill: string; files: Array<{ path: string; bytes: Uint8Array }> }): Promise<SkillStateSummary> { return this.trackActivity(() => this.skillState.importFiles(input), { touchContainerIdle: true }); }
+  skillStateClear(skill: string): Promise<{ cleared: true }> { return this.trackActivity(() => this.skillState.clear(skill), { touchContainerIdle: true }); }
 }

@@ -455,13 +455,15 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
         sectionAllowed: async () => true,
         resourceInstructions: true, sandbox: workspaceFor,
         readWorkspace: async ({ workspace, path, ...opts }, api, c) => { if (!await ownerTaskAllowed(api, c)) throw new Error("permission_denied"); if (path.endsWith("/")) throw new Error("is_directory"); return decodeFileRead(await host.env.SANDBOX.getByName(workspace).readObject("r2://" + fileKey(path)), opts); },
-        turnInfo: async (api, c) => {
+        turnInfo: async (api, c, target) => {
           const row = await curInput(api, c);
           const turnId = row?.turn_id ?? row?.message_id;
           if (!turnId) return {};
-          const turnFirst = !turnSeenContainerOps.has(turnId);
-          turnSeenContainerOps.add(turnId);
-          if (turnSeenContainerOps.size > 64) {
+          const workspaceKey = await sandboxNameForInput(row, target?.sandboxId).catch(() => target?.sandboxId ?? ns);
+          const seenKey = `${turnId}\0${workspaceKey}`;
+          const turnFirst = !turnSeenContainerOps.has(seenKey);
+          turnSeenContainerOps.add(seenKey);
+          if (turnSeenContainerOps.size > 256) {
             const oldest = turnSeenContainerOps.values().next().value;
             if (oldest !== undefined) turnSeenContainerOps.delete(oldest);
           }

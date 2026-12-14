@@ -1321,4 +1321,101 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
       compactGate.open();
     }
   });
+
+  it("counts per-workspace firstOpCount across multiple sandboxes in a single turn without double-counting warm same-turn ops", async () => {
+    const wireSandbox = async (name: string) => {
+      const sbx = env.SANDBOX.getByName(name);
+      const host = sandboxRuntimeFixture();
+      let running = false;
+      let resolveMonitor: ((code?: unknown) => void) | null = null;
+      const fakeContainer = {
+        images: { sandbox: "lite", sandbox_layerfs: "basic" },
+        get running() { return running; },
+        start() { running = true; },
+        monitor() { return new Promise(resolve => { resolveMonitor = resolve; }); },
+        async setInactivityTimeout() {},
+        async destroy() { running = false; resolveMonitor?.(0); resolveMonitor = null; },
+      };
+      await runInDurableObject(sbx, (inst, state) => {
+        Object.defineProperty(state, "container", { configurable: true, get: () => fakeContainer });
+        const client = {
+          ...host.client,
+          async exec(cmd: string, opts: Parameters<typeof host.client.exec>[1]) {
+            await (inst as unknown as { startRuntime(): Promise<unknown> }).startRuntime();
+            return host.client.exec(cmd, opts);
+          },
+          async readFile(path: string, opts?: Parameters<typeof host.client.readFile>[1]) {
+            await (inst as unknown as { startRuntime(): Promise<unknown> }).startRuntime();
+            return host.client.readFile(path, opts);
+          },
+        };
+        Object.assign((inst as unknown as { workspace: { deps: Record<string, unknown> } }).workspace.deps, {
+          runtime: client,
+          runtimeReady: () => running,
+          resetRuntime: async () => { running = false; resolveMonitor?.(0); resolveMonitor = null; return host.reset(); },
+        });
+      });
+      return sbx;
+    };
+
+    const createIso = async (label: string) => {
+      const res = await worker.fetch(new Request("https://test/admin/threads/owner/workspace/resources", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ label, storage: "scratch" }),
+      }), { ...env, ADMIN_TOKEN: TOKEN });
+      expect(res.status).toBe(201);
+      return await res.json() as { id: string; name: string };
+    };
+
+    const iso1 = await createIso("store-1");
+    const iso2 = await createIso("store-2");
+    const ownerSbx = await wireSandbox("owner");
+    const iso1Sbx = await wireSandbox(iso1.name);
+    const iso2Sbx = await wireSandbox(iso2.name);
+
+    twoModels([
+      // Turn 1: serial coding ops across owner + iso1 + iso2 (with repeated ops on owner & iso1)
+      { tool: "codemode", args: { code: `text(await tools.bash({ command: "echo owner-1" }));` } },
+      { tool: "codemode", args: { code: `text(await tools.bash({ command: "echo owner-2" }));` } },
+      { tool: "codemode", args: { code: `text(await tools.bash({ command: "echo iso1-1", sandboxId: ${JSON.stringify(iso1.id)} }));` } },
+      { tool: "codemode", args: { code: `text(await tools.bash({ command: "echo iso2-1", sandboxId: ${JSON.stringify(iso2.id)} }));` } },
+      { tool: "codemode", args: { code: `text(await tools.bash({ command: "echo iso1-2", sandboxId: ${JSON.stringify(iso1.id)} }));` } },
+      { tool: "send_message", args: { text: "多工作区检查完成", final: true } },
+      // Turn 2: subsequent turn touching warm iso1 increments iso1 firstOpCount cleanly
+      { tool: "codemode", args: { code: `text(await tools.bash({ command: "echo iso1-turn2", sandboxId: ${JSON.stringify(iso1.id)} }));` } },
+      { tool: "send_message", args: { text: "回合二完成", final: true } },
+    ], []);
+
+    const t = thread("owner");
+    const sub1 = await t.submitWeb("owner", crypto.randomUUID(), "第一轮跨工作区执行");
+    expect("id" in sub1 && sub1.id).toBeTruthy();
+    await expect.poll(async () => (await rows<{ status: string }>("owner", "SELECT status FROM inbound WHERE message_id=?", (sub1 as { id: string }).id))[0]?.status, { timeout: 6_000 }).toBe("done");
+
+    const ownerAfterTurn1 = await ownerSbx.lifecycleStatus();
+    const iso1AfterTurn1 = await iso1Sbx.lifecycleStatus();
+    const iso2AfterTurn1 = await iso2Sbx.lifecycleStatus();
+    expect(ownerAfterTurn1.firstOpCount).toBe(1);
+    expect(ownerAfterTurn1.workspaceOpCount).toBe(2);
+    expect(ownerAfterTurn1.coldStartCount).toBe(1);
+    expect(ownerAfterTurn1.warmHitCount).toBe(1);
+
+    expect(iso1AfterTurn1.firstOpCount).toBe(1);
+    expect(iso1AfterTurn1.workspaceOpCount).toBe(2);
+    expect(iso1AfterTurn1.coldStartCount).toBe(1);
+    expect(iso1AfterTurn1.warmHitCount).toBe(1);
+
+    expect(iso2AfterTurn1.firstOpCount).toBe(1);
+    expect(iso2AfterTurn1.workspaceOpCount).toBe(1);
+    expect(iso2AfterTurn1.coldStartCount).toBe(1);
+
+    const sub2 = await t.submitWeb("owner", crypto.randomUUID(), "第二轮复用 store-1");
+    expect("id" in sub2 && sub2.id).toBeTruthy();
+    await expect.poll(async () => (await rows<{ status: string }>("owner", "SELECT status FROM inbound WHERE message_id=?", (sub2 as { id: string }).id))[0]?.status, { timeout: 6_000 }).toBe("done");
+
+    const iso1AfterTurn2 = await iso1Sbx.lifecycleStatus();
+    expect(iso1AfterTurn2.coldStartCount).toBe(1);
+    expect(iso1AfterTurn2.warmHitCount).toBe(2);
+    expect(iso1AfterTurn2.firstOpCount).toBe(2);
+  });
 });

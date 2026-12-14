@@ -4011,4 +4011,255 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
       nowSpy.mockRestore();
     }
   });
+
+  it("enforces exact idle shutdown via DO alarm and read-only reaper, defers busy ops, refreshes non-default ops, and recovers on DO restart", async () => {
+    let now = Date.now();
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      const reg = env.REGISTRY.getByName("main");
+      const baseOps = await reg.opsSettings();
+      let running = false;
+      let unmountCalls = 0;
+      const destroyReasons: Array<string | undefined> = [];
+      const timeouts: number[] = [];
+      let resolveMonitor: ((code?: unknown) => void) | null = null;
+      let execGate: ReturnType<typeof gate> | null = null;
+      let execEntered = false;
+
+      const fakeContainer = {
+        images: { sandbox: "lite", sandbox_layerfs: "basic" },
+        get running() { return running; },
+        start() { running = true; },
+        monitor() { return new Promise(resolve => { resolveMonitor = resolve; }); },
+        async setInactivityTimeout(ms: number) { timeouts.push(ms); },
+        async destroy(reason?: string) {
+          destroyReasons.push(reason);
+          running = false;
+          resolveMonitor?.(0);
+          resolveMonitor = null;
+        },
+      };
+
+      const sbx = env.SANDBOX.getByName("owner");
+      await runInDurableObject(sbx, async (inst, state) => {
+        Object.defineProperty(state, "container", { configurable: true, get: () => fakeContainer });
+        Object.assign((inst as unknown as { env: Record<string, unknown> }).env, {
+          PUBLIC_ORIGIN: "https://joule.test",
+          LAYERFS_STORE: { async fetch() { return Response.json({ ok: true }); } },
+          LAYERFS_STORE_TOKEN: "tok",
+          LAYERFS_SIGNING_KEY: "key",
+        });
+        (inst as unknown as { currentStorage: string }).currentStorage = "layerfs";
+        const runtimeMock = {
+          layerfsMount: async () => {
+            await (inst as unknown as { startRuntime(): Promise<unknown> }).startRuntime();
+            return { mounted: true as const, path: "/workspace" };
+          },
+          layerfsCommit: async () => ({ committed: true, commit: "c-1" }),
+          layerfsUnmount: async () => { unmountCalls++; },
+          layerfsBranchStatus: async () => ({ dirty: false, changesCount: 0, headCommit: "c-1" }),
+          exec: async (cmd: string) => {
+            await (inst as unknown as { startRuntime(): Promise<unknown> }).startRuntime();
+            if (execGate) {
+              execEntered = true;
+              await execGate.promise;
+            }
+            return { stdout: `ok:${cmd}`, stderr: "", code: 0, timedOut: false, truncated: false };
+          },
+          readFile: async () => ({ text: "", startLine: 1, endLine: 1, totalLines: 1 }),
+          writeFile: async () => ({ bytes: 1 }),
+          editFile: async () => ({ replaced: 1 }),
+          readBlob: async () => new Uint8Array([1]),
+        };
+        Object.assign((inst as unknown as { client: Record<string, unknown> }).client, runtimeMock);
+        const wsDeps = (inst as unknown as { workspace: { deps: Record<string, unknown> } }).workspace.deps;
+        Object.assign(wsDeps, {
+          storageMode: () => "layerfs",
+          layerfsConfig: async (opts?: { ttlMs?: number; existingOnly?: boolean }) => ({
+            storeBaseUrl: "https://joule.test/_internal/layerfs", storeKey: "0".repeat(32), r2Endpoint: "https://r2.test", r2Bucket: "b", r2Prefix: "p",
+            storeToken: "tok", r2AccessKey: "ak", r2SecretKey: "sk", project: "workspace", branch: "work",
+            expiresAt: now + (opts?.ttlMs ?? 2 * 3600_000),
+            ...(opts?.existingOnly ? { existingOnly: true } : {}),
+          }),
+          runtime: runtimeMock,
+        });
+      });
+      const getAlarm = () => runInDurableObject(sbx, (_i, s) => s.storage.getAlarm());
+
+      // 1. 3m baseline: scheduled alarm matches idleExpiresAt, status/lifecycleStatus/telemetry polling NEVER extends it, and alarm stops right at 180s
+      const startBase = now;
+      expect((await sbx.run({ operationId: "alarm-base-1", operation: { kind: "exec", command: "ls" }, turnId: "t1", turnFirst: true })).status).toBe("committed");
+      expect(await getAlarm()).toBe(startBase + 180_000);
+      expect(running).toBe(true);
+
+      now += 150_000;
+      const beforeExpire = await sbx.telemetry();
+      expect(beforeExpire.status).toBe("running");
+      expect(beforeExpire.lifecycle.idleExpiresAt).toBe(startBase + 180_000);
+      expect(await getAlarm()).toBe(startBase + 180_000);
+      expect(await runDurableObjectAlarm(sbx)).toBe(true);
+      expect(running).toBe(true);
+
+      now = startBase + 180_000;
+      expect(await runDurableObjectAlarm(sbx)).toBe(true);
+      expect(running).toBe(false);
+      expect(unmountCalls).toBe(1);
+      expect(destroyReasons.at(-1)).toBe("idle timeout reached");
+      expect(await getAlarm()).toBeNull();
+      expect((await sbx.lifecycleStatus()).phase).toBe("stopped");
+      expect((await sbx.instanceSummary()).active).toBeNull();
+
+      // 2. 10m keepalive: active window extends idleExpiresAt and DO alarm stops right at finishAt + 600s
+      const kaPolicy = defaultSandboxLifecyclePolicy();
+      kaPolicy.keepalive.enabled = true;
+      kaPolicy.keepalive.maxConsecutiveExtensions = 1;
+      await reg.putOpsSettings({ ...baseOps.value, sandbox: kaPolicy }, baseOps.revision);
+      await sbx.invalidateLifecyclePolicy();
+
+      now += 5_000;
+      expect((await sbx.run({ operationId: "alarm-ka-1", operation: { kind: "exec", command: "k1" }, turnId: "t2", turnFirst: true })).status).toBe("committed");
+      now += 20_000;
+      const kaAnchor = now;
+      expect((await sbx.run({ operationId: "alarm-ka-2", operation: { kind: "exec", command: "k2" }, turnId: "t2", turnFirst: false })).status).toBe("committed");
+      expect(await getAlarm()).toBe(kaAnchor + 600_000);
+
+      now = kaAnchor + 240_000;
+      expect((await sbx.lifecycleStatus()).phase).toBe("running_keepalive");
+      expect(running).toBe(true);
+
+      now = kaAnchor + 600_000;
+      expect(await runDurableObjectAlarm(sbx)).toBe(true);
+      expect(running).toBe(false);
+      const afterKaStop = await sbx.lifecycleStatus();
+      expect(afterKaStop.phase).toBe("stopped");
+      expect(afterKaStop.keepaliveExtraSec).toBe(420);
+      expect(await getAlarm()).toBeNull();
+
+      // 3. 2m unconsumed prewarm: (a) read-only telemetry past 120s reaps and settles prewarmWasted=1 without needing alarm,
+      //    and (b) DO alarm past 120s stops container and settles prewarmWasted=2
+      const pwSnap = await reg.opsSettings();
+      const pwPolicy = defaultSandboxLifecyclePolicy();
+      pwPolicy.prewarm.enabled = true;
+      pwPolicy.prewarm.cooldownMs = 5_000;
+      await reg.putOpsSettings({ ...pwSnap.value, sandbox: pwPolicy }, pwSnap.revision);
+      await sbx.invalidateLifecyclePolicy();
+
+      now += 10_000;
+      const pw1Boot = now;
+      expect(await sbx.prewarm({ threadId: "owner", reason: "explicit_workspace_path" })).toMatchObject({ status: "warmed" });
+      expect(await getAlarm()).toBe(pw1Boot + 120_000);
+      expect((await sbx.lifecycleStatus()).phase).toBe("running_prewarmed");
+
+      now = pw1Boot + 135_000;
+      const reapedByTelemetry = await sbx.telemetry();
+      expect(reapedByTelemetry.status).toBe("stopped");
+      expect(reapedByTelemetry.lifecycle.phase).toBe("stopped");
+      expect(reapedByTelemetry.lifecycle.prewarmWasted).toBe(1);
+      expect(reapedByTelemetry.lifecycle.prewarmExtraSec).toBe(120);
+      expect(reapedByTelemetry.instance?.active).toBeNull();
+      expect(running).toBe(false);
+      expect(await getAlarm()).toBeNull();
+
+      now += 10_000;
+      const pw2Boot = now;
+      expect(await sbx.prewarm({ threadId: "owner", reason: "explicit_workspace_path" })).toMatchObject({ status: "warmed" });
+      expect(await getAlarm()).toBe(pw2Boot + 120_000);
+      now = pw2Boot + 120_000;
+      expect(await runDurableObjectAlarm(sbx)).toBe(true);
+      expect(running).toBe(false);
+      const afterPw2Alarm = await sbx.lifecycleStatus();
+      expect(afterPw2Alarm.phase).toBe("stopped");
+      expect(afterPw2Alarm.prewarmWasted).toBe(2);
+      expect(afterPw2Alarm.prewarmExtraSec).toBe(240);
+
+      // 4. Busy deferral (activeOps > 0) does not stop in-flight op and reschedules +5s; branch ops refresh deadline
+      now += 10_000;
+      expect((await sbx.run({ operationId: "alarm-busy-seed", operation: { kind: "exec", command: "seed" }, turnId: "t3", turnFirst: true })).status).toBe("committed");
+      execGate = gate();
+      execEntered = false;
+      now += 10_000;
+      const busyRun = sbx.run({ operationId: "alarm-busy-long", operation: { kind: "exec", command: "long" }, turnId: "t4", turnFirst: true });
+      await vi.waitFor(() => expect(execEntered).toBe(true), { timeout: 3_000 });
+      now += 200_000;
+      expect(await runDurableObjectAlarm(sbx)).toBe(true);
+      expect(running).toBe(true);
+      expect(await getAlarm()).toBe(now + 5_000);
+
+      await runInDurableObject(sbx, () => {
+        execGate?.open();
+        execGate = null;
+      });
+      expect((await busyRun).status).toBe("committed");
+      const busyFinishedAt = now;
+      expect(await getAlarm()).toBe(busyFinishedAt + 180_000);
+
+      now += 150_000;
+      await sbx.branchHead({ branch: "work" });
+      expect(await getAlarm()).toBe(now + 180_000);
+      await sbx.resetRuntime();
+      expect(await getAlarm()).toBeNull();
+
+      // 5. DO constructor recovery with a still-running container re-arms setInactivityTimeout, alarm, and monitor
+      now += 10_000;
+      const pw3Boot = now;
+      now += 30_000;
+      const recoverSbx = env.SANDBOX.getByName("recover-check");
+      let recoverRunning = true;
+      let recoverResolveMonitor: ((code?: unknown) => void) | null = null;
+      const recoverTimeouts: number[] = [];
+      const recoverContainer = {
+        images: { sandbox: "lite", sandbox_layerfs: "basic" },
+        get running() { return recoverRunning; },
+        start() { recoverRunning = true; },
+        monitor() { return new Promise(resolve => { recoverResolveMonitor = resolve; }); },
+        async setInactivityTimeout(ms: number) { recoverTimeouts.push(ms); },
+        async destroy() { recoverRunning = false; recoverResolveMonitor?.(0); recoverResolveMonitor = null; },
+      };
+      await runInDurableObject(recoverSbx, async (_inst, state) => {
+        Object.defineProperty(state, "container", { configurable: true, get: () => recoverContainer });
+        await state.storage.put("sandbox:lifecycle", {
+          version: 1,
+          episode: {
+            origin: "prewarm",
+            bootedAt: pw3Boot,
+            lastOpAt: null,
+            appliedIdleMs: 120_000,
+            lastTimeoutSetAt: pw3Boot,
+            extensionCount: 0,
+            extraKeepaliveMs: 0,
+            prewarmWaitMs: 0,
+          },
+          recentOpAt: [],
+          keepaliveBudgetWindow: [],
+          prewarmBudgetWindow: [],
+          lastPrewarmAttemptAt: pw3Boot,
+          lastPrewarmFailureAt: null,
+          lastPrewarmWastedAt: null,
+          firstOpSamplesMs: [],
+          metrics: {
+            workspaceOpCount: 0, coldStartCount: 0, warmHitCount: 0, workspaceErrorCount: 0,
+            keepaliveArmedCount: 0, keepaliveHitCount: 0, keepaliveCappedCount: 0, keepaliveExtraMs: 0,
+            prewarmAttempts: 1, prewarmCoalesced: 0, prewarmHits: 0, prewarmWasted: 0, prewarmFailures: 0,
+            prewarmExtraMs: 0, lastFirstOpMs: null,
+          },
+        });
+        await state.storage.deleteAlarm();
+        const recovered = new SandboxDO(state, env);
+        await vi.waitFor(async () => expect(await state.storage.getAlarm()).toBe(pw3Boot + 120_000), { timeout: 2_000 });
+        expect(recoverTimeouts.at(-1)).toBe(90_000);
+        expect(recoverResolveMonitor).not.toBeNull();
+
+        now = pw3Boot + 125_000;
+        await recovered.alarm();
+        expect(recoverRunning).toBe(false);
+        expect(await state.storage.getAlarm()).toBeNull();
+        const snap = await recovered.lifecycleStatus();
+        expect(snap.phase).toBe("stopped");
+        expect(snap.prewarmWasted).toBe(1);
+        expect(snap.prewarmExtraSec).toBe(120);
+      });
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
 });

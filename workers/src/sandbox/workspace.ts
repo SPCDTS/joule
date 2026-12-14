@@ -405,13 +405,27 @@ export class WorkspaceManager {
       return work();
     });
   }
-  unmountOnly(discard = false): Promise<void> {
-    return this.serial(async () => {
-      if (this.mode() === "layerfs" && this.deps.runtimeReady() && this.hydrated) {
-        await this.deps.runtime.layerfsUnmount?.({ discard }).catch(() => {});
+  private async unmountAndClearIfHydrated(discard?: boolean, timeoutMs?: number): Promise<void> {
+    if (this.mode() === "layerfs" && this.deps.runtimeReady() && this.hydrated) {
+      const unmount = this.deps.runtime.layerfsUnmount?.(discard !== undefined ? { discard } : undefined).catch(() => {}) ?? Promise.resolve();
+      if (timeoutMs !== undefined && timeoutMs > 0) {
+        let timerId: ReturnType<typeof setTimeout> | undefined;
+        try {
+          await Promise.race([
+            unmount,
+            new Promise<void>(resolve => { timerId = setTimeout(resolve, timeoutMs); }),
+          ]);
+        } finally {
+          if (timerId !== undefined) clearTimeout(timerId);
+        }
+      } else {
+        await unmount;
       }
-      this.clearRuntimeState();
-    });
+    }
+    this.clearRuntimeState();
+  }
+  unmountOnly(discard = false): Promise<void> {
+    return this.serial(() => this.unmountAndClearIfHydrated(discard));
   }
   private clearRuntimeState() {
     this.hydrated = false;
@@ -560,11 +574,18 @@ export class WorkspaceManager {
   cancelUnusedPrewarm(shouldReset: () => boolean | Promise<boolean>): Promise<{ reset: boolean }> {
     return this.serial(async () => {
       if (!(await shouldReset())) return { reset: false };
-      if (this.mode() === "layerfs" && this.deps.runtimeReady() && this.hydrated) {
-        await this.deps.runtime.layerfsUnmount?.().catch(() => {});
-      }
-      this.clearRuntimeState();
+      await this.unmountAndClearIfHydrated();
       return { reset: Boolean(await this.deps.resetRuntime()) };
+    });
+  }
+  stopIfIdle(
+    shouldStop: () => boolean | Promise<boolean>,
+    stopRuntime: () => Promise<boolean>,
+  ): Promise<{ stopped: boolean }> {
+    return this.serial(async () => {
+      if (!(await shouldStop())) return { stopped: false };
+      await this.unmountAndClearIfHydrated(undefined, 5_000);
+      return { stopped: await stopRuntime() };
     });
   }
   private async collectExecOutputs(exec: ExecResult): Promise<ExecResult> {
@@ -1341,7 +1362,10 @@ export class WorkspaceManager {
       return { clearedScratch: Boolean(row), reset };
     });
   }
-  cleanupExpiredScratch(): Promise<{ cleared: boolean }> { return this.serial(() => this.cleanupExpiredScratchImpl()); }
+  cleanupExpiredScratch(): Promise<{ cleared: boolean }> {
+    if (this.mode() === "layerfs") return Promise.resolve({ cleared: false });
+    return this.serial(() => this.cleanupExpiredScratchImpl());
+  }
   private async cleanupExpiredScratchImpl() {
     if (this.mode() === "layerfs") return { cleared: false };
     this.ensureTables();
