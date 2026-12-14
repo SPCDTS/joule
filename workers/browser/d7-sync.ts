@@ -110,7 +110,7 @@ export interface D7SyncController {
   consolidateMemory(): Promise<void>;
   saveMindSelf(input: { name: string; persona: string; boundaries: string; style: string }): Promise<void>;
   saveMindOwner(input: { summary: string; preferences: string }): Promise<void>;
-  addPerson(input: { displayName: string; relationship?: string; channel?: string; externalId?: string; notes?: string }): Promise<void>;
+  addPerson(input: { id?: string; displayName: string; relationship?: string; channel?: string; externalId?: string; notes?: string }): Promise<void>;
   addCommitment(input: { title: string; detail?: string; dueAtRaw?: string }): Promise<void>;
   completeCommitment(id: string): Promise<void>;
   cancelCommitment(id: string): Promise<void>;
@@ -2677,13 +2677,23 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
 
     async addPerson(input) {
       try {
-        await readApi(G.anyRec, "POST", "/admin/mind/people", {
-          displayName: input.displayName,
-          ...(input.relationship ? { relationship: input.relationship } : {}),
-          ...(input.notes ? { notes: input.notes } : {}),
-          ...(input.channel && input.externalId ? { channel: input.channel, externalId: input.externalId } : {}),
-        });
+        const body: Record<string, string> = { displayName: input.displayName };
+        if (input.id) {
+          body.id = input.id;
+          body.relationship = input.relationship ?? "";
+          body.notes = input.notes ?? "";
+        } else {
+          if (input.relationship) body.relationship = input.relationship;
+          if (input.notes) body.notes = input.notes;
+        }
+        if (input.channel && input.externalId) {
+          body.channel = input.channel;
+          body.externalId = input.externalId;
+        }
+        await readApi(G.anyRec, "POST", "/admin/mind/people", body);
+        if (input.id) state.memory.editingPersonId = null;
         await loadMemory();
+        cb.showToast(input.id ? "已保存联系人" : "已添加联系人");
         cb.renderOpenModule("memory");
       } catch (err) {
         notifyError(err);

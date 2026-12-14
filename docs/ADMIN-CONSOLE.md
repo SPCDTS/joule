@@ -77,7 +77,7 @@
 - **模型自管理（仅主人权限）**：在主人会话确证 `owner` 的非 `subagent` 交互消息回合中，主 agent 可通过 `codemode`（`model` 命名空间下的 `tools.model_manage`）查询可用模型目录（含推理能力标记）、切换自身模型（`target='self'`）、子任务默认模型（`target='subagent'` / `'both'` / `inheritSelf=true` / `subagentId`）、后台轻量模型（`target='background'`）或开关 `replyGuard`。主线程也可在 `subagent` 的 `spawn` / `message` / `set_model` 中按实例指定或切换子任务模型；子 agent 自身、子任务汇报回合、群聊、非主人成员与自动事件或定时回合一律禁止或隔离，变更记入 `model_change` 审计事件。
 - **拓扑简介**：父 agent 在 `spawn` 填写 `summary`（建议 15 到 30 字）；子 agent 在工具调用前写首行 `【进度】...`，最终回答以 `【结果】...` 开头（向父线程汇报时自动剥离前缀），展示限 60 字并脱敏。
 - **实时推送与按需轮询**：页面可见时通过 `/admin/live` WebSocket 接收实时推送（80ms 主题防抖合并刷新），并在页面可见且已登录时每 60 秒轮询一次 `/admin/health`；WS 断线时按指数退避重连，同时启用 2.5～10 秒回退轮询刷新总览、健康与当前打开模块；页面隐藏或登出后立即停止上述轮询与重连定时器。
-- **网页通道隔离**：网页输入仅开放 `owner` 会话（写入 `inbound`，`reply_channel = "web"`、`user_id = "owner"`），不进入 IM `messages`、`outbox`；只有 `owner` 直连消息（网页与主人 IM 私聊）可进入自动记忆抽取并写入全局 `MindDO`；同一子任务不允许跨回复入口追加指令。
+- **网页通道隔离**：网页输入仅开放 `owner` 会话（写入 `inbound`，`reply_channel = "web"`、`user_id = "owner"`），不进入 IM `messages`、`outbox`；自动记忆抽取按消息域分轨执行，仅 `owner` 直连消息（网页与主人 IM 私聊）可写入 `owner_private`，非主人 IM 会话仅在满足最小长度、高置信度与原文 `quote` 核验后保守沉淀为发送者绑定的 `shared_with_person`（`external_unverified`），群聊内主人消息与外部来信不进入抽取；同一子任务不允许跨回复入口追加指令。
 - **视觉规范**：系统中文无衬线字体、`tabular-nums` 等宽数字、动态内容使用 `escapeHtml` 或 `textContent` 转义；桌面端空间画布支持缩放平移，窄屏（820px 及以下）切换响应式全宽模块舞台，保持零横向溢出。
 
 ## 外部会话隔离与提案审批模型

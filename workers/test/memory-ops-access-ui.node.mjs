@@ -66,6 +66,9 @@ test("memory 模块覆盖 409 冲突提示、遗忘恢复、整理、承诺创�
   let consolidateFail = true;
   let commitStatus = "active";
   let extraCommit = null;
+  const peopleList = [
+    { id: "p1", displayName: "张三", relationship: "朋友", notes: "原画像备注", identities: [{ channel: "qq", externalId: "u-1" }] },
+  ];
   const memRow = (text, id = "m-1", domain = "owner", status = "active") => ({
     id, domain, visibility: "owner_private", trust: "owner_direct", kind: "fact", text,
     subjectPersonId: null, sourceThread: "owner", author: "dashboard", dueAt: null, doneAt: null, status, createdAt: 1000, updatedAt: 1000,
@@ -98,7 +101,28 @@ test("memory 模块覆盖 409 冲突提示、遗忘恢复、整理、承诺创�
         counts: { people: 1, memories: 1, commitmentsActive: 1, inboxUnread: 0, proposalsPending: 0, conversations: 1 },
       });
     }
-    if (url === "/admin/mind/people") return Response.json({ people: [] });
+    if (url === "/admin/mind/people" && method === "GET") return Response.json({ people: peopleList });
+    if (url === "/admin/mind/people" && method === "POST") {
+      if (body.id) {
+        const target = peopleList.find(p => p.id === body.id);
+        if (target) {
+          target.displayName = body.displayName;
+          if ("relationship" in body) target.relationship = body.relationship;
+          if ("notes" in body) target.notes = body.notes;
+          if (body.channel && body.externalId) target.identities.push({ channel: body.channel, externalId: body.externalId });
+          return Response.json(target);
+        }
+      }
+      const created = {
+        id: "p2",
+        displayName: body.displayName,
+        relationship: body.relationship || "",
+        notes: body.notes || "",
+        identities: body.channel && body.externalId ? [{ channel: body.channel, externalId: body.externalId }] : [],
+      };
+      peopleList.push(created);
+      return Response.json(created, { status: 201 });
+    }
     if (url === "/admin/mind/commitments" && method === "GET") {
       const list = [{ id: "c1111111-1111-4111-8111-111111111111", title: "跟进验收", detail: "发版前确认", status: commitStatus, dueAt: Date.UTC(2026, 11, 2, 10, 0), thread: "owner", personId: null, firedAt: null, createdAt: 1, updatedAt: 1 }];
       if (extraCommit) list.push(extraCommit);
@@ -175,6 +199,40 @@ test("memory 模块覆盖 409 冲突提示、遗忘恢复、整理、承诺创�
     await settle();
     assert.ok(toasts.some(t => t.msg === "承诺已标记完成"));
     assert.match(stage.querySelector('[data-commitment-id="c1111111-1111-4111-8111-111111111111"]').textContent, /已完成/);
+
+    // Contacts inline edit & create (mind subtab)
+    state.memory.subtab = "mind";
+    render();
+    await settle();
+    assert.match(stage.querySelector('[data-person-id="p1"]').textContent, /原画像备注/);
+    await click(stage.querySelector('[data-person-edit="p1"]'));
+    await settle();
+    assert.equal(stage.querySelector("#mp-name").value, "张三");
+    assert.equal(stage.querySelector("#mp-rel").value, "朋友");
+    assert.equal(stage.querySelector("#mp-notes").value, "原画像备注");
+    stage.querySelector("#mp-rel").value = "同事";
+    stage.querySelector("#mp-notes").value = "更新后的画像：偏好直接结论";
+    stage.querySelector("#mind-people-add").dispatchEvent(new window.Event("submit", { cancelable: true }));
+    await settle();
+    const editCall = calls.find(c => c.url === "/admin/mind/people" && c.method === "POST" && c.body?.id === "p1");
+    assert.ok(editCall);
+    assert.equal(editCall.body.relationship, "同事");
+    assert.equal(editCall.body.notes, "更新后的画像：偏好直接结论");
+    assert.match(stage.querySelector('[data-person-id="p1"]').textContent, /更新后的画像：偏好直接结论/);
+    assert.equal(stage.querySelector("#mp-cancel"), null);
+
+    // Create mode omits blank relationship/notes so identity matching does not wipe existing fields
+    stage.querySelector("#mp-name").value = "李四";
+    stage.querySelector("#mp-ext").value = "qq:u-2";
+    stage.querySelector("#mind-people-add").dispatchEvent(new window.Event("submit", { cancelable: true }));
+    await settle();
+    const createCall = calls.find(c => c.url === "/admin/mind/people" && c.method === "POST" && !c.body?.id);
+    assert.ok(createCall);
+    assert.equal(createCall.body.displayName, "李四");
+    assert.equal(createCall.body.channel, "qq");
+    assert.equal(createCall.body.externalId, "u-2");
+    assert.equal("relationship" in createCall.body, false);
+    assert.equal("notes" in createCall.body, false);
 
     // Skill runtime clear
     state.memory.subtab = "skills";

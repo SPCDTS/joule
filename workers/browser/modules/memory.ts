@@ -400,37 +400,52 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
                 <span class="mono muted" style="font-size:10.5px">跨通道身份绑定</span>
               </div>
               <div style="display:flex;flex-direction:column;gap:8px">
-                ${mem.people
-                  .map((p) => {
-                    const ids = p.identities?.length
-                      ? p.identities
-                      : p.channel || p.extId
-                        ? [{ channel: p.channel || "web", externalId: p.extId || "—" }]
-                        : [];
-                    return `
-                  <div class="mem-person-card">
+                ${(() => {
+                  const editingPerson = mem.editingPersonId ? mem.people.find((p) => p.id === mem.editingPersonId) ?? null : null;
+                  return (
+                    (mem.people
+                      .map((p) => {
+                        const ids = p.identities?.length
+                          ? p.identities
+                          : p.channel || p.extId
+                            ? [{ channel: p.channel || "web", externalId: p.extId || "—" }]
+                            : [];
+                        const isEditing = editingPerson?.id === p.id;
+                        return `
+                  <div class="mem-person-card" data-person-id="${escapeHtml(p.id)}">
                     <div class="hw-slot-top">
                       <strong class="mono" style="font-size:12.5px">${escapeHtml(p.name)}</strong>
-                      <span class="hw-sub-pill">${escapeHtml(p.rel || "联系人")}</span>
+                      <div class="m-row-right" style="gap:6px">
+                        <span class="hw-sub-pill">${escapeHtml(p.rel || "联系人")}</span>
+                        <button type="button" class="px-btn sm" data-person-edit="${escapeHtml(p.id)}">${isEditing ? "编辑中" : "编辑"}</button>
+                      </div>
                     </div>
                     <div class="hw-chip-list">
                       ${ids.map((id) => `<span class="hw-chip is-on">${escapeHtml(id.channel)}:${escapeHtml(id.externalId)}</span>`).join("") || `<span class="hw-chip">无绑定标识</span>`}
                     </div>
                     ${p.notes ? `<div class="mono muted" style="font-size:11px">${escapeHtml(p.notes)}</div>` : ""}
                   </div>`;
-                  })
-                  .join("") || emptyPlateHTML("PEOPLE_EMPTY", "暂无联系人", "展开下方抽屉新增人物与通道标识")}
+                      })
+                      .join("") || emptyPlateHTML("PEOPLE_EMPTY", "暂无联系人", "展开下方抽屉新增人物与通道标识")) +
+                    `
               </div>
-              <details class="fs-drawer">
-                <summary>+ 新增联系人</summary>
+              <details class="fs-drawer" ${editingPerson ? "open" : ""}>
+                <summary>${editingPerson ? `编辑联系人 · ${escapeHtml(editingPerson.name)}` : "+ 新增联系人"}</summary>
                 <form id="mind-people-add" class="fs-drawer-body">
                   <div class="hw-grid-2">
-                    <input class="px-input" id="mp-name" placeholder="姓名…">
-                    <input class="px-input" id="mp-ext" placeholder="email / im: / github:…">
+                    <input class="px-input" id="mp-name" placeholder="姓名…" value="${escapeHtml(editingPerson?.name ?? "")}">
+                    <input class="px-input" id="mp-rel" placeholder="关系（如：朋友 / 同事）…" value="${escapeHtml(editingPerson?.rel ?? "")}">
                   </div>
-                  <button type="submit" class="px-btn sm accent" style="align-self:flex-start">+ 添加联系人</button>
+                  <input class="px-input" id="mp-ext" placeholder="${editingPerson ? "追加绑定通道（可选：email / qq: / github:）…" : "email / im: / github:…"}">
+                  <textarea class="px-textarea" id="mp-notes" rows="2" placeholder="人物画像与备注（经凭据脱敏后注入对话上下文）…">${escapeHtml(editingPerson?.notes ?? "")}</textarea>
+                  <div class="m-row-right" style="gap:8px;justify-content:flex-start">
+                    <button type="submit" class="px-btn sm accent">${editingPerson ? "保存联系人" : "+ 添加联系人"}</button>
+                    ${editingPerson ? `<button type="button" class="px-btn sm" id="mp-cancel">取消</button>` : ""}
+                  </div>
                 </form>
-              </details>
+              </details>`
+                  );
+                })()}
             </div>
           </div>
         </div>
@@ -865,10 +880,24 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
       ctx.burst(e.currentTarget as Element);
       void ctx.sync.savePersona(el.querySelector<HTMLTextAreaElement>("#mind-persona-in")?.value || "");
     });
+    el.querySelectorAll<HTMLElement>("[data-person-edit]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const id = btn.dataset.personEdit || "";
+        if (!id) return;
+        mem.editingPersonId = id;
+        ctx.refresh();
+      });
+    });
+    el.querySelector("#mp-cancel")?.addEventListener("click", () => {
+      mem.editingPersonId = null;
+      ctx.refresh();
+    });
     el.querySelector("#mind-people-add")?.addEventListener("submit", (e) => {
       e.preventDefault();
       const name = el.querySelector<HTMLInputElement>("#mp-name")?.value.trim() ?? "";
+      const rel = el.querySelector<HTMLInputElement>("#mp-rel")?.value.trim() ?? "";
       const ext = el.querySelector<HTMLInputElement>("#mp-ext")?.value.trim() ?? "";
+      const notes = el.querySelector<HTMLTextAreaElement>("#mp-notes")?.value.trim() ?? "";
       if (!name) return;
       let channel = "";
       let externalId = ext;
@@ -880,9 +909,11 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
       } else if (ext) {
         channel = ext.includes("@") ? "email" : "qq";
       }
+      const editingId = mem.editingPersonId && mem.people.some((p) => p.id === mem.editingPersonId) ? mem.editingPersonId : undefined;
       void ctx.sync.addPerson({
+        ...(editingId ? { id: editingId } : {}),
         displayName: name,
-        relationship: "联系人",
+        ...(editingId ? { relationship: rel, notes } : { ...(rel ? { relationship: rel } : {}), ...(notes ? { notes } : {}) }),
         ...(channel && externalId ? { channel, externalId } : {}),
       });
     });

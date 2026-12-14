@@ -599,6 +599,7 @@ export interface D7State {
       counts: { people: number; memories: number; commitmentsActive: number; inboxUnread: number; proposalsPending: number; conversations: number };
     };
     people: PersonItemView[];
+    editingPersonId: string | null;
     commitments: CommitmentItemView[];
     commitmentDraft: {
       open: boolean | null;
@@ -996,6 +997,7 @@ export function createInitialState(): D7State {
         counts: { people: 0, memories: 0, commitmentsActive: 0, inboxUnread: 0, proposalsPending: 0, conversations: 1 },
       },
       people: [],
+      editingPersonId: null,
       commitments: [],
       commitmentDraft: { open: null, title: "", dueAtRaw: "", detail: "", preset: "" },
       skills: [],
