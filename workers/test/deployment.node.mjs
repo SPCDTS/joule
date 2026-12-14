@@ -13,7 +13,7 @@ const { CHATGPT_HELPER, MCP_CONFIG } = await bundleModule(
 
 const read = async path => JSON.parse(await readFile(new URL(path, import.meta.url), "utf8"));
 
-test("正式部署首次登记私有客户端并保留现有资源和全部迁移 (v1–v13)", async () => {
+test("正式部署首次登记私有客户端并保留现有资源和全部迁移 (v1–v14)", async () => {
   const vars = { PUBLIC_ORIGIN: "https://agent.example.test" }, env = { CLOUDFLARE_ACCOUNT_ID: "a".repeat(32), CLOUDFLARE_API_TOKEN: "synthetic" };
   let client, created = 0;
   const request = async (_, opts) => {
@@ -48,7 +48,7 @@ test("正式部署首次登记私有客户端并保留现有资源和全部迁�
   assert.deepEqual(config.services, [{ binding: "LAYERFS_STORE", service: "layerfs-store-worker" }]);
   assert.deepEqual(config.durable_objects, base.durable_objects);
   assert.deepEqual(config.migrations, base.migrations);
-  assert.equal(config.migrations.at(-1).tag, "v13");
+  assert.equal(config.migrations.at(-1).tag, "v14");
 
   const mail = deploymentConfig(base, profile, { MAIL_DOMAIN: "mail.example.test", MAIL_ZONE_ID: "a".repeat(32) });
   assert.deepEqual(mail.send_email, [{ name: "MAILER" }]);

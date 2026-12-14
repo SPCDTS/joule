@@ -141,7 +141,20 @@ export interface LayerfsWarmSummaryView {
   samplingOverheadMs?: LayerfsPercentileStats;
   lastSample?: { startedAt: number; operation: string; outcome: string; commitStatus: LayerfsCommitStatus; committed: boolean; totalMs: number; executeMs?: number; commitMs?: number; executeDetail?: LayerfsOpDetailView; commitDetail?: LayerfsOpDetailView; samplingOverheadMs?: number };
 }
-export interface LayerfsSummary { configured: boolean; storeKey: string; objects: number; bytes: number; maxBytes: number; truncated: boolean; lastColdStart?: LayerfsColdStartView | null; warm?: LayerfsWarmSummaryView | null }
+export interface LayerfsSummary {
+  configured: boolean;
+  storeKey: string;
+  objects: number;
+  bytes: number;
+  maxBytes: number;
+  truncated: boolean;
+  reservedBytes?: number;
+  ledgerStatus?: string;
+  reconciledAt?: number | null;
+  driftBytes?: number;
+  lastColdStart?: LayerfsColdStartView | null;
+  warm?: LayerfsWarmSummaryView | null;
+}
 export interface WorkspaceSummary { container: string; storage?: "scratch" | "layerfs"; layerfs?: LayerfsSummary | null; scratch: { hasBackup: boolean; sizeBytes: number; updatedAt: number | null; expiresAt: number | null }; objects: { files: WorkspaceObject[]; totalBytes: number; truncated: boolean } }
 export interface WorkspaceResourceItem { id: string; owner: string; createdAt: number; kind: "cloudflare"; providerId: "cloudflare"; name: string; sourceId?: string; label?: string; storage?: "scratch" | "layerfs"; isDefault: boolean; runningSubagents: number }
 export interface WorkspaceResourcesResponse { assignedSandboxId: string; capacity: number; resources: WorkspaceResourceItem[] }

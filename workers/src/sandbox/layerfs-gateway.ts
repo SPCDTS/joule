@@ -1,7 +1,29 @@
 import { timingSafeEqual } from "node:crypto";
 import type { Env } from "../env";
-import { sha256Hex } from "../shared/hash";
 import { BodyLimitError, readBoundedBytes } from "../shared/http-body";
+import {
+  computeLayerfsUsage,
+  deleteLayerfsObjects,
+  deleteLayerfsObjectsWithStats,
+  emptyStorageOpMetrics,
+  LAYERFS_STORE_KEY_PATTERN,
+  layerfsR2Prefix,
+  layerfsStoreKey,
+  scanLayerfsUsage,
+  type LayerfsLedgerStatus,
+  type LayerfsStorageOpMetrics,
+  type LayerfsUsage,
+} from "./layerfs-quota-ledger";
+
+export {
+  computeLayerfsUsage,
+  deleteLayerfsObjects,
+  deleteLayerfsObjectsWithStats,
+  layerfsR2Prefix,
+  layerfsStoreKey,
+  scanLayerfsUsage,
+  type LayerfsUsage,
+};
 
 export const LAYERFS_BUCKET_NAME = "joule-layerfs";
 export const LAYERFS_DEFAULT_MAX_BYTES = 1024 * 1024 * 1024;
@@ -13,7 +35,6 @@ export const LAYERFS_CREDENTIAL_TTL_MS = 2 * 3600_000;
 const EMPTY_SHA256_HEX = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
 const TEXT_ENCODER = new TextEncoder();
-const STORE_KEY_PATTERN = /^[0-9a-f]{32}$/;
 const STORE_TOKEN_PREFIX = "lfs1";
 
 export interface LayerfsCredentials {
@@ -27,17 +48,6 @@ export interface LayerfsCredentials {
   r2SecretKey: string;
   expiresAt: number;
 }
-
-export interface LayerfsUsage {
-  objects: number;
-  bytes: number;
-  truncated: boolean;
-}
-
-export const layerfsStoreKey = (workspace: string): string =>
-  sha256Hex(`layerfs:${workspace}`).slice(0, 32);
-
-export const layerfsR2Prefix = (storeKey: string): string => `layerfs/${storeKey}/`;
 
 export const layerfsConfigured = (
   env: Pick<Env, "LAYERFS_STORE" | "LAYERFS_STORE_TOKEN" | "LAYERFS_SIGNING_KEY">,
@@ -93,7 +103,7 @@ export async function mintLayerfsCredentials(input: {
   nowMs?: number;
   ttlMs?: number;
 }): Promise<LayerfsCredentials> {
-  if (!STORE_KEY_PATTERN.test(input.storeKey) || !input.signingKey.trim()) {
+  if (!LAYERFS_STORE_KEY_PATTERN.test(input.storeKey) || !input.signingKey.trim()) {
     throw new Error("invalid_request");
   }
   const nowMs = input.nowMs ?? Date.now();
@@ -167,13 +177,13 @@ async function verifyStoreBearerToken(
   signingKey: string,
   nowMs: number,
 ): Promise<boolean> {
-  if (!authHeader || !STORE_KEY_PATTERN.test(expectedStoreKey)) return false;
+  if (!authHeader || !LAYERFS_STORE_KEY_PATTERN.test(expectedStoreKey)) return false;
   const match = /^Bearer\s+(.+)$/i.exec(authHeader.trim());
   if (!match) return false;
   const parts = match[1]!.split(".");
   if (parts.length !== 4 || parts[0] !== STORE_TOKEN_PREFIX) return false;
   const [, tokenStoreKey, expRaw, sigHex] = parts as [string, string, string, string];
-  if (!STORE_KEY_PATTERN.test(tokenStoreKey) || !/^\d+$/.test(expRaw) || !/^[0-9a-f]{64}$/i.test(sigHex)) return false;
+  if (!LAYERFS_STORE_KEY_PATTERN.test(tokenStoreKey) || !/^\d+$/.test(expRaw) || !/^[0-9a-f]{64}$/i.test(sigHex)) return false;
   if (!(await timingSafeEqualStr(tokenStoreKey, expectedStoreKey))) return false;
   const expSec = Number.parseInt(expRaw, 10);
   if (!Number.isSafeInteger(expSec) || expSec * 1000 <= nowMs) return false;
@@ -268,43 +278,30 @@ function hasUnsafeKeySegment(key: string): boolean {
   return key.split("/").some(seg => seg === "..");
 }
 
-export async function computeLayerfsUsage(bucket: R2Bucket, storeKey: string, maxPages = 100): Promise<LayerfsUsage> {
-  const prefix = layerfsR2Prefix(storeKey);
-  let objects = 0;
-  let bytes = 0;
-  let cursor: string | undefined;
-  let truncated = false;
-  for (let i = 0; i < maxPages; i++) {
-    const page = await bucket.list({ prefix, limit: 1000, ...(cursor ? { cursor } : {}) });
-    for (const obj of page.objects) {
-      objects += 1;
-      bytes += obj.size;
-    }
-    if (!page.truncated || !page.cursor) {
-      truncated = false;
-      break;
-    }
-    truncated = true;
-    cursor = page.cursor;
-  }
-  return { objects, bytes, truncated };
+function withStorageTelemetry(
+  res: Response,
+  info: { status?: LayerfsLedgerStatus; metrics: LayerfsStorageOpMetrics; quotaMs: number },
+): Response {
+  const headers = new Headers(res.headers);
+  const { metrics } = info;
+  headers.set(
+    "Server-Timing",
+    `quota;dur=${Math.round(info.quotaMs)}, list;dur=${metrics.listMs}, head;dur=${metrics.headMs}, put;dur=${metrics.putMs}, delete;dur=${metrics.deleteMs}`,
+  );
+  headers.set(
+    "X-Layerfs-Storage-Requests",
+    `list=${metrics.listRequests},pages=${metrics.listPages},head=${metrics.headRequests},put=${metrics.putRequests},delete=${metrics.deleteRequests}`,
+  );
+  if (info.status) headers.set("X-Layerfs-Quota-Status", info.status);
+  return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
 }
 
-export async function deleteLayerfsObjects(bucket: R2Bucket, storeKey: string): Promise<number> {
-  const prefix = layerfsR2Prefix(storeKey);
-  let deleted = 0;
-  let cursor: string | undefined;
-  for (let i = 0; i < 100; i++) {
-    const page = await bucket.list({ prefix, limit: 1000, ...(cursor ? { cursor } : {}) });
-    if (page.objects.length > 0) {
-      const keys = page.objects.map(o => o.key);
-      await bucket.delete(keys);
-      deleted += keys.length;
-    }
-    if (!page.truncated || !page.cursor) break;
-    cursor = page.cursor;
+async function retryOnce<T>(work: () => Promise<T>): Promise<T> {
+  try {
+    return await work();
+  } catch {
+    return await work();
   }
-  return deleted;
 }
 
 async function handleStoreProxy(request: Request, url: URL, env: Env, storeKey: string, v1Path: string): Promise<Response> {
@@ -439,27 +436,153 @@ async function handleR2Proxy(request: Request, url: URL, env: Env): Promise<Resp
       return s3XmlError(403, "XAmzContentSHA256Mismatch", "The provided 'x-amz-content-sha256' header does not match what was computed.");
     }
     const maxBytes = layerfsMaxBytes(env);
-    const [usage, existing] = await Promise.all([
-      computeLayerfsUsage(env.ASSETS, verified.storeKey),
-      env.ASSETS.head(key),
-    ]);
-    const nextBytes = usage.bytes - (existing?.size ?? 0) + bodyBytes.byteLength;
-    if (nextBytes > maxBytes) {
-      return s3XmlError(507, "InsufficientStorage", `Store quota exceeded (${nextBytes} > ${maxBytes})`);
+    if (!env.LAYERFS_QUOTA) {
+      return s3XmlError(503, "ServiceUnavailable", "LayerFS quota ledger is not configured");
     }
+    const quota = env.LAYERFS_QUOTA.getByName(verified.storeKey);
+    const quotaStart = performance.now();
+    let reservation: Awaited<ReturnType<typeof quota.reservePut>>;
+    try {
+      reservation = await quota.reservePut({
+        storeKey: verified.storeKey,
+        objectKey: key,
+        newBytes: bodyBytes.byteLength,
+        maxBytes,
+      });
+    } catch {
+      return withStorageTelemetry(
+        s3XmlError(503, "ServiceUnavailable", "LayerFS quota ledger unavailable"),
+        { metrics: emptyStorageOpMetrics(), quotaMs: performance.now() - quotaStart },
+      );
+    }
+    if (!reservation.ok) {
+      const status = reservation.kind === "quota_exceeded" ? 507 : 503;
+      return withStorageTelemetry(
+        s3XmlError(status, reservation.code, reservation.message),
+        { status: reservation.status, metrics: reservation.opMetrics, quotaMs: performance.now() - quotaStart },
+      );
+    }
+
+    const opMetrics = { ...reservation.opMetrics };
     const customMetadata: Record<string, string> = {};
     for (const [k, v] of request.headers.entries()) {
       if (k.toLowerCase().startsWith("x-amz-meta-")) customMetadata[k.slice("x-amz-meta-".length)] = v;
     }
-    const put = await env.ASSETS.put(key, bodyBytes, {
-      httpMetadata: { contentType: request.headers.get("content-type") ?? "application/octet-stream" },
-      customMetadata,
-    });
-    return new Response(null, { status: 200, headers: { ETag: put.httpEtag } });
+
+    const putStart = performance.now();
+    let put: R2Object;
+    try {
+      put = await env.ASSETS.put(key, bodyBytes, {
+        httpMetadata: { contentType: request.headers.get("content-type") ?? "application/octet-stream" },
+        customMetadata,
+      });
+    } catch {
+      const putMs = Math.round(Math.max(0, performance.now() - putStart));
+      opMetrics.putRequests += 1;
+      opMetrics.putMs += putMs;
+      let status: LayerfsLedgerStatus = "reconcile_required";
+      try {
+        const settled = await quota.settlePutAfterError({
+          storeKey: verified.storeKey,
+          leaseId: reservation.leaseId,
+          generation: reservation.generation,
+          putMs,
+        });
+        opMetrics.headRequests += settled.headRequests;
+        opMetrics.headMs += settled.headMs;
+        status = settled.status;
+      } catch {
+        // Leave lease reserved; TTL expiry promotes it to unknown and forces reconciliation before relaxing quota.
+      }
+      return withStorageTelemetry(
+        s3XmlError(503, "ServiceUnavailable", "Failed to write LayerFS object to storage"),
+        { status, metrics: opMetrics, quotaMs: performance.now() - quotaStart },
+      );
+    }
+
+    const putMs = Math.round(Math.max(0, performance.now() - putStart));
+    opMetrics.putRequests += 1;
+    opMetrics.putMs += putMs;
+    let finalStatus: LayerfsLedgerStatus = reservation.status;
+    try {
+      const committed = await retryOnce(() =>
+        quota.commitPut({
+          storeKey: verified.storeKey,
+          leaseId: reservation.leaseId,
+          generation: reservation.generation,
+          putMs,
+        }),
+      );
+      finalStatus = committed.status;
+    } catch {
+      // Reservation remains conservatively held in LayerfsQuotaDO until alarm/reconcile settles it.
+    }
+    return withStorageTelemetry(
+      new Response(null, { status: 200, headers: { ETag: put.httpEtag } }),
+      { status: finalStatus, metrics: opMetrics, quotaMs: performance.now() - quotaStart },
+    );
   }
   if (request.method === "DELETE") {
-    await env.ASSETS.delete(key);
-    return new Response(null, { status: 204 });
+    if (!env.LAYERFS_QUOTA) {
+      return s3XmlError(503, "ServiceUnavailable", "LayerFS quota ledger is not configured");
+    }
+    const quota = env.LAYERFS_QUOTA.getByName(verified.storeKey);
+    const quotaStart = performance.now();
+    let delBegin: Awaited<ReturnType<typeof quota.beginDelete>>;
+    try {
+      delBegin = await quota.beginDelete({ storeKey: verified.storeKey, objectKey: key });
+    } catch {
+      return withStorageTelemetry(
+        s3XmlError(503, "ServiceUnavailable", "LayerFS quota ledger unavailable"),
+        { metrics: emptyStorageOpMetrics(), quotaMs: performance.now() - quotaStart },
+      );
+    }
+    if (!delBegin.ok) {
+      return withStorageTelemetry(
+        s3XmlError(503, delBegin.code, delBegin.message),
+        { status: delBegin.status, metrics: delBegin.opMetrics, quotaMs: performance.now() - quotaStart },
+      );
+    }
+    const opMetrics = { ...delBegin.opMetrics };
+    const delStart = performance.now();
+    try {
+      await env.ASSETS.delete(key);
+    } catch {
+      const deleteMs = Math.round(Math.max(0, performance.now() - delStart));
+      opMetrics.deleteRequests += 1;
+      opMetrics.deleteMs += deleteMs;
+      await quota.releaseDelete({
+        storeKey: verified.storeKey,
+        leaseId: delBegin.leaseId,
+        generation: delBegin.generation,
+        deleteMs,
+      }).catch(() => {});
+      return withStorageTelemetry(
+        s3XmlError(503, "ServiceUnavailable", "Failed to delete LayerFS object from storage"),
+        { status: delBegin.status, metrics: opMetrics, quotaMs: performance.now() - quotaStart },
+      );
+    }
+    const deleteMs = Math.round(Math.max(0, performance.now() - delStart));
+    opMetrics.deleteRequests += 1;
+    opMetrics.deleteMs += deleteMs;
+    let finalStatus: LayerfsLedgerStatus = delBegin.status;
+    try {
+      const committed = await retryOnce(() =>
+        quota.commitDelete({
+          storeKey: verified.storeKey,
+          leaseId: delBegin.leaseId,
+          generation: delBegin.generation,
+          deleteMs,
+        }),
+      );
+      finalStatus = committed.status;
+    } catch {
+      // Lease expiry will force reconcile.
+    }
+    return withStorageTelemetry(
+      new Response(null, { status: 204 }),
+      { status: finalStatus, metrics: opMetrics, quotaMs: performance.now() - quotaStart },
+    );
   }
   return s3XmlError(405, "MethodNotAllowed", `Unsupported method: ${request.method}`);
 }

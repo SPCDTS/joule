@@ -8,14 +8,29 @@ import { publicOrigin } from "../mcp/config";
 import { logDiag } from "../shared/diagnostics";
 import { SkillStateManager, type SkillBashInput, type SkillRunOutcome, type SkillStateSummary } from "../skill-runtime/state";
 import { classifyContainerExit, SandboxError, workspaceRootFor, type ExecResult, type ExportedOutput, type FileEdit, type ReadResult, type WorkspaceStorageKind } from "./client";
-import { computeLayerfsUsage, deleteLayerfsObjects, layerfsConfigured, layerfsMaxBytes, layerfsStoreFetch, layerfsStoreKey, mintLayerfsCredentials } from "./layerfs-gateway";
+import { computeLayerfsUsage, deleteLayerfsObjectsWithStats, layerfsConfigured, layerfsMaxBytes, layerfsStoreFetch, layerfsStoreKey, mintLayerfsCredentials } from "./layerfs-gateway";
+import type { LayerfsLedgerStatus, LayerfsStoreMetrics } from "./layerfs-quota-ledger";
 import { nativeSandboxClient } from "./native";
 import { ObjectFiles, persistentFileKey, temporaryFileRef } from "./object-files";
 import { layerfsMountProbeEnabled, layerfsTimingEnabled, type ColdStart, type LayerfsWarmSummary } from "./startup";
 import { WorkspaceManager, type ScratchStatus, type WorkspaceOperation, type WorkspaceRunResult } from "./workspace";
 
 export type SandboxStatus = "running" | "stopped" | "unavailable";
-export type LayerfsSummary = { lastColdStart?: ColdStart; warm?: LayerfsWarmSummary; configured: boolean; storeKey: string; objects: number; bytes: number; maxBytes: number; truncated: boolean };
+export type LayerfsSummary = {
+  lastColdStart?: ColdStart;
+  warm?: LayerfsWarmSummary;
+  configured: boolean;
+  storeKey: string;
+  objects: number;
+  bytes: number;
+  maxBytes: number;
+  truncated: boolean;
+  reservedBytes?: number;
+  ledgerStatus?: LayerfsLedgerStatus;
+  reconciledAt?: number | null;
+  driftBytes?: number;
+  metrics?: LayerfsStoreMetrics;
+};
 type SandboxTelemetry = { bootCount: number; lastBootMs: number | null; lastBootAt: number | null; exitCount: number; lastExitAt: number | null; lastExitCode: string | null; execCount: number; timeoutCount: number; oomCount?: number; lastOomAt?: number | null; scratchRestoreFailures?: number; lastScratchRestoreFailureAt?: number | null; outExportFailures?: number; lastOutExportFailureAt?: number | null };
 const TELEMETRY_KEY = "sandbox:telemetry";
 const EMPTY_TELEMETRY: SandboxTelemetry = { bootCount: 0, lastBootMs: null, lastBootAt: null, exitCount: 0, lastExitAt: null, lastExitCode: null, execCount: 0, timeoutCount: 0, oomCount: 0, lastOomAt: null, scratchRestoreFailures: 0, lastScratchRestoreFailureAt: null, outExportFailures: 0, lastOutExportFailureAt: null };
@@ -86,7 +101,18 @@ export class SandboxDO extends DurableObject<Env> {
     },
     purgeLayerfs: async () => {
       const storeKey = this.layerfsKey();
-      await deleteLayerfsObjects(this.env.ASSETS, storeKey);
+      const del = await deleteLayerfsObjectsWithStats(this.env.ASSETS, storeKey);
+      if (this.env.LAYERFS_QUOTA) {
+        await this.env.LAYERFS_QUOTA.getByName(storeKey).markPurged({
+          storeKey,
+          truncated: del.truncated,
+          listCalls: del.listCalls,
+          listPages: del.listPages,
+          listMs: del.listMs,
+          deleteCalls: del.deleteCalls,
+          deleteMs: del.deleteMs,
+        }).catch(() => {});
+      }
       if (layerfsConfigured(this.env)) {
         await layerfsStoreFetch(this.env, storeKey, "/v1/gc/run", {
           method: "POST",
@@ -97,15 +123,32 @@ export class SandboxDO extends DurableObject<Env> {
     },
     gcLayerfs: async ({ dryRun, graceMs }) => {
       const storeKey = this.layerfsKey();
-      const usage = await computeLayerfsUsage(this.env.ASSETS, storeKey);
-      if (!dryRun && layerfsConfigured(this.env)) {
+      const maxBytes = layerfsMaxBytes(this.env);
+      if (dryRun) {
+        if (this.env.LAYERFS_QUOTA) {
+          const summary = await this.env.LAYERFS_QUOTA.getByName(storeKey).summary({ storeKey, maxBytes });
+          return { scanned: summary.objects, candidates: 0, deleted: 0 };
+        }
+        const usage = await computeLayerfsUsage(this.env.ASSETS, storeKey);
+        return { scanned: usage.objects, candidates: 0, deleted: 0 };
+      }
+      const before = this.env.LAYERFS_QUOTA
+        ? await this.env.LAYERFS_QUOTA.getByName(storeKey).summary({ storeKey, maxBytes })
+        : await computeLayerfsUsage(this.env.ASSETS, storeKey);
+      if (layerfsConfigured(this.env)) {
         await layerfsStoreFetch(this.env, storeKey, "/v1/gc/run", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ grace_ms: Math.max(0, graceMs) }),
         }).catch(() => {});
       }
-      return { scanned: usage.objects, candidates: 0, deleted: 0 };
+      if (this.env.LAYERFS_QUOTA) {
+        const after = await this.env.LAYERFS_QUOTA.getByName(storeKey).reconcile({ storeKey, force: true });
+        const deleted = Math.max(0, before.objects - after.objects);
+        return { scanned: after.objects, candidates: deleted, deleted };
+      }
+      const usage = await computeLayerfsUsage(this.env.ASSETS, storeKey);
+      return { scanned: usage.objects, candidates: 0, deleted: Math.max(0, before.objects - usage.objects) };
     },
     runtimeReady: () => this.ready && Boolean(this.ctx.container?.running), resetRuntime: () => this.destroyRuntime(),
     exportOutput: async (rel, bytes): Promise<ExportedOutput> => {
@@ -143,9 +186,27 @@ export class SandboxDO extends DurableObject<Env> {
   async layerfsSummary(): Promise<LayerfsSummary | null> {
     if (this.currentStorage !== "layerfs") return null;
     const storeKey = this.layerfsKey();
-    const usage = await computeLayerfsUsage(this.env.ASSETS, storeKey);
+    const maxBytes = layerfsMaxBytes(this.env);
     const timing = this.workspace.layerfsTiming();
-    return { ...timing, configured: layerfsConfigured(this.env), storeKey, ...usage, maxBytes: layerfsMaxBytes(this.env) };
+    if (this.env.LAYERFS_QUOTA) {
+      const s = await this.env.LAYERFS_QUOTA.getByName(storeKey).summary({ storeKey, maxBytes });
+      return {
+        ...timing,
+        configured: layerfsConfigured(this.env),
+        storeKey,
+        objects: s.objects,
+        bytes: s.bytes,
+        maxBytes: s.maxBytes,
+        truncated: s.truncated,
+        reservedBytes: s.reservedBytes,
+        ledgerStatus: s.status,
+        reconciledAt: s.reconciledAt,
+        driftBytes: s.driftBytes,
+        metrics: s.metrics,
+      };
+    }
+    const usage = await computeLayerfsUsage(this.env.ASSETS, storeKey);
+    return { ...timing, configured: layerfsConfigured(this.env), storeKey, ...usage, maxBytes };
   }
   private async reconcileAlarm(floor?: number | null): Promise<void> {
     const raw = this.workspace.nextScratchExpiry(), next = raw === null ? null : (floor != null ? Math.max(raw, floor) : raw);
