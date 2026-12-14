@@ -157,9 +157,11 @@ function renderColdStartBlock(cold: LayerfsColdStartView | null): string {
     : "";
   const failure = cold.setupFailure
     ? `<div class="sb-diag-err mono">挂载失败：${escapeHtml(cold.setupFailure.failedStep)}（上一步 ${escapeHtml(cold.setupFailure.lastCompletedStep)} · ${escapeHtml(cold.setupFailure.errorClass)}）</div>`
-    : cold.failedAt
-      ? `<div class="sb-diag-err mono">失败阶段：${escapeHtml(cold.failedAt)}</div>`
-      : "";
+    : cold.commitFailure
+      ? `<div class="sb-diag-err mono">提交异常：${escapeHtml(cold.commitFailure.stage)}（${escapeHtml(cold.commitFailure.errorClass)}${cold.commitFailure.cliCode ? ` · ${escapeHtml(cold.commitFailure.cliCode)}` : ""}${cold.commitFailure.oomKilled ? " · OOM" : ""}）</div>`
+      : cold.failedAt
+        ? `<div class="sb-diag-err mono">失败阶段：${escapeHtml(cold.failedAt)}</div>`
+        : "";
   return `
     <div class="sb-diag-col">
       <div class="sb-diag-sub">

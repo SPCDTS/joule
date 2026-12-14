@@ -2,7 +2,7 @@ import { createHash, createHmac } from "node:crypto";
 import { abortAllDurableObjects, env, evictDurableObject, reset, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { normalizeToolPath, parseWorkspaceSetupFailure, SandboxError, sandboxPath } from "../src/sandbox/client";
+import { normalizeToolPath, parseCommitFailure, parseWorkspaceSetupFailure, SandboxError, sandboxPath } from "../src/sandbox/client";
 import { LAYERFS_BUCKET_NAME, layerfsR2Prefix, layerfsStoreKey, mintLayerfsCredentials } from "../src/sandbox/layerfs-gateway";
 import type { LayerfsQuotaLedger } from "../src/sandbox/layerfs-quota-ledger";
 import { nativeSandboxClient, type NativeContainer, type NativeFiles } from "../src/sandbox/native";
@@ -609,13 +609,18 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
       failedAt: "commit",
     });
     commitMode = "fail_unavail";
-    expect(await sbx.run({ operationId: "op-lfs-unavail", operation: { kind: "exec", command: "echo unavail", timeoutMs: 5000 } })).toEqual({ status: "failed", error: "persistence_failed" });
+    expect(await sbx.run({ operationId: "op-lfs-unavail", operation: { kind: "exec", command: "echo unavail", timeoutMs: 5000 } })).toMatchObject({
+      status: "unknown",
+      operationId: "op-lfs-unavail",
+      issues: { stage: "persist_unknown", errorClass: "container_unavailable" },
+    });
     const afterFailures = await adminApi.summary();
     expect(afterFailures.layerfs?.lastColdStart).toMatchObject({
       operation: "exec",
       commitStatus: "unknown",
       committed: false,
       failedAt: "commit",
+      commitFailure: { stage: "persist_unknown", errorClass: "container_unavailable" },
     });
     expect(afterFailures.layerfs?.warm?.coldStarts).toBe(3);
     expect(afterFailures.layerfs?.warm?.coldCommitCounts).toEqual({ committed: 1, unchanged: 0, skipped: 0, failed: 1, unknown: 1 });
@@ -2030,9 +2035,13 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     await expect((async () => await sbx.run({ operationId: "e2e-conflict-1", operation: { kind: "exec", command: "write:c.txt:other" } }))()).rejects.toThrow("operation_conflict");
     expect(execTrace.filter(e => e.action === "exec").length).toBe(conflictCountBefore + 1);
 
-    // Commit CLI timeout after exec -> returns persistence_failed with commitStatus=unknown
+    // Commit CLI timeout after exec -> returns operation_unknown with commitStatus=unknown and CommitFailure issues
     nextExecInlineCommitMode = "timeout";
-    expect(await sbx.run({ operationId: "e2e-commit-to-1", operation: { kind: "exec", command: "write:d.txt:ctimeout" } })).toEqual({ status: "failed", error: "persistence_failed" });
+    expect(await sbx.run({ operationId: "e2e-commit-to-1", operation: { kind: "exec", command: "write:d.txt:ctimeout" } })).toMatchObject({
+      status: "unknown",
+      operationId: "e2e-commit-to-1",
+      issues: { stage: "persist_unknown", errorClass: "container_unavailable" },
+    });
 
     // Transport drop before exec response -> operation_unknown, replay does not rerun
     nextExecInlineCommitMode = "normal";
@@ -2054,5 +2063,227 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     expect(lfsSummary.warm?.coldCommitCounts).toEqual({ committed: 0, unchanged: 1, skipped: 2, failed: 0, unknown: 1 });
     expect(lfsSummary.warm?.byOperation.exec?.breakdown.startupMs?.p50).toBe(1.5);
     expect(lfsSummary.warm?.byOperation.exec?.breakdown.cliMs?.p50).toBe(5);
+  });
+
+  it("validates CommitFailure boundaries, upgrades LayerfsQuotaDO 507 rejections to workspace_quota, and keeps operation_unknown idempotent without command replay", async () => {
+    const encoder = new TextEncoder();
+    const validCommitFailure = {
+      stage: "commit_cli" as const,
+      errorClass: "cli_rejected" as const,
+      cliCode: "Failed" as const,
+      cliPhase: "publish" as const,
+      exitCode: 125,
+      ms: 820,
+    };
+
+    // 1. nativeSandboxClient strips leaky issues on persistence_failed and converts commit crash / invalid output into operation_unknown
+    const leakyClient = nativeSandboxClient({
+      container: async () => ({
+        exec: async () => ({
+          output: async () => ({
+            exitCode: 1,
+            stdout: encoder.encode(JSON.stringify({
+              error: "persistence_failed",
+              issues: { ...validCommitFailure, stderr: "https://secret.test/token=abc" },
+            })),
+            stderr: new Uint8Array(),
+          }),
+        }) as unknown as Awaited<ReturnType<NativeContainer["exec"]>>,
+      }),
+    });
+    await expect(leakyClient.layerfsCommit!("op:leaky")).rejects.toMatchObject({ message: "persistence_failed", issues: undefined });
+    expect(parseCommitFailure({ ...validCommitFailure, url: "https://leak" })).toBeUndefined();
+
+    const leakyInlineReported: unknown[] = [];
+    const leakyInlineClient = nativeSandboxClient({
+      container: async () => ({
+        exec: async () => ({
+          output: async () => ({
+            exitCode: 0,
+            stdout: encoder.encode(JSON.stringify({
+              stdout: "ok", stderr: "", code: 0, timedOut: false, truncated: false,
+              layerfsCommit: {
+                status: "failed", committed: false, commit: null, error: "workspace_quota",
+                issues: { ...validCommitFailure, extraLeak: "https://secret.test" },
+              },
+            })),
+            stderr: new Uint8Array(),
+          }),
+        }) as unknown as Awaited<ReturnType<NativeContainer["exec"]>>,
+      }),
+      workspaceRoot: () => "/workspace",
+    });
+    await leakyInlineClient.exec("echo hi", {
+      timeoutMs: 5000,
+      layerfsCommitMessage: "op:inline-leaky",
+      onLayerfsCommit: c => leakyInlineReported.push(c),
+    });
+    expect(leakyInlineReported[0]).toEqual({ kind: "error", status: "failed", error: "workspace_quota" });
+
+    const validClient = nativeSandboxClient({
+      container: async () => ({
+        exec: async () => ({
+          output: async () => ({
+            exitCode: 1,
+            stdout: encoder.encode(JSON.stringify({ error: "persistence_failed", issues: validCommitFailure })),
+            stderr: new Uint8Array(),
+          }),
+        }) as unknown as Awaited<ReturnType<NativeContainer["exec"]>>,
+      }),
+    });
+    await expect(validClient.layerfsCommit!("op:valid")).rejects.toMatchObject({ message: "persistence_failed", issues: validCommitFailure });
+
+    const crashClient = nativeSandboxClient({
+      container: async () => ({
+        exec: async () => ({
+          output: async () => ({
+            exitCode: 137,
+            stdout: new Uint8Array(),
+            stderr: encoder.encode("Killed"),
+          }),
+        }) as unknown as Awaited<ReturnType<NativeContainer["exec"]>>,
+      }),
+    });
+    await expect(crashClient.layerfsCommit!("op:crash")).rejects.toMatchObject({
+      message: "operation_unknown",
+      issues: { stage: "commit_parse", errorClass: "nonzero_exit", exitCode: 137 },
+    });
+
+    const disconnectClient = nativeSandboxClient({
+      container: async () => ({
+        exec: async () => { throw new Error("socket closed mid-commit"); },
+      }),
+    });
+    await expect(disconnectClient.layerfsCommit!("op:disconnect")).rejects.toMatchObject({
+      message: "operation_unknown",
+      issues: { stage: "persist_unknown", errorClass: "container_unavailable" },
+    });
+
+    // 2. SandboxDO + LayerfsQuotaDO 507-unknown upgrade (via inline exec commit) -> workspace_quota (warn) + OOM commit -> operation_unknown (error, idempotent replay) + subsequent op writable
+    let putRejectedQuota = 0;
+    let commitOutcomeMode: "quota_507_unknown" | "oom_unknown" | "ok" = "quota_507_unknown";
+    let fakeReady = false;
+    const execCalls: string[] = [];
+    const writtenPaths: string[] = [];
+
+    await runInDurableObject(env.SANDBOX.getByName("owner"), async inst => {
+      Object.assign((inst as unknown as { env: Record<string, unknown> }).env, {
+        LAYERFS_STORE: { fetch: async () => Response.json({ state: "mark_history", head_seq: 1, incarnation: 1 }) } as unknown as Fetcher,
+        LAYERFS_STORE_TOKEN: "test-store-tok",
+        LAYERFS_SIGNING_KEY: "test-signing-key",
+        PUBLIC_ORIGIN: "https://joule.test",
+      });
+      const wsDeps = (inst as unknown as { workspace: { deps: Record<string, unknown> } }).workspace.deps;
+      Object.assign(wsDeps, {
+        layerfsConfig: async () => ({
+          storeBaseUrl: "https://joule.test/_internal/layerfs", storeKey: "0".repeat(32), r2Endpoint: "https://r2.test", r2Bucket: "b", r2Prefix: "p",
+          storeToken: "tok", r2AccessKey: "ak", r2SecretKey: "sk", project: "workspace", branch: "work",
+        }),
+        layerfsQuotaSummary: async () => ({ metrics: { putRejectedQuota } }),
+        runtimeReady: () => fakeReady,
+        resetRuntime: async () => { const prev = fakeReady; fakeReady = false; return prev; },
+        runtime: {
+          layerfsMount: async () => { fakeReady = true; return { mounted: true as const, path: "/workspace" }; },
+          layerfsCommit: async () => {
+            if (commitOutcomeMode === "oom_unknown") {
+              throw new SandboxError("operation_unknown", {
+                stage: "commit_cli", errorClass: "oom_killed", oomKilled: true, exitCode: 137, ms: 10824,
+              });
+            }
+            return { committed: true, commit: "c-recovered" };
+          },
+          layerfsUnmount: async () => {},
+          exec: async (command: string, opts?: { onLayerfsCommit?: (commit: unknown) => void }) => {
+            execCalls.push(command);
+            if (commitOutcomeMode === "quota_507_unknown") {
+              putRejectedQuota += 3;
+              opts?.onLayerfsCommit?.({
+                kind: "error",
+                status: "unknown",
+                error: "operation_unknown",
+                issues: { stage: "commit_cli", errorClass: "cli_outcome_unknown", cliCode: "Unknown", cliPhase: "publish", exitCode: 125, ms: 950 },
+                timing: { helperMs: 950, cliMs: 940 },
+              });
+            } else if (commitOutcomeMode === "oom_unknown") {
+              opts?.onLayerfsCommit?.({
+                kind: "error",
+                status: "unknown",
+                error: "operation_unknown",
+                issues: { stage: "commit_cli", errorClass: "oom_killed", oomKilled: true, exitCode: 137, ms: 10824 },
+                timing: { helperMs: 10824, cliMs: 10820 },
+              });
+            } else {
+              opts?.onLayerfsCommit?.({ kind: "ok", status: "committed", committed: true, commit: "c-recovered" });
+            }
+            return { stdout: "ok", stderr: "", code: 0, timedOut: false, truncated: false };
+          },
+          readFile: async () => ({ text: "ok", startLine: 1, endLine: 1, totalLines: 1 }),
+          writeFile: async (p: string) => { writtenPaths.push(p); return { bytes: 4 }; },
+          editFile: async () => ({ replaced: 1 }),
+          readBlob: async () => new Uint8Array([1]),
+        },
+      });
+    });
+
+    expect((await env.SANDBOX.getByName("owner").setStorageMode("layerfs")).storage).toBe("layerfs");
+
+    const seen = scriptedModel([
+      { name: "codemode", args: { code: 'try { text(await tools.bash({ command: "echo fill" })); } catch (e) { text("Q:" + String(e)); }' } },
+      { name: "", args: {} },
+      { name: "codemode", args: { code: 'try { text(await tools.bash({ command: "echo big" })); } catch (e) { text("U:" + String(e)); }' } },
+      { name: "", args: {} },
+    ]);
+
+    // 2a. Gateway 507 mapped as CLI Unknown + LayerfsQuotaDO.putRejectedQuota delta -> upgraded to workspace_quota
+    await env.THREAD.getByName("owner").submit(input(831, "配额拒绝识别测试", 10000001));
+    expect(seen.outputs[0]).toContain("Q:");
+    expect(seen.outputs[0]).toContain("workspace_quota");
+    expect(seen.outputs[0]).toContain("配额或容量上限拒绝提交");
+    expect(seen.outputs[0]).toContain("配额拒绝=3");
+    expect(fakeReady).toBe(false);
+
+    // 2b. OOM during inline commit -> operation_unknown with commitFailure telemetry, persisted unknown replay without re-running command
+    commitOutcomeMode = "oom_unknown";
+    await env.THREAD.getByName("owner").submit(input(832, "提交未知结果测试", 10000001));
+    expect(seen.outputs[1]).toContain("U:");
+    expect(seen.outputs[1]).toContain("operation_unknown");
+    expect(seen.outputs[1]).toContain("工作区提交结果未知");
+    expect(seen.outputs[1]).toContain("OOM=true");
+    expect(seen.outputs[1]).toContain("退出码=137");
+    expect(fakeReady).toBe(false);
+
+    const adminApi = createWorkspaceAdminApi({ sandbox: () => env.SANDBOX.getByName("owner") });
+    const summaryAfterOom = await adminApi.summary();
+    expect(summaryAfterOom.layerfs?.lastColdStart).toMatchObject({
+      operation: "exec",
+      commitStatus: "unknown",
+      committed: false,
+      failedAt: "commit",
+      commitFailure: { stage: "commit_cli", errorClass: "oom_killed", oomKilled: true, exitCode: 137, ms: 10824 },
+    });
+
+    const directUnknown = await env.SANDBOX.getByName("owner").run({ operationId: "op-oom-replay", operation: { kind: "exec", command: "echo never-replay" } });
+    expect(directUnknown).toMatchObject({
+      status: "unknown",
+      operationId: "op-oom-replay",
+      issues: { stage: "commit_cli", errorClass: "oom_killed", oomKilled: true, exitCode: 137 },
+    });
+    commitOutcomeMode = "ok";
+    const replayedUnknown = await env.SANDBOX.getByName("owner").run({ operationId: "op-oom-replay", operation: { kind: "exec", command: "echo never-replay" } });
+    expect(replayedUnknown).toEqual(directUnknown);
+    expect(execCalls).toEqual(["echo fill", "echo big", "echo never-replay"]);
+
+    // 2c. Subsequent brand-new write succeeds cleanly after reset without replaying previous failed/unknown commands
+    const nextOp = await env.SANDBOX.getByName("owner").run({ operationId: "op-fresh-write", operation: { kind: "write", path: "fresh.txt", text: "safe" } });
+    expect(nextOp).toEqual({ status: "committed", result: { bytes: 4 } });
+    expect(writtenPaths).toEqual(["/workspace/fresh.txt"]);
+
+    const logRes = await adminFetch("GET", "/admin/logs?subsystem=sandbox&limit=20");
+    expect(logRes.status).toBe(200);
+    const logs = ((await logRes.json()) as { logs: Array<{ event: string; level?: string; code?: string; detail?: Record<string, unknown> }> }).logs;
+    expect(logs.some(l => l.event === "workspace_op_failed" && l.level === "warn" && l.code === "workspace_quota" && l.detail?.quotaRejected === 3)).toBe(true);
+    expect(logs.some(l => l.event === "sandbox_tool_failed" && l.level === "warn" && l.code === "workspace_quota" && l.detail?.commitErrorClass === "quota_exceeded")).toBe(true);
+    expect(logs.some(l => l.event === "workspace_op_failed" && l.level === "error" && l.code === "operation_unknown" && l.detail?.commitErrorClass === "oom_killed" && l.detail?.oomKilled === true)).toBe(true);
+    expect(logs.some(l => l.event === "sandbox_tool_failed" && l.level === "error" && l.code === "operation_unknown" && l.detail?.exitCode === 137)).toBe(true);
   });
 });

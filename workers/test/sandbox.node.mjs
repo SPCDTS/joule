@@ -6,7 +6,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, symlinkSyn
 import path from "node:path";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
-import { classifyLayerfsCommit, createSandboxRuntime, extractLayerfsCommitTiming, layerfsLaunch, resolveInside, tailCollector, OUTPUT_CAP } from "../sandbox/runtime.mjs";
+import { classifyLayerfsCommit, classifyLayerfsCommitFailure, createSandboxRuntime, extractLayerfsCommitTiming, layerfsLaunch, resolveInside, tailCollector, OUTPUT_CAP } from "../sandbox/runtime.mjs";
 import { workspaceControl } from "../sandbox/workspace.mjs";
 
 const base = realpathSync(mkdtempSync(path.join(tmpdir(), "sandbox-node-")));
@@ -433,7 +433,14 @@ test("layerfsMount reports sanitized sub-stage failures without leaking secrets 
 
     mountedNow = true;
     assert.deepEqual(await rt.layerfsMount(mountCfg), { mounted: true, path: workspaceMountRoot });
-    await assert.rejects(() => rt.layerfsCommit({ message: "test" }), err => err.message === "persistence_failed");
+    await assert.rejects(() => rt.layerfsCommit({ message: "test" }), err => {
+      assert.equal(err.message, "persistence_failed");
+      assert.equal(err.issues.stage, "commit_cli");
+      assert.equal(err.issues.errorClass, "gateway_unavailable");
+      assert.equal(err.issues.cliCode, "Unavailable");
+      assert.equal(err.issues.exitCode, 125);
+      return true;
+    });
 
     // 7. existingOnly mount (used by prewarm) mounts existing project/branch cleanly and refuses to run project init or branch fork
     writeScenario({
@@ -820,7 +827,9 @@ test("exec with inline commitMessage runs single-call commit across read-only, w
     assert.equal(commitTimed.layerfsCommit?.status, "unknown");
     assert.equal(commitTimed.layerfsCommit?.committed, false);
     assert.equal(commitTimed.layerfsCommit?.commit, null);
-    assert.equal(commitTimed.layerfsCommit?.error, "sandbox_unavailable");
+    assert.equal(commitTimed.layerfsCommit?.error, "operation_unknown");
+    assert.equal(commitTimed.layerfsCommit?.issues?.stage, "commit_timeout");
+    assert.equal(commitTimed.layerfsCommit?.issues?.errorClass, "cli_timeout");
     assert.equal(typeof commitTimed.layerfsCommit?.timing?.cliMs, "number");
 
     // 6. Invalid commitMessage and path boundary rejected cleanly
@@ -854,5 +863,186 @@ test("exec with inline commitMessage runs single-call commit across read-only, w
     assert.equal(loadState().commitCalls, scratchCallsBefore);
   } finally {
     rmSync(baseDir, { recursive: true, force: true });
+  }
+});
+
+test("layerfsCommit separates quota refusals, definite failures, OOM/timeout/unknown outcomes without leaking stderr, paths, or secrets", async () => {
+  // 1. Unit-level mapping checks across LayerFS CLI public codes & raw stderr fallbacks
+  const capRes = classifyLayerfsCommitFailure({
+    ok: false,
+    exitCode: 125,
+    stderr: JSON.stringify({
+      error: "Capacity",
+      message: "store full at https://secret.example/store_tok=abc /var/lib/layerfs/secret",
+      detail: { phase: "Commit Publish", code: "NoSpace", attempted: false },
+    }),
+  }, { ms: 420.4 });
+  assert.equal(capRes.code, "workspace_quota");
+  assert.deepEqual(capRes.issues, {
+    stage: "commit_cli",
+    errorClass: "no_space",
+    cliCode: "Capacity",
+    cliPhase: "publish",
+    attempted: false,
+    exitCode: 125,
+    ms: 420,
+  });
+  assert.equal(JSON.stringify(capRes.issues).includes("secret.example"), false);
+  assert.equal(JSON.stringify(capRes.issues).includes("/var/lib/layerfs"), false);
+
+  const tooLargeRes = classifyLayerfsCommitFailure({
+    ok: false,
+    exitCode: 125,
+    stderr: JSON.stringify({ error: "InvalidInput", detail: { code: "TooLarge", phase: "construct" } }),
+  }, { ms: 12 });
+  assert.equal(tooLargeRes.code, "workspace_quota");
+  assert.equal(tooLargeRes.issues.errorClass, "payload_too_large");
+  assert.equal(tooLargeRes.issues.cliCode, "InvalidInput");
+  assert.equal(tooLargeRes.issues.cliPhase, "construct");
+
+  const daemonDropRes = classifyLayerfsCommitFailure({
+    ok: false,
+    exitCode: 125,
+    stderr: JSON.stringify({ error: "Unavailable", outcome: "unknown", attempted: true, detail: { phase: "Commit Publish" } }),
+  }, { ms: 900 });
+  assert.equal(daemonDropRes.code, "operation_unknown");
+  assert.equal(daemonDropRes.issues.errorClass, "cli_outcome_unknown");
+  assert.equal(daemonDropRes.issues.attempted, true);
+
+  const stoppedRes = classifyLayerfsCommitFailure({
+    ok: false,
+    exitCode: 130,
+    stderr: JSON.stringify({ error: "Stopped", detail: { phase: "publish" } }),
+  }, { ms: 300 });
+  assert.equal(stoppedRes.code, "operation_unknown");
+  assert.equal(stoppedRes.issues.errorClass, "cli_stopped");
+
+  const busyRes = classifyLayerfsCommitFailure({
+    ok: false,
+    exitCode: 125,
+    stderr: JSON.stringify({ error: "Busy", detail: { phase: "admission" } }),
+  }, { ms: 55 });
+  assert.equal(busyRes.code, "persistence_failed");
+  assert.equal(busyRes.issues.errorClass, "cli_busy");
+
+  const fallback507 = classifyLayerfsCommitFailure({ ok: false, exitCode: 1, stderr: "R2 HTTP 507 InsufficientStorage at https://secret.example/key" }, { ms: 10 });
+  assert.equal(fallback507.code, "workspace_quota");
+  assert.equal(fallback507.issues.errorClass, "quota_exceeded");
+  assert.equal(JSON.stringify(fallback507.issues).includes("secret.example"), false);
+
+  const fallbackTimeout = classifyLayerfsCommitFailure({ ok: false, timedOut: true, exitCode: null, oomKilled: false, stderr: "raw secret line" }, { ms: 60000 });
+  assert.equal(fallbackTimeout.code, "operation_unknown");
+  assert.deepEqual(fallbackTimeout.issues, { stage: "commit_timeout", errorClass: "cli_timeout", ms: 60000 });
+
+  const enospcSpawn = classifyLayerfsCommitFailure({ ok: false, spawnErrorCode: "ENOSPC", exitCode: 127, stderr: "ENOSPC /var/lib/layerfs" }, { ms: 3 });
+  assert.equal(enospcSpawn.code, "workspace_quota");
+  assert.equal(enospcSpawn.issues.stage, "commit_prepare");
+  assert.equal(enospcSpawn.issues.errorClass, "no_space");
+
+  // 2. End-to-end runtime.layerfsCommit checks: real timeout, OOM, SIGKILL, Capacity with raw stderr secrets stripped
+  const lfsBase = mkdtempSync(path.join(tmpdir(), "joule-lfs-commit-diag-"));
+  const workspaceRoot = path.join(lfsBase, "workspace");
+  const layerfsRoot = path.join(lfsBase, "layerfs");
+  const modePath = path.join(lfsBase, "mode.txt");
+  const fakeJsPath = path.join(lfsBase, "fake-layerfs.mjs");
+  const fakeBin = path.join(lfsBase, "bin", "layerfs");
+  mkdirSync(workspaceRoot, { recursive: true });
+  mkdirSync(layerfsRoot, { recursive: true });
+  mkdirSync(path.dirname(fakeBin), { recursive: true });
+  writeFileSync(fakeJsPath, `
+    import fs from "node:fs";
+    const mode = fs.readFileSync(${JSON.stringify(modePath)}, "utf8").trim();
+    if (mode === "quota") {
+      process.stderr.write(JSON.stringify({
+        error: "Capacity",
+        message: "secret https://r2.internal/AKIASECRETKEY123456 /workspace/part9.bin",
+        detail: { phase: "Commit Publish", code: "Capacity", attempted: false },
+      }));
+      process.exit(125);
+    }
+    if (mode === "oom") {
+      process.stderr.write("Killed");
+      process.exit(137);
+    }
+    if (mode === "sigkill") {
+      process.kill(process.pid, "SIGKILL");
+    }
+    if (mode === "hang") {
+      setTimeout(() => {}, 5000);
+    }
+  `);
+  writeFileSync(fakeBin, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(fakeJsPath)} "$@"\n`);
+  chmodSync(fakeBin, 0o755);
+
+  const oomCounts = [];
+  const makeRt = (extra = {}) => createSandboxRuntime({
+    scratchRoot: workspaceRoot,
+    exportOutRoot: path.join(lfsBase, "out"),
+    stateRoot: path.join(lfsBase, "skill-state"),
+    skillOutRoot: path.join(lfsBase, "skill-out"),
+    layerfs: true,
+    layerfsRoot,
+    layerfsBin: fakeBin,
+    workspaceMountRoot: workspaceRoot,
+    fuseDevicePath: "",
+    isWorkspaceMounted: () => true,
+    readOomKillCount: () => oomCounts.shift() ?? 0,
+    ...extra,
+  });
+  const rt = makeRt();
+
+  try {
+    writeFileSync(modePath, "quota");
+    await assert.rejects(() => rt.layerfsCommit({ message: "op:quota" }), err => {
+      assert.equal(err.message, "workspace_quota");
+      assert.equal(err.issues.stage, "commit_cli");
+      assert.equal(err.issues.errorClass, "quota_exceeded");
+      assert.equal(err.issues.cliCode, "Capacity");
+      assert.equal(err.issues.cliPhase, "publish");
+      assert.equal(err.issues.exitCode, 125);
+      const serialized = JSON.stringify(err.issues);
+      assert.equal(serialized.includes("AKIA"), false);
+      assert.equal(serialized.includes("r2.internal"), false);
+      assert.equal(serialized.includes("part9.bin"), false);
+      return true;
+    });
+
+    writeFileSync(modePath, "oom");
+    oomCounts.push(0, 1);
+    await assert.rejects(() => rt.layerfsCommit({ message: "op:oom" }), err => {
+      assert.equal(err.message, "operation_unknown");
+      assert.equal(err.issues.errorClass, "oom_killed");
+      assert.equal(err.issues.oomKilled, true);
+      assert.equal(err.issues.exitCode, 137);
+      return true;
+    });
+
+    writeFileSync(modePath, "sigkill");
+    await assert.rejects(() => rt.layerfsCommit({ message: "op:sigkill" }), err => {
+      assert.equal(err.message, "operation_unknown");
+      assert.equal(err.issues.errorClass, "process_killed");
+      assert.equal(err.issues.signal, "SIGKILL");
+      return true;
+    });
+
+    writeFileSync(modePath, "hang");
+    const shortTimeoutRt = makeRt({ layerfsCommitTimeoutMs: 50 });
+    await assert.rejects(() => shortTimeoutRt.layerfsCommit({ message: "op:timeout" }), err => {
+      assert.equal(err.message, "operation_unknown");
+      assert.equal(err.issues.stage, "commit_timeout");
+      assert.equal(err.issues.errorClass, "cli_timeout");
+      return true;
+    });
+
+    writeFileSync(modePath, "quota");
+    const inlineQuota = await rt.exec({ command: "printf ok", timeoutMs: 5000, commitMessage: "op:inline-quota" });
+    assert.equal(inlineQuota.code, 0);
+    assert.equal(inlineQuota.layerfsCommit?.status, "failed");
+    assert.equal(inlineQuota.layerfsCommit?.error, "workspace_quota");
+    assert.equal(inlineQuota.layerfsCommit?.issues?.cliCode, "Capacity");
+    assert.equal(inlineQuota.layerfsCommit?.issues?.cliPhase, "publish");
+    assert.equal(JSON.stringify(inlineQuota.layerfsCommit?.issues).includes("AKIA"), false);
+  } finally {
+    rmSync(lfsBase, { recursive: true, force: true });
   }
 });

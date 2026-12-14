@@ -1,4 +1,4 @@
-import { LAYERFS_COMMIT_STATUSES, type LayerfsCommitStatus, type LayerfsCommitTiming, type SandboxOpTiming, type WorkspaceSetupFailure } from "./client";
+import { LAYERFS_COMMIT_STATUSES, parseCommitFailure, parseWorkspaceSetupFailure, type CommitFailure, type LayerfsCommitStatus, type LayerfsCommitTiming, type SandboxOpTiming, type WorkspaceSetupFailure } from "./client";
 import type { MountTiming } from "./mount-profile";
 
 export const layerfsMountProbeEnabled = (env: { PUBLIC_ORIGIN?: string; SANDBOX_COLD_TIMING?: string }) =>
@@ -22,6 +22,7 @@ export type ColdStart = {
   executeDetail?: SandboxOpTiming;
   commitDetail?: LayerfsCommitTiming;
   setupFailure?: WorkspaceSetupFailure;
+  commitFailure?: CommitFailure;
   failedAt?: LayerfsTimingPhase;
   commitStatus: LayerfsCommitStatus;
   committed: boolean;
@@ -39,6 +40,7 @@ export type WarmOperationSample = {
   commitMs?: number;
   executeDetail?: SandboxOpTiming;
   commitDetail?: LayerfsCommitTiming;
+  commitFailure?: CommitFailure;
   samplingOverheadMs?: number;
 };
 
@@ -161,10 +163,24 @@ export function parseLayerfsTimingState(raw: string | null | undefined): Layerfs
     copyCounts(rec.coldCommitCounts, base.coldCommitCounts);
     copyCounts(rec.warmCommitCounts, base.warmCommitCounts);
     if (rec.lastColdStart && typeof rec.lastColdStart === "object" && !Array.isArray(rec.lastColdStart)) {
-      base.lastColdStart = rec.lastColdStart as ColdStart;
+      const cold = { ...(rec.lastColdStart as ColdStart) };
+      if (cold.setupFailure !== undefined) {
+        const validSetup = parseWorkspaceSetupFailure(cold.setupFailure);
+        if (validSetup) cold.setupFailure = validSetup; else delete cold.setupFailure;
+      }
+      if (cold.commitFailure !== undefined) {
+        const validCommit = parseCommitFailure(cold.commitFailure);
+        if (validCommit) cold.commitFailure = validCommit; else delete cold.commitFailure;
+      }
+      base.lastColdStart = cold;
     }
     if (rec.lastWarmSample && typeof rec.lastWarmSample === "object" && !Array.isArray(rec.lastWarmSample)) {
-      base.lastWarmSample = rec.lastWarmSample as WarmOperationSample;
+      const warmSample = { ...(rec.lastWarmSample as WarmOperationSample) };
+      if (warmSample.commitFailure !== undefined) {
+        const validCommit = parseCommitFailure(warmSample.commitFailure);
+        if (validCommit) warmSample.commitFailure = validCommit; else delete warmSample.commitFailure;
+      }
+      base.lastWarmSample = warmSample;
     }
     for (const [key, rawBucket] of Object.entries(rec.buckets as Record<string, unknown>)) {
       if (!rawBucket || typeof rawBucket !== "object" || Array.isArray(rawBucket)) continue;
@@ -381,6 +397,7 @@ export class LayerfsOpTimer {
   executeDetail?: SandboxOpTiming;
   commitDetail?: LayerfsCommitTiming;
   setupFailure?: WorkspaceSetupFailure;
+  commitFailure?: CommitFailure;
   failedAt?: LayerfsTimingPhase;
   outcome: "ok" | "failed" | "unknown" = "ok";
   commitStatus: LayerfsCommitStatus = "skipped";
@@ -413,6 +430,7 @@ export class LayerfsOpTimer {
       ...(this.executeDetail ? { executeDetail: this.executeDetail } : {}),
       ...(this.commitDetail ? { commitDetail: this.commitDetail } : {}),
       ...(this.setupFailure ? { setupFailure: this.setupFailure } : {}),
+      ...(this.commitFailure ? { commitFailure: this.commitFailure } : {}),
       ...(this.failedAt ? { failedAt: this.failedAt } : {}),
       commitStatus: this.commitStatus,
       committed: this.commitStatus === "committed",
@@ -432,6 +450,7 @@ export class LayerfsOpTimer {
       ...(this.phases.commit !== undefined ? { commitMs: this.phases.commit } : {}),
       ...(this.executeDetail ? { executeDetail: this.executeDetail } : {}),
       ...(this.commitDetail ? { commitDetail: this.commitDetail } : {}),
+      ...(this.commitFailure ? { commitFailure: this.commitFailure } : {}),
       ...(samplingOverheadMs !== undefined ? { samplingOverheadMs: roundMs(samplingOverheadMs) } : {}),
     };
   }

@@ -3,7 +3,7 @@ import { inflateSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 import { buildRruleFromPreset, formatRelativeTime, formatRruleZh, formatScheduleRuleZh, formatUtcToBeijingInput, parseBeijingInputToUtc, parseRruleToPreset } from "../browser/ops-format";
 import { buildPairingPayload } from "../src/cua/pairing";
-import { BASH_OUTPUT_MAX_BYTES, classifyContainerExit, extractWorkspaceSetupFailure, formatBashOutput, formatSandboxFailure, parseWorkspaceSetupFailure, workspaceSetupDiagDetail, type WorkspaceSetupFailure } from "../src/sandbox/client";
+import { BASH_OUTPUT_MAX_BYTES, classifyContainerExit, commitFailureDiagDetail, extractCommitFailure, extractWorkspaceSetupFailure, formatBashOutput, formatSandboxFailure, isLoggableSandboxFailure, parseCommitFailure, parseWorkspaceSetupFailure, SandboxError, workspaceSetupDiagDetail, type CommitFailure, type WorkspaceSetupFailure } from "../src/sandbox/client";
 import { createEmptyTimingState, MAX_WARM_BUCKET_SAMPLES, parseLayerfsTimingState, recordColdSample, recordWarmSample, summarizeWarmTiming } from "../src/sandbox/startup";
 import { classifyError } from "../src/shared/diagnostics";
 import { beijingUtcMsToLunar, formatLunarRuleZh, lunarDateLabelAt, lunarToBeijingUtcMs, missedLunarFires, nextLunarFireAt, validateLunarRule } from "../src/shared/lunar";
@@ -347,6 +347,83 @@ describe("workspace setup failure schema & formatting", () => {
     const unknownMsg = formatSandboxFailure("operation_unknown");
     expect(unknownMsg).toContain("命令执行状态未知");
     expect(unknownMsg).toContain("不要盲目重试有副作用的命令");
+  });
+
+  it("validates CommitFailureSchema strictly, rejects leaks, and separates quota, failure, and unknown commit guidance", () => {
+    const validQuota: CommitFailure = {
+      stage: "commit_cli",
+      errorClass: "quota_exceeded",
+      cliCode: "Capacity",
+      cliPhase: "publish",
+      attempted: true,
+      quotaRejected: 2,
+      exitCode: 125,
+      ms: 10824,
+    };
+    expect(parseCommitFailure(validQuota)).toEqual(validQuota);
+    expect(parseCommitFailure({ ...validQuota, stderr: "https://secret.test/token", url: "https://x" })).toBeUndefined();
+    expect(parseCommitFailure({ ...validQuota, stage: "arbitrary" })).toBeUndefined();
+    expect(parseCommitFailure({ ...validQuota, cliPhase: "/var/lib/layerfs/secret" })).toBeUndefined();
+    expect(parseCommitFailure({ ...validQuota, signal: "kill -9" })).toBeUndefined();
+
+    const quotaErr = new Error(`workspace_quota:${JSON.stringify(validQuota)}`);
+    expect(extractCommitFailure(quotaErr)).toEqual(validQuota);
+    expect(extractCommitFailure(new Error(`workspace_quota:${JSON.stringify({ ...validQuota, extra: "leak" })}`))).toBeUndefined();
+    expect(classifyError(quotaErr).code).toBe("workspace_quota");
+    expect(isLoggableSandboxFailure("workspace_quota", quotaErr)).toBe(true);
+    expect(isLoggableSandboxFailure("workspace_quota", new SandboxError("workspace_quota", [{ path: "/scratch", code: "scratch_too_large" }]))).toBe(false);
+    expect(commitFailureDiagDetail(validQuota)).toEqual({
+      commitStage: "commit_cli",
+      commitErrorClass: "quota_exceeded",
+      commitMs: 10824,
+      cliCode: "Capacity",
+      cliPhase: "publish",
+      attempted: true,
+      quotaRejected: 2,
+      exitCode: 125,
+    });
+
+    const quotaMsg = formatSandboxFailure("workspace_quota", quotaErr);
+    expect(quotaMsg).toContain("workspace_quota");
+    expect(quotaMsg).toContain("命令已执行");
+    expect(quotaMsg).toContain("配额或容量上限拒绝提交");
+    expect(quotaMsg).toContain("阶段=commit_cli");
+    expect(quotaMsg).toContain("分类=quota_exceeded");
+    expect(quotaMsg).toContain("CLI码=Capacity");
+    expect(quotaMsg).toContain("配额拒绝=2");
+
+    const scratchQuotaMsg = formatSandboxFailure("workspace_quota", new SandboxError("workspace_quota", [{ path: "/scratch", code: "scratch_too_large" }]));
+    expect(scratchQuotaMsg).toContain("/scratch 归档单次非缓存内容最多 32MiB");
+
+    const unknownCommit: CommitFailure = {
+      stage: "commit_timeout",
+      errorClass: "oom_killed",
+      oomKilled: true,
+      signal: "SIGKILL",
+      ms: 10824,
+    };
+    const unknownRpcErr = new Error(`operation_unknown:${JSON.stringify(unknownCommit)}`);
+    expect(extractCommitFailure(unknownRpcErr)).toEqual(unknownCommit);
+    expect(classifyError(unknownRpcErr).code).toBe("operation_unknown");
+    const unknownMsg = formatSandboxFailure("operation_unknown", unknownRpcErr);
+    expect(unknownMsg).toContain("命令已执行，但工作区提交结果未知");
+    expect(unknownMsg).toContain("严禁盲目重试有副作用的命令");
+    expect(unknownMsg).toContain("阶段=commit_timeout");
+    expect(unknownMsg).toContain("OOM=true");
+    expect(unknownMsg).toContain("信号=SIGKILL");
+
+    const persistCommit: CommitFailure = {
+      stage: "commit_cli",
+      errorClass: "cli_rejected",
+      cliCode: "Failed",
+      cliPhase: "publish",
+      exitCode: 125,
+      ms: 420,
+    };
+    const persistMsg = formatSandboxFailure("persistence_failed", new Error(`persistence_failed:${JSON.stringify(persistCommit)}`));
+    expect(persistMsg).toContain("命令已执行，但持久化失败");
+    expect(persistMsg).toContain("阶段=commit_cli");
+    expect(persistMsg).toContain("提交段=publish");
   });
 });
 

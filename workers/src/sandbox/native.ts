@@ -2,7 +2,7 @@ import { type DirectoryBackup, type DirectoryBackupRecord, Files, SandboxFileErr
 import { Type, type Static, type TSchema } from "typebox";
 import { Check } from "typebox/value";
 import { FILE_MAX_BYTES } from "../media/model";
-import { decodeFileRead, EXEC_MAX_TIMEOUT_MS, OUT_ROOT, parseWorkspaceSetupFailure, relativeSandboxPath, SandboxError, sandboxFailure, sandboxPath, SCRATCH_ROOT, SKILL_OUT_ROOT, WORKSPACE_ROOT, type InlineLayerfsCommit, type LayerfsMountConfig, type SandboxClient, type SandboxOpTiming } from "./client";
+import { decodeFileRead, EXEC_MAX_TIMEOUT_MS, OUT_ROOT, parseCommitFailure, parseWorkspaceSetupFailure, relativeSandboxPath, SandboxError, sandboxFailure, sandboxPath, SCRATCH_ROOT, SKILL_OUT_ROOT, WORKSPACE_ROOT, type CommitFailure, type InlineLayerfsCommit, type LayerfsMountConfig, type SandboxClient, type SandboxOpTiming } from "./client";
 import { ExecLayerfsCommitSchema, LayerfsCommitOutputSchema, MountProfile, OpHelperTimingSchema } from "./mount-profile";
 
 export type NativeContainer = Pick<Container, "exec">;
@@ -68,7 +68,7 @@ export function nativeSandboxClient(deps: Dependencies): SandboxClient {
   const files = async (): Promise<NativeFiles> => { const c = await deps.container(); return deps.files ? deps.files(c) : new Files(c); };
   const helper = <S extends TSchema>(action: string, input: object, schema: S, timeoutMs = EXEC_MAX_TIMEOUT_MS, helperUser = "0:0", clocks?: HelperClocks, abortSignal?: AbortSignal): Promise<Static<S>> => boundary(async () => {
     abortSignal?.throwIfAborted();
-    const begin = clocks ? Date.now() : 0;
+    const startedAt = Date.now(), begin = clocks ? startedAt : 0;
     const container = await deps.container();
     const requested = clocks ? Date.now() : 0;
     const timeoutSignal = AbortSignal.timeout(timeoutMs + 3000);
@@ -84,13 +84,40 @@ export function nativeSandboxClient(deps: Dependencies): SandboxClient {
       clocks.execRequestMs = Math.max(0, execReturned - requested);
       clocks.roundTripMs = Math.max(0, Date.now() - begin);
     }
+    const safeExitCode = Number.isInteger(output.exitCode) && output.exitCode >= 0 && output.exitCode <= 255 ? output.exitCode : undefined;
+    const helperMs = () => Math.min(3_600_000, Math.max(0, Date.now() - startedAt));
     let value: unknown;
-    try { value = JSON.parse(decoder.decode(output.stdout)); } catch { throw new SandboxError("sandbox_unavailable"); }
+    try { value = JSON.parse(decoder.decode(output.stdout)); } catch {
+      if (action === "layerfsCommit") {
+        throw new SandboxError("operation_unknown", {
+          stage: "commit_parse",
+          errorClass: output.stdout.byteLength > 0 ? "invalid_json" : (safeExitCode !== undefined && safeExitCode > 0 ? "nonzero_exit" : "container_unavailable"),
+          ...(safeExitCode !== undefined ? { exitCode: safeExitCode } : {}),
+          ms: helperMs(),
+        } satisfies CommitFailure);
+      }
+      throw new SandboxError("sandbox_unavailable");
+    }
     if (Check(Failure, value)) {
       const code = sandboxFailure(new Error(value.error));
-      throw new SandboxError(code, code === "workspace_setup_failed" ? parseWorkspaceSetupFailure(value.issues) : value.issues);
+      const issues = code === "workspace_setup_failed"
+        ? parseWorkspaceSetupFailure(value.issues)
+        : (code === "persistence_failed" || code === "operation_unknown" || code === "workspace_quota")
+          ? parseCommitFailure(value.issues)
+          : undefined;
+      throw new SandboxError(code, issues);
     }
-    if (output.exitCode !== 0 || !Check(schema, value)) throw new SandboxError("sandbox_unavailable");
+    if (output.exitCode !== 0 || !Check(schema, value)) {
+      if (action === "layerfsCommit") {
+        throw new SandboxError("operation_unknown", {
+          stage: "commit_parse",
+          errorClass: output.exitCode !== 0 ? "nonzero_exit" : "invalid_json",
+          ...(safeExitCode !== undefined ? { exitCode: safeExitCode } : {}),
+          ms: helperMs(),
+        } satisfies CommitFailure);
+      }
+      throw new SandboxError("sandbox_unavailable");
+    }
     return value;
   });
   const workspaceHelperUser = () => resolveRoot() === WORKSPACE_ROOT ? user : "0:0";
@@ -175,8 +202,21 @@ export function nativeSandboxClient(deps: Dependencies): SandboxClient {
         : result;
     },
     layerfsCommit: async (message: string, options?: { timing?: boolean }) => {
+      const commitStarted = Date.now();
       const clocks = options?.timing ? { containerMs: 0, execRequestMs: 0, roundTripMs: 0 } : undefined;
-      const raw = await helper("layerfsCommit", { message, ...(options?.timing ? { timing: true } : {}) }, LayerfsCommitOutputSchema, LAYERFS_COMMIT_TIMEOUT_MS, "0:0", clocks);
+      let raw: Static<typeof LayerfsCommitOutputSchema>;
+      try {
+        raw = await helper("layerfsCommit", { message, ...(options?.timing ? { timing: true } : {}) }, LayerfsCommitOutputSchema, LAYERFS_COMMIT_TIMEOUT_MS, "0:0", clocks);
+      } catch (error) {
+        if (error instanceof SandboxError && error.issues === undefined && error.message === "sandbox_unavailable") {
+          throw new SandboxError("operation_unknown", {
+            stage: "persist_unknown",
+            errorClass: "container_unavailable",
+            ms: Math.min(3_600_000, Math.max(0, Date.now() - commitStarted)),
+          } satisfies CommitFailure);
+        }
+        throw error;
+      }
       const status = raw.status ?? (raw.committed === false ? "unchanged" : "unknown");
       const timing = clocks && raw.timing
         ? {
@@ -250,20 +290,25 @@ export function nativeSandboxClient(deps: Dependencies): SandboxClient {
         });
       }
       if (inlineCommit && options.onLayerfsCommit) {
-        const reportedCommit: InlineLayerfsCommit = "error" in inlineCommit
-          ? {
-              kind: "error",
-              status: inlineCommit.status,
-              error: inlineCommit.error,
-              ...(inlineCommit.timing ? { timing: inlineCommit.timing } : {}),
-            }
-          : {
-              kind: "ok",
-              status: inlineCommit.status,
-              committed: inlineCommit.committed,
-              commit: inlineCommit.commit,
-              ...(inlineCommit.timing ? { timing: inlineCommit.timing } : {}),
-            };
+        let reportedCommit: InlineLayerfsCommit;
+        if ("error" in inlineCommit) {
+          const issues = parseCommitFailure(inlineCommit.issues);
+          reportedCommit = {
+            kind: "error",
+            status: inlineCommit.status,
+            error: inlineCommit.error,
+            ...(issues ? { issues } : {}),
+            ...(inlineCommit.timing ? { timing: inlineCommit.timing } : {}),
+          };
+        } else {
+          reportedCommit = {
+            kind: "ok",
+            status: inlineCommit.status,
+            committed: inlineCommit.committed,
+            commit: inlineCommit.commit,
+            ...(inlineCommit.timing ? { timing: inlineCommit.timing } : {}),
+          };
+        }
         options.onLayerfsCommit(reportedCommit);
       }
       return clean;

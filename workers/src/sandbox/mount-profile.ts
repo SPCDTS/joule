@@ -63,7 +63,13 @@ export const ExecLayerfsCommitSchema = Type.Union([
     status: Type.Union([Type.Literal("failed"), Type.Literal("unknown")]),
     committed: Type.Literal(false),
     commit: Type.Null(),
-    error: Type.Union([Type.Literal("persistence_failed"), Type.Literal("sandbox_unavailable")]),
+    error: Type.Union([
+      Type.Literal("persistence_failed"),
+      Type.Literal("sandbox_unavailable"),
+      Type.Literal("workspace_quota"),
+      Type.Literal("operation_unknown"),
+    ]),
+    issues: Type.Optional(Type.Unknown()),
     timing: Type.Optional(CommitHelperTimingSchema),
   }, strict),
 ]);

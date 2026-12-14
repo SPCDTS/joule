@@ -672,10 +672,29 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
         ],
       };
 
+      const unknownCommitIssues = {
+        stage: "commit_cli" as const,
+        errorClass: "oom_killed" as const,
+        oomKilled: true,
+        exitCode: 137,
+        ms: 10824,
+      };
+      const quotaCommitIssues = {
+        stage: "commit_cli" as const,
+        errorClass: "quota_exceeded" as const,
+        cliCode: "Capacity" as const,
+        cliPhase: "publish" as const,
+        quotaRejected: 3,
+        exitCode: 125,
+        ms: 2100,
+      };
+
       const runSpy = vi.spyOn(SandboxDO.prototype, "run")
         .mockRejectedValueOnce(new Error(`workspace_setup_failed:${JSON.stringify(setupPayload)}`))
         .mockResolvedValueOnce({ status: "failed", error: "persistence_failed" })
-        .mockResolvedValueOnce({ status: "unknown", operationId: `sub:${sub.id}:op-unknown` });
+        .mockResolvedValueOnce({ status: "unknown", operationId: `sub:${sub.id}:op-unknown` })
+        .mockResolvedValueOnce({ status: "failed", error: "workspace_quota", issues: quotaCommitIssues })
+        .mockResolvedValueOnce({ status: "unknown", operationId: `sub:${sub.id}:op-unknown-commit`, issues: unknownCommitIssues });
 
       const setupRes = await runInDurableObject(thread("owner"), i => i.subagentCoding(sub.id, { kind: "exec", operationId: "op-setup", command: "echo hi", timeoutMs: 60_000 }));
       expect(setupRes.isError).toBe(true);
@@ -700,12 +719,29 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
       expect(unknownText).toContain("operation_unknown");
       expect(unknownText).toContain("命令执行状态未知");
       expect(unknownText).toContain("不要盲目重试有副作用的命令");
-      expect(runSpy).toHaveBeenCalledTimes(3);
 
-      const logRes = await admin("GET", "/admin/logs?subsystem=sandbox&code=workspace_setup_failed&limit=10");
+      const quotaRes = await runInDurableObject(thread("owner"), i => i.subagentCoding(sub.id, { kind: "exec", operationId: "op-quota", command: "echo hi", timeoutMs: 60_000 }));
+      expect(quotaRes.isError).toBe(true);
+      const quotaText = (quotaRes.output ?? []).map(b => b.type === "text" ? b.text : "").join("");
+      expect(quotaText).toContain("workspace_quota");
+      expect(quotaText).toContain("配额或容量上限拒绝提交");
+      expect(quotaText).toContain("配额拒绝=3");
+
+      const unknownCommitRes = await runInDurableObject(thread("owner"), i => i.subagentCoding(sub.id, { kind: "exec", operationId: "op-unknown-commit", command: "echo hi", timeoutMs: 60_000 }));
+      expect(unknownCommitRes.isError).toBe(true);
+      const unknownCommitText = (unknownCommitRes.output ?? []).map(b => b.type === "text" ? b.text : "").join("");
+      expect(unknownCommitText).toContain("operation_unknown");
+      expect(unknownCommitText).toContain("工作区提交结果未知");
+      expect(unknownCommitText).toContain("OOM=true");
+      expect(unknownCommitText).toContain("退出码=137");
+      expect(runSpy).toHaveBeenCalledTimes(5);
+
+      const logRes = await admin("GET", "/admin/logs?subsystem=sandbox&limit=20");
       expect(logRes.status).toBe(200);
-      const logs = ((await logRes.json()) as { logs: Array<{ event: string; actor?: string; detail?: Record<string, unknown> }> }).logs;
+      const logs = ((await logRes.json()) as { logs: Array<{ event: string; level?: string; code?: string; actor?: string; detail?: Record<string, unknown> }> }).logs;
       expect(logs.some(l => l.event === "sandbox_tool_failed" && l.actor === sub.id && l.detail?.failedStep === "connect" && l.detail?.connectionStep === "transport")).toBe(true);
+      expect(logs.some(l => l.event === "sandbox_tool_failed" && l.level === "warn" && l.code === "workspace_quota" && l.actor === sub.id && l.detail?.commitErrorClass === "quota_exceeded" && l.detail?.quotaRejected === 3)).toBe(true);
+      expect(logs.some(l => l.event === "sandbox_tool_failed" && l.level === "error" && l.code === "operation_unknown" && l.actor === sub.id && l.detail?.commitErrorClass === "oom_killed" && l.detail?.oomKilled === true)).toBe(true);
 
       hold.open();
       await reports("owner", 1);

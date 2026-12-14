@@ -25,7 +25,7 @@ import { ownerIds, scopeOf, type Target, type TurnKind } from "../policy";
 import { BASE_IDENTITY_RULE, CODEMODE_ROUTING_RULE, DELEGATION_RULE, DIGITAL_HOME_RULE, PI_SAFETY_RULE, SEND_RULE, WEB_RULE } from "../prompt";
 import { captureModels, requestTrace } from "../requests/capture";
 import type { RequestBinding } from "../requests/types";
-import { decodeFileRead, extractWorkspaceSetupFailure, sandboxFailure, workspaceSetupDiagDetail, type SandboxFailure } from "../sandbox/client";
+import { commitFailureDiagDetail, decodeFileRead, extractCommitFailure, extractWorkspaceSetupFailure, sandboxFailure, workspaceSetupDiagDetail, type SandboxFailure } from "../sandbox/client";
 import { workspaceExecutionEnv } from "../sandbox/execution-env";
 import { layerfsConfigured } from "../sandbox/layerfs-gateway";
 import { fileKey } from "../sandbox/object-files";
@@ -415,12 +415,17 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
       ) => {
         const turnId = (await curInput(api, c).catch(() => undefined))?.turn_id ?? undefined;
         const setup = info.code === "workspace_setup_failed" ? extractWorkspaceSetupFailure(info.error) : undefined;
+        const commit = info.code === "persistence_failed" || info.code === "workspace_quota" || info.code === "operation_unknown"
+          ? extractCommitFailure(info.error)
+          : undefined;
         logDiag(host.env, host.ctx, {
+          level: info.code === "workspace_quota" ? "warn" : "error",
           subsystem: "sandbox", thread: ns, ...(turnId ? { turnId } : {}),
           event: "sandbox_tool_failed", code: classifyError(info.error).code ?? info.code, error: info.error,
           detail: {
             tool: info.tool, sandboxCode: info.code,
             ...(setup ? workspaceSetupDiagDetail(setup) : {}),
+            ...(commit ? commitFailureDiagDetail(commit) : {}),
             ...(info.ms !== undefined ? { ms: info.ms } : {}),
             ...(info.sandboxId ? { sandboxId: info.sandboxId } : {}),
           },

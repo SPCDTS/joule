@@ -36,7 +36,7 @@ export type LayerfsCommitResult = {
 };
 export type InlineLayerfsCommit =
   | { kind: "ok"; status: Extract<LayerfsCommitStatus, "committed" | "unchanged" | "unknown">; committed: boolean; commit: string | null; timing?: LayerfsCommitTiming }
-  | { kind: "error"; status: Extract<LayerfsCommitStatus, "failed" | "unknown">; error: "persistence_failed" | "sandbox_unavailable"; timing?: LayerfsCommitTiming };
+  | { kind: "error"; status: Extract<LayerfsCommitStatus, "failed" | "unknown">; error: "persistence_failed" | "sandbox_unavailable" | "workspace_quota" | "operation_unknown"; issues?: CommitFailure; timing?: LayerfsCommitTiming };
 export const workspaceRootFor = (storage: WorkspaceStorageKind): string => storage === "layerfs" ? WORKSPACE_ROOT : SCRATCH_ROOT;
 export const SANDBOX_FAILURES = [
   "sandbox_unavailable", "path_denied", "not_found", "is_directory", "not_a_directory", "binary_file", "too_large", "output_limit",
@@ -87,19 +87,115 @@ export type WorkspaceSetupErrorClass = typeof WORKSPACE_SETUP_ERROR_CLASSES[numb
 export type WorkspaceSetupConnectionStep = typeof WORKSPACE_SETUP_CONNECTION_STEPS[number];
 export type WorkspaceSetupFailure = Static<typeof WorkspaceSetupFailureSchema>;
 
+export const COMMIT_FAILURE_STAGES = [
+  "commit_prepare",
+  "commit_cli",
+  "commit_parse",
+  "commit_timeout",
+  "persist_store",
+  "persist_unknown",
+] as const;
+export const COMMIT_ERROR_CLASSES = [
+  "quota_exceeded",
+  "payload_too_large",
+  "gateway_unavailable",
+  "cli_busy",
+  "cli_conflict",
+  "cli_invalid_input",
+  "cli_rejected",
+  "cli_stopped",
+  "cli_outcome_unknown",
+  "cli_timeout",
+  "oom_killed",
+  "process_killed",
+  "no_space",
+  "spawn_failed",
+  "nonzero_exit",
+  "invalid_json",
+  "container_unavailable",
+  "unknown",
+] as const;
+export const LAYERFS_CLI_CODES = [
+  "NotFound",
+  "Exists",
+  "InUse",
+  "Busy",
+  "Unresolved",
+  "Conflict",
+  "Dirty",
+  "Capacity",
+  "InvalidInput",
+  "Unsupported",
+  "Unavailable",
+  "Stopped",
+  "Failed",
+  "Unknown",
+] as const;
+export const COMMIT_CLI_PHASES = [
+  "admission",
+  "binding",
+  "uptodate",
+  "capture",
+  "begin",
+  "construct",
+  "finish",
+  "validate",
+  "publish",
+  "install",
+  "drain",
+  "history",
+  "kernel",
+  "teardown",
+  "receive",
+  "other",
+] as const;
+
+export const CommitFailureSchema = Type.Object({
+  stage: Type.Enum(COMMIT_FAILURE_STAGES),
+  errorClass: Type.Enum(COMMIT_ERROR_CLASSES),
+  cliCode: Type.Optional(Type.Enum(LAYERFS_CLI_CODES)),
+  cliPhase: Type.Optional(Type.Enum(COMMIT_CLI_PHASES)),
+  attempted: Type.Optional(Type.Boolean()),
+  oomKilled: Type.Optional(Type.Boolean()),
+  exitCode: Type.Optional(Type.Integer({ minimum: 0, maximum: 255 })),
+  signal: Type.Optional(Type.String({ pattern: "^SIG[A-Z0-9]{1,12}$" })),
+  quotaRejected: Type.Optional(Type.Integer({ minimum: 0, maximum: 1_000_000 })),
+  ms: Type.Integer({ minimum: 0, maximum: 3_600_000 }),
+}, { additionalProperties: false });
+
+export type CommitFailureStage = typeof COMMIT_FAILURE_STAGES[number];
+export type CommitErrorClass = typeof COMMIT_ERROR_CLASSES[number];
+export type LayerfsCliCode = typeof LAYERFS_CLI_CODES[number];
+export type CommitCliPhase = typeof COMMIT_CLI_PHASES[number];
+export type CommitFailure = Static<typeof CommitFailureSchema>;
+
+function extractTaggedSandboxIssue<T>(
+  prefixes: readonly string[],
+  parse: (raw: unknown) => T | undefined,
+  error: unknown,
+  issues?: unknown,
+): T | undefined {
+  if (issues !== undefined) return parse(issues);
+  if (error instanceof SandboxError && error.issues !== undefined) return parse(error.issues);
+  if (!(error instanceof Error)) return undefined;
+  const idx = error.message.indexOf(":");
+  if (idx <= 0 || !prefixes.includes(error.message.slice(0, idx))) return undefined;
+  const raw = error.message.slice(idx + 1).trim();
+  if (!raw.startsWith("{")) return undefined;
+  try { return parse(JSON.parse(raw)); } catch { return undefined; }
+}
+
 export const parseWorkspaceSetupFailure = (raw: unknown): WorkspaceSetupFailure | undefined =>
   Check(WorkspaceSetupFailureSchema, raw) ? raw : undefined;
 
-export const extractWorkspaceSetupFailure = (error: unknown, issues?: unknown): WorkspaceSetupFailure | undefined => {
-  if (issues !== undefined) return parseWorkspaceSetupFailure(issues);
-  if (error instanceof SandboxError && error.issues !== undefined) return parseWorkspaceSetupFailure(error.issues);
-  if (!(error instanceof Error)) return undefined;
-  const idx = error.message.indexOf(":");
-  if (idx <= 0 || error.message.slice(0, idx) !== "workspace_setup_failed") return undefined;
-  const raw = error.message.slice(idx + 1).trim();
-  if (!raw.startsWith("{")) return undefined;
-  try { return parseWorkspaceSetupFailure(JSON.parse(raw)); } catch { return undefined; }
-};
+export const extractWorkspaceSetupFailure = (error: unknown, issues?: unknown): WorkspaceSetupFailure | undefined =>
+  extractTaggedSandboxIssue(["workspace_setup_failed"], parseWorkspaceSetupFailure, error, issues);
+
+export const parseCommitFailure = (raw: unknown): CommitFailure | undefined =>
+  Check(CommitFailureSchema, raw) ? raw : undefined;
+
+export const extractCommitFailure = (error: unknown, issues?: unknown): CommitFailure | undefined =>
+  extractTaggedSandboxIssue(["persistence_failed", "workspace_quota", "operation_unknown"], parseCommitFailure, error, issues);
 
 export const workspaceSetupDiagDetail = (setup: WorkspaceSetupFailure): Record<string, string | number> => ({
   failedStep: setup.failedStep,
@@ -111,6 +207,35 @@ export const workspaceSetupDiagDetail = (setup: WorkspaceSetupFailure): Record<s
   ...(setup.exitCode !== undefined ? { exitCode: setup.exitCode } : {}),
   ...(setup.signal ? { signal: setup.signal } : {}),
 });
+
+export const commitFailureDiagDetail = (commit: CommitFailure): Record<string, string | number | boolean> => ({
+  commitStage: commit.stage,
+  commitErrorClass: commit.errorClass,
+  commitMs: commit.ms,
+  ...(commit.cliCode ? { cliCode: commit.cliCode } : {}),
+  ...(commit.cliPhase ? { cliPhase: commit.cliPhase } : {}),
+  ...(commit.attempted !== undefined ? { attempted: commit.attempted } : {}),
+  ...(commit.oomKilled !== undefined ? { oomKilled: commit.oomKilled } : {}),
+  ...(commit.exitCode !== undefined ? { exitCode: commit.exitCode } : {}),
+  ...(commit.signal ? { signal: commit.signal } : {}),
+  ...(commit.quotaRejected !== undefined ? { quotaRejected: commit.quotaRejected } : {}),
+});
+
+export const isLoggableSandboxFailure = (code: SandboxFailure, error?: unknown, issues?: unknown): boolean =>
+  isUnexpectedSandboxFailure(code) || (code === "workspace_quota" && Boolean(extractCommitFailure(error, issues)));
+
+function formatCommitTokens(commit: CommitFailure): string {
+  const parts = [`阶段=${commit.stage}`, `分类=${commit.errorClass}`];
+  if (commit.cliCode) parts.push(`CLI码=${commit.cliCode}`);
+  if (commit.cliPhase) parts.push(`提交段=${commit.cliPhase}`);
+  if (commit.attempted !== undefined) parts.push(`已投递=${commit.attempted ? "true" : "false"}`);
+  if (commit.oomKilled) parts.push("OOM=true");
+  if (commit.quotaRejected !== undefined) parts.push(`配额拒绝=${commit.quotaRejected}`);
+  if (commit.exitCode !== undefined) parts.push(`退出码=${commit.exitCode}`);
+  if (commit.signal) parts.push(`信号=${commit.signal}`);
+  parts.push(`耗时=${commit.ms}ms`);
+  return `（${parts.join("，")}）`;
+}
 
 export const SANDBOX_FAILURE_MESSAGES: Record<SandboxFailure, string> = {
   workspace_quota: "操作被拒绝：/scratch 归档单次非缓存内容最多 32MiB / 5000 个文件且禁符号链接（写入单文件上限 10MiB）；临时大文件、下载或含软链目录请放 /tmp，大交付物放 /out 或 r2://；容器已重置，未提交变更已丢弃。",
@@ -159,6 +284,10 @@ export function formatSandboxFailure(code: SandboxFailure, error?: unknown, extr
     return `${base}（${parts.join("，")}）`;
   }
   if (code === "workspace_quota") {
+    const commit = extractCommitFailure(error, extraIssues);
+    if (commit) {
+      return `workspace_quota：命令已执行，但持久存储因配额或容量上限拒绝提交（文件变更未确认落盘）；请先清理无用文件、释放空间或触发回收，不要盲目重跑有副作用的命令。${formatCommitTokens(commit)}`;
+    }
     const rawDetail = error instanceof Error && error.message.includes(":")
       ? error.message.slice(error.message.indexOf(":") + 1, 1800)
       : error instanceof SandboxError && error.issues !== undefined
@@ -167,6 +296,16 @@ export function formatSandboxFailure(code: SandboxFailure, error?: unknown, extr
           ? JSON.stringify(extraIssues).slice(0, 1800)
           : "";
     return rawDetail ? `${base}\n${rawDetail}` : base;
+  }
+  if (code === "persistence_failed") {
+    const commit = extractCommitFailure(error, extraIssues);
+    return commit ? `${base}${formatCommitTokens(commit)}` : base;
+  }
+  if (code === "operation_unknown") {
+    const commit = extractCommitFailure(error, extraIssues);
+    if (commit) {
+      return `operation_unknown：命令已执行，但工作区提交结果未知（提交请求可能已部分上传、中断或超时，系统不会自动重跑）；请先重启/核对已提交文件与外部副作用，严禁盲目重试有副作用的命令。${formatCommitTokens(commit)}`;
+    }
   }
   return base;
 }

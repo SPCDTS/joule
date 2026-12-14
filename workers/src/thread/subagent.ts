@@ -10,7 +10,7 @@ import type { SubagentCapabilityHost, SubagentCodingOperation } from "../mcp/del
 import type { MindDomain } from "../mind/types";
 import { isOwnerActor } from "../identity";
 import { ownerIds, scopeOf } from "../policy";
-import { decodeFileRead, extractWorkspaceSetupFailure, formatSandboxFailure, isUnexpectedSandboxFailure, normalizeToolPath, sandboxFailure, workspaceSetupDiagDetail, type ReadResult, type SandboxFailure } from "../sandbox/client";
+import { commitFailureDiagDetail, decodeFileRead, extractCommitFailure, extractWorkspaceSetupFailure, formatSandboxFailure, isLoggableSandboxFailure, normalizeToolPath, sandboxFailure, workspaceSetupDiagDetail, type ReadResult, type SandboxFailure } from "../sandbox/client";
 import { fileKey } from "../sandbox/object-files";
 import type { WorkspaceOperation, WorkspaceRunResult } from "../sandbox/workspace";
 import { classifyError, logDiag } from "../shared/diagnostics";
@@ -128,9 +128,13 @@ export class ThreadSubagentRuntime {
     if (operation.kind === "read" && access && !access.capabilities.coding) { try { return this.committedReadResult(decodeFileRead((await this.subagentReadBlob(id, operation.path)).bytes, operation)); } catch { return errOut("delegation_denied"); } }
     if (!access?.capabilities.coding) return errOut("delegation_denied");
     const logFailure = (tool: string, code: SandboxFailure, error?: unknown, extra?: Record<string, string | number | boolean | null>, issues?: unknown) => {
-      if (!isUnexpectedSandboxFailure(code)) return;
+      if (!isLoggableSandboxFailure(code, error, issues)) return;
       const setup = code === "workspace_setup_failed" ? extractWorkspaceSetupFailure(error, issues) : undefined;
+      const commit = code === "persistence_failed" || code === "workspace_quota" || code === "operation_unknown"
+        ? extractCommitFailure(error, issues)
+        : undefined;
       logDiag(this.deps.env, this.deps.ctx, {
+        level: code === "workspace_quota" ? "warn" : "error",
         subsystem: "sandbox", thread: access.authority.scope, actor: id, event: "sandbox_tool_failed",
         code: (error !== undefined ? classifyError(error).code : undefined) ?? code,
         ...(error !== undefined ? { error } : {}),
@@ -138,6 +142,7 @@ export class ThreadSubagentRuntime {
           tool, sandboxCode: code,
           ...(access.capabilities.sandboxId ? { sandboxId: access.capabilities.sandboxId } : {}),
           ...(setup ? workspaceSetupDiagDetail(setup) : {}),
+          ...(commit ? commitFailureDiagDetail(commit) : {}),
           ...(extra ?? {}),
         },
       });
@@ -160,7 +165,7 @@ export class ThreadSubagentRuntime {
     }
     if (result.status !== "committed") {
       const code: SandboxFailure = result.status === "failed" ? sandboxFailure(new Error(result.error)) : "operation_unknown";
-      const issues = result.status === "failed" ? result.issues : undefined;
+      const issues = "issues" in result ? result.issues : undefined;
       logFailure(`subagent_${operation.kind}`, code, undefined, { status: result.status }, issues);
       return errOut(formatSandboxFailure(code, result.status === "failed" ? new Error(result.error) : undefined, issues));
     }

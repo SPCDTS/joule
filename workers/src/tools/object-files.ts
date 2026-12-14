@@ -2,7 +2,7 @@ import type { Context } from "@earendil-works/chord/context";
 import { defineExtension, defineTool, type ToolExecutionApi, type ToolExecutionResult } from "@earendil-works/pi-durable";
 import { Type } from "typebox";
 import { SandboxReadOutput, readToolResult } from "./coding";
-import { decodeFileRead, formatSandboxFailure, isUnexpectedSandboxFailure, normalizeToolPath, sandboxFailure, type SandboxFailure } from "../sandbox/client";
+import { decodeFileRead, formatSandboxFailure, isLoggableSandboxFailure, isUnexpectedSandboxFailure, normalizeToolPath, sandboxFailure, type SandboxFailure } from "../sandbox/client";
 import { ResourceIdSchema } from "../sandbox/resources";
 import { persistentFileKey } from "../sandbox/object-files";
 import type { SandboxDO } from "../sandbox/do";
@@ -54,7 +54,7 @@ export function objectFileTools(
     try { return await work(); }
     catch (error) {
       const code = sandboxFailure(error);
-      if (isUnexpectedSandboxFailure(code)) await Promise.resolve(onError?.({ tool, code, error, ...(sandboxId ? { sandboxId } : {}) }, api, context)).catch(() => {});
+      if (isLoggableSandboxFailure(code, error)) await Promise.resolve(onError?.({ tool, code, error, ...(sandboxId ? { sandboxId } : {}) }, api, context)).catch(() => {});
       return { ...reply(formatObjectToolError(tool, code, error)), isError: true };
     }
   };
