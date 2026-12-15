@@ -94,6 +94,7 @@ export function sandboxIssueDiagDetail(error: unknown): Record<string, DiagDetai
 export type RuntimeResetOptions = {
   defaultAlreadyUnmounted?: boolean;
   subMountsAlreadyUnmounted?: boolean;
+  subMountActivitySeq?: number;
   recoveredSubMounts?: boolean;
   forceDestroy?: boolean;
   retainedSubMount?: string;
@@ -139,7 +140,8 @@ export class WorkspaceManager {
     queueWarnMs?: number;
     layerfsConfig?(options?: { ttlMs?: number; existingOnly?: boolean }): Promise<LayerfsMountConfig & { expiresAt?: number }>;
     layerfsInitialized?(): boolean | Promise<boolean>;
-    onStoreConnected?(expiresAt: number): void;
+    onStoreConnected?(expiresAt: number, info: { freshDaemon: boolean }): number | null | void;
+    daemonCredsExpiringSoon?(now: number): boolean;
     onLayerfsInitialized?(): void | Promise<void>;
     warmContainerOnly?(): Promise<void>;
     purgeLayerfs?(): Promise<void>;
@@ -424,7 +426,9 @@ export class WorkspaceManager {
     else this.deps.storage.sql.exec("INSERT INTO workspace_scratch(id, record_json, signature, updated_at, expires_at) VALUES (1, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET record_json=excluded.record_json, signature=excluded.signature, updated_at=excluded.updated_at, expires_at=excluded.expires_at", JSON.stringify(plan.record), plan.signature, plan.updatedAt, plan.expiresAt);
   }
   private credsExpiringSoon(now = Date.now()): boolean {
-    return this.mode() === "layerfs" && this.mountedCredsExpiresAt !== null && now >= this.mountedCredsExpiresAt - 60_000;
+    if (this.mode() !== "layerfs") return false;
+    if (this.deps.daemonCredsExpiringSoon?.(now)) return true;
+    return this.mountedCredsExpiresAt !== null && now >= this.mountedCredsExpiresAt - 60_000;
   }
   isPrewarmInFlight(): boolean {
     return this.prewarmInFlight !== null;
@@ -558,17 +562,24 @@ export class WorkspaceManager {
     try {
       if (this.mode() === "layerfs") {
         if (!this.deps.layerfsConfig || !this.deps.runtime.layerfsMount) throw new Error("layerfs_unconfigured");
+        const freshDaemon = reuseCleanContainer || !this.deps.runtimeRunning?.();
+        let mountedExpiry: number | null = null;
         if (timer) {
           const { expiresAt, ...mountConfig } = await timer.measure("credentials", () => this.deps.layerfsConfig!());
           const result = await timer.measure("mount", () => this.deps.runtime.layerfsMount!({ ...mountConfig, timing: true }));
           if (result.timing) timer.helper = result.timing;
-          this.mountedCredsExpiresAt = typeof expiresAt === "number" ? expiresAt : null;
+          mountedExpiry = typeof expiresAt === "number" ? expiresAt : null;
         } else {
           const { expiresAt, ...mountConfig } = await this.deps.layerfsConfig();
           await this.deps.runtime.layerfsMount(mountConfig);
-          this.mountedCredsExpiresAt = typeof expiresAt === "number" ? expiresAt : null;
+          mountedExpiry = typeof expiresAt === "number" ? expiresAt : null;
         }
-        if (this.mountedCredsExpiresAt !== null) this.deps.onStoreConnected?.(this.mountedCredsExpiresAt);
+        if (mountedExpiry !== null) {
+          const resolved = this.deps.onStoreConnected?.(mountedExpiry, { freshDaemon });
+          this.mountedCredsExpiresAt = resolved === undefined ? mountedExpiry : resolved;
+        } else {
+          this.mountedCredsExpiresAt = null;
+        }
         await this.deps.onLayerfsInitialized?.();
       } else if (timer) {
         await timer.measure("mount", () => this.restoreScratchOnBoot());
@@ -645,8 +656,8 @@ export class WorkspaceManager {
             await this.deps.resetRuntime().catch(() => {});
             return { status: "cancelled" };
           }
-          this.markHydrated(expiresAt ?? null);
-          if (typeof expiresAt === "number") this.deps.onStoreConnected?.(expiresAt);
+          const resolvedExpiry = typeof expiresAt === "number" ? this.deps.onStoreConnected?.(expiresAt, { freshDaemon: true }) : undefined;
+          this.markHydrated(resolvedExpiry === undefined ? (expiresAt ?? null) : resolvedExpiry);
           return await finishOutcome({ status: "warmed", mode: "mounted", ...(this.mountedCredsExpiresAt !== null ? { expiresAt: this.mountedCredsExpiresAt } : {}) });
         }
         this.clearRuntimeState();
