@@ -4578,20 +4578,75 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
         await expect(inst.resetRuntime()).rejects.toThrow("workspace_conflict");
       }
       expect(destroy).not.toHaveBeenCalled();
-      const subUnmount = vi.fn(async () => retained);
+      const subUnmount = vi.fn<() => Promise<{ unmounted: boolean; stillMounted?: boolean; cliCode?: string; errorClass?: string; detail?: string }>>(async () => retained);
       const sub = host.getOrCreateSubMountEntry({
         mountKey: "sub", mountName: "ws_sub", mountPath: "/workspaces/m/sub", project: "workspace", branch: "sa-sub",
         forkFrom: "work", readOnly: false, createdAt: Date.now(),
       });
       const mount = vi.fn(async () => { container.running = true; return { mounted: true, path: "/workspaces/m/sub" }; });
+      const wsMount = vi.fn(async () => { container.running = true; return { mounted: true, path: "/workspace" }; });
+      const wsReadFile = vi.fn(async () => ({ text: "ws-mounted", startLine: 1, endLine: 1, totalLines: 1 }));
+      Object.assign(host.client, { layerfsMount: wsMount, readFile: wsReadFile });
+      const subReadFile = vi.fn(async () => ({ text: "restarted", startLine: 1, endLine: 1, totalLines: 1 }));
       Object.assign(sub.client, {
         layerfsUnmount: subUnmount, layerfsMount: mount,
-        readFile: async () => ({ text: "restarted", startLine: 1, endLine: 1, totalLines: 1 }),
+        readFile: subReadFile,
       });
       host.ready = true;
       host.daemonCredsExpiresAt = Date.now() + 600_000;
       host.workspace.markHydrated(host.daemonCredsExpiresAt);
+      sub.workspace.clearHydrated();
+      let releaseWsUnmount!: () => void;
+      let wsUnmountStarted!: () => void;
+      const wsUnmountStartedP = new Promise<void>(r => { wsUnmountStarted = r; });
+      unmount.mockImplementationOnce(async () => {
+        wsUnmountStarted();
+        await new Promise<void>(r => { releaseWsUnmount = r; });
+        return { unmounted: true, stillMounted: false };
+      });
+      const subDestroyRace = inst.readFile("app.ts", { mountKey: "sub" });
+      await wsUnmountStartedP;
+      const wsConcurrentRead = inst.readFile("ws.txt");
+      await Promise.resolve();
+      expect(wsReadFile).not.toHaveBeenCalled();
+      releaseWsUnmount();
+      await expect(subDestroyRace).rejects.toThrow("operation_conflict");
+      await expect(wsConcurrentRead).resolves.toMatchObject({ text: "ws-mounted" });
+      expect(wsMount).toHaveBeenCalledBefore(wsReadFile);
+      expect(destroy).toHaveBeenCalledTimes(1);
+      destroy.mockClear();
+      mount.mockClear();
+      subReadFile.mockClear();
+      container.running = true;
+      host.ready = true;
+      host.daemonCredsExpiresAt = Date.now() + 600_000;
+      host.workspace.markHydrated(host.daemonCredsExpiresAt);
+      sub.workspace.markHydrated(host.daemonCredsExpiresAt);
+      let releaseSubUnmount!: () => void;
+      let subUnmountStarted!: () => void;
+      const subUnmountStartedP = new Promise<void>(r => { subUnmountStarted = r; });
+      subUnmount.mockImplementationOnce(async () => {
+        subUnmountStarted();
+        await new Promise<void>(r => { releaseSubUnmount = r; });
+        return { unmounted: true, stillMounted: false };
+      });
+      subUnmount.mockResolvedValueOnce({ unmounted: true, stillMounted: false });
+      const resetRace = inst.resetRuntime();
+      await subUnmountStartedP;
+      const subConcurrentRead = inst.readFile("sub.txt", { mountKey: "sub" });
+      await Promise.resolve();
+      expect(subReadFile).not.toHaveBeenCalled();
+      releaseSubUnmount();
+      await expect(resetRace).rejects.toThrow("operation_conflict");
+      await expect(subConcurrentRead).resolves.toMatchObject({ text: "restarted" });
+      expect(mount).toHaveBeenCalledBefore(subReadFile);
+      expect(destroy).not.toHaveBeenCalled();
+      host.ready = true;
+      host.daemonCredsExpiresAt = Date.now() + 600_000;
+      host.workspace.markHydrated(host.daemonCredsExpiresAt);
+      sub.workspace.clearHydrated();
       unmount.mockClear();
+      mount.mockClear();
       subUnmount.mockResolvedValueOnce({ ...retained, cliCode: "Dirty" });
       await expect(inst.resetLayerfs()).rejects.toThrow("workspace_conflict");
       expect(unmount).not.toHaveBeenCalled();

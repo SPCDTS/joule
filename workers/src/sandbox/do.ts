@@ -492,7 +492,7 @@ export class SandboxDO extends DurableObject<Env> {
     dirCache: async () => { const prefix = `${ASSET_PREFIX}/dir-cache/`; return { bucket: this.env.ASSETS, prefix, backup: async () => new DirectoryBackup(await this.startRuntime(), this.ctx.exports.DirectoryBackupGateway, { binding: "ASSETS", prefix }) }; },
   }));
   private isContainerReady(): boolean {
-    return this.ready && Boolean(this.ctx.container?.running);
+    return !this.stopping && this.ready && Boolean(this.ctx.container?.running);
   }
   private createSubClient(record: SubMountRecord): SandboxClient {
     return this.wrapClientMountLock(nativeSandboxClient({
@@ -715,7 +715,7 @@ export class SandboxDO extends DurableObject<Env> {
     runtimeRunning: () => this.isContainerReady() || Boolean(this.ctx.container?.running),
     canRecoverDetach: () => this.activeOps === 0,
     beforeDestroy: opts => this.prepareSubMountsBeforeDestroy(opts),
-    runtimeReady: () => this.ready && Boolean(this.ctx.container?.running), resetRuntime: opts => this.destroyRuntime("explicit_stop", "reset sandbox container", opts),
+    runtimeReady: () => this.isContainerReady(), resetRuntime: opts => this.destroyRuntime("explicit_stop", "reset sandbox container", opts),
     exportOutput: async (rel, bytes): Promise<ExportedOutput> => {
       const ref = temporaryFileRef(`out/${crypto.randomUUID()}-${cleanFileName(rel.split("/").at(-1) ?? rel)}`);
       return { path: ref, name: rel, bytes: (await this.objects.write(ref, bytes)).bytes };
@@ -786,7 +786,7 @@ export class SandboxDO extends DurableObject<Env> {
   });
   private readonly skillState = new SkillStateManager({
     workspaceId: this.ctx.id.toString(), bucket: this.env.ASSETS, storage: this.ctx.storage, vault: new TokenVault(this.env.OAUTH_STORE_KEY),
-    runtime: this.client, runtimeReady: () => this.ready && Boolean(this.ctx.container?.running), resetRuntime: () => this.destroyRuntime(),
+    runtime: this.client, runtimeReady: () => this.isContainerReady(), resetRuntime: () => this.destroyRuntime(),
     onDiag: input => { logDiag(this.env, this.ctx, { subsystem: "skill", actor: this.alertScope(), ...input }); },
   });
   private container(): Container { const c = this.ctx.container; if (!c) throw new Error("sandbox_unavailable"); return c; }
@@ -2818,22 +2818,24 @@ export class SandboxDO extends DurableObject<Env> {
     if (!this.ctx.container?.running) return {};
     if (this.currentStorage !== "layerfs") return {};
     let recoveredSubMounts = false;
-    await this.destroyUnmountContext.run(true, async () => {
-      const deadline = Date.now() + 18_000;
-      for (const sub of this.subMounts.values()) {
-        if (!sub.detached) {
-          const retained = await this.unmountTargetBeforeDestroy(
+    const deadline = Date.now() + 18_000;
+    for (const sub of this.subMounts.values()) {
+      if (this.activeOps > 0) throw new Error("operation_conflict");
+      if (!sub.detached) {
+        const retained = await sub.workspace.serial(async () => {
+          if (this.activeOps > 0) throw new Error("operation_conflict");
+          return this.destroyUnmountContext.run(true, () => this.unmountTargetBeforeDestroy(
             sub.mountName,
             sub.client,
             { mountName: sub.mountName, mountPath: sub.mountPath, discard: options.discardSubMounts ?? sub.readOnly },
             deadline,
             () => this.activeOps === 0,
             () => sub.workspace.clearHydrated(),
-          );
-          if (retained) recoveredSubMounts = true;
-        }
+          ));
+        });
+        if (retained) recoveredSubMounts = true;
       }
-    });
+    }
     if (this.activeOps > 0) throw new Error("operation_conflict");
     return {
       subMountsAlreadyUnmounted: true,
