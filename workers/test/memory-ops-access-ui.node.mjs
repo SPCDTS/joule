@@ -351,6 +351,7 @@ test("cron 模块覆盖农历任务渲染、编辑预填、实时预览与新建
   globalThis.fetch = async (path, opts) => {
     const method = opts?.method ?? "GET", url = String(path), body = opts?.body ? JSON.parse(opts.body) : undefined;
     calls.push({ method, url, body });
+    if (url === "/admin/ops-settings") return Response.json({ revision: "r1", value: { sendLimits: {}, defaults: { consolidate: false }, threads: {} } });
     if (url === "/admin/schedules" && method === "GET") {
       return Response.json([
         { id: "11111111-1111-4111-8111-111111111111", name: "农历中秋", prompt: "祝节日快乐", conversation: "owner", status: "active", rule: { kind: "lunar", freq: "yearly", month: 8, day: 15, hour: 9, minute: 0, leap: "skip" }, runs: [], failures: 0, next_fire_at: Date.UTC(2030, 8, 12, 1, 0) },
@@ -367,6 +368,7 @@ test("cron 模块覆盖农历任务渲染、编辑预填、实时预览与新建
   render();
   await settle();
 
+  assert.match(stage.textContent, /夜间记忆整理 \(关闭\)/);
   assert.match(stage.textContent, /每年农历八月十五 09:00/);
   await click(stage.querySelector('[data-cron-edit="11111111-1111-4111-8111-111111111111"]'));
   await settle();

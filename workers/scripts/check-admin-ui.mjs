@@ -62,6 +62,7 @@ const groupDemoMessages = () => Array.from({ length: 16 }, (_, i) => ({
 function fixtures(messages, groupMessages, commitSha) {
   sessionStorage.setItem("joule-admin-token", "synthetic-browser-test");
   window.qaCalls = [];
+  const bootstrap = new Promise(resolve => { window.qaResumeBootstrap = resolve; });
   window.qaLiveSockets = [];
   window.qaOwnerMessages = messages;
   window.qaGroupMessages = groupMessages;
@@ -101,7 +102,8 @@ function fixtures(messages, groupMessages, commitSha) {
     window.qaCalls.push({ path, method });
 
     if (path === "/__dev/sim") return new Response("", { status: 404 });
-    if (path === "/admin/session") return Response.json({ ok: true, session: "bearer" });
+    if (path === "/admin/session") return Response.json({ ok: true, session: "bearer", commit: commitSha });
+    if (path === "/admin/health" || path === "/admin/overview") await bootstrap;
     if (path === "/admin/live/ticket") return Response.json({ ticket: "a".repeat(64), expiresAt: Date.now() + 30000 });
     if (path === "/admin/health") {
       return Response.json({
@@ -421,6 +423,11 @@ async function test({ call, evaluate, errors }) {
   assert.equal(await evaluate(() => document.getElementById("command-box").hidden), false);
   assert.equal(await evaluate(() => document.getElementById("env-pop").hidden), true);
   assert.equal(await evaluate(() => document.getElementById("commit").textContent), fullCommit);
+  assert.deepEqual(await evaluate(() => window.qaCalls.map(c => c.path).sort()), [
+    "/__dev/sim", "/admin/health", "/admin/live/ticket", "/admin/overview", "/admin/session",
+  ]);
+  await evaluate(() => window.qaResumeBootstrap());
+  await settle();
   const commitWidth = await evaluate(() => document.getElementById("commit").getBoundingClientRect().width);
   assert.ok(commitWidth > 0 && commitWidth < 90, `commit 应裁剪至约 7ch 宽度，实际 ${commitWidth}`);
   await assertNoOverflow("desktop-1440-hub");

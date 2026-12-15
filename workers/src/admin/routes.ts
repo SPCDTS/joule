@@ -386,12 +386,12 @@ const ADMIN_ROUTES: AdminRoute[] = [
   } },
   { method: "GET", path: "/admin/session", public: true, handle: async ({ env, request, url }) => {
     if (!env.ADMIN_TOKEN) return plain("unauthorized", 401);
-    if (request.headers.get("Authorization") !== null) return await authenticated(request, env.ADMIN_TOKEN) ? json({ ok: true, session: "bearer" }) : plain("unauthorized", 401);
+    if (request.headers.get("Authorization") !== null) return await authenticated(request, env.ADMIN_TOKEN) ? json({ ok: true, session: "bearer", commit: env.JOULE_COMMIT }) : plain("unauthorized", 401);
     const v = verifyAdminSessionCookie(request, env.ADMIN_TOKEN);
     if (!v) return plain("unauthorized", 401);
-    if (!v.shouldRenew) return json({ ok: true, session: v.sessionId });
+    if (!v.shouldRenew) return json({ ok: true, session: v.sessionId, commit: env.JOULE_COMMIT });
     const r = issueAdminSession(env.ADMIN_TOKEN);
-    return Response.json({ ok: true, session: r.sessionId }, { status: 200, headers: { ...API_HEADERS, "Set-Cookie": formatAdminSessionCookie(url, r.ticket, r.maxAge) } });
+    return Response.json({ ok: true, session: r.sessionId, commit: env.JOULE_COMMIT }, { status: 200, headers: { ...API_HEADERS, "Set-Cookie": formatAdminSessionCookie(url, r.ticket, r.maxAge) } });
   } },
   { method: "POST", path: "/admin/session", public: true, handle: async ({ env, request, url }) => {
     if (!env.ADMIN_TOKEN) return plain("unauthorized", 401);
@@ -399,7 +399,7 @@ const ADMIN_ROUTES: AdminRoute[] = [
     const { token } = await body(request, Type.Object({ token: Type.String({ minLength: 1, maxLength: 512 }) }, strict), 4096);
     if (!secretsEqual(token, env.ADMIN_TOKEN)) return new Response("unauthorized", { status: 401, headers: { ...API_HEADERS, "Content-Type": "text/plain; charset=utf-8", "Set-Cookie": formatAdminSessionCookie(url, null) } });
     const issued = issueAdminSession(env.ADMIN_TOKEN);
-    return Response.json({ ok: true, session: issued.sessionId }, { status: 200, headers: { ...API_HEADERS, "Set-Cookie": formatAdminSessionCookie(url, issued.ticket, issued.maxAge) } });
+    return Response.json({ ok: true, session: issued.sessionId, commit: env.JOULE_COMMIT }, { status: 200, headers: { ...API_HEADERS, "Set-Cookie": formatAdminSessionCookie(url, issued.ticket, issued.maxAge) } });
   } },
   { method: "DELETE", path: "/admin/session", public: true, handle: async ({ request, url }) =>
     sameOriginAdminRequest(request, url) ? Response.json({ ok: true }, { status: 200, headers: { ...API_HEADERS, "Set-Cookie": formatAdminSessionCookie(url, null) } }) : plain("forbidden", 403) },
