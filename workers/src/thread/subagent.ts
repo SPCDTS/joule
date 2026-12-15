@@ -10,9 +10,10 @@ import type { SubagentCapabilityHost, SubagentCodingOperation } from "../mcp/del
 import type { MindDomain } from "../mind/types";
 import { isOwnerActor } from "../identity";
 import { ownerIds, scopeOf } from "../policy";
-import { commitFailureDiagDetail, decodeFileRead, extractCommitFailure, extractWorkspaceSetupFailure, formatSandboxFailure, isLoggableSandboxFailure, normalizeToolPath, sandboxFailure, WORKSPACE_ROOT, workspaceRootFor, workspaceSetupDiagDetail, type ReadResult, type SandboxFailure, type WorkspaceCancelSummary } from "../sandbox/client";
+import { commitFailureDiagDetail, decodeFileRead, extractCommitFailure, extractLayerfsCliFailure, extractWorkspaceSetupFailure, formatSandboxFailure, isLoggableSandboxFailure, normalizeToolPath, sandboxFailure, WORKSPACE_ROOT, workspaceRootFor, workspaceSetupDiagDetail, type ReadResult, type SandboxFailure, type WorkspaceCancelSummary } from "../sandbox/client";
 import { layerfsConfigured } from "../sandbox/layerfs-gateway";
 import { isValidLayerfsBranchName, isValidLayerfsCommitRef, snapshotBranchName, subagentBranchName } from "../sandbox/layerfs-identity";
+import { resourceSandboxName } from "../sandbox/resources";
 import { fileKey } from "../sandbox/object-files";
 import type { WorkspaceOperation, WorkspaceRunResult } from "../sandbox/workspace";
 import { classifyError, logDiag } from "../shared/diagnostics";
@@ -32,6 +33,14 @@ export interface ThreadSubagentDeps {
   codingPrincipalForInput(input: InboundRow | undefined): Promise<PolicyPrincipal | undefined>; mcpAuthority(input: InboundRow | undefined): Promise<McpAuthority | undefined>;
 }
 const errOut = (text: string) => ({ isError: true as const, output: [{ type: "text" as const, text }] });
+
+function describeLayerfsRpcError(error: unknown): string {
+  const code = sandboxFailure(error);
+  const cli = extractLayerfsCliFailure(error);
+  if (cli) return formatSandboxFailure(code, error, cli);
+  if (code !== "sandbox_error") return formatSandboxFailure(code, error);
+  return error instanceof Error ? error.message : "layerfs_error";
+}
 
 export class ThreadSubagentRuntime {
   constructor(private readonly deps: ThreadSubagentDeps) {}
@@ -126,7 +135,7 @@ export class ThreadSubagentRuntime {
     const ws = !isExternal && (sandboxMode === "branch" || sandboxMode === "snapshot")
       ? await this.deps.subagents.workspaceOf(id)
       : undefined;
-    const reclaimed = ws?.reclaimStatus === "reclaimed";
+    const reclaimed = ws?.reclaimStatus === "reclaimed" || Boolean(ws?.reclaimPhase && ws.reclaimPhase !== "none");
     const scopeCoding = canUseCoding({ scope, owner: as.owner, domain, ...(access.origin.inboundMail ? { inboundMail: true as const } : {}) }, policy);
     const mcpAllowed = !isExternal && !!mcp && (domain === "owner" || isCapabilityEnabled(policy, "autonomous", "mcp_tools"));
     const skillAllowed = !isExternal && !!skillRuntime && canUseSkillRuntime({ scope, owner: as.owner, domain, delegated: true, generation: access.origin.generation!, replyChannel, actor: as.userId }, policy);
@@ -187,7 +196,13 @@ export class ThreadSubagentRuntime {
     const text = JSON.stringify({ status: "committed", result: file }); return { output: [{ type: "text", text }], structuredOutput: { kind: "text", text } };
   }
   async subagentCoding(id: string, operation: SubagentCodingOperation): ReturnType<SubagentCapabilityHost["subagentCoding"]> {
-    const access = await this.validateSubagentAccess(id);
+    const [access, ws] = await Promise.all([
+      this.validateSubagentAccess(id),
+      this.deps.subagents.workspaceOf(id),
+    ]);
+    if (ws && (ws.reclaimStatus === "reclaimed" || (ws.reclaimPhase && ws.reclaimPhase !== "none"))) {
+      return errOut("operation_conflict：子 agent 工作区已进入回收或已回收，禁止继续读写。");
+    }
     if (operation.kind === "read" && access && !access.capabilities.coding) { try { return this.committedReadResult(decodeFileRead((await this.subagentReadBlob(id, operation.path)).bytes, operation)); } catch { return errOut("delegation_denied"); } }
     if (!access?.capabilities.coding) return errOut("delegation_denied");
     if (access.capabilities.readOnly && (operation.kind === "write" || operation.kind === "edit")) {
@@ -279,6 +294,10 @@ export class ThreadSubagentRuntime {
   }
   async subagentImportFile(id: string, path: string, bytes: Uint8Array) { const n = "r2://" + fileKey(path); if (!/^r2:\/\/agent-files\/[0-9a-f]{64}\/[0-9]+-/.test(n)) throw new Error("agent_file_access_denied"); await (await this.subagentAttachmentWorkspace(id)).writeObject(n, bytes); }
   async subagentReadBlob(id: string, path: string) {
+    const ws = await this.deps.subagents.workspaceOf(id);
+    if (ws && (ws.reclaimStatus === "reclaimed" || (ws.reclaimPhase && ws.reclaimPhase !== "none"))) {
+      throw new Error("operation_conflict");
+    }
     const a = await this.subagentAccess(id);
     if (a?.capabilities.coding) {
       const s = await this.subagentWorkspaceFiles(id);
@@ -290,6 +309,10 @@ export class ThreadSubagentRuntime {
     return { bytes: await (await this.subagentAttachmentWorkspace(id)).readObject(n), mime: "application/octet-stream", name: n.split("/").at(-1) ?? "file" };
   }
   async subagentWriteFile(id: string, path: string, content: string | Uint8Array, operationId?: string) {
+    const ws = await this.deps.subagents.workspaceOf(id);
+    if (ws && (ws.reclaimStatus === "reclaimed" || (ws.reclaimPhase && ws.reclaimPhase !== "none")) && !path.startsWith("r2://")) {
+      throw new Error("operation_conflict");
+    }
     const a = await this.subagentAccess(id);
     if (a?.capabilities.readOnly && !path.startsWith("r2://")) throw new Error("readonly_workspace");
     const scopedOpId = `sub:${id}:${operationId ?? crypto.randomUUID()}`;
@@ -319,6 +342,7 @@ export class ThreadSubagentRuntime {
     let capabilities: SubagentCaller["origin"]["capabilities"] = { coding: false };
     let workspaceInit: SubagentWorkspaceInit | undefined;
     if (spawn) {
+      if (principal.sourceChildId && !sourceAccess) throw new Error("permission_denied");
       const authority = isExt ? undefined : await this.deps.mcpAuthority(input), mcp = isExt ? undefined : await this.deps.openMcp(), codingPrincipal = await this.deps.codingPrincipalForInput(input), coding = !!codingPrincipal, scope = principal.scope;
       const sandboxExplicit = Boolean(sandbox === "isolated" || isBranchMode || sandboxId || sourceAccess?.capabilities.sandboxExplicit);
       const placement: SubagentWorkspacePlacement = sandboxPlacement ?? "shared";
@@ -347,16 +371,14 @@ export class ThreadSubagentRuntime {
         const opId = "sub-" + sha256Hex(`${scope}:${sandboxSeed ?? crypto.randomUUID()}`).slice(0, 48);
         const trimmedLabel = sandboxLabel?.trim();
         const label = trimmedLabel ? trimmedLabel.slice(0, 80) : undefined;
-        const expectedId = "sbx:" + sha256Hex(scope + ":create:" + opId);
-        const existed = await resources.get(scope, expectedId);
-        const resource = await resources.create(scope, opId, { ...(label ? { label } : {}), ...(sandboxStorage ? { storage: sandboxStorage } : {}) });
+        const { resource, created } = await resources.allocate(scope, opId, { ...(label ? { label } : {}), ...(sandboxStorage ? { storage: sandboxStorage } : {}) });
         if (resource.storage === "layerfs") {
           try {
             await this.deps.env.SANDBOX.getByName(resource.name).setStorageMode("layerfs");
           } catch (error) {
-            if (!existed) {
-              await this.deps.env.SANDBOX.getByName(resource.name).purge().catch(() => {});
-              await resources.delete(scope, resource.id).catch(() => {});
+            if (created) {
+              await this.deps.env.SANDBOX.getByName(resource.name).purge({ discard: false });
+              await resources.delete(scope, resource.id);
             }
             throw error;
           }
@@ -365,6 +387,7 @@ export class ThreadSubagentRuntime {
         const mountPath = workspaceRootFor(storageKind);
         capabilities = { coding, sandboxId: resource.id, sandboxExplicit: true, sandboxMode: "isolated", placement: "isolated", mountPath, ...sharedCapExtras };
         workspaceInit = {
+          allocated: { branch: false, resource: created },
           parentSandboxId: resource.id,
           mode: "isolated",
           placement: "isolated",
@@ -392,7 +415,7 @@ export class ThreadSubagentRuntime {
         const childId = subagentId ?? crypto.randomUUID();
         const readOnly = sandbox === "snapshot";
         const childBranch = readOnly ? snapshotBranchName(childId) : subagentBranchName(childId);
-        const baselineCommit = commit ?? baseline.headCommit ?? undefined;
+        const requestedBaseline = commit ?? baseline.headCommit ?? baseline.baseLayer ?? undefined;
         const baselineDirtyParent = !commit && baseline.dirty;
         const mountKey = placement === "shared" ? `sub:${childId}` : undefined;
         const forkRes = await parentSbx.forkChildBranch({
@@ -400,10 +423,11 @@ export class ThreadSubagentRuntime {
           project: baseline.project,
           branch: childBranch,
           forkFrom: baseline.branch,
-          ...(baselineCommit ? { baselineCommit } : {}),
+          ...(requestedBaseline ? { baselineCommit: requestedBaseline } : {}),
           readOnly,
           registerSubMount: placement === "shared",
         });
+        const baselineCommit = forkRes.forkedFrom ?? forkRes.resolvedBaseline ?? forkRes.commit ?? forkRes.base ?? requestedBaseline;
         if (placement === "shared") {
           const mountPath = forkRes.mountPath ?? WORKSPACE_ROOT;
           capabilities = {
@@ -423,6 +447,7 @@ export class ThreadSubagentRuntime {
             ...sharedCapExtras,
           };
           workspaceInit = {
+            allocated: { branch: forkRes.outcome === "forked", resource: false },
             parentSandboxId: parentResource.id,
             mode: sandbox,
             placement: "shared",
@@ -445,18 +470,19 @@ export class ThreadSubagentRuntime {
           const opId = "sub-" + sha256Hex(`${scope}:${sandboxSeed ?? childId}`).slice(0, 48);
           const trimmedLabel = sandboxLabel?.trim();
           const label = trimmedLabel ? trimmedLabel.slice(0, 80) : undefined;
-          const expectedId = "sbx:" + sha256Hex(scope + ":create:" + opId);
-          const existed = await resources.get(scope, expectedId);
           let childResource;
+          let created = false;
           try {
-            childResource = await resources.create(scope, opId, {
+            const allocation = await resources.allocate(scope, opId, {
               ...(label ? { label } : {}),
               storage: "layerfs",
               parentSandboxId: parentResource.id,
               branch: childBranch,
               readOnly,
             });
-            await this.deps.env.SANDBOX.getByName(childResource.name).configureLayerfsBinding({
+            childResource = allocation.resource;
+            created = allocation.created;
+            if (created) await this.deps.env.SANDBOX.getByName(childResource.name).configureLayerfsBinding({
               storeKey: forkRes.storeKey,
               project: forkRes.project,
               branch: childBranch,
@@ -465,15 +491,28 @@ export class ThreadSubagentRuntime {
               readOnly,
               role: readOnly ? "ro" : "branch_rw",
               parentSandboxId: parentResource.id,
-              ...(forkRes.stackId ? { stackId: forkRes.stackId } : {}),
+              ...(forkRes.stackId ?? baseline.stackId ? { stackId: forkRes.stackId ?? baseline.stackId } : {}),
+              ...(forkRes.scopeId ?? baseline.scopeId ? { scopeId: forkRes.scopeId ?? baseline.scopeId } : {}),
             });
           } catch (error) {
-            if (!existed) {
-              if (childResource) {
-                await this.deps.env.SANDBOX.getByName(childResource.name).purge().catch(() => {});
-                await resources.delete(scope, childResource.id).catch(() => {});
-              }
-              await parentSbx.removeBranch({ branch: childBranch, project: forkRes.project }).catch(() => {});
+            if (forkRes.outcome === "forked" && baselineCommit && (!childResource || created)) {
+              const childSandboxName = childResource?.name ?? resourceSandboxName("sbx:" + sha256Hex(scope + ":create:" + opId));
+              if (await this.deps.subagents.hasSiblingWorkspaceReference(childId, { branch: childBranch, sandboxId: childResource?.id })) throw error;
+              const child = this.deps.env.SANDBOX.getByName(childSandboxName);
+              if (created) await child.detachIsolatedBranch({
+                storeKey: forkRes.storeKey, project: forkRes.project, branch: childBranch, branchId: forkRes.branchId, discard: false,
+              });
+              if (await child.isContainerRunning() !== false) throw error;
+              await parentSbx.recoverDeadMountHoldersAndRemoveBranch({
+                branch: childBranch, project: forkRes.project, expectedStoreKey: forkRes.storeKey,
+                expectedBranchId: forkRes.branchId, expectedForkedFrom: baselineCommit,
+                verifyPreRemove: { mode: "unmodified", baselineCommit },
+                ownerKind: "isolated", childSandboxName, ownerDeadProof: { taskNotRunning: true, noSiblingRefs: true },
+              });
+            }
+            if (created && childResource) {
+              await this.deps.env.SANDBOX.getByName(childResource.name).purge({ discard: false });
+              await resources.delete(scope, childResource.id);
             }
             throw error;
           }
@@ -493,6 +532,7 @@ export class ThreadSubagentRuntime {
             ...sharedCapExtras,
           };
           workspaceInit = {
+            allocated: { branch: forkRes.outcome === "forked", resource: created },
             parentSandboxId: parentResource.id,
             mode: sandbox,
             placement: "isolated",
@@ -509,6 +549,7 @@ export class ThreadSubagentRuntime {
             headCommit: baselineCommit ?? null,
             mergeStatus: readOnly ? "none" : "pending",
             reclaimStatus: "active",
+            recovery: { childSandboxName: childResource.name },
           };
         }
       } else if (coding && !isExt) {
@@ -542,48 +583,35 @@ export class ThreadSubagentRuntime {
       ...(workspaceInit ? { workspaceInit } : {}),
     };
   }
-  async cleanupWorkspaceOnFailedSpawn(_id: string, capabilities: SubagentCapabilities, workspaceInit?: SubagentWorkspaceInit): Promise<void> {
+  async cleanupWorkspaceOnFailedSpawn(id: string, _capabilities: SubagentCapabilities, ws?: SubagentWorkspaceInit): Promise<boolean> {
+    if (!ws?.allocated || (!ws.allocated.resource && !ws.allocated.branch)) return false;
     await this.deps.initialize();
     const ns = await this.deps.namespace();
     const resources = this.deps.env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner");
-    const project = workspaceInit?.project ?? capabilities.project ?? "workspace";
-    const branch = workspaceInit?.branch ?? capabilities.branch;
-    const parentSandboxId = workspaceInit?.parentSandboxId ?? capabilities.sandboxId;
-    if (capabilities.sandboxMode === "branch" || capabilities.sandboxMode === "snapshot") {
-      if (capabilities.placement === "shared" && parentSandboxId) {
-        const parent = await resources.get(ns, parentSandboxId).catch(() => null);
-        if (parent) {
-          await this.deps.env.SANDBOX.getByName(parent.name).reclaimChildMount({
-            ...(capabilities.mountKey ? { mountKey: capabilities.mountKey } : {}),
-            ...(branch ? { branch } : {}),
-            project,
-            discard: true,
-          }).catch(() => {});
-        }
-        return;
-      }
-      if (capabilities.sandboxId) {
-        const child = await resources.get(ns, capabilities.sandboxId).catch(() => null);
-        if (child) {
-          await this.deps.env.SANDBOX.getByName(child.name).purge().catch(() => {});
-          await resources.delete(ns, child.id).catch(() => {});
-        }
-      }
-      if (parentSandboxId && branch) {
-        const parent = await resources.get(ns, parentSandboxId).catch(() => null);
-        if (parent) {
-          await this.deps.env.SANDBOX.getByName(parent.name).removeBranch({ branch, project }).catch(() => {});
-        }
-      }
-      return;
+    if (await this.deps.subagents.hasSiblingWorkspaceReference(id, {
+      branch: ws.branch, mountKey: ws.mountKey, sandboxId: ws.placement === "isolated" ? ws.sandboxId : undefined,
+    })) return false;
+    const resource = ws.allocated.resource && ws.sandboxId ? await resources.get(ns, ws.sandboxId) : null;
+    if (ws.allocated.resource && (!resource || !ws.sandboxId || resource.name !== resourceSandboxName(ws.sandboxId))) return false;
+    const child = resource ? this.deps.env.SANDBOX.getByName(resource.name) : null;
+    if (ws.allocated.branch) {
+      if (!ws.branch || !ws.storeKey || !ws.baselineCommit || (ws.placement === "isolated" && !child)) return false;
+      const parent = await resources.get(ns, ws.parentSandboxId);
+      if (!parent) return false;
+      if (child) await child.detachIsolatedBranch({ storeKey: ws.storeKey, project: ws.project, branch: ws.branch, branchId: ws.branchId, discard: false });
+      const removed = await this.deps.env.SANDBOX.getByName(parent.name).recoverDeadMountHoldersAndRemoveBranch({
+        branch: ws.branch, project: ws.project, mountKey: ws.mountKey, expectedStoreKey: ws.storeKey,
+        expectedBranchId: ws.branchId, expectedForkedFrom: ws.baselineCommit,
+        verifyPreRemove: { mode: "unmodified", baselineCommit: ws.baselineCommit },
+        ownerKind: ws.placement, childSandboxName: resource?.name, ownerDeadProof: { taskNotRunning: true, noSiblingRefs: true },
+      });
+      if (!removed.branchRemoved || !removed.retirement) return false;
     }
-    if (capabilities.sandboxId) {
-      const resource = await resources.get(ns, capabilities.sandboxId).catch(() => null);
-      if (resource) {
-        await this.deps.env.SANDBOX.getByName(resource.name).purge().catch(() => {});
-        await resources.delete(ns, resource.id).catch(() => {});
-      }
+    if (child && resource) {
+      await child.purge({ discard: false });
+      await resources.delete(ns, resource.id);
     }
+    return ws.allocated.branch || ws.mode === "isolated";
   }
   async diffSubagentWorkspace(id: string): Promise<SubagentReply> {
     await this.deps.initialize();
@@ -621,7 +649,7 @@ export class ThreadSubagentRuntime {
         limit: 100,
       });
     } catch (error) {
-      return { text: `diff 失败（${error instanceof Error ? error.message : "layerfs_error"}）。`, error: true };
+      return { text: `diff 失败（${describeLayerfsRpcError(error)}）。`, error: true };
     }
     const paths = diff.items.slice(0, 20).map(e => e.path);
     await this.deps.subagents.updateWorkspace(id, {
@@ -640,7 +668,7 @@ export class ThreadSubagentRuntime {
     } else {
       lines.push(`变更文件（${diff.items.length}${diff.nextCursor ? "+" : ""} 项）：`);
       for (const e of diff.items.slice(0, 30)) {
-        lines.push(`- [${e.change ?? e.kind ?? "changed"}] ${e.path}`);
+        lines.push(`- [${e.change ?? e.type ?? "changed"}] ${e.path}`);
       }
       if (diff.items.length > 30) lines.push(`- ... 其余 ${diff.items.length - 30} 项已省略`);
     }
@@ -661,24 +689,59 @@ export class ThreadSubagentRuntime {
     if (await this.deps.subagents.hasSiblingWorkspaceReference(id, { branch: ws.branch, runningOnly: true })) {
       return { text: `分支 ${ws.branch} 仍有运行中的子任务或孙任务共享读写引用，请等待相关子任务完成或先 cancel 后再合并。`, error: true };
     }
-    if (ws.reclaimStatus === "reclaimed") return { text: `子 agent ${id} 工作区已回收，无法合并。`, error: true };
+    if (ws.reclaimStatus === "reclaimed" || (ws.reclaimPhase && ws.reclaimPhase !== "none")) {
+      return { text: `子 agent ${id} 工作区已进入回收或已回收，无法合并。`, error: true };
+    }
     if (ws.reclaimStatus === "blocked_unknown") {
       return { text: `禁止自动合并：子 agent ${id} 存在未确认结果的在途/未知操作（blocked_unknown），请先 diff 核实分支状态后再决定。`, error: true };
     }
     const intoBranch = opts.targetBranch ?? ws.parentBranch ?? "work";
-    if (!isValidLayerfsBranchName(intoBranch) || intoBranch === "main") {
+    if (!isValidLayerfsBranchName(intoBranch) || intoBranch === "main" || intoBranch.startsWith("sn-") || intoBranch === ws.branch) {
       return { text: `目标父分支「${intoBranch}」非法，无法 merge。`, error: true };
+    }
+    const fencedTarget = await this.deps.database.get<{ subagent_id: string }>(
+      "SELECT subagent_id FROM subagent_workspaces WHERE branch=? AND subagent_id!=? AND (mode='snapshot' OR reclaim_status='reclaimed' OR (reclaim_phase IS NOT NULL AND reclaim_phase!='none')) LIMIT 1",
+      intoBranch,
+      id,
+    );
+    if (fencedTarget) {
+      return { text: `目标分支 ${intoBranch} 为快照、正在回收或已回收，禁止作为 merge 目标。`, error: true };
     }
     if (opts.expectedTargetCommit !== undefined && !isValidLayerfsCommitRef(opts.expectedTargetCommit)) {
       return { text: "expectedTargetCommit 格式非法，须为 8–66 位无前缀小写十六进制提交或层 ID。", error: true };
-    }
-    if (ws.mergeStatus === "merged" || ws.mergeStatus === "fast_forward") {
-      return { text: `分支 ${ws.branch} 已合并到 ${intoBranch}${ws.mergeCommit ? `（提交 ${ws.mergeCommit}）` : ""}（幂等跳过）。` };
     }
     const resources = this.deps.env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner");
     const parentResource = await resources.get(ns, ws.parentSandboxId);
     if (!parentResource) return { text: `找不到父工作区 ${ws.parentSandboxId}，无法执行合并。`, error: true };
     const parentSbx = this.deps.env.SANDBOX.getByName(parentResource.name);
+
+    if (ws.mergeStatus === "merged" || ws.mergeStatus === "fast_forward") {
+      let verify;
+      try {
+        verify = await parentSbx.verifyBranchMergedInto({
+          project: ws.project,
+          fromBranch: ws.branch,
+          intoBranch,
+          ...(ws.baselineCommit ? { baselineCommit: ws.baselineCommit } : {}),
+        });
+      } catch (error) {
+        return { text: `核验分支 ${ws.branch} 是否已合入 ${intoBranch} 失败（${describeLayerfsRpcError(error)}），无法幂等跳过。`, error: true };
+      }
+      if (verify.probeUnavailable || verify.movedConcurrently || verify.intoMissing) {
+        return { text: `核验分支 ${ws.branch} 历史状态未就绪或并发移动，请重试 merge。`, error: true };
+      }
+      if (
+        !verify.branchMissing
+        && verify.merged
+        && verify.childHead
+        && ws.headCommit
+        && verify.childHead === ws.headCommit
+        && (!ws.mergeTargetBranch || ws.mergeTargetBranch === intoBranch)
+      ) {
+        return { text: `分支 ${ws.branch} 已合并到 ${intoBranch}${ws.mergeCommit ? `（提交 ${ws.mergeCommit}）` : ""}（幂等跳过）。` };
+      }
+    }
+
     let res;
     try {
       res = await parentSbx.mergeBranch({
@@ -687,11 +750,10 @@ export class ThreadSubagentRuntime {
         project: ws.project,
         ...(opts.expectedTargetCommit ? { expectedHead: opts.expectedTargetCommit } : {}),
         message: opts.message ?? `merge ${ws.branch} into ${intoBranch}`,
-        remountParent: true,
+        remountParent: false,
       });
     } catch (error) {
-      const msg = error instanceof Error ? error.message : "layerfs_error";
-      return { text: `合并失败（${msg}）；请检查分支与 expectedTargetCommit 后重试。`, error: true };
+      return { text: `合并失败（${describeLayerfsRpcError(error)}）；请检查分支与 expectedTargetCommit 后重试。`, error: true };
     }
     if (res.status === "parent_dirty") {
       return { text: `目标分支「${res.branch}」当前有 ${res.changesCount} 项未提交修改，已阻止合并；请先提交或清理父工作区后再 merge。`, error: true };
@@ -705,28 +767,78 @@ export class ThreadSubagentRuntime {
         error: true,
       };
     }
+
     const now = Date.now();
-    const headStatus = await parentSbx.branchHead({ project: ws.project, branch: ws.branch }).catch(() => null);
+    const mergedSourceHead = res.sourceHead ?? res.secondParent ?? null;
     const savedMergeStatus = res.status === "unchanged" ? "skipped" : res.status;
     await this.deps.subagents.updateWorkspace(id, {
       mergeStatus: savedMergeStatus,
       mergeCommit: res.commit ?? null,
+      mergeTargetBranch: intoBranch,
       mergedAt: now,
-      ...(headStatus?.headCommit !== undefined ? { headCommit: headStatus.headCommit } : {}),
+      headCommit: mergedSourceHead,
     });
-    await this.deps.audit("subagent_merge", { id, from: ws.branch, into: intoBranch, status: res.status, ...(res.commit ? { commit: res.commit } : {}) });
+
+    let refreshResult: { status: "remounted" | "skipped_not_mounted" | "failed"; branch: string; remountedCount: number; error?: string } = {
+      status: "skipped_not_mounted",
+      branch: intoBranch,
+      remountedCount: 0,
+    };
+    if (res.status !== "unchanged") {
+      try {
+        refreshResult = await parentSbx.refreshBranchMount({ project: ws.project, branch: intoBranch });
+      } catch (error) {
+        refreshResult = {
+          status: "failed",
+          branch: intoBranch,
+          remountedCount: 0,
+          error: describeLayerfsRpcError(error),
+        };
+      }
+    }
+
+    await this.deps.audit("subagent_merge", {
+      id,
+      from: ws.branch,
+      into: intoBranch,
+      status: res.status,
+      ...(res.commit ? { commit: res.commit } : {}),
+      remountStatus: refreshResult.status,
+      ...(refreshResult.error ? { remountError: refreshResult.error } : {}),
+    });
     notifyAdmin(this.deps.env, this.deps.ctx, { topics: ["subagents", "chat"], thread: ns, actor: id });
     if (res.status === "unchanged") {
       return { text: `分支 ${ws.branch} 相对于 ${intoBranch} 无新增提交（unchanged），已标记为无需合并。` };
     }
-    return { text: `已通过 ${res.status} 将分支 ${ws.branch} 合并到 ${intoBranch}${res.commit ? `（提交 ${res.commit}）` : ""}，并已刷新父工作区 /workspace。` };
+    if (refreshResult.status === "failed") {
+      return {
+        text: `已通过 ${res.status} 将分支 ${ws.branch} 合并到 ${intoBranch}${res.commit ? `（提交 ${res.commit}）` : ""} 并持久化 merge 状态；但目标分支挂载刷新失败（${refreshResult.error ?? "remount_failed"}），已清除缓存挂载，下次访问将尝试重新挂载；若原挂载仍残留并报冲突，请重置沙箱后再访问。`,
+      };
+    }
+    if (refreshResult.status === "skipped_not_mounted") {
+      return {
+        text: `已通过 ${res.status} 将分支 ${ws.branch} 合并到 ${intoBranch}${res.commit ? `（提交 ${res.commit}）` : ""} 并持久化 merge 状态（目标分支当前未在父容器挂载，跳过重挂）。`,
+      };
+    }
+    return { text: `已通过 ${res.status} 将分支 ${ws.branch} 合并到 ${intoBranch}${res.commit ? `（提交 ${res.commit}）` : ""}，并已刷新目标分支挂载。` };
   }
+  private readonly reclaiming = new Set<string>();
   async reclaimSubagentWorkspace(id: string, opts: { force?: boolean } = {}): Promise<SubagentReply> {
+    if (this.reclaiming.has(id)) return { text: "该工作区正在回收，请等待当前操作完成。", error: true };
+    this.reclaiming.add(id);
+    try {
+      return await this.reclaimWorkspace(id, { force: opts.force === true });
+    } finally {
+      this.reclaiming.delete(id);
+    }
+  }
+  private async reclaimWorkspace(id: string, opts: { force: boolean }): Promise<SubagentReply> {
     await this.deps.initialize();
     const ns = await this.deps.namespace();
-    const [row, ws] = await Promise.all([
+    const [row, ws, recovery] = await Promise.all([
       this.deps.database.get<{ status: ParentSubagentStatus }>("SELECT status FROM subagents WHERE id=?", id),
       this.deps.subagents.workspaceOf(id),
+      this.deps.subagents.workspaceRecoveryOf(id),
     ]);
     if (!row) return { text: `本会话没有子 agent ${id}`, error: true };
     if (row.status === "running") {
@@ -741,79 +853,300 @@ export class ThreadSubagentRuntime {
     if (ws.reclaimStatus === "blocked_unknown" && !opts.force) {
       return { text: `无法回收：子 agent ${id} 存在未确认结果的在途/未知操作（blocked_unknown），可能仍有未落盘或未合并状态；请先确认状态或传 force=true 强制回收。`, error: true };
     }
-    const pinnedRef = await this.deps.subagents.hasSiblingWorkspaceReference(id, { branch: ws.branch, sandboxId: ws.sandboxId });
-    if ((ws.reclaimStatus === "blocked_pinned" || pinnedRef) && !opts.force) {
+    const target = { branch: ws.branch, mountKey: ws.mountKey, sandboxId: ws.placement === "isolated" ? ws.sandboxId : undefined };
+    const pinnedRef = await this.deps.subagents.hasSiblingWorkspaceReference(id, target);
+    if (pinnedRef || (ws.reclaimStatus === "blocked_pinned" && !opts.force)) {
       if (ws.reclaimStatus !== "blocked_pinned") {
         await this.deps.subagents.updateWorkspace(id, { reclaimStatus: "blocked_pinned" });
         notifyAdmin(this.deps.env, this.deps.ctx, { topics: ["subagents"], thread: ns, actor: id });
       }
-      return { text: `无法回收：分支或快照 ${ws.branch ?? ws.sandboxId ?? id} 仍被其他活跃子任务引用（blocked_pinned）；请等待相关子任务完成后重试，或传 force=true 强制回收。`, error: true };
+      return { text: `无法回收：分支或快照 ${ws.branch ?? ws.sandboxId ?? id} 仍被其他活跃子任务引用（blocked_pinned）；请等待相关子任务结束并解除引用后重试。`, error: true };
     }
     const resources = this.deps.env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner");
-    const parentResource = await resources.get(ns, ws.parentSandboxId).catch(() => null);
-    if (ws.mode === "branch" && ws.mergeStatus !== "merged" && ws.mergeStatus !== "fast_forward" && ws.mergeStatus !== "skipped") {
-      let emptyUnchanged = false;
-      let diffCount: number | undefined;
-      if (parentResource && ws.branch) {
-        const parentSbx = this.deps.env.SANDBOX.getByName(parentResource.name);
-        const [diff, status] = await Promise.all([
-          parentSbx.diffBranch({ project: ws.project, ref: ws.branch, ...(ws.baselineCommit ? { from: ws.baselineCommit } : {}), limit: 1 }).catch(() => null),
-          parentSbx.branchHead({ project: ws.project, branch: ws.branch, ...(ws.placement === "shared" && ws.mountKey ? { mountKey: ws.mountKey } : {}) }).catch(() => null),
-        ]);
-        if (diff) diffCount = diff.items.length;
-        const headMatchesBaseline = !ws.baselineCommit
-          ? !status?.headCommit || status.headCommit === status.baseLayer
-          : status?.headCommit === ws.baselineCommit || (!status?.headCommit && status?.baseLayer === ws.baselineCommit);
-        if (diff && diff.items.length === 0 && status && !status.dirty && headMatchesBaseline) {
-          emptyUnchanged = true;
-        }
-      }
-      if (emptyUnchanged) {
-        await this.deps.subagents.updateWorkspace(id, { mergeStatus: "skipped" });
-      } else if (!opts.force) {
-        return {
-          text: `分支 ${ws.branch ?? id} 尚有未合并状态（mergeStatus=${ws.mergeStatus}${diffCount !== undefined ? `，${diffCount} 项变更` : ""}）；请先 subagent(action="merge") 合并，或传 force=true 丢弃未合并变更后回收。`,
-          error: true,
-        };
-      }
+    const parentResource = await resources.get(ns, ws.parentSandboxId);
+    const parentSbx = parentResource ? this.deps.env.SANDBOX.getByName(parentResource.name) : null;
+    if ((ws.mode === "branch" || ws.mode === "snapshot") && (!parentResource || !parentSbx)) {
+      return { text: `无法回收：找不到父工作区 ${ws.parentSandboxId}，无法安全核验或清理子分支。`, error: true };
     }
-    if (ws.mode === "branch" || ws.mode === "snapshot") {
-      if (ws.placement === "shared") {
-        if (parentResource) {
-          await this.deps.env.SANDBOX.getByName(parentResource.name).reclaimChildMount({
-            ...(ws.mountKey ? { mountKey: ws.mountKey } : {}),
-            ...(ws.branch ? { branch: ws.branch } : {}),
-            project: ws.project,
-            discard: true,
-          });
+    const newFence = !ws.reclaimPhase || ws.reclaimPhase === "none";
+    const rollbackFences: Array<() => Promise<void>> = [];
+    const rejectPreflight = async (text: string): Promise<SubagentReply> => {
+      if (newFence && ws.reclaimPhase === "fencing") {
+        try {
+          for (const undo of rollbackFences.splice(0).reverse()) await undo();
+          await this.deps.subagents.updateWorkspace(id, { reclaimPhase: "none" });
+          ws.reclaimPhase = "none";
+        } catch (error) {
+          return { text: `${text}（回滚预检围栏失败：${describeLayerfsRpcError(error)}）`, error: true };
         }
-      } else {
-        if (ws.sandboxId) {
-          const childRes = await resources.get(ns, ws.sandboxId).catch(() => null);
-          if (childRes) {
-            await this.deps.env.SANDBOX.getByName(childRes.name).purge();
-            await resources.delete(ns, childRes.id);
+      }
+      return { text, error: true };
+    };
+    const advanceReclaimPhase = async (nextPhase: NonNullable<typeof ws.reclaimPhase>) => {
+      const rank = { none: 0, fencing: 1, detached: 2, removing_branch: 3, cleaning_resource: 4, reclaimed: 5 } as const;
+      const curRank = rank[ws.reclaimPhase ?? "none"] ?? 0;
+      if (rank[nextPhase] > curRank) {
+        await this.deps.subagents.updateWorkspace(id, { reclaimPhase: nextPhase });
+        ws.reclaimPhase = nextPhase;
+      }
+    };
+
+    await advanceReclaimPhase("fencing");
+    const current = await this.deps.database.get<{ status: ParentSubagentStatus }>("SELECT status FROM subagents WHERE id=?", id);
+    if (!current || current.status === "running" || await this.deps.subagents.hasSiblingWorkspaceReference(id, target)) {
+      return rejectPreflight("工作区存在运行中任务或新引用，已停止回收。");
+    }
+    let reconciledMergedThisRun = false;
+    let recoveredHoldersCount = 0;
+
+    if (ws.mode === "branch" || ws.mode === "snapshot") {
+      if (!ws.branch || !ws.storeKey) {
+        return { text: `无法回收：子 agent ${id} 缺少分支或 Store 身份标识（branch/storeKey）。`, error: true };
+      }
+      const isolatedChildResource = ws.placement === "isolated" && ws.sandboxId
+        ? await resources.get(ns, ws.sandboxId)
+        : null;
+      if (ws.placement === "isolated" && (!ws.sandboxId || ws.sandboxId === ws.parentSandboxId)) {
+        return { text: "无法核验独立子容器身份，已停止回收。", error: true };
+      }
+      const childSandboxName = ws.placement === "isolated" ? resourceSandboxName(ws.sandboxId!) : undefined;
+      if (childSandboxName && ((isolatedChildResource && (isolatedChildResource.name !== childSandboxName
+        || isolatedChildResource.branch !== ws.branch || isolatedChildResource.parentSandboxId !== ws.parentSandboxId))
+        || recovery.childSandboxName && recovery.childSandboxName !== childSandboxName)) {
+        return { text: "独立子容器与工作区登记不一致，已停止回收。", error: true };
+      }
+      const childSbx = childSandboxName ? this.deps.env.SANDBOX.getByName(childSandboxName) : null;
+      const identity = { storeKey: ws.storeKey, project: ws.project, branch: ws.branch };
+      try {
+        if (await parentSbx!.beginBranchReclaim(identity)) rollbackFences.push(() => parentSbx!.cancelBranchPreflight(identity));
+        if (childSbx && await childSbx.beginBranchReclaim({ ...identity, isolated: true })) {
+          rollbackFences.push(() => childSbx.cancelBranchPreflight(identity));
+        }
+      } catch (error) {
+        return rejectPreflight(`无法核验分支或容器身份（${describeLayerfsRpcError(error)}）。`);
+      }
+
+      if (!opts.force) {
+        if (childSbx) {
+          let childRunning;
+          try {
+            childRunning = await childSbx.isContainerRunning();
+          } catch (error) {
+            return rejectPreflight(`无法回收：检查独立子容器运行状态失败（${describeLayerfsRpcError(error)}）。`);
+          }
+          if (childRunning) {
+            let liveChild;
+            try {
+              liveChild = await childSbx.branchHead({ project: ws.project, branch: ws.branch });
+            } catch (error) {
+              return rejectPreflight(`无法回收：检查独立子工作区状态失败（${describeLayerfsRpcError(error)}）。`);
+            }
+            if (liveChild.dirty || liveChild.unhealthy || liveChild.changesCount > 0 || liveChild.branchMoved) {
+              return rejectPreflight(`无法回收：独立子工作区仍有未提交修改（${liveChild.changesCount} 项）或异常挂载状态，请先提交/合并或传 force=true。`);
+            }
+          }
+        } else if (ws.placement === "shared") {
+          let liveShared;
+          try {
+            liveShared = await parentSbx!.branchHead({
+              project: ws.project,
+              branch: ws.branch,
+              ...(ws.mountKey ? { mountKey: ws.mountKey } : {}),
+            });
+          } catch (error) {
+            if (extractLayerfsCliFailure(error)?.cliDetailCode !== "NoSuchBranch") {
+              return rejectPreflight(`无法回收：检查共享工作区挂载状态失败（${describeLayerfsRpcError(error)}）。`);
+            }
+          }
+          if (liveShared && (liveShared.dirty || liveShared.unhealthy || liveShared.changesCount > 0 || liveShared.branchMoved)) {
+            return rejectPreflight(`无法回收：子工作区仍有未提交修改（${liveShared.changesCount} 项）或异常挂载状态，请先提交/合并或传 force=true。`);
           }
         }
-        if (parentResource && ws.branch) {
-          await this.deps.env.SANDBOX.getByName(parentResource.name).removeBranch({ branch: ws.branch, project: ws.project });
+      }
+
+      let verifyPreRemove:
+        | { mode: "merged_into"; intoBranch: string; expectedHead: string }
+        | { mode: "unmodified"; baselineCommit: string }
+        | { mode: "absent_verified" }
+        | { mode: "force" };
+
+      if (recovery.retirement || recovery.branchRemoved) {
+        verifyPreRemove = { mode: "absent_verified" };
+      } else if (opts.force === true) {
+        verifyPreRemove = { mode: "force" };
+      } else if (ws.mode === "branch") {
+        if (ws.mergeStatus === "conflict") {
+          return rejectPreflight(`分支 ${ws.branch} 存在未解决合并冲突（mergeStatus=conflict），请先解决冲突并合并。`);
         }
+        const intoBranch = ws.mergeTargetBranch ?? ws.parentBranch ?? "work";
+        let verify;
+        try {
+          verify = await parentSbx!.verifyBranchMergedInto({
+            project: ws.project,
+            fromBranch: ws.branch,
+            intoBranch,
+            ...(ws.baselineCommit ? { baselineCommit: ws.baselineCommit } : {}),
+          });
+        } catch (error) {
+          return rejectPreflight(`无法回收：核验分支 ${ws.branch} 合并历史失败（${describeLayerfsRpcError(error)}）。`);
+        }
+        if (verify.probeUnavailable || verify.movedConcurrently || verify.intoMissing) {
+          return rejectPreflight(`无法回收：分支 ${ws.branch} 与目标分支 ${intoBranch} 的历史状态不可核验或发生并发变更，请重试。`);
+        }
+        if (verify.branchMissing) {
+          verifyPreRemove = { mode: "absent_verified" };
+        } else if (verify.merged) {
+          if (!verify.childHead || !verify.intoHead) {
+            return { text: `无法回收：分支 ${ws.branch} 合并校验缺少完整提交证明（childHead/intoHead）。`, error: true };
+          }
+          if (ws.branchId && verify.childBranchId?.toLowerCase() !== ws.branchId.toLowerCase()) {
+            return { text: `无法回收：分支 ${ws.branch} 真实 branchId（${verify.childBranchId}）与记录（${ws.branchId}）不一致。`, error: true };
+          }
+          const boundBranchId = verify.childBranchId ?? ws.branchId ?? "";
+          if (!boundBranchId) {
+            return { text: `无法回收：分支 ${ws.branch} 缺少 branchId，无法绑定合并恢复证明。`, error: true };
+          }
+          await this.deps.subagents.updateWorkspaceRecovery(id, {
+            mergedProof: {
+              sourceHead: verify.childHead,
+              targetBranch: intoBranch,
+              targetHead: verify.intoHead,
+              storeKey: ws.storeKey,
+              branchId: boundBranchId,
+              verifiedAt: Date.now(),
+            },
+          });
+          if (ws.mergeStatus === "pending" || ws.mergeStatus === "none") {
+            await this.deps.subagents.updateWorkspace(id, {
+              mergeStatus: "skipped",
+              mergeTargetBranch: intoBranch,
+              headCommit: verify.childHead,
+            });
+            await this.deps.audit("subagent_merge_reconciled", {
+              id,
+              branch: ws.branch,
+              into: intoBranch,
+              childHead: verify.childHead,
+              intoHead: verify.intoHead,
+            });
+            reconciledMergedThisRun = true;
+          }
+          verifyPreRemove = { mode: "merged_into", intoBranch, expectedHead: verify.childHead };
+        } else {
+          let emptyCheck;
+          try {
+            emptyCheck = await parentSbx!.verifyBranchUnmodifiedFromBaseline({
+              project: ws.project,
+              branch: ws.branch,
+              baselineCommit: ws.baselineCommit ?? null,
+            });
+          } catch (error) {
+            return rejectPreflight(`无法回收：核验分支 ${ws.branch} 基线差异失败（${describeLayerfsRpcError(error)}）。`);
+          }
+          if (!emptyCheck.exists) {
+            verifyPreRemove = { mode: "absent_verified" };
+          } else if (emptyCheck.baselineMissing || !ws.baselineCommit) {
+            return { text: `分支 ${ws.branch} 缺失基线提交记录，无法核验未合并状态。`, error: true };
+          } else if (!emptyCheck.clean) {
+            return rejectPreflight(`分支 ${ws.branch} 有未合并改动（${emptyCheck.diffCount} 项差异）。请先合并，或传 force=true 丢弃改动后回收。`);
+          } else {
+            if (ws.mergeStatus === "pending" || ws.mergeStatus === "none") {
+              await this.deps.subagents.updateWorkspace(id, { mergeStatus: "skipped" });
+              await this.deps.subagents.updateWorkspaceRecovery(id, { verifiedEmpty: true });
+            }
+            verifyPreRemove = { mode: "unmodified", baselineCommit: ws.baselineCommit };
+          }
+        }
+      } else {
+        if (!ws.baselineCommit) {
+          return { text: `无法回收：只读快照分支 ${ws.branch} 缺失基线提交记录，无法核验未修改；请核实或传 force=true 强制回收。`, error: true };
+        }
+        let snapCheck;
+        try {
+          snapCheck = await parentSbx!.verifyBranchUnmodifiedFromBaseline({
+            project: ws.project,
+            branch: ws.branch,
+            baselineCommit: ws.baselineCommit,
+          });
+        } catch (error) {
+          return rejectPreflight(`无法回收：核验只读快照 ${ws.branch} 基线失败（${describeLayerfsRpcError(error)}）。`);
+        }
+        if (snapCheck.exists && !snapCheck.clean) {
+          return rejectPreflight(`只读快照分支 ${ws.branch} 发现基线偏移或变更（${snapCheck.diffCount} 项），请先核查。`);
+        }
+        verifyPreRemove = snapCheck.exists ? { mode: "unmodified", baselineCommit: ws.baselineCommit } : { mode: "absent_verified" };
+      }
+
+      const discard = opts.force === true || (ws.mode === "snapshot" && ws.branch.startsWith("sn-"));
+      try {
+        if (childSbx) {
+          await childSbx.detachIsolatedBranch({ storeKey: ws.storeKey, project: ws.project, branch: ws.branch, branchId: ws.branchId, discard });
+          if (await childSbx.isContainerRunning() !== false) throw new Error("isolated_container_not_stopped");
+          await this.deps.subagents.updateWorkspaceRecovery(id, { childSandboxName, detached: true });
+          await advanceReclaimPhase("detached");
+        }
+        if (await this.deps.subagents.hasSiblingWorkspaceReference(id, target)) throw new Error("sandbox_in_use");
+        await advanceReclaimPhase("removing_branch");
+        const rec = await parentSbx!.recoverDeadMountHoldersAndRemoveBranch({
+          mountKey: ws.mountKey, branch: ws.branch, project: ws.project, expectedStoreKey: ws.storeKey,
+          expectedBranchId: ws.branchId, expectedForkedFrom: ws.baselineCommit ?? undefined,
+          verifyPreRemove, retirement: recovery.retirement, discard, ownerKind: ws.placement, childSandboxName,
+          ownerDeadProof: { taskNotRunning: true, noSiblingRefs: true },
+        });
+        if (!rec.branchRemoved || !rec.retirement || rec.retirement.storeKey !== ws.storeKey || rec.retirement.project !== ws.project
+          || rec.retirement.branch !== ws.branch || !rec.retirement.branchId || !Number.isSafeInteger(rec.retirement.incarnation)
+          || (ws.branchId && rec.retirement.branchId !== ws.branchId.toLowerCase())
+          || rec.retirement.forkedFrom !== (ws.baselineCommit ?? null)) throw new Error("retirement_unverified");
+        recoveredHoldersCount = rec.releasedOps.length;
+        await this.deps.subagents.updateWorkspaceRecovery(id, {
+          settleRequestedOps: rec.newlySettleRequestedOps, settledOps: rec.newlySettledOps, releasedOps: rec.releasedOps,
+          detached: true, branchRemoved: true, retirement: rec.retirement,
+        });
+        if (childSbx && isolatedChildResource) {
+          await advanceReclaimPhase("cleaning_resource");
+          if (!recovery.childPurged) {
+            await childSbx.purge({ discard });
+            await this.deps.subagents.updateWorkspaceRecovery(id, { childPurged: true });
+          }
+          await resources.delete(ns, isolatedChildResource.id);
+          await this.deps.subagents.updateWorkspaceRecovery(id, { childResDeleted: true });
+        }
+      } catch (error) {
+        return { text: `回收分支 ${ws.branch} 失败（${describeLayerfsRpcError(error)}）。`, error: true };
       }
     } else if (ws.mode === "isolated" && ws.sandboxId) {
-      const runningSibling = (await this.deps.subagents.list()).some(s => s.id !== id && s.status === "running" && s.sandboxId === ws.sandboxId);
-      if (runningSibling && !opts.force) {
-        return { text: `隔离工作区 ${ws.sandboxId} 仍有其他运行中子 agent 引用，禁止回收。`, error: true };
-      }
-      const childRes = await resources.get(ns, ws.sandboxId).catch(() => null);
-      if (childRes) {
-        await this.deps.env.SANDBOX.getByName(childRes.name).purge();
+      const childRes = await resources.get(ns, ws.sandboxId);
+      const name = resourceSandboxName(ws.sandboxId);
+      const childSbx = this.deps.env.SANDBOX.getByName(name);
+      if (!childRes) {
+        if (await childSbx.isContainerRunning() !== false) return { text: "资源登记缺失，隔离容器仍在运行。", error: true };
+      } else {
+        if (childRes.name !== name) throw new Error("operation_conflict");
+        await childSbx.purge({ discard: opts.force });
+        if (await childSbx.isContainerRunning() !== false) return { text: "隔离工作区容器仍在运行，无法删除资源登记。", error: true };
+        await this.deps.subagents.updateWorkspaceRecovery(id, { childPurged: true, detached: true });
+        await advanceReclaimPhase("cleaning_resource");
         await resources.delete(ns, childRes.id);
+        await this.deps.subagents.updateWorkspaceRecovery(id, { childResDeleted: true });
       }
     }
-    await this.deps.subagents.updateWorkspace(id, { reclaimStatus: "reclaimed" });
-    await this.deps.audit("subagent_reclaim", { id, mode: ws.mode, placement: ws.placement, ...(ws.branch ? { branch: ws.branch } : {}), ...(opts.force ? { force: true } : {}) });
+    await this.deps.subagents.updateWorkspace(id, { reclaimStatus: "reclaimed", reclaimPhase: "reclaimed" });
+    await this.deps.audit("subagent_reclaim", {
+      id,
+      mode: ws.mode,
+      placement: ws.placement,
+      ...(ws.branch ? { branch: ws.branch } : {}),
+      ...(opts.force ? { force: true } : {}),
+      ...(reconciledMergedThisRun ? { reconciledMerged: true } : {}),
+      ...(recoveredHoldersCount > 0 ? { recoveredHoldersCount } : {}),
+    });
     notifyAdmin(this.deps.env, this.deps.ctx, { topics: ["subagents", "chat"], thread: ns, actor: id });
-    return { text: `已回收子 agent ${id} 工作区${ws.branch ? `（分支 ${ws.branch}）` : ""}。` };
+    const suffix = [
+      ws.branch ? `分支 ${ws.branch}` : "",
+      reconciledMergedThisRun ? "已核实祖先提交并修正 merge 状态" : "",
+      recoveredHoldersCount > 0 ? `已两阶段安全释放 ${recoveredHoldersCount} 个遗留死亡挂载占用` : "",
+    ].filter(Boolean).join("；");
+    return { text: `已回收子 agent ${id} 工作区${suffix ? `（${suffix}）` : ""}。` };
   }
   async subagentReport(report: SubagentReport): Promise<"accepted" | "duplicate" | "ignored"> { return await this.verifiedChild(report.subagentId, true) ? this.deps.subagents.report(report) : "ignored"; }
   async agentChildAllowed(id: string): Promise<boolean> { return Boolean(await this.verifiedChild(id, true)); }

@@ -135,6 +135,9 @@ export class ThreadDO extends DurableObject<Env> {
       const subCols = await cols("subagents"), outCols = await cols("outbox"), subWsCols = await cols("subagent_workspaces");
       for (const [n, d] of [["summary", "TEXT"], ["mission_id", "TEXT"], ["revoked", "INTEGER NOT NULL DEFAULT 0"], ["last_watch_at", "INTEGER"], ["last_progress_at", "INTEGER"], ["watch_alert_at", "INTEGER"], ["watch_seq", "INTEGER NOT NULL DEFAULT 0"], ["cancel_detail_json", "TEXT"]] as const) if (!subCols.has(n)) await tx.exec(`ALTER TABLE subagents ADD COLUMN ${n} ${d}`);
       if (subWsCols.size > 0 && !subWsCols.has("parent_branch")) await tx.exec("ALTER TABLE subagent_workspaces ADD COLUMN parent_branch TEXT");
+      if (subWsCols.size > 0 && !subWsCols.has("recovery_json")) await tx.exec("ALTER TABLE subagent_workspaces ADD COLUMN recovery_json TEXT");
+      if (subWsCols.size > 0 && !subWsCols.has("merge_target_branch")) await tx.exec("ALTER TABLE subagent_workspaces ADD COLUMN merge_target_branch TEXT");
+      if (subWsCols.size > 0 && !subWsCols.has("reclaim_phase")) await tx.exec("ALTER TABLE subagent_workspaces ADD COLUMN reclaim_phase TEXT DEFAULT 'none'");
       for (const [n, d] of [["turn_id", "TEXT"], ["delivery_id", "TEXT"], ["input_id", "TEXT"]] as const) if (!outCols.has(n)) await tx.exec(`ALTER TABLE outbox ADD COLUMN ${n} ${d}`);
       if (!(await cols("web_outputs")).has("assets_json")) await tx.exec("ALTER TABLE web_outputs ADD COLUMN assets_json TEXT NOT NULL DEFAULT '[]'");
       await tx.exec(`CREATE UNIQUE INDEX IF NOT EXISTS outbox_delivery ON outbox(delivery_id); CREATE INDEX IF NOT EXISTS outgoing_intents_input ON outgoing_intents(input_id); CREATE INDEX IF NOT EXISTS inbound_turn ON inbound(turn_id); CREATE INDEX IF NOT EXISTS outbox_turn ON outbox(turn_id); CREATE INDEX IF NOT EXISTS inbound_platform ON inbound(platform_message_id,user_id,chat_kind,chat_id); CREATE INDEX IF NOT EXISTS outbox_message ON outbox(message_id); CREATE INDEX IF NOT EXISTS events_kind_at ON events(kind, at DESC); CREATE INDEX IF NOT EXISTS inbound_status_channel ON inbound(status, reply_channel); CREATE INDEX IF NOT EXISTS inbound_web_recent ON inbound(received_at DESC, message_id DESC) WHERE reply_channel='web' AND kind='message'; CREATE INDEX IF NOT EXISTS web_outputs_at ON web_outputs(at DESC, id DESC);`);
@@ -168,6 +171,10 @@ export class ThreadDO extends DurableObject<Env> {
   async sessionHistory(thread: string, cursor?: string) {
     await this.initialize(); await this.bindNamespace(thread);
     return { ...await modelHistory(this.database, cursor), busy: !!await this.database.get("SELECT 1 FROM inbound WHERE status='queued' AND revoked=0 LIMIT 1"), compacting: await this.hasActiveCompactionTask() };
+  }
+  async hasActiveSandboxRef(sandboxId: string) {
+    await this.initialize();
+    return this.subagents.hasActiveWorkspaceReference({ sandboxId });
   }
   async subagentList() { await this.initialize(); return (await this.subagents.list()).map(i => ({ ...i, lastActiveAt: Math.max(i.createdAt, i.lastReportAt ?? 0, i.endedAt ?? 0) })); }
   async markSandboxReclaimed(sandboxId: string) { await this.initialize(); await this.subagents.markSandboxReclaimed(sandboxId); }

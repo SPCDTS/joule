@@ -2,7 +2,7 @@ import { type DirectoryBackup, type DirectoryBackupRecord, Files, SandboxFileErr
 import { Type, type Static, type TSchema } from "typebox";
 import { Check } from "typebox/value";
 import { FILE_MAX_BYTES } from "../media/model";
-import { decodeFileRead, EXEC_MAX_TIMEOUT_MS, isLayerfsWorkspaceRoot, OUT_ROOT, parseCommitFailure, parseWorkspaceSetupFailure, relativeSandboxPath, SandboxError, sandboxFailure, sandboxPath, SCRATCH_ROOT, SKILL_OUT_ROOT, type CommitFailure, type InlineLayerfsCommit, type LayerfsBranchDiffResult, type LayerfsBranchForkResult, type LayerfsBranchMergeResult, type LayerfsBranchPublishResult, type LayerfsBranchRemoveResult, type LayerfsBranchStatus, type LayerfsMountConfig, type LayerfsSnapshotReadResult, type SandboxClient, type SandboxOpTiming } from "./client";
+import { decodeFileRead, EXEC_MAX_TIMEOUT_MS, isLayerfsWorkspaceRoot, OUT_ROOT, parseCommitFailure, parseLayerfsCliFailure, parseWorkspaceSetupFailure, relativeSandboxPath, SandboxError, sandboxFailure, sandboxPath, SCRATCH_ROOT, SKILL_OUT_ROOT, type CommitFailure, type InlineLayerfsCommit, type LayerfsBranchDiffResult, type LayerfsBranchForkResult, type LayerfsBranchInspectResult, type LayerfsBranchMergeResult, type LayerfsBranchPublishResult, type LayerfsBranchRemoveResult, type LayerfsBranchStatus, type LayerfsCommitInBranchResult, type LayerfsMountConfig, type LayerfsRepairMountHoldersResult, type LayerfsSnapshotReadResult, type LayerfsUnmountResult, type SandboxClient, type SandboxOpTiming } from "./client";
 import { ExecLayerfsCommitSchema, LayerfsCommitOutputSchema, MountProfile, OpHelperTimingSchema, SandboxDaemonStatsSchema, SandboxResourceSnapshotSchema } from "./mount-profile";
 
 export type NativeContainer = Pick<Container, "exec">;
@@ -35,17 +35,110 @@ const BranchStatusSchema = Type.Object({
   changesCount: Type.Integer({ minimum: 0 }),
   branchMoved: Type.Boolean(),
   mountName: Type.String(),
+  state: Type.Optional(NullableStr),
+  activity: Type.Optional(NullableStr),
+  reason: Type.Optional(NullableStr),
+  op: Type.Optional(Type.Union([Type.Object({ name: Type.String(), phase: Type.String(), started_at: NullableStr }, strict), Type.Null()])),
+  pendingMerge: Type.Optional(Type.Boolean()),
+  writeback: Type.Optional(Type.Boolean()),
+  drain: Type.Optional(NullableStr),
+  partial: Type.Optional(Type.Boolean()),
+  unhealthy: Type.Optional(Type.Boolean()),
+  workspaceStatusChecked: Type.Optional(Type.Boolean()),
+}, strict);
+const BranchUnmountSchema = Type.Object({
+  unmounted: Type.Boolean(),
+  stillMounted: Type.Optional(Type.Boolean()),
+  alreadyMissing: Type.Optional(Type.Boolean()),
+  cliCode: Type.Optional(Type.String()),
+  cliDetailCode: Type.Optional(Type.String()),
+  cliPhase: Type.Optional(Type.String()),
+  exitCode: Type.Optional(Type.Integer({ minimum: 0, maximum: 255 })),
+  errorClass: Type.Optional(Type.String()),
+  detail: Type.Optional(Type.String()),
+}, strict);
+const BranchInspectSchema = Type.Object({
+  exists: Type.Boolean(),
+  project: Type.String(),
+  branch: Type.String(),
+  branchId: Type.Optional(NullableStr),
+  headCommit: Type.Optional(NullableStr),
+  baseLayer: Type.Optional(NullableStr),
+  forkedFrom: Type.Optional(NullableStr),
+  root: Type.Optional(NullableStr),
+}, strict);
+const CommitInBranchSchema = Type.Object({
+  project: Type.String(),
+  commit: Type.String(),
+  branch: Type.String(),
+  found: Type.Boolean(),
+  isAncestor: Type.Boolean(),
+  matchedCommit: Type.Optional(NullableStr),
+  cliDetailCode: Type.Optional(NullableStr),
+  branchHeadCommit: Type.Optional(NullableStr),
+}, strict);
+const MountHolderRecordSchema = Type.Object({
+  operation: Type.String(),
+  kind: Type.Optional(NullableStr),
+  scopeKind: Type.Optional(NullableStr),
+  scopeId: Type.Optional(NullableStr),
+  projectId: Type.Optional(NullableStr),
+  project: Type.Optional(NullableStr),
+  branch: Type.Optional(NullableStr),
+  workspace: Type.Optional(NullableStr),
+  sandbox: Type.Optional(NullableStr),
+  machine: Type.Optional(NullableStr),
+  ownerRuntime: Type.Optional(NullableStr),
+  ownerBoot: Type.Optional(NullableStr),
+  liveness: Type.Optional(NullableStr),
+  status: Type.Optional(NullableStr),
+  uncertain: Type.Optional(Type.Boolean()),
+  safe: Type.Optional(Type.Boolean()),
+  legacy: Type.Optional(Type.Boolean()),
+  phase: Type.Optional(NullableStr),
+  machineIncarnation: Type.Optional(NullableStr),
+  sandboxGeneration: Type.Optional(NullableStr),
+  reason: Type.Optional(NullableStr),
+}, strict);
+const RepairMountHoldersSchema = Type.Object({
+  action: Type.Union([Type.Literal("preview"), Type.Literal("settle"), Type.Literal("release")]),
+  project: Type.String(),
+  branch: NullableStr,
+  branchId: Type.Optional(NullableStr),
+  total: Type.Optional(Type.Integer({ minimum: 0 })),
+  liveCount: Type.Optional(Type.Integer({ minimum: 0 })),
+  uncertainCount: Type.Optional(Type.Integer({ minimum: 0 })),
+  holders: Type.Array(MountHolderRecordSchema),
+  nextCursor: NullableStr,
+  applied: Type.Optional(Type.Boolean()),
+  operation: Type.Optional(NullableStr),
+  status: Type.Optional(NullableStr),
 }, strict);
 const BranchForkSchema = Type.Object({
   branch: Type.String(),
+  branchId: Type.Optional(NullableStr),
   commit: NullableStr,
   base: NullableStr,
+  forkedFrom: Type.Optional(NullableStr),
   outcome: Type.Union([Type.Literal("forked"), Type.Literal("exists")]),
 }, strict);
 const BranchDiffSchema = Type.Object({
   from: NullableStr,
   to: NullableStr,
-  items: Type.Array(Type.Record(Type.String(), Type.Unknown())),
+  fromRoot: Type.Optional(NullableStr),
+  toRoot: Type.Optional(NullableStr),
+  items: Type.Array(Type.Object({
+    path: Type.String({ minLength: 1 }),
+    change: Type.String(),
+    type: Type.Optional(NullableStr),
+    content: Type.Optional(Type.Boolean()),
+    metadata: Type.Optional(Type.Boolean()),
+    identity: Type.Optional(Type.Boolean()),
+    metadata_fields: Type.Optional(Type.Array(Type.String())),
+    hunks: Type.Optional(Type.Array(Type.Object({ op: Type.String(), text: Type.String() }))),
+    hunks_omitted: Type.Optional(Type.Boolean()),
+    no_text: Type.Optional(NullableStr),
+  })),
   nextCursor: NullableStr,
 }, strict);
 const BranchMergeSchema = Type.Union([
@@ -53,6 +146,9 @@ const BranchMergeSchema = Type.Union([
     status: Type.Union([Type.Literal("merged"), Type.Literal("fast_forward"), Type.Literal("unchanged")]),
     branch: Type.String(),
     commit: NullableStr,
+    parent: Type.Optional(NullableStr),
+    secondParent: Type.Optional(NullableStr),
+    mergeBase: Type.Optional(NullableStr),
     overwritten: Type.Array(Type.String()),
     overwrittenCount: Type.Integer({ minimum: 0 }),
   }, strict),
@@ -150,9 +246,10 @@ export function nativeSandboxClient(deps: Dependencies): SandboxClient {
     if (abortSignal?.aborted) throw new SandboxError("sandbox_unavailable");
     const startedAt = Date.now(), begin = clocks ? startedAt : 0;
     const container = await deps.container();
+    if (abortSignal?.aborted) throw new SandboxError("sandbox_unavailable");
     const requested = clocks ? Date.now() : 0;
     const timeoutController = new AbortController();
-    const timer = setTimeout(() => timeoutController.abort(new Error("timeout")), timeoutMs + 3000);
+    const timer = setTimeout(() => timeoutController.abort(new Error("timeout")), timeoutMs + (action === "layerfsUnmount" || action === "layerfsRepairMountHolders" ? 0 : 3000));
     const onCallerAbort = () => timeoutController.abort(abortSignal?.reason);
     abortSignal?.addEventListener("abort", onCallerAbort, { once: true });
     let execReturned = 0;
@@ -208,8 +305,10 @@ export function nativeSandboxClient(deps: Dependencies): SandboxClient {
       const issues = code === "workspace_setup_failed"
         ? parseWorkspaceSetupFailure(value.issues)
         : (code === "persistence_failed" || code === "operation_unknown" || code === "workspace_quota")
-          ? parseCommitFailure(value.issues)
-          : undefined;
+          ? (parseCommitFailure(value.issues) ?? parseLayerfsCliFailure(value.issues))
+          : (code === "workspace_conflict" || code === "not_found" || code === "permission_denied")
+            ? parseLayerfsCliFailure(value.issues)
+            : undefined;
       throw new SandboxError(code, issues);
     }
     if (output.exitCode !== 0 || !Check(schema, value)) {
@@ -299,7 +398,7 @@ export function nativeSandboxClient(deps: Dependencies): SandboxClient {
         ...config,
       };
       const clocks = mountConfig.timing ? { containerMs: 0, execRequestMs: 0, roundTripMs: 0 } : undefined;
-      const result = await helper("layerfsMount", mountConfig, MountProfile, 60_000, "0:0", clocks, options?.signal);
+      const result = await helper("layerfsMount", mountConfig, MountProfile, 65_000, "0:0", clocks, options?.signal);
       return clocks && result.timing
         ? {
             ...result,
@@ -348,18 +447,18 @@ export function nativeSandboxClient(deps: Dependencies): SandboxClient {
         ...(timing ? { timing } : {}),
       };
     },
-    layerfsUnmount: async (options?: { mountName?: string; mountPath?: string; discard?: boolean }) => {
+    layerfsUnmount: async (options): Promise<LayerfsUnmountResult> =>
       await helper(
         "layerfsUnmount",
         {
           mountName: options?.mountName ?? resolveMountName(),
           mountPath: options?.mountPath ?? resolveRoot(),
           discard: options?.discard ?? isReadOnly(),
+          timeoutMs: Math.max(1, (options?.timeoutMs ?? 23_000) - 1_000),
         },
-        Type.Object({ unmounted: Type.Literal(true) }, strict),
-        30_000,
-      );
-    },
+        BranchUnmountSchema,
+        options?.timeoutMs ?? 24_000, "0:0", undefined, options?.signal,
+      ) as LayerfsUnmountResult,
     layerfsBranchStatus: (options): Promise<LayerfsBranchStatus> =>
       helper(
         "layerfsBranchStatus",
@@ -373,6 +472,10 @@ export function nativeSandboxClient(deps: Dependencies): SandboxClient {
         BranchStatusSchema,
         35_000,
       ),
+    layerfsBranchInspect: (options): Promise<LayerfsBranchInspectResult> =>
+      helper("layerfsBranchInspect", options, BranchInspectSchema, 35_000) as Promise<LayerfsBranchInspectResult>,
+    layerfsCommitInBranch: (options): Promise<LayerfsCommitInBranchResult> =>
+      helper("layerfsCommitInBranch", options, CommitInBranchSchema, 35_000) as Promise<LayerfsCommitInBranchResult>,
     layerfsBranchFork: (options): Promise<LayerfsBranchForkResult> =>
       helper("layerfsBranchFork", options, BranchForkSchema, 35_000),
     layerfsBranchDiff: (options): Promise<LayerfsBranchDiffResult> =>
@@ -383,8 +486,10 @@ export function nativeSandboxClient(deps: Dependencies): SandboxClient {
       helper("layerfsBranchPublish", options, BranchPublishSchema, LAYERFS_COMMIT_TIMEOUT_MS + 5_000),
     layerfsBranchRemove: (options): Promise<LayerfsBranchRemoveResult> =>
       helper("layerfsBranchRemove", options, BranchRemoveSchema, 35_000),
+    layerfsRepairMountHolders: ({ signal, timeoutMs = 25_000, ...options }): Promise<LayerfsRepairMountHoldersResult> =>
+      helper("layerfsRepairMountHolders", { ...options, timeoutMs: Math.max(1, timeoutMs - 500) }, RepairMountHoldersSchema, timeoutMs, "0:0", undefined, signal) as Promise<LayerfsRepairMountHoldersResult>,
     layerfsRemount: (config: LayerfsMountConfig) =>
-      helper("layerfsRemount", { mountName: config.mountName ?? resolveMountName(), mountPath: config.mountPath ?? resolveRoot(), ...config }, MountProfile, 60_000),
+      helper("layerfsRemount", { mountName: config.mountName ?? resolveMountName(), mountPath: config.mountPath ?? resolveRoot(), ...config }, MountProfile, 65_000),
     layerfsSnapshotRead: (options): Promise<LayerfsSnapshotReadResult> =>
       helper("layerfsSnapshotRead", options, SnapshotReadSchema, 35_000),
     ...(deps.dirCache ? {

@@ -15,6 +15,7 @@ const TEXT_ENCODER = new TextEncoder();
 export const LAYERFS_BRANCH_NAME_RE = /^[a-z0-9](?:[a-z0-9._-]{0,61}[a-z0-9])?$/;
 export const LAYERFS_STACK_ID_RE = /^31[0-9a-f]{32}$/i;
 export const LAYERFS_BRANCH_ID_RE = /^11[0-9a-f]{32}$/i;
+export const LAYERFS_INODE_SCOPE_RE = /^[0-9a-f]{64}$/i;
 export const LAYERFS_NODE_ID_RE = /^(?:12|32)[0-9a-f]{64}$/i;
 export const LAYERFS_COMMIT_ID_RE = /^12[0-9a-f]{64}$/;
 export const LAYERFS_LAYER_ID_RE = /^32[0-9a-f]{64}$/;

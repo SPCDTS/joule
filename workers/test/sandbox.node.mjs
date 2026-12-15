@@ -261,6 +261,7 @@ test("layerfsMount reports sanitized sub-stage failures without leaking secrets 
     project: "workspace",
     branch: "work",
   };
+  const forkReply = { branch: "work", commit: "12" + "aa".repeat(32), base: "32" + "01".repeat(32), outcome: "forked" };
   let mountedNow = false;
   const writeScenario = data => {
     writeFileSync(callsPath, "");
@@ -348,13 +349,22 @@ test("layerfsMount reports sanitized sub-stage failures without leaking secrets 
       return true;
     });
 
-    // 3. Branch Exists is tolerated; mount terminated by SIGTERM reports signaled
     writeScenario({
       "home init": { code: 0, stdout: {} },
       "machine update": { code: 0, stdout: {} },
       "store connect": { code: 0, stdout: { projects: ["workspace"] } },
       "store attach": { code: 0, stdout: {} },
       "branch fork": { code: 125, stderr: JSON.stringify({ code: "Exists" }) },
+      "branch get": {
+        code: 0,
+        stdout: {
+          branch: "work",
+          id: "11" + "aa".repeat(16),
+          commit: "12" + "aa".repeat(32),
+          base_layer: "32" + "00".repeat(32),
+          forked_from: "12" + "aa".repeat(32),
+        },
+      },
       "workspace mount": { signal: "SIGTERM" },
     });
     await assert.rejects(() => rt.layerfsMount(mountCfg), err => {
@@ -366,13 +376,37 @@ test("layerfsMount reports sanitized sub-stage failures without leaking secrets 
       return true;
     });
 
+    writeScenario({
+      "home init": { code: 0, stdout: {} },
+      "machine update": { code: 0, stdout: {} },
+      "store connect": { code: 0, stdout: { projects: ["workspace"] } },
+      "store attach": { code: 0, stdout: {} },
+      "branch fork": { code: 125, stderr: JSON.stringify({ code: "Exists" }) },
+      "branch get": {
+        code: 0,
+        stdout: {
+          branch: "work",
+          id: "11" + "aa".repeat(16),
+          commit: "12" + "aa".repeat(32),
+          base_layer: "32" + "00".repeat(32),
+          forked_from: "12" + "ff".repeat(32),
+        },
+      },
+    });
+    await assert.rejects(() => rt.layerfsMount({ ...mountCfg, baselineCommit: "12" + "aa".repeat(32) }), err => {
+      assert.equal(err.message, "workspace_setup_failed");
+      assert.equal(err.issues.failedStep, "branch");
+      assert.equal(err.issues.errorClass, "cli_conflict");
+      return true;
+    });
+
     // 4. Mount exits 0 without FUSE mount present -> verify fails with mount_not_present
     writeScenario({
       "home init": { code: 0, stdout: {} },
       "machine update": { code: 0, stdout: {} },
       "store connect": { code: 0, stdout: { projects: ["workspace"] } },
       "store attach": { code: 0, stdout: {} },
-      "branch fork": { code: 0, stdout: {} },
+      "branch fork": { code: 0, stdout: forkReply },
       "workspace mount": { code: 0, stdout: { mounted: true } },
       "workspace commit": { code: 125, stderr: JSON.stringify({ code: "Unavailable" }) },
     });
@@ -416,7 +450,10 @@ test("layerfsMount reports sanitized sub-stage failures without leaking secrets 
       "machine update": { code: 0, stdout: {} },
       "store connect": { code: 0, stdout: { projects: ["workspace"] } },
       "store attach": { code: 0, stdout: {} },
-      "branch fork": { code: 0, stdout: {} },
+      "branch fork": { code: 0, stdout: forkReply },
+      "store get": { code: 0, stdout: { store: "ws", url: "cloudflare+" + mountCfg.storeBaseUrl + "/stores/" + mountCfg.storeKey } },
+      "workspace list": { code: 0, stdout: { items: [{ workspace: "host:ws", sandbox: "host", project: "ws/workspace", branch: "work", path: workspaceMountRoot }] } },
+      "workspace status": { code: 0, stdout: { branch: "work", state: "ready", activity: "idle", partial: false, changes: [], changes_count: 0 } },
       "workspace mount": { code: 0, stdout: {} },
       "workspace commit": { code: 125, stderr: JSON.stringify({ code: "Unavailable" }) },
     });
@@ -455,6 +492,9 @@ test("layerfsMount reports sanitized sub-stage failures without leaking secrets 
       "machine update": { code: 0, stdout: {} },
       "store connect": { code: 0, stdout: { projects: ["workspace"] } },
       "store attach": { code: 0, stdout: {} },
+      "store get": { code: 0, stdout: { store: "ws", url: "cloudflare+" + mountCfg.storeBaseUrl + "/stores/" + mountCfg.storeKey } },
+      "workspace list": { code: 0, stdout: { items: [{ workspace: "host:ws", sandbox: "host", project: "ws/workspace", branch: "work", path: workspaceMountRoot }] } },
+      "workspace status": { code: 0, stdout: { branch: "work", state: "ready", activity: "idle", partial: false, changes: [], changes_count: 0 } },
       "workspace mount": { code: 0, stdout: {} },
     });
     mountedNow = true;
@@ -467,7 +507,7 @@ test("layerfsMount reports sanitized sub-stage failures without leaking secrets 
       "store attach": { code: 0, stdout: {} },
       "project get": { code: 125, stderr: JSON.stringify({ error: "NotFound" }) },
       "project init": { code: 0, stdout: {} },
-      "branch fork": { code: 0, stdout: {} },
+      "branch fork": { code: 0, stdout: forkReply },
     });
     mountedNow = false;
     await assert.rejects(() => rt.layerfsMount({ ...mountCfg, existingOnly: true }), err => {
@@ -486,6 +526,9 @@ test("layerfsMount reports sanitized sub-stage failures without leaking secrets 
       "store connect": { code: 0, stdout: { ok: true, outcome: "updated", projects: null, projects_count: null } },
       "store attach": { code: 0, stdout: {} },
       "project get": { code: 0, stdout: { project: "workspace" } },
+      "store get": { code: 0, stdout: { store: "ws", url: "cloudflare+" + mountCfg.storeBaseUrl + "/stores/" + mountCfg.storeKey } },
+      "workspace list": { code: 0, stdout: { items: [{ workspace: "host:ws", sandbox: "host", project: "ws/workspace", branch: "work", path: workspaceMountRoot }] } },
+      "workspace status": { code: 0, stdout: { branch: "work", state: "ready", activity: "idle", partial: false, changes: [], changes_count: 0 } },
       "workspace mount": { code: 0, stdout: { mounted: true } },
     });
     mountedNow = true;
@@ -497,6 +540,7 @@ test("layerfsMount reports sanitized sub-stage failures without leaking secrets 
       "store connect": { code: 0, stdout: { ok: true, outcome: "updated", projects: null, projects_count: null } },
       "store attach": { code: 0, stdout: {} },
       "project get": { code: 0, stdout: { project: "workspace" } },
+      "workspace status": { code: 0, stdout: { branch: "work", state: "ready", activity: "idle", partial: false, changes: [], changes_count: 0 } },
       "workspace mount": { code: 0, stdout: { mounted: true } },
     });
     const updatedRes = await makeRuntime({
@@ -515,7 +559,7 @@ test("layerfsMount reports sanitized sub-stage failures without leaking secrets 
       "store connect": { code: 0, stdout: { ok: true, outcome: "updated", projects: null } },
       "store attach": { code: 0, stdout: {} },
       "project get": { code: 0, stdout: { project: "workspace" } },
-      "branch fork": { code: 0, stdout: {} },
+      "branch fork": { code: 0, stdout: forkReply },
       "workspace mount": { code: 0, stdout: { mounted: true } },
     });
     await makeRuntime({
@@ -530,7 +574,7 @@ test("layerfsMount reports sanitized sub-stage failures without leaking secrets 
       "store attach": { code: 0, stdout: {} },
       "project get": { code: 125, stderr: JSON.stringify({ error: "NotFound" }) },
       "project init": { code: 0, stdout: {} },
-      "branch fork": { code: 0, stdout: {} },
+      "branch fork": { code: 0, stdout: forkReply },
       "workspace mount": { code: 0, stdout: { mounted: true } },
     });
     await makeRuntime({
@@ -983,6 +1027,7 @@ test("layerfsCommit separates quota refusals, definite failures, OOM/timeout/unk
     stage: "commit_cli",
     errorClass: "no_space",
     cliCode: "Capacity",
+    cliDetailCode: "NoSpace",
     cliPhase: "publish",
     attempted: false,
     exitCode: 125,
@@ -1258,7 +1303,7 @@ test("layerfs multi-mount reuse, branch fork/diff/merge/publish/remove, remount,
       process.exit(125);
     }
     if (key === "store get") {
-      process.stdout.write(JSON.stringify({ name: "ws", uri: "s3://layerfs-test" }));
+      process.stdout.write(JSON.stringify({ store: "ws", url: "cloudflare+https://joule.test/_internal/layerfs/stores/" + "a".repeat(32) }));
       process.exit(0);
     }
     if (key === "project attach" || key === "project get" || key === "project create") {
@@ -1287,14 +1332,29 @@ test("layerfs multi-mount reuse, branch fork/diff/merge/publish/remove, remount,
       process.exit(0);
     }
     if (key === "branch get") {
-      process.stdout.write(JSON.stringify({ branch: argv[3], commit: C_HEAD, base: LAYER_0 }));
+      if (st.missingRemove && argv[3] === "sa-sub1") {
+        process.stderr.write(JSON.stringify({ code: "NotFound", detail: { code: "NoSuchBranch" } }));
+        process.exit(125);
+      }
+      const targetBranch = argv[3];
+      process.stdout.write(JSON.stringify({
+        id: targetBranch === "work" ? "11" + "aa".repeat(16) : "11" + "bb".repeat(16),
+        branch: targetBranch,
+        commit: targetBranch === "work" ? C_BASE : targetBranch === "main" ? LAYER_0 : C_HEAD,
+        base_layer: LAYER_0,
+        forked_from: targetBranch === "sa-sub1" ? C_BASE : LAYER_0,
+      }));
+      process.exit(0);
+    }
+    if (key === "project get") {
+      process.stdout.write(JSON.stringify({ project: "workspace", ok: true }));
       process.exit(0);
     }
     if (key === "workspace status") {
       if (st.parentDirtyBranch) {
-        process.stdout.write(JSON.stringify({ branch: "work", changes: [{ path: "parent.txt", change: "modified" }], changes_count: 1, branch_moved: false, base_layer: LAYER_0 }));
+        process.stdout.write(JSON.stringify({ branch: "work", state: "ready", activity: "idle", partial: false, changes: [{ path: "parent.txt", change: "modified" }], changes_count: 1, branch_moved: false, base_layer: LAYER_0 }));
       } else {
-        process.stdout.write(JSON.stringify({ changes: [], changes_count: 0, branch_moved: false, base_layer: LAYER_0 }));
+        process.stdout.write(JSON.stringify({ branch: "work", state: "ready", activity: "idle", partial: false, changes: [], changes_count: 0, branch_moved: false, base_layer: LAYER_0 }));
       }
       process.exit(0);
     }
@@ -1316,7 +1376,7 @@ test("layerfs multi-mount reuse, branch fork/diff/merge/publish/remove, remount,
       process.stdout.write(JSON.stringify({
         from: C_BASE,
         to: C_HEAD,
-        items: [{ path: "src/app.ts", change: "modified" }],
+        items: [{ path: "src/app.ts", change: "modified", content: true, metadata: false, identity: false, hunks: [{ op: "add", text: "+line\\n" }], hunks_omitted: false, no_text: null }],
         next_cursor: null,
       }));
       process.exit(0);
@@ -1335,10 +1395,10 @@ test("layerfs multi-mount reuse, branch fork/diff/merge/publish/remove, remount,
         process.exit(125);
       }
       if (st.mergeOverwrittenNull) {
-        process.stdout.write(JSON.stringify({ status: "merged", branch: argv[3], commit: C_MERGE_1, overwritten: ["src/a.ts", "src/b.ts"], overwritten_count: null }));
+        process.stdout.write(JSON.stringify({ status: "merged", branch: argv[3], commit: C_MERGE_1, parent: C_BASE, second_parent: C_HEAD, overwritten: ["src/a.ts", "src/b.ts"], overwritten_count: null }));
         process.exit(0);
       }
-      process.stdout.write(JSON.stringify({ status: "merged", branch: argv[3], commit: C_MERGE_1, overwritten: [], overwritten_count: 0 }));
+      process.stdout.write(JSON.stringify({ status: "merged", branch: argv[3], commit: C_MERGE_1, parent: C_BASE, second_parent: C_HEAD, overwritten: [], overwritten_count: 0 }));
       process.exit(0);
     }
     if (key === "branch publish") {
@@ -1351,10 +1411,10 @@ test("layerfs multi-mount reuse, branch fork/diff/merge/publish/remove, remount,
         process.exit(125);
       }
       if (st.missingRemove) {
-        process.stderr.write(JSON.stringify({ code: "NotFound" }));
+        process.stderr.write(JSON.stringify({ code: "NotFound", detail: { code: "NoSuchBranch" } }));
         process.exit(125);
       }
-      process.stdout.write(JSON.stringify({ removed: true }));
+      process.stdout.write(JSON.stringify({ ok: true, outcome: "removed", branch: argv[3], removed_at: "2026-12-01T00:00:00Z" }));
       process.exit(0);
     }
     if (key === "file read") {
@@ -1445,22 +1505,22 @@ test("layerfs multi-mount reuse, branch fork/diff/merge/publish/remove, remount,
     });
     assert.equal(readLogs().length, 0);
 
-    // Branch status / fork / diff (triggers --detail fallback retry!) / merge / conflict / publish / remove / snapshotRead
-    const st = await rt.layerfsBranchStatus({ project: "workspace", branch: "sa-sub1", mountName: "ws" });
-    assert.equal(st.headCommit, C_HEAD);
+    const st = await rt.layerfsBranchStatus({ project: "workspace", branch: "work", mountName: "ws" });
+    assert.equal(st.headCommit, C_BASE);
     assert.equal(st.baseLayer, LAYER_0);
     assert.equal(st.dirty, false);
 
-    // When parent `ws` has dirty edits on `"work"` or skipWorkspaceStatus=true, querying child `"sa-sub1"` MUST NOT report dirty: true
     writeFileSync(statePath, JSON.stringify({ parentDirtyBranch: true, rejectDetail: true, mergeConflict: false, missingRemove: false }));
-    const childStWithDirtyParent = await rt.layerfsBranchStatus({ project: "workspace", branch: "sa-sub1", mountName: "ws" });
-    assert.equal(childStWithDirtyParent.dirty, false);
-    assert.equal(childStWithDirtyParent.mounted, false);
-    assert.equal(childStWithDirtyParent.headCommit, C_HEAD);
+    await assert.rejects(() => rt.layerfsBranchStatus({ project: "workspace", branch: "sa-sub1", mountName: "ws" }), err => {
+      assert.equal(err.message, "workspace_conflict");
+      assert.equal(err.issues?.conflict?.kind, "branch_mismatch");
+      return true;
+    });
     writeFileSync(logPath, "");
-    const skippedWsSt = await rt.layerfsBranchStatus({ project: "workspace", branch: "work", mountName: "ws", skipWorkspaceStatus: true });
+    const skippedWsSt = await rt.layerfsBranchStatus({ project: "workspace", branch: "sa-sub1", mountName: "ws", skipWorkspaceStatus: true });
     assert.equal(skippedWsSt.dirty, false);
     assert.equal(skippedWsSt.mounted, false);
+    assert.equal(skippedWsSt.headCommit, C_HEAD);
     assert.equal(readLogs().some(c => c[0] === "workspace" && c[1] === "status"), false);
     writeFileSync(statePath, JSON.stringify({ rejectDetail: true, mergeConflict: false, missingRemove: false }));
 
@@ -1485,13 +1545,15 @@ test("layerfs multi-mount reuse, branch fork/diff/merge/publish/remove, remount,
     writeFileSync(statePath, JSON.stringify({ rejectDetail: true, mergeConflict: false, missingRemove: false }));
 
     const diffed = await rt.layerfsBranchDiff({ project: "workspace", ref: "sa-sub1", from: C_BASE });
-    assert.deepEqual(diffed.items, [{ path: "src/app.ts", change: "modified" }]);
+    assert.deepEqual(diffed.items, [{ path: "src/app.ts", change: "modified", content: true, metadata: false, identity: false, hunks: [{ op: "add", text: "+line\n" }], hunks_omitted: false, no_text: null }]);
     const diffedByIds = await rt.layerfsBranchDiff({ project: "workspace", ref: C_HEAD, from: LAYER_0 });
     assert.equal(diffedByIds.from, C_BASE);
 
     const merged = await rt.layerfsBranchMerge({ project: "workspace", into: "work", from: "sa-sub1", expected: C_BASE });
     assert.equal(merged.status, "merged");
     assert.equal(merged.commit, C_MERGE_1);
+    assert.equal(merged.parent, C_BASE);
+    assert.equal(merged.secondParent, C_HEAD);
     assert.equal(merged.overwrittenCount, 0);
 
     writeFileSync(statePath, JSON.stringify({ mergeOverwrittenNull: true }));
@@ -1924,5 +1986,435 @@ process.stdout.write(JSON.stringify({ commit: "c_home_1", unchanged: true, outco
     assert.equal(statsRes.resources?.daemonThreads, 9);
   } finally {
     rmSync(tBase, { recursive: true, force: true });
+  }
+});
+
+test("runtime fail-closed unmount, remount safety, strict JSON, mount identity check, and holder repair CLI mapping", async () => {
+  const fBase = realpathSync(mkdtempSync(path.join(tmpdir(), "joule-lfs-failclosed-")));
+  const wsDir = path.join(fBase, "ws");
+  const fakeJs = path.join(fBase, "cli.mjs");
+  const fakeBin = path.join(fBase, "cli");
+  const statePath = path.join(fBase, "state.json");
+  const callsPath = path.join(fBase, "calls.jsonl");
+  mkdirSync(wsDir, { recursive: true });
+  writeFileSync(callsPath, "");
+  writeFileSync(statePath, JSON.stringify({}));
+  let mountedFlag = true;
+  let mountsShouldThrow = false;
+
+  try {
+    writeFileSync(fakeJs, `
+      import fs from "node:fs";
+      const argv = process.argv.slice(2);
+      fs.appendFileSync(${JSON.stringify(callsPath)}, JSON.stringify(argv) + "\\n");
+      const st = JSON.parse(fs.readFileSync(${JSON.stringify(statePath)}, "utf8"));
+      const cmd = argv.slice(0, 2).join(" ");
+      if (st.invalid === cmd) {
+        process.stdout.write(JSON.stringify(st.reply ?? {}));
+        process.exit(0);
+      }
+      if (st.notFound === cmd) {
+        process.stderr.write(JSON.stringify({ code: "NotFound", detail: { code: st.detail } }));
+        process.exit(125);
+      }
+      if (cmd === "workspace unmount") {
+        if (st.unmountBusy) {
+          process.stderr.write(JSON.stringify({ code: "Busy", detail: { phase: "kernel_teardown" }, message: "device busy" }));
+          process.exit(125);
+        }
+        process.stdout.write(JSON.stringify({ ok: true }));
+        process.exit(0);
+      }
+      if (cmd === "store get") {
+        process.stdout.write(JSON.stringify({
+          store: "ws",
+          url: "cloudflare+https://joule.test/_internal/layerfs/stores/" + "a".repeat(32),
+        }));
+        process.exit(0);
+      }
+      if (cmd === "workspace list") {
+        if (argv.includes("--project")) {
+          process.stderr.write("error: unexpected argument '--project' found");
+          process.exit(2);
+        }
+        const cursorIdx = argv.indexOf("--cursor");
+        const cursor = cursorIdx >= 0 ? argv[cursorIdx + 1] : null;
+        if (st.listPaginated && !cursor) {
+          process.stdout.write(JSON.stringify({
+            items: [{ workspace: "host:other", sandbox: "host", project: "ws/other", branch: "work", path: "/tmp/other" }],
+            next_cursor: "page-2",
+          }));
+          process.exit(0);
+        }
+        process.stdout.write(JSON.stringify({
+          items: [{
+            workspace: "host:ws",
+            sandbox: "host",
+            project: st.listProject ?? "ws/workspace",
+            branch: st.mountedBranch ?? "work",
+            path: ${JSON.stringify(wsDir)},
+          }],
+          next_cursor: null,
+        }));
+        process.exit(0);
+      }
+      if (cmd === "workspace status") {
+        if (st.statusFail) {
+          process.stderr.write(JSON.stringify({ code: "Unavailable", message: "daemon offline" }));
+          process.exit(125);
+        }
+        if (st.statusBlank) process.exit(0);
+        process.stdout.write(JSON.stringify({
+          branch: st.mountedBranch ?? "work",
+          state: st.wsState ?? "ready",
+          activity: "idle",
+          partial: Boolean(st.wsPartial),
+          changes: [],
+          changes_count: 0,
+          ...(st.wsPendingMerge ? { pending_merge: st.wsPendingMerge } : {}),
+          ...(st.wsDrain ? { drain: st.wsDrain } : {}),
+          ...st.statusPatch,
+        }));
+        process.exit(0);
+      }
+      if (cmd === "branch get") {
+        if (st.branchMissing) {
+          process.stderr.write(JSON.stringify({ code: "NotFound", detail: { code: "NoSuchBranch" } }));
+          process.exit(125);
+        }
+        if (st.branchGetBlank) process.exit(0);
+        process.stdout.write(JSON.stringify({
+          branch: argv[3],
+          id: "11" + "aa".repeat(16),
+          commit: argv[3] === "work" ? "12" + "aa".repeat(32) : "12" + "cc".repeat(32),
+          base_layer: "32" + "01".repeat(32),
+          forked_from: st.forkedFrom ?? ("12" + "aa".repeat(32)),
+        }));
+        process.exit(0);
+      }
+      if (cmd === "project get") {
+        if (st.projectMissing) {
+          process.stderr.write(JSON.stringify({ code: "NotFound", detail: { code: "NoSuchProject" } }));
+          process.exit(125);
+        }
+        process.stdout.write(JSON.stringify({ project: "workspace", ok: true }));
+        process.exit(0);
+      }
+      if (cmd === "branch fork") {
+        if (st.forkExists) {
+          process.stderr.write(JSON.stringify({ code: "Exists", detail: { code: "NameTaken" }, message: "already exists" }));
+          process.exit(125);
+        }
+        process.stdout.write(JSON.stringify({ branch: argv[3], commit: "12" + "aa".repeat(32), base: "32" + "01".repeat(32), outcome: "forked" }));
+        process.exit(0);
+      }
+      if (cmd === "commit get") {
+        if (st.commitNotInHistory) {
+          process.stderr.write(JSON.stringify({ code: "NotFound", detail: { code: "NotInHistory" }, message: "not in branch history" }));
+          process.exit(125);
+        }
+        if (st.commitNoSuchCommit) {
+          process.stderr.write(JSON.stringify({ code: "NotFound", detail: { code: "NoSuchCommit" }, message: "no such commit" }));
+          process.exit(125);
+        }
+        process.stdout.write(JSON.stringify({ commit: argv[3] }));
+        process.exit(0);
+      }
+      if (cmd === "commit diff") {
+        if (st.diffMissingItems) {
+          process.stdout.write(JSON.stringify({ from: "12" + "aa".repeat(32), to: "12" + "cc".repeat(32), next_cursor: null }));
+          process.exit(0);
+        }
+        process.stdout.write(JSON.stringify({
+          from: "12" + "aa".repeat(32),
+          to: "12" + "cc".repeat(32),
+          from_root: "rootA",
+          to_root: "rootB",
+          items: [{ path: "a.ts", change: "modified", content: true, metadata: false, identity: false, hunks: [{ op: "add", text: "+hello\\n" }], hunks_omitted: false, no_text: null }],
+          next_cursor: null,
+        }));
+        process.exit(0);
+      }
+      if (cmd === "branch remove") {
+        if (st.removeInUse) {
+          process.stderr.write(JSON.stringify({
+            code: "InUse",
+            detail: { code: "MountsActive", phase: "gc_admission", holders: [{ op: "11".repeat(16), kind: "mount", scope_kind: "branch", status: "live", entity: "sa-child" }] },
+            message: "mounts active",
+          }));
+          process.exit(125);
+        }
+        if (st.removeNotFound) {
+          process.stderr.write(JSON.stringify({ code: "NotFound", detail: { code: "NoSuchBranch" } }));
+          process.exit(125);
+        }
+        process.stdout.write(JSON.stringify({ ok: true, outcome: "removed", branch: argv[3], removed_at: "2026-12-01T00:00:00Z" }));
+        process.exit(0);
+      }
+      if (cmd === "store repair-mount-holders") {
+        const action = argv[4];
+        if (action === "preview") {
+          const curIdx = argv.indexOf("--cursor");
+          const cursor = curIdx >= 0 ? argv[curIdx + 1] : null;
+          if (st.paginatedPreview && !cursor) {
+            process.stdout.write(JSON.stringify({
+              action: "preview",
+              items: [{
+                operation: "aa".repeat(16),
+                kind: "mount",
+                project: "workspace", sandbox: "host", machine: "linux-host", owner_boot: "boot-a", owner_runtime: "pid:1@2",
+                workspace: "bb".repeat(32),
+                branch: argv[3],
+                status: st.holderStatus ?? "live",
+                liveness: st.holderLiveness ?? "dead",
+                safe: true,
+              }],
+              next_cursor: "page-2",
+            }));
+            process.exit(0);
+          }
+          process.stdout.write(JSON.stringify({
+            action: "preview",
+            items: [{
+              operation: st.paginatedPreview ? "bb".repeat(16) : "aa".repeat(16),
+              kind: "mount",
+              workspace: "bb".repeat(32),
+              branch: argv[3],
+              status: st.holderStatus ?? "live",
+              liveness: st.holderLiveness ?? "dead",
+              safe: true,
+            }],
+            next_cursor: null,
+          }));
+          process.exit(0);
+        }
+        if (st.badRepairReply) {
+          process.stdout.write(JSON.stringify({ action, operation: "aa".repeat(16), status: "unexpected" }));
+          process.exit(0);
+        }
+        process.stdout.write(JSON.stringify({ action, operation: "aa".repeat(16), status: action === "settle" ? "uncertain" : "done" }));
+        process.exit(0);
+      }
+      process.stdout.write(JSON.stringify({ ok: true }));
+    `);
+    writeFileSync(fakeBin, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(fakeJs)} "$@"\n`);
+    chmodSync(fakeBin, 0o755);
+
+    const rt = createSandboxRuntime({
+      scratchRoot: wsDir,
+      exportOutRoot: path.join(fBase, "out"),
+      stateRoot: path.join(fBase, "state"),
+      skillOutRoot: path.join(fBase, "skill-out"),
+      layerfs: true,
+      layerfsRoot: path.join(fBase, "lfs"),
+      layerfsBin: fakeBin,
+      workspaceMountRoot: wsDir,
+      fuseDevicePath: "",
+      isWorkspaceMounted: () => {
+        if (mountsShouldThrow) throw Object.assign(new Error("EIO"), { code: "EIO" });
+        return mountedFlag;
+      },
+      shell,
+      env: process.platform === "win32" ? { PATH: "/usr/bin:/bin" } : {},
+    });
+
+    writeFileSync(statePath, JSON.stringify({ unmountBusy: true }));
+    const busyRes = await rt.layerfsUnmount({ mountName: "ws", mountPath: wsDir });
+    assert.deepEqual(busyRes, {
+      unmounted: false,
+      stillMounted: true,
+      cliCode: "Busy",
+      cliPhase: "kernel_teardown",
+      exitCode: 125,
+      errorClass: "cli_busy",
+      detail: "device busy",
+    });
+
+    writeFileSync(statePath, JSON.stringify({}));
+    mountedFlag = true;
+    const stillRes = await rt.layerfsUnmount({ mountName: "ws", mountPath: wsDir });
+    assert.equal(stillRes.unmounted, false);
+    assert.equal(stillRes.stillMounted, true);
+    assert.equal(stillRes.errorClass, "fuse_error");
+
+    await assert.rejects(() => rt.layerfsRemount({ project: "workspace", branch: "work", mountName: "ws", mountPath: wsDir }), err => {
+      assert.equal(err.message, "workspace_conflict");
+      assert.equal(err.issues?.stillMounted, true);
+      return true;
+    });
+
+    mountsShouldThrow = true;
+    const ioUnmount = await rt.layerfsUnmount({ mountName: "ws", mountPath: wsDir });
+    assert.equal(ioUnmount.unmounted, false);
+    assert.equal(ioUnmount.stillMounted, true);
+    assert.equal(ioUnmount.errorClass, "fs_io");
+    mountsShouldThrow = false;
+
+    writeFileSync(statePath, JSON.stringify({ statusFail: true }));
+    await assert.rejects(() => rt.layerfsBranchStatus({ project: "workspace", branch: "work", mountName: "ws", mountPath: wsDir }), err => {
+      assert.equal(err.message, "persistence_failed");
+      assert.equal(err.issues?.cliCode, "Unavailable");
+      return true;
+    });
+    writeFileSync(statePath, JSON.stringify({ statusBlank: true }));
+    await assert.rejects(() => rt.layerfsBranchStatus({ project: "workspace", branch: "work", mountName: "ws", mountPath: wsDir }), err => {
+      assert.equal(err.message, "persistence_failed");
+      assert.equal(err.issues?.errorClass, "invalid_json");
+      return true;
+    });
+
+    writeFileSync(statePath, JSON.stringify({ wsState: "broken" }));
+    const brokenSt = await rt.layerfsBranchStatus({ project: "workspace", branch: "work", mountName: "ws", mountPath: wsDir });
+    assert.equal(brokenSt.dirty, true);
+    assert.equal(brokenSt.unhealthy, true);
+    assert.equal(brokenSt.state, "broken");
+    writeFileSync(statePath, JSON.stringify({ wsPartial: true }));
+    const partialSt = await rt.layerfsBranchStatus({ project: "workspace", branch: "work", mountName: "ws", mountPath: wsDir });
+    assert.equal(partialSt.dirty, true);
+    assert.equal(partialSt.partial, true);
+    assert.equal(partialSt.unhealthy, true);
+    writeFileSync(statePath, JSON.stringify({ wsPendingMerge: { into: "work" } }));
+    const pendingMergeSt = await rt.layerfsBranchStatus({ project: "workspace", branch: "work", mountName: "ws", mountPath: wsDir });
+    assert.equal(pendingMergeSt.dirty, true);
+    assert.equal(pendingMergeSt.pendingMerge, true);
+    assert.equal(pendingMergeSt.unhealthy, true);
+
+    writeFileSync(statePath, JSON.stringify({ branchGetBlank: true }));
+    await assert.rejects(() => rt.layerfsBranchStatus({ project: "workspace", branch: "work", skipWorkspaceStatus: true }), /persistence_failed/);
+
+    mountedFlag = true;
+    const baseMountCfg = {
+      storeBaseUrl: "https://joule.test/_internal/layerfs",
+      storeKey: "a".repeat(32),
+      storeToken: "tok",
+      r2Endpoint: "https://r2.test",
+      r2Bucket: "b",
+      r2Prefix: "p/",
+      r2AccessKey: "ak",
+      r2SecretKey: "sk",
+      project: "workspace",
+      branch: "work",
+      mountName: "ws",
+      mountPath: wsDir,
+    };
+    writeFileSync(statePath, JSON.stringify({ listPaginated: true }));
+    assert.deepEqual(await rt.layerfsMount(baseMountCfg), { mounted: true, path: wsDir });
+    writeFileSync(statePath, JSON.stringify({ listProject: "ws/foreign" }));
+    await assert.rejects(() => rt.layerfsMount(baseMountCfg), err => {
+      assert.equal(err.message, "workspace_conflict");
+      assert.equal(err.issues?.conflict?.kind, "identity_mismatch");
+      return true;
+    });
+    writeFileSync(statePath, JSON.stringify({ mountedBranch: "wrong-branch" }));
+    await assert.rejects(() => rt.layerfsMount(baseMountCfg), err => {
+      assert.equal(err.message, "workspace_conflict");
+      assert.equal(err.issues?.conflict?.kind, "branch_mismatch");
+      return true;
+    });
+
+    writeFileSync(statePath, JSON.stringify({ removeInUse: true }));
+    await assert.rejects(() => rt.layerfsBranchRemove({ project: "workspace", branch: "sa-child" }), err => {
+      assert.equal(err.message, "workspace_conflict");
+      assert.equal(err.issues?.cliCode, "InUse");
+      assert.equal(err.issues?.cliDetailCode, "MountsActive");
+      assert.equal(err.issues?.cliPhase, "gc_admission");
+      assert.equal(err.issues?.holders?.[0]?.operation, "11".repeat(16));
+      assert.equal(err.issues?.holders?.[0]?.entity, "sa-child");
+      return true;
+    });
+    writeFileSync(statePath, JSON.stringify({ removeNotFound: true, branchMissing: false }));
+    await assert.rejects(() => rt.layerfsBranchRemove({ project: "workspace", branch: "sa-child" }), /persistence_failed/);
+    writeFileSync(statePath, JSON.stringify({ removeNotFound: true, projectMissing: true }));
+    await assert.rejects(() => rt.layerfsBranchRemove({ project: "workspace", branch: "sa-child" }), /not_found/);
+
+    writeFileSync(statePath, JSON.stringify({}));
+    const verifiedFork = await rt.layerfsBranchFork({ branch: "sa-child", forkFrom: "work", expectedBranchId: "11" + "aa".repeat(16) });
+    assert.equal(verifiedFork.forkedFrom, "12" + "aa".repeat(32));
+    assert.equal(verifiedFork.outcome, "forked");
+    await assert.rejects(() => rt.layerfsBranchFork({ branch: "sa-child", forkFrom: "work", expectedBranchId: "11" + "bb".repeat(16) }), /workspace_conflict/);
+    writeFileSync(statePath, JSON.stringify({ forkExists: true, forkedFrom: "12" + "ff".repeat(32) }));
+    await assert.rejects(() => rt.layerfsBranchFork({ project: "workspace", branch: "sa-child", forkFrom: "work" }), /workspace_conflict/);
+    writeFileSync(statePath, JSON.stringify({ forkExists: true, forkedFrom: "12" + "aa".repeat(32) }));
+    const matchedFork = await rt.layerfsBranchFork({ project: "workspace", branch: "sa-child", forkFrom: "work" });
+    assert.equal(matchedFork.outcome, "exists");
+
+    await assert.rejects(() => rt.layerfsBranchFork({ branch: "sa-child", forkFrom: "work", expectedBranchId: "11" + "bb".repeat(16) }), /workspace_conflict/);
+    writeFileSync(statePath, JSON.stringify({ forkExists: true, notFound: "commit get", detail: "Ambiguous" }));
+    await assert.rejects(() => rt.layerfsBranchFork({ branch: "sa-child", forkFrom: "work", baselineCommit: "12aaaaaa" }), /not_found/);
+    for (const detail of [undefined, "Removed"]) {
+      for (const [notFound, invoke] of [
+        ["commit get", () => rt.layerfsCommitInBranch({ commit: "12" + "aa".repeat(32), branch: "work" })],
+        ["branch get", () => rt.layerfsBranchInspect({ branch: "sa-child" })],
+        ["branch remove", () => rt.layerfsBranchRemove({ branch: "sa-child" })],
+      ]) {
+        writeFileSync(statePath, JSON.stringify({ notFound, detail }));
+        await assert.rejects(invoke, err => err.issues?.cliDetailCode === detail);
+      }
+    }
+    mountedFlag = false;
+    writeFileSync(statePath, JSON.stringify({ invalid: "workspace unmount" }));
+    assert.equal((await rt.layerfsUnmount({ mountName: "ws", mountPath: wsDir })).unmounted, false);
+    writeFileSync(statePath, JSON.stringify({ invalid: "branch remove" }));
+    await assert.rejects(() => rt.layerfsBranchRemove({ branch: "sa-child" }), /persistence_failed/);
+    writeFileSync(statePath, JSON.stringify({ invalid: "branch merge" }));
+    await assert.rejects(() => rt.layerfsBranchMerge({ from: "sa-child" }), /persistence_failed/);
+    for (const reply of [{ action: "settle", items: [] }, { action: "preview", items: [null] }]) {
+      writeFileSync(statePath, JSON.stringify({ invalid: "store repair-mount-holders", reply }));
+      await assert.rejects(() => rt.layerfsRepairMountHolders({ branch: "sa-child" }), /persistence_failed/);
+    }
+    for (const field of ["content", "metadata", "identity"]) {
+      writeFileSync(statePath, JSON.stringify({ invalid: "commit diff", reply: { items: [{ path: "a", change: "modified", [field]: "true" }] } }));
+      await assert.rejects(() => rt.layerfsBranchDiff({ ref: "sa-child" }), /persistence_failed/);
+    }
+    const op = { name: "commit", phase: "write", started_at: "2026-12-01T00:00:00Z" };
+    for (const statusPatch of [{ op }, { activity: null }, { state: null }, { changes: {} }, { branch_moved: true }]) {
+      writeFileSync(statePath, JSON.stringify({ statusPatch }));
+      const status = await rt.layerfsBranchStatus({ branch: "work" });
+      assert.equal(status.unhealthy, true);
+      if (statusPatch.op) assert.deepEqual(status.op, op);
+    }
+
+    writeFileSync(statePath, JSON.stringify({}));
+    const diff = await rt.layerfsBranchDiff({ project: "workspace", ref: "sa-child", withPatch: true, compact: true });
+    assert.equal(diff.fromRoot, "rootA");
+    assert.deepEqual(diff.items[0].hunks, [{ op: "add", text: "+hello\n" }]);
+    assert.equal(diff.items[0].no_text, null);
+    assert.equal(diff.items[0].hunks_omitted, false);
+    writeFileSync(statePath, JSON.stringify({ diffMissingItems: true }));
+    await assert.rejects(() => rt.layerfsBranchDiff({ project: "workspace", ref: "sa-child" }), /persistence_failed/);
+
+    writeFileSync(statePath, JSON.stringify({}));
+    const inspected = await rt.layerfsBranchInspect({ project: "workspace", branch: "sa-child" });
+    assert.equal(inspected.branch, "sa-child");
+    assert.equal(inspected.branchId, "11" + "aa".repeat(16));
+    assert.equal(inspected.forkedFrom, "12" + "aa".repeat(32));
+    assert.equal((await rt.layerfsCommitInBranch({ project: "workspace", commit: "12" + "cc".repeat(32), branch: "work" })).isAncestor, true);
+    writeFileSync(statePath, JSON.stringify({ commitNotInHistory: true }));
+    const notAncestor = await rt.layerfsCommitInBranch({ project: "workspace", commit: "12" + "cc".repeat(32), branch: "work" });
+    assert.equal(notAncestor.isAncestor, false);
+    assert.equal(notAncestor.cliDetailCode, "NotInHistory");
+    writeFileSync(statePath, JSON.stringify({ commitNoSuchCommit: true }));
+    await assert.rejects(() => rt.layerfsCommitInBranch({ project: "workspace", commit: "12" + "cc".repeat(32), branch: "work" }), err => {
+      assert.equal(err.message, "not_found");
+      assert.equal(err.issues?.cliDetailCode, "NoSuchCommit");
+      return true;
+    });
+
+    writeFileSync(statePath, JSON.stringify({ paginatedPreview: true }));
+    const page1 = await rt.layerfsRepairMountHolders({ project: "workspace", branch: "sa-child", action: "preview", limit: 1 });
+    assert.equal(page1.holders[0]?.operation, "aa".repeat(16));
+    assert.equal(page1.holders[0]?.scopeKind, null);
+    assert.equal(page1.holders[0]?.scopeId, null);
+    assert.equal(page1.nextCursor, "page-2");
+    const page2 = await rt.layerfsRepairMountHolders({ project: "workspace", branch: "sa-child", action: "preview", cursor: page1.nextCursor ?? undefined });
+    assert.equal(page2.holders[0]?.operation, "bb".repeat(16));
+    assert.equal(page2.nextCursor, null);
+    assert.equal((await rt.layerfsRepairMountHolders({ project: "workspace", branch: "sa-child", action: "settle", operation: "aa".repeat(16), force: true })).applied, true);
+    assert.equal((await rt.layerfsRepairMountHolders({ project: "workspace", branch: "sa-child", action: "release", operation: "aa".repeat(16) })).applied, true);
+    writeFileSync(statePath, JSON.stringify({ badRepairReply: true }));
+    await assert.rejects(() => rt.layerfsRepairMountHolders({ project: "workspace", branch: "sa-child", action: "settle", operation: "aa".repeat(16), force: true }), /persistence_failed/);
+    await assert.rejects(() => rt.layerfsRepairMountHolders({ project: "workspace", branch: "sa-child", action: "release", operation: "aa".repeat(16) }), /persistence_failed/);
+  } finally {
+    rmSync(fBase, { recursive: true, force: true });
   }
 });

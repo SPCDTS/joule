@@ -73,23 +73,114 @@ export type LayerfsBranchStatus = {
   changesCount: number;
   branchMoved: boolean;
   mountName: string;
+  state?: string | null;
+  activity?: string | null;
+  reason?: string | null;
+  op?: { name: string; phase: string; started_at: string | null } | null;
+  pendingMerge?: boolean;
+  writeback?: boolean;
+  drain?: string | null;
+  partial?: boolean;
+  unhealthy?: boolean;
+  workspaceStatusChecked?: boolean;
+};
+export type LayerfsUnmountResult = {
+  unmounted: boolean;
+  stillMounted?: boolean;
+  alreadyMissing?: boolean;
+  cliCode?: LayerfsCliCode;
+  cliDetailCode?: string;
+  cliPhase?: string;
+  exitCode?: number;
+  errorClass?: WorkspaceSetupErrorClass;
+  detail?: string;
+};
+export type LayerfsBranchInspectResult = {
+  exists: boolean;
+  project: string;
+  branch: string;
+  branchId?: string | null;
+  headCommit?: string | null;
+  baseLayer?: string | null;
+  forkedFrom?: string | null;
+  root?: string | null;
+};
+export type LayerfsCommitInBranchResult = {
+  project: string;
+  commit: string;
+  branch: string;
+  found: boolean;
+  isAncestor: boolean;
+  matchedCommit?: string | null;
+  cliDetailCode?: string | null;
+  branchHeadCommit?: string | null;
+};
+export type LayerfsMountHolderRecord = {
+  operation: string;
+  kind?: string | null;
+  scopeKind?: string | null;
+  scopeId?: string | null;
+  projectId?: string | null;
+  project?: string | null;
+  branch?: string | null;
+  workspace?: string | null;
+  sandbox?: string | null;
+  machine?: string | null;
+  ownerRuntime?: string | null;
+  ownerBoot?: string | null;
+  liveness?: string | null;
+  status?: string | null;
+  uncertain?: boolean;
+  safe?: boolean;
+  legacy?: boolean;
+  phase?: string | null;
+  machineIncarnation?: string | null;
+  sandboxGeneration?: string | null;
+  reason?: string | null;
+};
+export type LayerfsRepairMountHoldersResult = {
+  action: "preview" | "settle" | "release";
+  project: string;
+  branch: string | null;
+  branchId?: string | null;
+  total?: number;
+  liveCount?: number;
+  uncertainCount?: number;
+  holders: LayerfsMountHolderRecord[];
+  nextCursor: string | null;
+  applied?: boolean;
+  operation?: string | null;
+  status?: string | null;
 };
 export type LayerfsBranchForkResult = {
   branch: string;
+  branchId?: string | null;
   commit: string | null;
   base: string | null;
+  forkedFrom?: string | null;
   outcome: "forked" | "exists";
+};
+export type LayerfsDiffHunk = {
+  op: string;
+  text: string;
 };
 export type LayerfsDiffItem = {
   path: string;
-  kind?: string;
   change?: string;
-  size?: number;
-  patch?: string;
+  type?: string;
+  content?: boolean;
+  metadata?: boolean;
+  metadata_fields?: string[] | null;
+  identity?: boolean;
+  hunks?: LayerfsDiffHunk[];
+  hunks_omitted?: boolean;
+  no_text?: "binary" | "too_large" | null;
 };
 export type LayerfsBranchDiffResult = {
   from: string | null;
   to: string | null;
+  fromRoot?: string | null;
+  toRoot?: string | null;
   items: LayerfsDiffItem[];
   nextCursor: string | null;
 };
@@ -103,8 +194,14 @@ export type LayerfsBranchMergeResult =
       status: "merged" | "fast_forward" | "unchanged";
       branch: string;
       commit: string | null;
+      parent?: string | null;
+      secondParent?: string | null;
+      sourceHead?: string;
+      mergeBase?: string | null;
       overwritten: string[];
       overwrittenCount: number;
+      remounted?: boolean;
+      remountError?: string;
     }
   | {
       status: "conflict";
@@ -161,6 +258,7 @@ export const LAYERFS_CLI_CODES = [
   "NotFound",
   "Exists",
   "InUse",
+  "MountsActive",
   "Busy",
   "Unresolved",
   "Conflict",
@@ -206,7 +304,11 @@ export const WorkspaceSetupFailureSchema = Type.Object({
   lastCompletedStep: WorkspaceSetupLastCompletedStepSchema,
   errorClass: WorkspaceSetupErrorClassSchema,
   cliCode: Type.Optional(Type.Enum(LAYERFS_CLI_CODES)),
+  cliDetailCode: Type.Optional(Type.String({ pattern: "^[A-Za-z][A-Za-z0-9_]{0,63}$" })),
   cliPhase: Type.Optional(WorkspaceSetupCliPhaseSchema),
+  cleanupFailed: Type.Optional(Type.Boolean()),
+  stillMounted: Type.Optional(Type.Boolean()),
+  cleanupCliCode: Type.Optional(Type.Enum(LAYERFS_CLI_CODES)),
   connectionStep: Type.Optional(WorkspaceSetupConnectionStepSchema),
   exitCode: Type.Optional(Type.Integer({ minimum: 0, maximum: 255 })),
   signal: Type.Optional(Type.String({ pattern: "^SIG[A-Z0-9]{1,12}$" })),
@@ -271,6 +373,7 @@ export const CommitFailureSchema = Type.Object({
   stage: Type.Enum(COMMIT_FAILURE_STAGES),
   errorClass: Type.Enum(COMMIT_ERROR_CLASSES),
   cliCode: Type.Optional(Type.Enum(LAYERFS_CLI_CODES)),
+  cliDetailCode: Type.Optional(Type.String({ pattern: "^[A-Za-z][A-Za-z0-9_]{0,63}$" })),
   cliPhase: Type.Optional(Type.Enum(COMMIT_CLI_PHASES)),
   attempted: Type.Optional(Type.Boolean()),
   oomKilled: Type.Optional(Type.Boolean()),
@@ -285,6 +388,53 @@ export type CommitErrorClass = typeof COMMIT_ERROR_CLASSES[number];
 export type LayerfsCliCode = typeof LAYERFS_CLI_CODES[number];
 export type CommitCliPhase = typeof COMMIT_CLI_PHASES[number];
 export type CommitFailure = Static<typeof CommitFailureSchema>;
+
+export const LayerfsMountHolderSummarySchema = Type.Object({
+  operation: Type.Optional(Type.String()),
+  op: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+  entity: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+  kind: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+  scopeKind: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+  scopeId: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+  project: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+  projectId: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+  ownerRuntime: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+  ownerBoot: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+  machineIncarnation: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+  sandboxGeneration: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+  reason: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+  legacy: Type.Optional(Type.Boolean()),
+  workspace: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+  sandbox: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+  machine: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+  branch: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+  liveness: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+  status: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+  uncertain: Type.Optional(Type.Boolean()),
+  safe: Type.Optional(Type.Boolean()),
+  phase: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+}, { additionalProperties: false });
+
+export const LayerfsCliFailureSchema = Type.Object({
+  command: Type.Optional(Type.String({ maxLength: 64 })),
+  errorClass: Type.Enum(WORKSPACE_SETUP_ERROR_CLASSES),
+  cliCode: Type.Optional(Type.Enum(LAYERFS_CLI_CODES)),
+  cliDetailCode: Type.Optional(Type.String({ pattern: "^[A-Za-z][A-Za-z0-9_]{0,63}$" })),
+  cliPhase: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
+  exitCode: Type.Optional(Type.Integer({ minimum: 0, maximum: 255 })),
+  signal: Type.Optional(Type.String({ pattern: "^SIG[A-Z0-9]{1,12}$" })),
+  stillMounted: Type.Optional(Type.Boolean()),
+  detail: Type.Optional(Type.String({ maxLength: 1000 })),
+  conflict: Type.Optional(Type.Object({
+    kind: Type.Optional(Type.String()),
+    target: Type.Optional(Type.String()),
+    reason: Type.Optional(Type.String()),
+  }, { additionalProperties: true })),
+  holders: Type.Optional(Type.Array(LayerfsMountHolderSummarySchema, { maxItems: 50 })),
+}, { additionalProperties: false });
+
+export type LayerfsMountHolderSummary = Static<typeof LayerfsMountHolderSummarySchema>;
+export type LayerfsCliFailure = Static<typeof LayerfsCliFailureSchema>;
 
 function extractTaggedSandboxIssue<T>(
   prefixes: readonly string[],
@@ -314,6 +464,12 @@ export const parseCommitFailure = (raw: unknown): CommitFailure | undefined =>
 export const extractCommitFailure = (error: unknown, issues?: unknown): CommitFailure | undefined =>
   extractTaggedSandboxIssue(["persistence_failed", "workspace_quota", "operation_unknown"], parseCommitFailure, error, issues);
 
+export const parseLayerfsCliFailure = (raw: unknown): LayerfsCliFailure | undefined =>
+  Check(LayerfsCliFailureSchema, raw) ? raw : undefined;
+
+export const extractLayerfsCliFailure = (error: unknown, issues?: unknown): LayerfsCliFailure | undefined =>
+  extractTaggedSandboxIssue(["workspace_conflict", "persistence_failed", "not_found", "permission_denied", "operation_unknown"], parseLayerfsCliFailure, error, issues);
+
 export const workspaceSetupDiagDetail = (setup: WorkspaceSetupFailure): Record<string, string | number> => ({
   failedStep: setup.failedStep,
   lastCompletedStep: setup.lastCompletedStep,
@@ -321,6 +477,7 @@ export const workspaceSetupDiagDetail = (setup: WorkspaceSetupFailure): Record<s
   mountMs: setup.ms,
   completedSteps: setup.steps.filter(s => s.status === "ok").map(s => s.step).join(",") || "none",
   ...(setup.cliCode ? { cliCode: setup.cliCode } : {}),
+  ...(setup.cliDetailCode ? { cliDetailCode: setup.cliDetailCode } : {}),
   ...(setup.cliPhase ? { cliPhase: setup.cliPhase } : {}),
   ...(setup.connectionStep ? { connectionStep: setup.connectionStep } : {}),
   ...(setup.exitCode !== undefined ? { exitCode: setup.exitCode } : {}),
@@ -332,6 +489,7 @@ export const commitFailureDiagDetail = (commit: CommitFailure): Record<string, s
   commitErrorClass: commit.errorClass,
   commitMs: commit.ms,
   ...(commit.cliCode ? { cliCode: commit.cliCode } : {}),
+  ...(commit.cliDetailCode ? { cliDetailCode: commit.cliDetailCode } : {}),
   ...(commit.cliPhase ? { cliPhase: commit.cliPhase } : {}),
   ...(commit.attempted !== undefined ? { attempted: commit.attempted } : {}),
   ...(commit.oomKilled !== undefined ? { oomKilled: commit.oomKilled } : {}),
@@ -346,6 +504,7 @@ export const isLoggableSandboxFailure = (code: SandboxFailure, error?: unknown, 
 function formatCommitTokens(commit: CommitFailure): string {
   const parts = [`阶段=${commit.stage}`, `分类=${commit.errorClass}`];
   if (commit.cliCode) parts.push(`CLI码=${commit.cliCode}`);
+  if (commit.cliDetailCode) parts.push(`CLI详情码=${commit.cliDetailCode}`);
   if (commit.cliPhase) parts.push(`提交段=${commit.cliPhase}`);
   if (commit.attempted !== undefined) parts.push(`已投递=${commit.attempted ? "true" : "false"}`);
   if (commit.oomKilled) parts.push("OOM=true");
@@ -392,6 +551,25 @@ export const SANDBOX_FAILURE_MESSAGES: Record<SandboxFailure, string> = {
   sandbox_error: "沙箱返回了意外错误。",
 };
 
+function formatCliFailureTokens(cli: LayerfsCliFailure): string {
+  const parts = [`分类=${cli.errorClass}`];
+  if (cli.command) parts.unshift(`命令=${cli.command}`);
+  if (cli.cliCode) parts.push(`CLI码=${cli.cliCode}`);
+  if (cli.cliDetailCode) parts.push(`CLI详情码=${cli.cliDetailCode}`);
+  if (cli.cliPhase) parts.push(`阶段=${cli.cliPhase}`);
+  if (cli.stillMounted !== undefined) parts.push(`仍在挂载=${cli.stillMounted ? "true" : "false"}`);
+  if (cli.conflict?.kind || cli.conflict?.reason) {
+    parts.push(`冲突=${[cli.conflict.kind, cli.conflict.reason].filter(Boolean).join(":")}`);
+  }
+  if (cli.holders?.length) {
+    parts.push(`持有者数=${cli.holders.length}`, `holders=${JSON.stringify(cli.holders)}`);
+  }
+  if (cli.exitCode !== undefined) parts.push(`退出码=${cli.exitCode}`);
+  if (cli.signal) parts.push(`信号=${cli.signal}`);
+  const summary = `（${parts.join("，")}）`;
+  return cli.detail ? `${summary} ${cli.detail}` : summary;
+}
+
 export function formatSandboxFailure(code: SandboxFailure, error?: unknown, extraIssues?: unknown): string {
   const base = `${code}：${SANDBOX_FAILURE_MESSAGES[code]}`;
   if (code === "workspace_setup_failed") {
@@ -399,6 +577,7 @@ export function formatSandboxFailure(code: SandboxFailure, error?: unknown, extr
     if (!setup) return base;
     const parts = [`步骤=${setup.failedStep}`, `最后完成=${setup.lastCompletedStep}`, `分类=${setup.errorClass}`];
     if (setup.cliCode) parts.push(`CLI码=${setup.cliCode}`);
+    if (setup.cliDetailCode) parts.push(`CLI详情码=${setup.cliDetailCode}`);
     if (setup.cliPhase) parts.push(`阶段=${setup.cliPhase}`);
     if (setup.connectionStep) parts.push(`连接阶段=${setup.connectionStep}`);
     if (setup.exitCode !== undefined) parts.push(`退出码=${setup.exitCode}`);
@@ -422,13 +601,21 @@ export function formatSandboxFailure(code: SandboxFailure, error?: unknown, extr
   }
   if (code === "persistence_failed") {
     const commit = extractCommitFailure(error, extraIssues);
-    return commit ? `${base}${formatCommitTokens(commit)}` : base;
+    if (commit) return `${base}${formatCommitTokens(commit)}`;
+    const cli = extractLayerfsCliFailure(error, extraIssues);
+    return cli ? `${base}${formatCliFailureTokens(cli)}` : base;
+  }
+  if (code === "workspace_conflict" || code === "not_found" || code === "permission_denied") {
+    const cli = extractLayerfsCliFailure(error, extraIssues);
+    return cli ? `${base}${formatCliFailureTokens(cli)}` : base;
   }
   if (code === "operation_unknown") {
     const commit = extractCommitFailure(error, extraIssues);
     if (commit) {
       return `operation_unknown：命令已执行，但工作区提交结果未知（提交请求可能已部分上传、中断或超时，系统不会自动重跑）；请先重启/核对已提交文件与外部副作用，严禁盲目重试有副作用的命令。${formatCommitTokens(commit)}`;
     }
+    const cli = extractLayerfsCliFailure(error, extraIssues);
+    if (cli) return `${base}${formatCliFailureTokens(cli)}`;
   }
   return base;
 }
@@ -582,13 +769,16 @@ export interface SandboxClient {
   clearSkillOut?(): Promise<void>;
   layerfsMount?(config: LayerfsMountConfig, options?: { signal?: AbortSignal }): Promise<{ mounted: boolean; path: string; timing?: MountTiming }>;
   layerfsCommit?(message: string, options?: { timing?: boolean; mountName?: string; readOnly?: boolean }): Promise<LayerfsCommitResult>;
-  layerfsUnmount?(options?: { mountName?: string; mountPath?: string; discard?: boolean }): Promise<void>;
+  layerfsUnmount?(options?: { mountName?: string; mountPath?: string; discard?: boolean; timeoutMs?: number; signal?: AbortSignal }): Promise<LayerfsUnmountResult>;
   layerfsBranchStatus?(options: { project?: string; branch: string; mountName?: string; mountPath?: string; skipWorkspaceStatus?: boolean }): Promise<LayerfsBranchStatus>;
-  layerfsBranchFork?(options: { project?: string; branch: string; forkFrom?: string; baselineCommit?: string }): Promise<LayerfsBranchForkResult>;
-  layerfsBranchDiff?(options: { project?: string; ref: string; from?: string; path?: string; withPatch?: boolean; limit?: number; cursor?: string }): Promise<LayerfsBranchDiffResult>;
+  layerfsBranchInspect?(options: { project?: string; branch: string }): Promise<LayerfsBranchInspectResult>;
+  layerfsCommitInBranch?(options: { project?: string; commit: string; branch: string }): Promise<LayerfsCommitInBranchResult>;
+  layerfsBranchFork?(options: { project?: string; branch: string; forkFrom?: string; baselineCommit?: string; expectedBranchId?: string }): Promise<LayerfsBranchForkResult>;
+  layerfsBranchDiff?(options: { project?: string; ref: string; from?: string; path?: string; withPatch?: boolean; compact?: boolean; limit?: number; cursor?: string }): Promise<LayerfsBranchDiffResult>;
   layerfsBranchMerge?(options: { project?: string; into: string; from: string; expected?: string; message?: string }): Promise<LayerfsBranchMergeResult>;
   layerfsBranchPublish?(options: { project?: string; branch: string; expected?: string; at?: string }): Promise<LayerfsBranchPublishResult>;
   layerfsBranchRemove?(options: { project?: string; branch: string }): Promise<LayerfsBranchRemoveResult>;
+  layerfsRepairMountHolders?(options: { project?: string; branch?: string; action: "preview" | "settle" | "release"; cursor?: string; limit?: number; operation?: string; force?: boolean; operator?: string; timeoutMs?: number; signal?: AbortSignal }): Promise<LayerfsRepairMountHoldersResult>;
   layerfsRemount?(config: LayerfsMountConfig): Promise<{ mounted: boolean; path: string; timing?: MountTiming }>;
   layerfsSnapshotRead?(options: { project?: string; branch: string; path: string; at?: string; mode?: "read" | "list" | "stat"; line?: number; limit?: number; cursor?: string }): Promise<LayerfsSnapshotReadResult>;
   sandboxStats?(options?: { timeoutMs?: number }): Promise<{ stats?: SandboxDaemonStats; resources?: SandboxResourceSnapshot } | null>;

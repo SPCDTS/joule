@@ -8,6 +8,8 @@ import { pathToFileURL } from "node:url";
 import { CACHE_DIR_NAMES, FILE_LIMIT, isBareGitDir, relativePath, setTreeOwner, workspaceControl } from "./workspace.mjs";
 
 export const OUTPUT_CAP = 64 * 1024;
+const INVALID_PROBE_MOUNT_BRANCH = "invalid!probe";
+const WORKSPACE_LIST_MAX_PAGES = 10;
 export const WORKSPACE_SETUP_STEPS = ["prepare", "home", "machine", "connect", "attach", "project", "branch", "mount", "verify"];
 export const WORKSPACE_SETUP_ERROR_CLASSES = [
   "timeout", "signaled", "binary_missing", "fs_permission", "fs_not_found", "fs_io",
@@ -20,8 +22,8 @@ const LAYERFS_CODE_CLASS_MAP = {
   unavailable: "cli_unavailable", service_unavailable: "cli_unavailable",
   unauthorized: "cli_auth", forbidden: "cli_auth", auth: "cli_auth", auth_failed: "cli_auth", unauthenticated: "cli_auth",
   not_found: "cli_not_found",
-  conflict: "cli_conflict", exists: "cli_conflict", already_exists: "cli_conflict", unresolved: "cli_conflict", dirty: "cli_conflict",
-  busy: "cli_busy", in_use: "cli_busy",
+  conflict: "cli_conflict", exists: "cli_conflict", branch_exists: "cli_conflict", already_exists: "cli_conflict", unresolved: "cli_conflict", dirty: "cli_conflict",
+  busy: "cli_busy", in_use: "cli_busy", mounts_active: "cli_busy",
   timeout: "timeout", timed_out: "timeout",
   invalid_input: "cli_invalid_input", invalid_argument: "cli_invalid_input", bad_request: "cli_invalid_input", invalid: "cli_invalid_input", unsupported: "cli_invalid_input",
   cancelled: "cli_cancelled", canceled: "cli_cancelled", stopped: "cli_cancelled",
@@ -34,7 +36,7 @@ const LAYERFS_CODE_CLASS_MAP = {
 };
 const LAYERFS_CONNECT_STEP_SET = new Set(WORKSPACE_SETUP_CONNECTION_STEPS);
 const LAYERFS_CLI_CODES = new Set([
-  "NotFound", "Exists", "InUse", "Busy", "Unresolved", "Conflict", "Dirty",
+  "NotFound", "Exists", "InUse", "MountsActive", "Busy", "Unresolved", "Conflict", "Dirty",
   "Capacity", "InvalidInput", "Unsupported", "Unavailable", "Stopped", "Failed", "Unknown",
 ]);
 const SETUP_CLI_PHASE_MAP = new Map([
@@ -136,16 +138,83 @@ function classifyStderrFallback(stderr, spawnErrorCode) {
   }
   return "nonzero_exit";
 }
+function sanitizeCliDetailText(raw) {
+  if (typeof raw !== "string") return undefined;
+  const redacted = raw
+    .replace(/\b(?:cloudflare\+https?|https?|s3):\/\/[^\s"'<>]+/gi, "[url]")
+    .replace(/\b(bearer\s+)[A-Za-z0-9._~+/=-]+/gi, "$1[redacted]")
+    .replace(/\b([a-z0-9_]*(?:token|secret|password|key)[a-z0-9_]*)=[^\s,;]+/gi, "$1=[redacted]")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!redacted) return undefined;
+  return redacted.length > 900 ? `${redacted.slice(0, 897)}...` : redacted;
+}
+
+function summarizeCliHolders(parsed) {
+  const rawList = Array.isArray(parsed?.items)
+    ? parsed.items
+    : (Array.isArray(parsed?.holders)
+      ? parsed.holders
+      : (Array.isArray(parsed?.detail?.holders)
+        ? parsed.detail.holders
+        : (Array.isArray(parsed?.detail?.active_holders)
+          ? parsed.detail.active_holders
+          : (Array.isArray(parsed?.active_holders) ? parsed.active_holders : null))));
+  if (!rawList || rawList.length === 0) return undefined;
+  const out = [];
+  for (const item of rawList.slice(0, 50)) {
+    if (!item || typeof item !== "object") continue;
+    const summary = {};
+    if (typeof item.operation === "string") summary.operation = item.operation;
+    else if (typeof item.op === "string") summary.operation = item.op;
+    if (item.op !== undefined) summary.op = typeof item.op === "string" ? item.op : null;
+    if (item.entity !== undefined) summary.entity = typeof item.entity === "string" ? item.entity : null;
+    if (item.kind !== undefined) summary.kind = typeof item.kind === "string" ? item.kind : null;
+    if (item.scope_kind !== undefined || item.scopeKind !== undefined) {
+      summary.scopeKind = typeof item.scope_kind === "string" ? item.scope_kind : (typeof item.scopeKind === "string" ? item.scopeKind : null);
+    }
+    if (item.scope_id !== undefined || item.scopeId !== undefined) {
+      summary.scopeId = typeof item.scope_id === "string" ? item.scope_id : (typeof item.scopeId === "string" ? item.scopeId : null);
+    }
+    for (const [wire, name] of [["project", "project"], ["owner_runtime", "ownerRuntime"], ["owner_boot", "ownerBoot"],
+      ["machine_incarnation", "machineIncarnation"], ["sandbox_generation", "sandboxGeneration"]]) {
+      if (typeof item[wire] === "string") summary[name] = item[wire];
+    }
+    if (item.workspace !== undefined) summary.workspace = typeof item.workspace === "string" ? item.workspace : null;
+    if (item.sandbox !== undefined) summary.sandbox = typeof item.sandbox === "string" ? item.sandbox : null;
+    if (item.machine !== undefined) summary.machine = typeof item.machine === "string" ? item.machine : null;
+    if (item.branch !== undefined) summary.branch = typeof item.branch === "string" ? item.branch : null;
+    if (item.liveness !== undefined) summary.liveness = typeof item.liveness === "string" ? item.liveness : null;
+    if (item.status !== undefined) summary.status = typeof item.status === "string" ? item.status : null;
+    if (typeof item.uncertain === "boolean") summary.uncertain = item.uncertain;
+    if (typeof item.safe === "boolean") summary.safe = item.safe;
+    if (item.phase !== undefined) summary.phase = typeof item.phase === "string" ? item.phase : null;
+    if (Object.keys(summary).length > 0) out.push(summary);
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+function safeCliDetailCode(value) {
+  return typeof value === "string" && /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(value) ? value : undefined;
+}
+
 export function classifyLayerfsFailure({ stdout = "", stderr = "", code = null, signal = null, timedOut = false, spawnErrorCode = null } = {}) {
   if (timedOut) return { errorClass: "timeout" };
   const validSignal = typeof signal === "string" && /^SIG[A-Z0-9]{1,12}$/.test(signal) ? signal : undefined;
-  const exitCode = !spawnErrorCode && typeof code === "number" && Number.isInteger(code) ? code : undefined;
+  const exitCode = !spawnErrorCode && typeof code === "number" && Number.isInteger(code) && code >= 0 && code <= 255 ? code : undefined;
   const parsed = parseJsonRecord(stderr) ?? parseJsonRecord(stdout);
   const rawCode = typeof parsed?.code === "string" ? parsed.code : (typeof parsed?.error === "string" ? parsed.error : (typeof parsed?.error?.code === "string" ? parsed.error.code : ""));
-  const detailCode = typeof parsed?.detail?.code === "string" ? parsed.detail.code : "";
+  const detailCode = safeCliDetailCode(parsed?.detail?.code);
   const cliCode = !spawnErrorCode && !(validSignal && exitCode === undefined) ? normalizeCommitCliCode(rawCode) : undefined;
+  const cliDetailCode = !spawnErrorCode && !(validSignal && exitCode === undefined) && detailCode
+    ? detailCode
+    : undefined;
   const rawPhase = typeof parsed?.detail?.phase === "string" ? parsed.detail.phase : (typeof parsed?.phase === "string" ? parsed.phase : "");
   const cliPhase = !spawnErrorCode && !(validSignal && exitCode === undefined) ? normalizeCliPhase(rawPhase, SETUP_CLI_PHASE_MAP) : undefined;
+  const trimmedRawPhase = rawPhase.trim();
+  const cliPhaseRaw = !spawnErrorCode && !(validSignal && exitCode === undefined) && trimmedRawPhase
+    ? trimmedRawPhase.slice(0, 64)
+    : undefined;
   const connectionStep = parsed ? classifyConnectionStep(parsed) : undefined;
   let errorClass;
   if (spawnErrorCode) errorClass = classifyStderrFallback(stderr, spawnErrorCode);
@@ -157,13 +226,57 @@ export function classifyLayerfsFailure({ stdout = "", stderr = "", code = null, 
   }
   else if (exitCode === 0) errorClass = "invalid_json";
   else errorClass = classifyStderrFallback(stderr, null);
+  const messageRaw = typeof parsed?.message === "string"
+    ? parsed.message
+    : (typeof parsed?.detail?.message === "string"
+      ? parsed.detail.message
+      : (typeof parsed?.error?.message === "string" ? parsed.error.message : stderr));
+  const detail = sanitizeCliDetailText(messageRaw);
+  const rawConflict = parsed?.detail?.conflict && typeof parsed.detail.conflict === "object"
+    ? parsed.detail.conflict
+    : (parsed?.conflict && typeof parsed.conflict === "object" ? parsed.conflict : null);
+  const conflict = rawConflict
+    ? {
+        ...(typeof rawConflict.kind === "string" ? { kind: rawConflict.kind } : {}),
+        ...(typeof rawConflict.target === "string" ? { target: rawConflict.target } : {}),
+        ...(typeof rawConflict.reason === "string" ? { reason: rawConflict.reason } : {}),
+      }
+    : undefined;
+  const holders = parsed ? summarizeCliHolders(parsed) : undefined;
   return {
     errorClass,
     ...(cliCode ? { cliCode } : {}),
+    ...(cliDetailCode ? { cliDetailCode } : {}),
     ...(cliPhase ? { cliPhase } : {}),
+    ...(cliPhaseRaw ? { cliPhaseRaw } : {}),
     ...(connectionStep ? { connectionStep } : {}),
     ...(exitCode !== undefined ? { exitCode } : {}),
     ...(validSignal ? { signal: validSignal } : {}),
+    ...(detail ? { detail } : {}),
+    ...(conflict && Object.keys(conflict).length > 0 ? { conflict } : {}),
+    ...(holders ? { holders } : {}),
+  };
+}
+
+function cliFailureIssues(res, command, extra = {}) {
+  const errorClass = typeof res?.errorClass === "string" && WORKSPACE_SETUP_ERROR_CLASSES.includes(res.errorClass)
+    ? res.errorClass
+    : "unknown";
+  const phase = typeof res?.cliPhaseRaw === "string" && res.cliPhaseRaw
+    ? res.cliPhaseRaw
+    : (typeof res?.cliPhase === "string" && res.cliPhase ? res.cliPhase : undefined);
+  return {
+    ...(command ? { command: String(command).slice(0, 64) } : {}),
+    errorClass,
+    ...(res?.cliCode ? { cliCode: res.cliCode } : {}),
+    ...(res?.cliDetailCode ? { cliDetailCode: res.cliDetailCode } : {}),
+    ...(phase ? { cliPhase: phase } : {}),
+    ...(typeof res?.exitCode === "number" && res.exitCode >= 0 && res.exitCode <= 255 ? { exitCode: res.exitCode } : {}),
+    ...(res?.signal ? { signal: res.signal } : {}),
+    ...(extra.stillMounted !== undefined ? { stillMounted: Boolean(extra.stillMounted) } : {}),
+    ...(res?.detail ? { detail: res.detail } : {}),
+    ...(res?.conflict ? { conflict: res.conflict } : {}),
+    ...(res?.holders ? { holders: res.holders } : {}),
   };
 }
 function classifySetupError(err) {
@@ -318,6 +431,7 @@ export function classifyLayerfsCommitFailure(res, { ms = 0 } = {}) {
     : (typeof parsed?.code === "string" ? parsed.code : (typeof parsed?.error?.code === "string" ? parsed.error.code : ""));
   const rawDetailCode = typeof parsed?.detail?.code === "string" ? parsed.detail.code : "";
   const cliCode = normalizeCommitCliCode(rawPublic);
+  const cliDetailCode = safeCliDetailCode(rawDetailCode);
   const cliPhase = normalizeCliPhase(parsed?.detail?.phase ?? parsed?.phase, COMMIT_CLI_PHASE_MAP);
   const attempted = typeof parsed?.attempted === "boolean"
     ? parsed.attempted
@@ -416,6 +530,7 @@ export function classifyLayerfsCommitFailure(res, { ms = 0 } = {}) {
       stage,
       errorClass,
       ...(cliCode ? { cliCode } : {}),
+      ...(cliDetailCode ? { cliDetailCode } : {}),
       ...(cliPhase ? { cliPhase } : {}),
       ...(attempted !== undefined ? { attempted } : {}),
       ...(oomKilled !== undefined ? { oomKilled } : {}),
@@ -799,7 +914,7 @@ export function createSandboxRuntime({
     }
   };
 
-  async function runProcess({ command, args, cwd, processEnv, timeoutMs, shellMode = false, stdinText, killGroupOnExit = true, trackOom = false, trackOomOnTimeout = false, includeSignal = false, operationId }) {
+  async function runProcess({ command, args, cwd, processEnv, timeoutMs, shellMode = false, stdinText, killGroupOnExit = true, trackOom = false, trackOomOnTimeout = false, includeSignal = false, operationId, maxStdoutBytes = OUTPUT_CAP, maxStderrBytes = OUTPUT_CAP }) {
     let paths = null;
     if (operationId !== undefined) {
       if (typeof operationId !== "string" || !operationId || operationId.length > 240) fail("invalid_request");
@@ -816,7 +931,7 @@ export function createSandboxRuntime({
         cwd, env: processEnv, shell: false, detached: process.platform !== "win32", stdio: [hasStdin ? "pipe" : "ignore", "pipe", "pipe"], ...(user && isRoot ? { uid: user.uid, gid: user.gid } : {}),
       });
       if (hasStdin && child.stdin) child.stdin.end(stdinText);
-      const stdout = tailCollector(), stderr = tailCollector();
+      const stdout = tailCollector(maxStdoutBytes), stderr = tailCollector(maxStderrBytes);
       let timedOut = false, settled = false, spawnErrorCode = null, childExited = false, abortedByCancel = false;
       let metaWrite = Promise.resolve();
       const killSignal = sig => {
@@ -1105,7 +1220,8 @@ export function createSandboxRuntime({
 
   const setupExecFailure = info => Object.assign(new Error("workspace_setup_failed"), { setupFailureInfo: info });
 
-  async function runLayerfs(args, { stdinText, timeoutMs = 60_000, allowFail = false, failCode = "persistence_failed", trackOom = false, allowTimeout = false, extraEnv } = {}) {
+  const LAYERFS_JSON_OUTPUT_CAP = 2 * 1024 * 1024;
+  async function runLayerfs(args, { stdinText, timeoutMs = 50_000, allowFail = false, failCode = "persistence_failed", trackOom = false, allowTimeout = false, extraEnv, requireJson = false } = {}) {
     await fs.mkdir(layerfsRoot, { recursive: true });
     if (user) { await fs.chmod(layerfsRoot, 0o700); await own(layerfsRoot); }
     const lfsEnv = {
@@ -1115,27 +1231,32 @@ export function createSandboxRuntime({
     const res = await runProcess({
       command: layerfsBin, args, cwd: layerfsRoot, processEnv: lfsEnv, timeoutMs, stdinText,
       killGroupOnExit: false, trackOom, trackOomOnTimeout: allowTimeout && trackOom, includeSignal: true,
+      maxStdoutBytes: requireJson ? LAYERFS_JSON_OUTPUT_CAP : 512 * 1024,
+      maxStderrBytes: 512 * 1024,
     });
     if (res.timedOut) {
       if (allowTimeout) {
         return {
           ok: false, timedOut: true, exitCode: res.code ?? null, signal: res.signal ?? null,
           oomKilled: Boolean(res.oomKilled), data: null, stdout: res.stdout, stderr: res.stderr,
-          spawnErrorCode: res.spawnErrorCode ?? null,
+          spawnErrorCode: res.spawnErrorCode ?? null, errorClass: "timeout",
         };
       }
       if (failCode === "workspace_setup_failed") throw setupExecFailure({ errorClass: "timeout" });
       fail("sandbox_unavailable");
     }
-    const parsedStdout = parseJsonRecord(res.stdout);
+    const parsedStdout = res.truncated ? null : parseJsonRecord(res.stdout);
     const stdoutBlank = res.stdout.trim() === "";
-    if (res.code === 0 && (parsedStdout !== null || stdoutBlank)) {
+    if (res.code === 0 && (parsedStdout !== null || (!requireJson && !res.truncated && stdoutBlank))) {
       return { ok: true, data: parsedStdout ?? {}, stdout: res.stdout, stderr: res.stderr, spawnErrorCode: null, oomKilled: Boolean(res.oomKilled) };
     }
     const failureInfo = classifyLayerfsFailure(res);
+    if (res.code === 0 && requireJson && parsedStdout === null) {
+      failureInfo.errorClass = "invalid_json";
+    }
     if (!allowFail) {
       if (failCode === "workspace_setup_failed") throw setupExecFailure(failureInfo);
-      fail(failCode);
+      fail(failCode, cliFailureIssues(failureInfo, args.slice(0, 2).join(" ")));
     }
     return {
       ok: false, data: parsedStdout ?? {}, stdout: res.stdout, stderr: res.stderr,
@@ -1144,14 +1265,45 @@ export function createSandboxRuntime({
   }
 
   const isAllowedMountPath = dir => typeof dir === "string" && (dir === workspaceMountRoot || isLayerfsRootPath(dir));
+  async function probeWorkspaceMounted(mountRoot = workspaceMountRoot) {
+    if (isMountedOverride) {
+      try {
+        return { known: true, mounted: Boolean(await isMountedOverride(mountRoot)) };
+      } catch (error) {
+        return { known: false, mounted: true, error };
+      }
+    }
+    try {
+      const mounts = await fs.readFile("/proc/mounts", "utf8");
+      const mounted = mounts.split("\n").some(line => line.split(" ")[1] === mountRoot && line.split(" ")[2]?.startsWith("fuse"));
+      return { known: true, mounted };
+    } catch (error) {
+      return { known: false, mounted: true, error };
+    }
+  }
   async function isWorkspaceMounted(mountRoot = workspaceMountRoot) {
-    if (isMountedOverride) return Boolean(await isMountedOverride(mountRoot));
-    const mounts = await fs.readFile("/proc/mounts", "utf8").catch(() => "");
-    return mounts.split("\n").some(line => line.split(" ")[1] === mountRoot && line.split(" ")[2]?.startsWith("fuse"));
+    const probe = await probeWorkspaceMounted(mountRoot);
+    if (!probe.known) {
+      throw Object.assign(new Error("proc_mounts_unreadable"), {
+        code: probe.error?.code ?? "EIO",
+        setupErrorClass: "fs_io",
+      });
+    }
+    return probe.mounted;
   }
 
-  async function ensureEmptyMountDir(dir, allowCleanSubmount = false) {
-    if (allowCleanSubmount && dir.startsWith("/workspaces/m/") && !(await isWorkspaceMounted(dir))) {
+  async function ensureEmptyMountDir(dir, allowCleanSubmount = false, preverifiedUnmounted = false) {
+    if (!preverifiedUnmounted || dir.startsWith("/workspaces/m/")) {
+      const mounted = await isWorkspaceMounted(dir);
+      if (mounted) {
+        fail("workspace_conflict", {
+          errorClass: "cli_busy",
+          stillMounted: true,
+          detail: `refusing mount dir preparation while FUSE mount active at ${dir}`,
+        });
+      }
+    }
+    if (allowCleanSubmount && dir.startsWith("/workspaces/m/")) {
       await fs.rm(dir, { recursive: true, force: true }).catch(() => {});
     }
     await fs.mkdir(dir, { recursive: true });
@@ -1160,15 +1312,182 @@ export function createSandboxRuntime({
   }
 
   async function runWithOptionalDetail(args, options = {}) {
+    const deadline = Date.now() + (options.timeoutMs ?? layerfsTimeoutMs);
     const first = await runLayerfs([...args, "--detail", "--json"], options);
     if (!first.ok && first.exitCode === 2 && !first.spawnErrorCode && !first.timedOut && /--detail|unknown option|unexpected argument/i.test(first.stderr ?? "")) {
-      return runLayerfs([...args, "--json"], options);
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) return { ...first, errorClass: "timeout", timedOut: true };
+      return runLayerfs([...args, "--json"], { ...options, timeoutMs: remaining });
     }
     return first;
   }
 
-  async function mountWorkspace({ parsedStore, storeKey, r2Endpoint, r2Bucket, r2Prefix, storeToken, r2AccessKey, r2SecretKey, project, branch, forkFrom = "main", baselineCommit, skipFork = false, mountName = defaultMountName, mountPath = workspaceMountRoot, existingOnly = false, invalidMountBranch }, run) {
-    const mountStartedAt = Date.now(), mountDeadline = mountStartedAt + layerfsTimeoutMs, steps = [];
+  async function resolveForkBaselineNodeId({ project, forkFrom, baselineCommit, deadline }) {
+    const budget = () => {
+      const rem = deadline - Date.now();
+      if (rem <= 0) throw setupExecFailure({ errorClass: "timeout" });
+      return Math.min(20_000, rem);
+    };
+    const resolveUniqueCommit = async (ref) => {
+      const lower = ref.toLowerCase();
+      if (lower.length === 66) return { fullId: lower, errorRes: null };
+      const cRes = await runWithOptionalDetail(["commit", "get", `ws/${project}`, ref], { allowFail: true, requireJson: true, timeoutMs: budget() });
+      if (!cRes.ok) return { fullId: null, errorRes: cRes };
+      const matched = typeof cRes.data?.commit === "string" ? cRes.data.commit.toLowerCase() : "";
+      if (/^(12|32)[0-9a-f]{64}$/.test(matched) && matched.startsWith(lower)) {
+        return { fullId: matched, errorRes: null };
+      }
+      return {
+        fullId: null,
+        errorRes: {
+          errorClass: "invalid_json",
+          detail: `commit get did not resolve unique 66-hex node id for prefix ${lower}`,
+        },
+      };
+    };
+    if (baselineCommit) {
+      return resolveUniqueCommit(baselineCommit);
+    }
+    if (isCommitRef(forkFrom)) {
+      return resolveUniqueCommit(forkFrom);
+    }
+    const bRes = await runWithOptionalDetail(["branch", "get", `ws/${project}`, forkFrom], { allowFail: true, requireJson: true, timeoutMs: budget() });
+    if (!bRes.ok) return { fullId: null, errorRes: bRes };
+    const commit = typeof bRes.data?.commit === "string" && bRes.data.commit ? bRes.data.commit.toLowerCase() : null;
+    const base = typeof bRes.data?.base === "string" && bRes.data.base
+      ? bRes.data.base.toLowerCase()
+      : (typeof bRes.data?.base_layer === "string" && bRes.data.base_layer ? bRes.data.base_layer.toLowerCase() : null);
+    const resolved = commit ?? base;
+    if (!resolved || resolved.length !== 66) {
+      return {
+        fullId: null,
+        errorRes: { errorClass: "invalid_json", detail: `branch ${forkFrom} missing full commit/base node id` },
+      };
+    }
+    return { fullId: resolved, errorRes: null };
+  }
+
+  function isBranchExistsConflict(res) {
+    return res?.cliCode === "Exists"
+      || res?.cliDetailCode === "NameTaken"
+      || res?.cliDetailCode === "BranchExists"
+      || res?.cliDetailCode === "Exists"
+      || (res?.errorClass === "cli_conflict" && res?.cliCode === "Conflict" && res?.cliDetailCode === "AlreadyExists");
+  }
+
+  async function verifyExistingForkedBranch({ project, branch, forkFrom, baselineCommit, expectedBranchId, deadline, failCode = "workspace_conflict", asSetup = false }) {
+    const budget = () => {
+      const rem = deadline - Date.now();
+      if (rem <= 0) {
+        if (asSetup) throw setupExecFailure({ errorClass: "timeout" });
+        fail("persistence_failed", { command: "branch get", errorClass: "timeout" });
+      }
+      return Math.min(20_000, rem);
+    };
+    const [got, expected] = await Promise.all([
+      runWithOptionalDetail(["branch", "get", `ws/${project}`, branch], { allowFail: true, requireJson: true, timeoutMs: budget() }),
+      resolveForkBaselineNodeId({ project, forkFrom, baselineCommit, deadline }),
+    ]);
+    if (!got.ok) {
+      if (asSetup) throw setupExecFailure(got);
+      fail(got.errorClass === "cli_not_found" ? "workspace_conflict" : "persistence_failed", cliFailureIssues(got, "branch get"));
+    }
+    const gotCommit = typeof got.data?.commit === "string" && got.data.commit ? got.data.commit.toLowerCase() : null;
+    const gotBase = typeof got.data?.base === "string" && got.data.base
+      ? got.data.base.toLowerCase()
+      : (typeof got.data?.base_layer === "string" && got.data.base_layer ? got.data.base_layer.toLowerCase() : null);
+    const gotBranchId = typeof got.data?.id === "string" && got.data.id
+      ? got.data.id.toLowerCase()
+      : (typeof got.data?.branch_id === "string" && got.data.branch_id ? got.data.branch_id.toLowerCase() : null);
+    const gotForkedFrom = typeof got.data?.forked_from === "string" && got.data.forked_from
+      ? got.data.forked_from.toLowerCase()
+      : null;
+    if (got.data?.branch !== branch || !gotBranchId || !/^11[0-9a-f]{32}$/.test(gotBranchId)) {
+      if (asSetup) throw setupExecFailure({ errorClass: "invalid_json", detail: `branch ${branch} inspect missing valid 11-prefixed branch id` });
+      fail(failCode, { command: "branch get", errorClass: "invalid_json", detail: `branch ${branch} inspect missing valid 11-prefixed branch id` });
+    }
+    if (expectedBranchId && gotBranchId !== expectedBranchId.toLowerCase()) {
+      const reason = `branch_id:${gotBranchId}!=${expectedBranchId.toLowerCase()}`;
+      if (asSetup) {
+        throw setupExecFailure({ errorClass: "cli_conflict", cliCode: "Conflict", detail: reason });
+      }
+      fail(failCode, {
+        command: "branch fork",
+        errorClass: "cli_conflict",
+        conflict: { kind: "fork_mismatch", target: branch, reason },
+      });
+    }
+    if (expected.errorRes) {
+      if (asSetup) throw setupExecFailure(expected.errorRes);
+      fail(expected.errorRes.errorClass === "cli_not_found" ? "not_found" : "persistence_failed", cliFailureIssues(expected.errorRes, "commit get"));
+    }
+    if (!gotForkedFrom || !expected.fullId || gotForkedFrom !== expected.fullId) {
+      const reason = gotForkedFrom
+        ? `forked_from:${gotForkedFrom}!=${expected.fullId ?? "unknown"}`
+        : "missing forked_from";
+      if (asSetup) {
+        throw setupExecFailure({ errorClass: "cli_conflict", cliCode: "Conflict", detail: reason });
+      }
+      fail(failCode, {
+        command: "branch fork",
+        errorClass: "cli_conflict",
+        conflict: { kind: "fork_mismatch", target: branch, reason },
+      });
+    }
+    return {
+      branch: typeof got.data?.branch === "string" ? got.data.branch : branch,
+      branchId: gotBranchId,
+      commit: gotCommit,
+      base: gotBase,
+      forkedFrom: gotForkedFrom,
+      outcome: "exists",
+    };
+  }
+
+  function evaluateWorkspaceStatusRecord(rawWsData) {
+    const state = typeof rawWsData?.state === "string" && rawWsData.state ? rawWsData.state : null;
+    const activity = typeof rawWsData?.activity === "string" && rawWsData.activity ? rawWsData.activity : null;
+    const reason = typeof rawWsData?.reason === "string" && rawWsData.reason ? rawWsData.reason : null;
+    const rawOp = rawWsData?.op;
+    const op = rawOp == null ? null : {
+      name: typeof rawOp.name === "string" ? rawOp.name : "unknown",
+      phase: typeof rawOp.phase === "string" ? rawOp.phase : "unknown",
+      started_at: typeof rawOp.started_at === "string" ? rawOp.started_at : null,
+    };
+    const drain = typeof rawWsData?.drain === "string" && rawWsData.drain
+      ? rawWsData.drain
+      : (rawWsData?.drain ? "active" : null);
+    const pendingMerge = Boolean(rawWsData?.pending_merge);
+    const writeback = typeof rawWsData?.writeback === "boolean" ? rawWsData.writeback : undefined;
+    const partial = rawWsData?.partial === true;
+    const branchMoved = Boolean(rawWsData?.branch_moved);
+    const hasValidChanges = Array.isArray(rawWsData?.changes);
+    const unhealthy = Boolean(
+      state !== "ready"
+      || activity !== "idle"
+      || !hasValidChanges
+      || branchMoved
+      || reason
+      || op
+      || drain
+      || pendingMerge
+      || partial,
+    );
+    return { state, activity, reason, op, drain, pendingMerge, writeback, partial, branchMoved, hasValidChanges, unhealthy };
+  }
+
+  function matchesStoreConnection(data, parsedStore, storeKey) {
+    if (data?.store !== "ws" || typeof data.url !== "string") return false;
+    try {
+      const url = new URL(data.url);
+      return (url.protocol === parsedStore.protocol || url.protocol === "cloudflare+" + parsedStore.protocol)
+        && url.host === parsedStore.host
+        && url.pathname === `${parsedStore.pathname.replace(/\/+$/, "")}/stores/${encodeURIComponent(storeKey)}`;
+    } catch { return false; }
+  }
+
+  async function mountWorkspace({ parsedStore, storeKey, r2Endpoint, r2Bucket, r2Prefix, storeToken, r2AccessKey, r2SecretKey, project, branch, forkFrom = "main", baselineCommit, expectedBranchId, skipFork = false, mountName = defaultMountName, mountPath = workspaceMountRoot, existingOnly = false, invalidMountBranch, timeoutMs = Math.min(layerfsTimeoutMs, 50_000) }, run) {
+    const mountStartedAt = Date.now(), mountDeadline = mountStartedAt + timeoutMs, steps = [];
     let lastCompletedStep = "none";
     const stepTimeout = () => {
       const remaining = mountDeadline - Date.now();
@@ -1190,6 +1509,7 @@ export function createSandboxRuntime({
           lastCompletedStep,
           errorClass: info.errorClass ?? "unknown",
           ...(info.cliCode ? { cliCode: info.cliCode } : {}),
+          ...(info.cliDetailCode ? { cliDetailCode: info.cliDetailCode } : {}),
           ...(info.cliPhase ? { cliPhase: info.cliPhase } : {}),
           ...(info.connectionStep ? { connectionStep: info.connectionStep } : {}),
           ...(info.exitCode !== undefined ? { exitCode: info.exitCode } : {}),
@@ -1211,7 +1531,7 @@ export function createSandboxRuntime({
       if (isRoot && fuseDevicePath && await fs.stat(fuseDevicePath).catch(() => null)) {
         await fs.chmod(fuseDevicePath, 0o666);
       }
-      await ensureEmptyMountDir(mountPath, mountPath !== workspaceMountRoot || mountPath.startsWith("/workspaces/m/"));
+      await ensureEmptyMountDir(mountPath, mountPath !== workspaceMountRoot || mountPath.startsWith("/workspaces/m/"), true);
       await fs.mkdir(layerfsRoot, { recursive: true });
       if (user) { await fs.chmod(layerfsRoot, 0o700); await own(layerfsRoot); }
     });
@@ -1241,11 +1561,10 @@ export function createSandboxRuntime({
         return "ok";
       }
       if (connRes.spawnErrorCode) throw setupExecFailure(connRes);
-      const detail = `${JSON.stringify(connRes.data)} ${connRes.stderr}`.toLowerCase();
-      if (connRes.errorClass === "cli_conflict" || detail.includes("exist")) {
+      if (connRes.cliCode === "Exists" || connRes.cliDetailCode === "AlreadyExists") {
         const fallback = await runDetail("connect", ["store", "get", "ws"], { allowFail: true, timeoutMs: stepTimeout() });
         if (fallback.spawnErrorCode) throw setupExecFailure(fallback);
-        if (fallback.ok) {
+        if (fallback.ok && matchesStoreConnection(fallback.data, parsedStore, storeKey)) {
           connected = fallback;
           alreadyConnected = true;
           return "skipped";
@@ -1286,36 +1605,149 @@ export function createSandboxRuntime({
       if (existingOnly || skipFork) return "skipped";
       const forkArgs = ["branch", "fork", `ws/${project}`, branch, forkFrom || "main", ...(baselineCommit ? ["--at", baselineCommit] : [])];
       const forkRes = await runDetail("branch", forkArgs, { allowFail: true, timeoutMs: stepTimeout() });
-      if (forkRes.ok) return "ok";
+      if (forkRes.ok) {
+        if (expectedBranchId || forkRes.data?.outcome === "existing") {
+          await verifyExistingForkedBranch({ project, branch, forkFrom, baselineCommit, expectedBranchId, deadline: mountDeadline, asSetup: true });
+        }
+        return "ok";
+      }
       if (forkRes.spawnErrorCode) throw setupExecFailure(forkRes);
-      const detail = `${JSON.stringify(forkRes.data)} ${forkRes.stderr}`.toLowerCase();
-      if (forkRes.errorClass === "cli_conflict" || detail.includes("exist")) return "ok";
+      if (isBranchExistsConflict(forkRes)) {
+        await verifyExistingForkedBranch({ project, branch, forkFrom: forkFrom || "main", baselineCommit, expectedBranchId, deadline: mountDeadline, asSetup: true });
+        return "ok";
+      }
       throw setupExecFailure(forkRes);
     });
-    await runStep("mount", async () => {
-      // 固定非法名称只传给最终挂载，不改变实际创建的工作分支。
-      await runDetail("mount", ["workspace", "mount", `ws/${project}`, invalidMountBranch ? "invalid!probe" : branch, "--host", "--name", mountName, "--path", mountPath], { timeoutMs: stepTimeout() });
-    });
-    await runStep("verify", async () => {
-      const attempts = Math.max(1, Number(layerfsVerifyAttempts) || 1);
-      for (let i = 0; i < attempts; i++) {
-        if (await isWorkspaceMounted(mountPath)) return "ok";
-        if (i + 1 < attempts && layerfsVerifyDelayMs > 0) await new Promise(r => setTimeout(r, layerfsVerifyDelayMs));
+    try {
+      await runStep("mount", async () => {
+        const mountTargetBranch = invalidMountBranch ? INVALID_PROBE_MOUNT_BRANCH : branch;
+        await runDetail("mount", ["workspace", "mount", `ws/${project}`, mountTargetBranch, "--host", "--name", mountName, "--path", mountPath], { timeoutMs: stepTimeout() });
+      });
+      await runStep("verify", async () => {
+        const attempts = Math.max(1, Number(layerfsVerifyAttempts) || 1);
+        for (let i = 0; i < attempts; i++) {
+          if (await isWorkspaceMounted(mountPath)) return "ok";
+          if (i + 1 < attempts && layerfsVerifyDelayMs > 0) await new Promise(r => setTimeout(r, layerfsVerifyDelayMs));
+        }
+        throw Object.assign(new Error("mount_not_present"), { setupErrorClass: "mount_not_present" });
+      });
+    } catch (mountErr) {
+      await run("mount", ["workspace", "status", `host:${mountName}`, "--detail", "--json"], {
+        allowFail: true,
+        failCode: "workspace_setup_failed",
+        timeoutMs: 2_500,
+      }).catch(() => {});
+      const cleanupRes = await run("mount", ["workspace", "unmount", `host:${mountName}`, "--json"], {
+        allowFail: true,
+        failCode: "workspace_setup_failed",
+        timeoutMs: 4_000,
+      }).catch(err => ({ ok: false, errorClass: "cli_other", detail: err?.message ? String(err.message) : "cleanup unmount threw" }));
+      const cleanupStillMounted = await isWorkspaceMounted(mountPath).catch(() => true);
+      const cleanupValid = cleanupRes?.ok && cleanupRes.data?.ok === true;
+      if ((!cleanupValid && cleanupRes?.errorClass !== "cli_not_found") || cleanupStillMounted) {
+        if (mountErr && typeof mountErr === "object" && mountErr.issues && typeof mountErr.issues === "object") {
+          mountErr.issues.cleanupFailed = true;
+          if (cleanupStillMounted) mountErr.issues.stillMounted = true;
+          if (cleanupRes?.cliCode) mountErr.issues.cleanupCliCode = cleanupRes.cliCode;
+        }
       }
-      throw Object.assign(new Error("mount_not_present"), { setupErrorClass: "mount_not_present" });
-    });
+      throw mountErr;
+    }
     return { mounted: true, path: mountPath };
   }
 
-  async function layerfsMount({ storeBaseUrl, storeKey, r2Endpoint, r2Bucket, r2Prefix, storeToken, r2AccessKey, r2SecretKey, project = "workspace", branch = "work", forkFrom = "main", baselineCommit, skipFork = false, mountName = defaultMountName, mountPath = workspaceMountRoot, readOnly = defaultReadOnly, existingOnly = false, timing = false, invalidMountBranch = false, _startupMs } = {}) {
+  async function verifyMountedWorkspaceIdentity({ parsedStore, storeKey, project, branch, mountName, mountPath }) {
+    const [wsRes, storeRes, firstListRes] = await Promise.all([
+      runWithOptionalDetail(["workspace", "status", `host:${mountName}`], {
+        allowFail: true,
+        requireJson: true,
+        timeoutMs: 10_000,
+      }),
+      runWithOptionalDetail(["store", "get", "ws"], {
+        allowFail: true,
+        requireJson: true,
+        timeoutMs: 8_000,
+      }),
+      runWithOptionalDetail(["workspace", "list", "--sandbox", "host", "--limit", "100"], {
+        allowFail: true, requireJson: true, timeoutMs: 10_000,
+      }),
+    ]);
+    if (!wsRes.ok) {
+      fail("workspace_conflict", cliFailureIssues(wsRes, "workspace status", { stillMounted: true }));
+    }
+    const wsData = wsRes.data ?? {};
+    const statusInfo = evaluateWorkspaceStatusRecord(wsData);
+    if (statusInfo.unhealthy) {
+      fail("workspace_conflict", {
+        command: "workspace status",
+        errorClass: "cli_conflict",
+        stillMounted: true,
+        detail: `mounted workspace ${mountName} is unhealthy (${statusInfo.branchMoved ? "branch_moved" : (statusInfo.state !== "ready" ? `state=${statusInfo.state}` : (statusInfo.activity !== "idle" ? `activity=${statusInfo.activity}` : (!statusInfo.hasValidChanges ? "missing_changes" : (statusInfo.reason ?? statusInfo.op ?? statusInfo.drain ?? "partial"))))})`,
+      });
+    }
+    if (typeof wsData.branch !== "string" || !wsData.branch) {
+      fail("workspace_conflict", {
+        command: "workspace status",
+        errorClass: "cli_conflict",
+        stillMounted: true,
+        conflict: { kind: "identity_missing", target: branch, reason: "workspace status missing branch" },
+      });
+    }
+    if (wsData.branch !== branch) {
+      fail("workspace_conflict", {
+        command: "workspace status",
+        errorClass: "cli_conflict",
+        stillMounted: true,
+        conflict: { kind: "branch_mismatch", target: branch, reason: `mounted:${wsData.branch}` },
+      });
+    }
+    if (!storeRes.ok || !firstListRes.ok) {
+      fail("workspace_conflict", cliFailureIssues(!storeRes.ok ? storeRes : firstListRes, !storeRes.ok ? "store get" : "workspace list", { stillMounted: true }));
+    }
+    const rows = Array.isArray(firstListRes.data?.items) ? [...firstListRes.data.items] : null;
+    if (!rows) {
+      fail("workspace_conflict", { command: "workspace list", errorClass: "invalid_json", stillMounted: true, detail: "missing workspace list items" });
+    }
+    let cursor = typeof firstListRes.data?.next_cursor === "string" && firstListRes.data.next_cursor ? firstListRes.data.next_cursor : null;
+    for (let page = 1; cursor && page < WORKSPACE_LIST_MAX_PAGES; page += 1) {
+      const nextListRes = await runWithOptionalDetail(["workspace", "list", "--sandbox", "host", "--limit", "100", "--cursor", cursor], {
+        allowFail: true, requireJson: true, timeoutMs: 10_000,
+      });
+      if (!nextListRes.ok) {
+        fail("workspace_conflict", cliFailureIssues(nextListRes, "workspace list", { stillMounted: true }));
+      }
+      if (!Array.isArray(nextListRes.data?.items)) {
+        fail("workspace_conflict", { command: "workspace list", errorClass: "invalid_json", stillMounted: true, detail: "missing workspace list items" });
+      }
+      rows.push(...nextListRes.data.items);
+      cursor = typeof nextListRes.data?.next_cursor === "string" && nextListRes.data.next_cursor ? nextListRes.data.next_cursor : null;
+    }
+    if (cursor) {
+      fail("workspace_conflict", { command: "workspace list", errorClass: "cli_conflict", stillMounted: true, detail: "workspace list pagination truncated" });
+    }
+    const matches = rows.filter(r => r?.workspace === `host:${mountName}` || r?.path === mountPath);
+    const row = matches[0];
+    if (!matchesStoreConnection(storeRes.data, parsedStore, storeKey) || matches.length !== 1
+        || row.workspace !== `host:${mountName}` || row.path !== mountPath || row.branch !== branch
+        || row.project !== `ws/${project}` || row.sandbox !== "host") {
+      fail("workspace_conflict", { command: "workspace list", errorClass: "cli_conflict", stillMounted: true,
+        conflict: { kind: "identity_mismatch", target: branch, reason: "workspace or store identity not verified" } });
+    }
+    return { mounted: true, path: mountPath };
+  }
+
+  async function layerfsMount({ storeBaseUrl, storeKey, r2Endpoint, r2Bucket, r2Prefix, storeToken, r2AccessKey, r2SecretKey, project = "workspace", branch = "work", forkFrom = "main", baselineCommit, expectedBranchId, skipFork = false, mountName = defaultMountName, mountPath = workspaceMountRoot, readOnly = defaultReadOnly, existingOnly = false, timing = false, invalidMountBranch = false, timeoutMs = Math.min(layerfsTimeoutMs, 50_000), _startupMs } = {}) {
     if (!storeBaseUrl || !storeKey || !r2Endpoint || !r2Bucket || !r2Prefix || !storeToken || !r2AccessKey || !r2SecretKey) fail("invalid_request");
     if (!isHistoryNameValid(project) || !isHistoryNameValid(branch) || !isCommitOrBranchRef(forkFrom) || !isMountNameValid(mountName) || !isAllowedMountPath(mountPath)) fail("invalid_request");
     if (baselineCommit !== undefined && !isCommitRef(baselineCommit)) fail("invalid_request");
+    if (expectedBranchId !== undefined && !/^11[0-9a-f]{32}$/i.test(expectedBranchId)) fail("invalid_request");
     if (branch === "main" && !(readOnly && existingOnly)) fail("invalid_request");
     let parsedStore;
     try { parsedStore = new URL(storeBaseUrl); } catch { fail("invalid_request"); }
-    if (await isWorkspaceMounted(mountPath)) return { mounted: true, path: mountPath };
-    const mount = run => mountWorkspace({ parsedStore, storeKey, r2Endpoint, r2Bucket, r2Prefix, storeToken, r2AccessKey, r2SecretKey, project, branch, forkFrom, baselineCommit, skipFork: Boolean(skipFork), mountName, mountPath, existingOnly: Boolean(existingOnly), invalidMountBranch: timing === true && invalidMountBranch === true }, run);
+    if (await isWorkspaceMounted(mountPath)) {
+      return verifyMountedWorkspaceIdentity({ parsedStore, storeKey, project, branch, mountName, mountPath });
+    }
+    const mount = run => mountWorkspace({ parsedStore, storeKey, r2Endpoint, r2Bucket, r2Prefix, storeToken, r2AccessKey, r2SecretKey, project, branch, forkFrom, baselineCommit, expectedBranchId, skipFork: Boolean(skipFork), mountName, mountPath, existingOnly: Boolean(existingOnly), invalidMountBranch: timing === true && invalidMountBranch === true, timeoutMs }, run);
     if (timing === true) {
       const result = await timedLayerfsMount(mount, runLayerfs, own, probePath);
       const startupMs = finiteMs(_startupMs);
@@ -1452,32 +1884,102 @@ export function createSandboxRuntime({
     return outcome.result;
   }
 
-  async function layerfsUnmount({ mountName = defaultMountName, mountPath = workspaceMountRoot, discard = defaultReadOnly } = {}) {
+  async function layerfsUnmount({ mountName = defaultMountName, mountPath = workspaceMountRoot, discard = defaultReadOnly, timeoutMs = 22_000 } = {}) {
     if (!isMountNameValid(mountName) || !isAllowedMountPath(mountPath)) fail("invalid_request");
-    await runLayerfs(["workspace", "unmount", `host:${mountName}`, ...(discard ? ["--discard"] : []), "--json"], { allowFail: true, timeoutMs: 30_000 });
-    if (mountPath.startsWith("/workspaces/m/") && !(await isWorkspaceMounted(mountPath))) {
+    const res = await runWithOptionalDetail(
+      ["workspace", "unmount", `host:${mountName}`, ...(discard ? ["--discard"] : [])],
+      { allowFail: true, requireJson: true, timeoutMs },
+    );
+    const probe = await probeWorkspaceMounted(mountPath);
+    const stillMounted = probe.known ? probe.mounted : true;
+    const okPayload = res.ok && res.data?.ok === true;
+    const notFound = !res.ok && (res.errorClass === "cli_not_found" || res.errorClass === "mount_not_present");
+    if ((okPayload || notFound) && probe.known && !stillMounted && mountPath.startsWith("/workspaces/m/")) {
       await fs.rm(mountPath, { recursive: true, force: true }).catch(() => {});
     }
-    return { unmounted: true };
+    if (!probe.known) {
+      return {
+        ...(res.cliCode ? { cliCode: res.cliCode } : {}),
+        ...(res.cliDetailCode ? { cliDetailCode: res.cliDetailCode } : {}),
+        unmounted: false,
+        stillMounted: true,
+        errorClass: "fs_io",
+        detail: "failed to read /proc/mounts after unmount",
+      };
+    }
+    if (okPayload && !stillMounted) {
+      return { unmounted: true, stillMounted: false };
+    }
+    if (notFound && !stillMounted) {
+      return { unmounted: true, stillMounted: false, alreadyMissing: true };
+    }
+    const issues = cliFailureIssues(res, "workspace unmount", { stillMounted });
+    return {
+      unmounted: false,
+      stillMounted,
+      ...(issues.cliCode ? { cliCode: issues.cliCode } : {}),
+      ...(issues.cliDetailCode ? { cliDetailCode: issues.cliDetailCode } : {}),
+      ...(issues.cliPhase ? { cliPhase: issues.cliPhase } : {}),
+      ...(issues.exitCode !== undefined ? { exitCode: issues.exitCode } : {}),
+      errorClass: stillMounted && okPayload ? "fuse_error" : (res.ok && !okPayload ? "invalid_json" : issues.errorClass),
+      ...(issues.detail ? { detail: issues.detail } : {}),
+    };
   }
 
   async function layerfsBranchStatus({ project = "workspace", branch = "work", mountName = defaultMountName, mountPath = workspaceMountRoot, skipWorkspaceStatus = false } = {}) {
     if (!isHistoryNameValid(project) || !isHistoryNameValid(branch) || !isMountNameValid(mountName) || !isAllowedMountPath(mountPath)) fail("invalid_request");
     const [mounted, wsRes, branchRes] = await Promise.all([
       skipWorkspaceStatus ? Promise.resolve(false) : isWorkspaceMounted(mountPath),
-      skipWorkspaceStatus ? Promise.resolve({ ok: false, data: {} }) : runLayerfs(["workspace", "status", `host:${mountName}`, "--json"], { allowFail: true, timeoutMs: 30_000 }),
-      runLayerfs(["branch", "get", `ws/${project}`, branch, "--json"], { allowFail: true, timeoutMs: 30_000 }),
+      skipWorkspaceStatus
+        ? Promise.resolve({ ok: true, data: {} })
+        : runWithOptionalDetail(["workspace", "status", `host:${mountName}`], { allowFail: true, requireJson: true, timeoutMs: 25_000 }),
+      runWithOptionalDetail(["branch", "get", `ws/${project}`, branch], { allowFail: true, requireJson: true, timeoutMs: 25_000 }),
     ]);
-    const rawWsData = wsRes.ok && wsRes.data ? wsRes.data : {};
-    const wsMatchesBranch = mounted && (typeof rawWsData.branch !== "string" || !rawWsData.branch || rawWsData.branch === branch);
-    const wsData = wsMatchesBranch ? rawWsData : {};
-    const branchData = branchRes.ok && branchRes.data ? branchRes.data : {};
-    if (!branchRes.ok) {
-      fail(branchRes.errorClass === "cli_not_found" ? "not_found" : "persistence_failed");
+    if (!skipWorkspaceStatus && !wsRes.ok) {
+      const unmountedNotFound = !mounted && (wsRes.errorClass === "cli_not_found" || wsRes.errorClass === "mount_not_present");
+      if (!unmountedNotFound) {
+        fail(
+          wsRes.errorClass === "cli_busy" || wsRes.errorClass === "cli_conflict" ? "workspace_conflict" : "persistence_failed",
+          cliFailureIssues(wsRes, "workspace status", { stillMounted: mounted }),
+        );
+      }
     }
+    const rawWsData = wsRes.ok && wsRes.data ? wsRes.data : {};
+    if (!skipWorkspaceStatus && wsRes.ok) {
+      if (typeof rawWsData.branch !== "string" || !rawWsData.branch) {
+        fail("workspace_conflict", {
+          command: "workspace status",
+          errorClass: "cli_conflict",
+          stillMounted: true,
+          conflict: { kind: "identity_missing", target: branch, reason: "workspace status missing branch" },
+        });
+      }
+      if (typeof rawWsData.branch === "string" && rawWsData.branch && rawWsData.branch !== branch) {
+        fail("workspace_conflict", {
+          command: "workspace status",
+          errorClass: "cli_conflict",
+          stillMounted: mounted,
+          conflict: { kind: "branch_mismatch", target: branch, reason: `mounted:${rawWsData.branch}` },
+        });
+      }
+    }
+    const wsActive = !skipWorkspaceStatus && wsRes.ok && (mounted || (typeof rawWsData.branch === "string" && rawWsData.branch === branch));
+    const wsData = wsActive ? rawWsData : {};
+    const statusInfo = wsActive
+      ? evaluateWorkspaceStatusRecord(wsData)
+      : { state: null, activity: null, reason: null, op: null, drain: null, pendingMerge: false, writeback: undefined, partial: false, unhealthy: false };
+    if (!branchRes.ok) {
+      fail(
+        branchRes.errorClass === "cli_not_found" ? "not_found" : branchRes.errorClass === "cli_invalid_input" ? "invalid_request" : "persistence_failed",
+        cliFailureIssues(branchRes, "branch get"),
+      );
+    }
+    const branchData = branchRes.data ?? {};
     const changes = Array.isArray(wsData.changes) ? wsData.changes : [];
     const changesCount = typeof wsData.changes_count === "number" ? wsData.changes_count : changes.length;
-    const headCommit = typeof branchData.commit === "string" && branchData.commit ? branchData.commit : null;
+    const headCommit = typeof branchData.commit === "string" && branchData.commit
+      ? branchData.commit
+      : (typeof branchData.head === "string" && branchData.head ? branchData.head : null);
     const baseLayer = typeof branchData.base_layer === "string" && branchData.base_layer
       ? branchData.base_layer
       : (typeof branchData.base === "string" && branchData.base
@@ -1488,48 +1990,152 @@ export function createSandboxRuntime({
       branch,
       headCommit,
       baseLayer,
-      mounted: wsMatchesBranch,
-      dirty: changesCount > 0 || changes.length > 0,
+      mounted: wsActive && mounted,
+      dirty: changesCount > 0 || changes.length > 0 || statusInfo.unhealthy,
       changesCount,
       branchMoved: Boolean(wsData.branch_moved),
       mountName,
+      workspaceStatusChecked: !skipWorkspaceStatus,
+      ...(statusInfo.state !== null ? { state: statusInfo.state } : {}),
+      ...(statusInfo.activity !== null ? { activity: statusInfo.activity } : {}),
+      ...(statusInfo.reason !== null ? { reason: statusInfo.reason } : {}),
+      ...(statusInfo.op !== null ? { op: statusInfo.op } : {}),
+      ...(statusInfo.pendingMerge ? { pendingMerge: true } : {}),
+      ...(statusInfo.writeback !== undefined ? { writeback: statusInfo.writeback } : {}),
+      ...(statusInfo.drain !== null ? { drain: statusInfo.drain } : {}),
+      ...(statusInfo.partial ? { partial: true } : {}),
+      ...(statusInfo.unhealthy ? { unhealthy: true } : {}),
     };
   }
 
-  async function layerfsBranchFork({ project = "workspace", branch, forkFrom = "main", baselineCommit } = {}) {
+  async function verifyProjectPresent(project, timeoutMs = 10_000) {
+    return runLayerfs(["project", "get", `ws/${project}`, "--json"], { allowFail: true, requireJson: true, timeoutMs });
+  }
+
+  async function layerfsBranchInspect({ project = "workspace", branch } = {}) {
+    if (!isHistoryNameValid(project) || !isHistoryNameValid(branch)) fail("invalid_request");
+    const res = await runWithOptionalDetail(["branch", "get", `ws/${project}`, branch], { allowFail: true, requireJson: true, timeoutMs: 18_000 });
+    if (res.ok) {
+      const data = res.data ?? {};
+      const branchId = typeof data.id === "string" ? data.id.toLowerCase() : (typeof data.branch_id === "string" ? data.branch_id.toLowerCase() : null);
+      const headCommit = typeof data.commit === "string" && data.commit ? data.commit.toLowerCase() : null;
+      const baseLayer = typeof data.base === "string" && data.base
+        ? data.base.toLowerCase()
+        : (typeof data.base_layer === "string" && data.base_layer ? data.base_layer.toLowerCase() : null);
+      const forkedFrom = typeof data.forked_from === "string" && data.forked_from ? data.forked_from.toLowerCase() : null;
+      const root = typeof data.root === "string" && data.root ? data.root.toLowerCase() : null;
+      return {
+        exists: true,
+        project,
+        branch: typeof data.branch === "string" ? data.branch : branch,
+        branchId,
+        headCommit,
+        baseLayer,
+        forkedFrom,
+        root,
+      };
+    }
+    if (res.errorClass === "cli_not_found") {
+      if (res.cliDetailCode === "NoSuchProject" || res.cliDetailCode === "NoSuchStore") {
+        fail("not_found", cliFailureIssues(res, "branch get"));
+      }
+      if (res.cliDetailCode === "NoSuchBranch") {
+        return { exists: false, project, branch };
+      }
+      fail("persistence_failed", cliFailureIssues(res, "branch get"));
+    }
+    fail(res.errorClass === "cli_invalid_input" ? "invalid_request" : "persistence_failed", cliFailureIssues(res, "branch get"));
+  }
+
+  async function layerfsCommitInBranch({ project = "workspace", commit, branch } = {}) {
+    if (!isHistoryNameValid(project) || !isCommitRef(commit) || !isHistoryNameValid(branch)) fail("invalid_request");
+    const reqLower = commit.toLowerCase();
+    const res = await runWithOptionalDetail(
+      ["commit", "get", `ws/${project}`, commit, "--branch", branch],
+      { allowFail: true, requireJson: true, timeoutMs: 20_000 },
+    );
+    if (res.ok) {
+      const data = res.data ?? {};
+      const matchedCommit = typeof data.commit === "string" && data.commit ? data.commit.toLowerCase() : null;
+      if (!matchedCommit || !/^(12|32)[a-f0-9]{64}$/.test(matchedCommit)) {
+        fail("persistence_failed", { command: "commit get", errorClass: "invalid_json", detail: "commit get response missing commit id" });
+      }
+      const matchesRequested = reqLower.length === 66
+        ? matchedCommit === reqLower
+        : matchedCommit.startsWith(reqLower);
+      if (!matchesRequested) {
+        fail("persistence_failed", { command: "commit get", errorClass: "invalid_json", detail: `commit get returned unexpected commit ${matchedCommit}` });
+      }
+      return {
+        project,
+        commit,
+        branch,
+        found: true,
+        isAncestor: true,
+        matchedCommit,
+        branchHeadCommit: null,
+      };
+    }
+    if (res.errorClass === "cli_not_found") {
+      if (res.cliDetailCode === "NotInHistory") {
+        return {
+          project,
+          commit,
+          branch,
+          found: false,
+          isAncestor: false,
+          cliDetailCode: "NotInHistory",
+          branchHeadCommit: null,
+        };
+      }
+      if (
+        res.cliDetailCode === "NoSuchCommit"
+        || res.cliDetailCode === "NoSuchBranch"
+        || res.cliDetailCode === "NoSuchProject"
+        || res.cliDetailCode === "NoSuchStore"
+      ) {
+        fail("not_found", cliFailureIssues(res, "commit get"));
+      }
+      fail("persistence_failed", cliFailureIssues(res, "commit get"));
+    }
+    fail(res.errorClass === "cli_invalid_input" ? "invalid_request" : "persistence_failed", cliFailureIssues(res, "commit get"));
+  }
+
+  async function layerfsBranchFork({ project = "workspace", branch, forkFrom = "main", baselineCommit, expectedBranchId } = {}) {
     if (!isHistoryNameValid(project) || !isHistoryNameValid(branch) || !isCommitOrBranchRef(forkFrom) || branch === "main") fail("invalid_request");
     if (baselineCommit !== undefined && !isCommitRef(baselineCommit)) fail("invalid_request");
-    const args = ["branch", "fork", `ws/${project}`, branch, forkFrom, ...(baselineCommit ? ["--at", baselineCommit] : []), "--json"];
-    const res = await runLayerfs(args, { allowFail: true, timeoutMs: 30_000 });
+    if (expectedBranchId !== undefined && !/^11[0-9a-f]{32}$/i.test(expectedBranchId)) fail("invalid_request");
+    const deadline = Date.now() + 28_000;
+    const args = ["branch", "fork", `ws/${project}`, branch, forkFrom, ...(baselineCommit ? ["--at", baselineCommit] : [])];
+    const res = await runWithOptionalDetail(args, { allowFail: true, requireJson: true, timeoutMs: 18_000 });
     if (res.ok) {
+      if (res.data?.outcome === "existing") {
+        return verifyExistingForkedBranch({ project, branch, forkFrom, baselineCommit, expectedBranchId, deadline });
+      }
+      if (res.data?.branch !== branch || res.data.outcome !== "forked") {
+        fail("persistence_failed", { command: "branch fork", errorClass: "invalid_json", detail: "missing branch fork confirmation" });
+      }
+      if (expectedBranchId) {
+        const inspected = await verifyExistingForkedBranch({ project, branch, forkFrom, baselineCommit, expectedBranchId, deadline });
+        return { ...inspected, outcome: "forked" };
+      }
       return {
-        branch: typeof res.data?.branch === "string" ? res.data.branch : branch,
-        commit: typeof res.data?.commit === "string" ? res.data.commit : null,
-        base: typeof res.data?.base === "string" ? res.data.base : null,
+        branch,
+        commit: typeof res.data?.commit === "string" && res.data.commit ? res.data.commit.toLowerCase() : null,
+        base: typeof res.data?.base === "string" && res.data.base ? res.data.base.toLowerCase() : null,
         outcome: "forked",
       };
     }
-    const detail = `${JSON.stringify(res.data)} ${res.stderr}`.toLowerCase();
-    if (res.errorClass === "cli_conflict" || detail.includes("exist")) {
-      const got = await runLayerfs(["branch", "get", `ws/${project}`, branch, "--json"], { allowFail: true, timeoutMs: 30_000 });
-      if (got.ok) {
-        return {
-          branch,
-          commit: typeof got.data?.commit === "string" ? got.data.commit : null,
-          base: typeof got.data?.base === "string" && got.data.base
-            ? got.data.base
-            : (typeof got.data?.base_layer === "string" ? got.data.base_layer : null),
-          outcome: "exists",
-        };
-      }
+    if (isBranchExistsConflict(res)) {
+      return verifyExistingForkedBranch({ project, branch, forkFrom, baselineCommit, expectedBranchId, deadline, failCode: "workspace_conflict", asSetup: false });
     }
-    if (res.errorClass === "cli_not_found") fail("not_found");
-    if (res.errorClass === "cli_invalid_input") fail("invalid_request");
-    if (res.errorClass === "cli_conflict") fail("workspace_conflict");
-    fail("persistence_failed");
+    if (res.errorClass === "cli_not_found") fail("not_found", cliFailureIssues(res, "branch fork"));
+    if (res.errorClass === "cli_invalid_input") fail("invalid_request", cliFailureIssues(res, "branch fork"));
+    if (res.errorClass === "cli_conflict" || res.errorClass === "cli_busy") fail("workspace_conflict", cliFailureIssues(res, "branch fork"));
+    fail("persistence_failed", cliFailureIssues(res, "branch fork"));
   }
 
-  async function layerfsBranchDiff({ project = "workspace", ref, from, path: diffPath, withPatch = false, limit = 100, cursor } = {}) {
+  async function layerfsBranchDiff({ project = "workspace", ref, from, path: diffPath, withPatch = false, compact = false, limit = 100, cursor } = {}) {
     if (!isHistoryNameValid(project) || !isCommitOrBranchRef(ref)) fail("invalid_request");
     if (from !== undefined && !isCommitOrBranchRef(from)) fail("invalid_request");
     const safeLimit = Number.isInteger(limit) ? Math.max(1, Math.min(1000, limit)) : 100;
@@ -1540,23 +2146,43 @@ export function createSandboxRuntime({
       ...(withPatch ? ["--with", "patch"] : []),
       "--limit", String(safeLimit),
       ...(typeof cursor === "string" && cursor ? ["--cursor", cursor] : []),
-      "--json",
     ];
-    const res = await runLayerfs(args, { allowFail: true, timeoutMs: 30_000 });
+    const res = compact
+      ? await runLayerfs([...args, "--json"], { allowFail: true, requireJson: true, timeoutMs: 25_000 })
+      : await runWithOptionalDetail(args, { allowFail: true, requireJson: true, timeoutMs: 25_000 });
     if (!res.ok) {
-      fail(res.errorClass === "cli_not_found" ? "not_found" : res.errorClass === "cli_invalid_input" ? "invalid_request" : "persistence_failed");
+      fail(
+        res.errorClass === "cli_not_found" ? "not_found" : res.errorClass === "cli_invalid_input" ? "invalid_request" : "persistence_failed",
+        cliFailureIssues(res, "commit diff"),
+      );
     }
-    const items = Array.isArray(res.data?.items) ? res.data.items : [];
+    if (!Array.isArray(res.data?.items) || res.data.items.some(item =>
+      !item || typeof item.path !== "string" || !item.path || typeof item.change !== "string" || !item.change
+      || ["content", "metadata", "identity"].some(k => k in item && typeof item[k] !== "boolean"))
+      || (res.data.next_cursor != null && (typeof res.data.next_cursor !== "string" || !res.data.next_cursor))) {
+      fail("persistence_failed", {
+        command: "commit diff",
+        errorClass: "invalid_json",
+        detail: "invalid commit diff items or cursor",
+      });
+    }
+    const items = res.data.items.map(item => {
+      const out = { ...item };
+      if ("patch" in out) delete out.patch;
+      return out;
+    });
     return {
       from: typeof res.data?.from === "string" ? res.data.from : null,
       to: typeof res.data?.to === "string" ? res.data.to : null,
+      ...(res.data?.from_root !== undefined ? { fromRoot: typeof res.data.from_root === "string" ? res.data.from_root : null } : {}),
+      ...(res.data?.to_root !== undefined ? { toRoot: typeof res.data.to_root === "string" ? res.data.to_root : null } : {}),
       items,
       nextCursor: typeof res.data?.next_cursor === "string" ? res.data.next_cursor : null,
     };
   }
 
   async function layerfsBranchMerge({ project = "workspace", into = "work", from, expected, message } = {}) {
-    if (!isHistoryNameValid(project) || !isHistoryNameValid(into) || !isHistoryNameValid(from) || into === "main") fail("invalid_request");
+    if (!isHistoryNameValid(project) || !isHistoryNameValid(into) || !isHistoryNameValid(from) || into === "main" || into.startsWith("sn-")) fail("invalid_request");
     if (expected !== undefined && !isCommitRef(expected)) fail("invalid_request");
     const msg = typeof message === "string" && message.trim() ? message.trim() : `merge ${from} into ${into}`;
     const args = [
@@ -1564,8 +2190,11 @@ export function createSandboxRuntime({
       ...(expected ? ["--expected", expected] : []),
       "-m", msg,
     ];
-    const res = await runWithOptionalDetail(args, { allowFail: true, timeoutMs: layerfsCommitTimeoutMs });
+    const res = await runWithOptionalDetail(args, { allowFail: true, requireJson: true, timeoutMs: layerfsCommitTimeoutMs });
     if (res.ok) {
+      if (res.data?.unchanged !== true && !/^12[0-9a-f]{64}$/i.test(res.data?.commit ?? "")) {
+        fail("persistence_failed", { command: "branch merge", errorClass: "invalid_json", detail: "missing merge commit" });
+      }
       const outcome = res.data?.unchanged === true
         ? "unchanged"
         : (res.data?.fast_forward === true ? "fast_forward" : "merged");
@@ -1573,7 +2202,10 @@ export function createSandboxRuntime({
       return {
         status: outcome,
         branch: typeof res.data?.branch === "string" ? res.data.branch : into,
-        commit: typeof res.data?.commit === "string" ? res.data.commit : null,
+        commit: typeof res.data?.commit === "string" && res.data.commit ? res.data.commit.toLowerCase() : null,
+        parent: typeof res.data?.parent === "string" && res.data.parent ? res.data.parent.toLowerCase() : null,
+        secondParent: typeof res.data?.second_parent === "string" && res.data.second_parent ? res.data.second_parent.toLowerCase() : null,
+        mergeBase: typeof res.data?.merge_base === "string" && res.data.merge_base ? res.data.merge_base.toLowerCase() : null,
         overwritten,
         overwrittenCount: typeof res.data?.overwritten_count === "number" ? res.data.overwritten_count : overwritten.length,
       };
@@ -1598,12 +2230,12 @@ export function createSandboxRuntime({
           ...(typeof detail.conflictsTruncated === "boolean" ? { truncated: detail.conflictsTruncated } : {}),
         };
       }
-      fail("workspace_conflict");
+      fail("workspace_conflict", cliFailureIssues(res, "branch merge"));
     }
-    if (res.errorClass === "cli_not_found") fail("not_found");
-    if (res.errorClass === "cli_invalid_input") fail("invalid_request");
-    if (res.errorClass === "cli_busy") fail("workspace_conflict");
-    fail("persistence_failed");
+    if (res.errorClass === "cli_not_found") fail("not_found", cliFailureIssues(res, "branch merge"));
+    if (res.errorClass === "cli_invalid_input") fail("invalid_request", cliFailureIssues(res, "branch merge"));
+    if (res.errorClass === "cli_busy") fail("workspace_conflict", cliFailureIssues(res, "branch merge"));
+    fail("persistence_failed", cliFailureIssues(res, "branch merge"));
   }
 
   async function layerfsBranchPublish({ project = "workspace", branch = "work", expected, at } = {}) {
@@ -1616,7 +2248,7 @@ export function createSandboxRuntime({
       ...(expected ? ["--expected", expected] : []),
       "--json",
     ];
-    const res = await runLayerfs(args, { allowFail: true, timeoutMs: layerfsCommitTimeoutMs });
+    const res = await runLayerfs(args, { allowFail: true, requireJson: true, timeoutMs: layerfsCommitTimeoutMs });
     if (!res.ok) {
       fail(
         res.errorClass === "cli_conflict" || res.errorClass === "cli_busy"
@@ -1626,6 +2258,7 @@ export function createSandboxRuntime({
             : res.errorClass === "cli_invalid_input"
               ? "invalid_request"
               : "persistence_failed",
+        cliFailureIssues(res, "branch publish"),
       );
     }
     return {
@@ -1638,10 +2271,149 @@ export function createSandboxRuntime({
 
   async function layerfsBranchRemove({ project = "workspace", branch } = {}) {
     if (!isHistoryNameValid(project) || !isHistoryNameValid(branch) || branch === "main") fail("invalid_request");
-    const res = await runLayerfs(["branch", "remove", `ws/${project}`, branch, "--json"], { allowFail: true, timeoutMs: 30_000 });
-    if (res.ok) return { removed: true, branch };
-    if (res.errorClass === "cli_not_found") return { removed: true, branch, alreadyMissing: true };
-    fail(res.errorClass === "cli_busy" || res.errorClass === "cli_conflict" ? "workspace_conflict" : res.errorClass === "cli_invalid_input" ? "invalid_request" : "persistence_failed");
+    const deadline = Date.now() + 28_000;
+    const res = await runWithOptionalDetail(["branch", "remove", `ws/${project}`, branch], { allowFail: true, requireJson: true, timeoutMs: 18_000 });
+    if (res.ok) {
+      if (res.data?.ok !== true || res.data.outcome !== "removed" || res.data.branch !== branch) {
+        fail("persistence_failed", { command: "branch remove", errorClass: "invalid_json", detail: "missing branch retirement confirmation" });
+      }
+      return { removed: true, branch };
+    }
+    if (res.errorClass === "cli_not_found") {
+      if (res.cliDetailCode !== "NoSuchBranch") fail("not_found", cliFailureIssues(res, "branch remove"));
+      const rem = deadline - Date.now();
+      if (rem <= 1_000) fail("persistence_failed", { command: "branch remove", errorClass: "timeout" });
+      const [projRes, branchGet] = await Promise.all([
+        verifyProjectPresent(project, Math.min(9_000, rem)),
+        runWithOptionalDetail(["branch", "get", `ws/${project}`, branch], { allowFail: true, requireJson: true, timeoutMs: Math.min(9_000, rem) }),
+      ]);
+      if (
+        projRes.ok
+        && !branchGet.ok
+        && branchGet.errorClass === "cli_not_found"
+        && branchGet.cliDetailCode === "NoSuchBranch"
+      ) {
+        return { removed: true, branch, alreadyMissing: true };
+      }
+      if (!projRes.ok && projRes.errorClass === "cli_not_found") {
+        fail("not_found", cliFailureIssues(projRes, "project get"));
+      }
+      fail("persistence_failed", cliFailureIssues(res, "branch remove"));
+    }
+    fail(
+      res.errorClass === "cli_busy" || res.errorClass === "cli_conflict"
+        ? "workspace_conflict"
+        : res.errorClass === "cli_invalid_input"
+          ? "invalid_request"
+          : "persistence_failed",
+      cliFailureIssues(res, "branch remove"),
+    );
+  }
+
+  async function layerfsRepairMountHolders({ project = "workspace", branch, action = "preview", cursor, limit = 50, operation, force = false, operator = "joule-reclaim", timeoutMs = 25_000 } = {}) {
+    if (!isHistoryNameValid(project) || !isHistoryNameValid(branch)) fail("invalid_request");
+    if (action !== "preview" && action !== "settle" && action !== "release") fail("invalid_request");
+    if (operation !== undefined && !/^[0-9a-f]{32}$/i.test(operation)) fail("invalid_request");
+    if ((action === "settle" || action === "release") && !operation) fail("invalid_request");
+    const safeLimit = Number.isInteger(limit) ? Math.max(1, Math.min(50, limit)) : 50;
+    const args = [
+      "store", "repair-mount-holders", `ws/${project}`, branch, action,
+      ...(action === "preview" ? ["--limit", String(safeLimit)] : []),
+      ...(cursor ? ["--cursor", cursor] : []),
+      ...(operation ? ["--op", operation.toLowerCase()] : []),
+      ...(action === "settle" && force ? ["--force"] : []),
+      ...((action === "settle" || action === "release") && operator ? ["--operator", operator] : []),
+    ];
+    const res = await runWithOptionalDetail(args, { allowFail: true, requireJson: true, timeoutMs });
+    if (!res.ok) {
+      fail(
+        res.errorClass === "cli_busy" || res.errorClass === "cli_conflict"
+          ? "workspace_conflict"
+          : res.errorClass === "cli_not_found"
+            ? "not_found"
+            : res.errorClass === "cli_invalid_input"
+              ? "invalid_request"
+              : "persistence_failed",
+        cliFailureIssues(res, "store repair-mount-holders"),
+      );
+    }
+    if (action !== "preview") {
+      const returnedOp = typeof res.data?.operation === "string" ? res.data.operation.toLowerCase() : null;
+      const returnedStatus = typeof res.data?.status === "string" ? res.data.status.toLowerCase() : null;
+      const expectedStatus = action === "settle" ? "uncertain" : "done";
+      if (
+        res.data?.action !== action
+        || returnedOp !== operation.toLowerCase()
+        || returnedStatus !== expectedStatus
+      ) {
+        fail("persistence_failed", {
+          command: "store repair-mount-holders",
+          errorClass: "invalid_json",
+          detail: `unexpected ${action} reply action=${String(res.data?.action)} op=${String(returnedOp)} status=${String(returnedStatus)}`,
+        });
+      }
+      return {
+        action,
+        project,
+        branch,
+        holders: [],
+        nextCursor: null,
+        applied: true,
+        operation: returnedOp,
+        status: returnedStatus,
+      };
+    }
+    const rawItems = res.data?.items;
+    if (res.data?.action !== "preview" || !Array.isArray(rawItems) || rawItems.length > safeLimit
+        || (res.data.next_cursor != null && (typeof res.data.next_cursor !== "string" || !res.data.next_cursor))
+        || rawItems.some(item => !item || typeof item !== "object" || Array.isArray(item)
+          || !/^[a-f0-9]{32}$/i.test(item.operation ?? item.op ?? "")
+          || (item.op != null && item.operation != null && item.op !== item.operation)
+          || !item.kind || !item.status || !item.liveness
+          || ["uncertain", "safe", "legacy"].some(k => item[k] != null && typeof item[k] !== "boolean")
+          || ["kind", "status", "liveness", "operation", "op", "project", "branch", "scope_kind", "scope_id",
+              "sandbox", "machine", "workspace", "owner_runtime", "owner_boot", "machine_incarnation", "sandbox_generation"]
+            .some(k => item[k] != null && typeof item[k] !== "string"))) {
+      fail("persistence_failed", { command: "store repair-mount-holders", errorClass: "invalid_json", detail: "invalid holder preview" });
+    }
+    const holders = rawItems
+      .map(item => ({
+        operation: (item.operation ?? item.op).toLowerCase(),
+        kind: typeof item.kind === "string" ? item.kind : null,
+        scopeKind: typeof item.scope_kind === "string" ? item.scope_kind : null,
+        scopeId: typeof item.scope_id === "string" ? item.scope_id.toLowerCase() : null,
+        project: typeof item.project === "string" ? item.project : null,
+        branch: typeof item.branch === "string" ? item.branch : null,
+        workspace: typeof item.workspace === "string" ? item.workspace.toLowerCase() : null,
+        sandbox: typeof item.sandbox === "string" ? item.sandbox : null,
+        machine: typeof item.machine === "string" ? item.machine : null,
+        ownerRuntime: typeof item.owner_runtime === "string" ? item.owner_runtime : null,
+        ownerBoot: typeof item.owner_boot === "string" ? item.owner_boot : null,
+        liveness: typeof item.liveness === "string" ? item.liveness : null,
+        status: typeof item.status === "string" ? item.status : null,
+        uncertain: Boolean(item.status === "uncertain" || item.uncertain === true),
+        ...(typeof item.safe === "boolean" ? { safe: item.safe } : {}),
+        ...(typeof item.legacy === "boolean" ? { legacy: item.legacy } : {}),
+        phase: typeof item.phase === "string" ? item.phase : null,
+        machineIncarnation: typeof item.machine_incarnation === "string" ? item.machine_incarnation : null,
+        sandboxGeneration: typeof item.sandbox_generation === "string" ? item.sandbox_generation : null,
+        reason: typeof item.evidence === "string" ? item.evidence : (typeof item.reason === "string" ? item.reason : null),
+      }));
+    const liveCount = holders.filter(h => h.status === "live" || h.liveness === "live").length;
+    const uncertainCount = holders.filter(h => h.uncertain).length;
+    const nextCursor = typeof res.data?.next_cursor === "string"
+      ? res.data.next_cursor
+      : (typeof res.data?.next === "string" ? res.data.next : null);
+    return {
+      action,
+      project,
+      branch,
+      total: holders.length,
+      liveCount,
+      uncertainCount,
+      holders,
+      nextCursor,
+    };
   }
 
   async function layerfsRemount(config = {}) {
@@ -1650,12 +2422,50 @@ export function createSandboxRuntime({
     const project = config.project ?? "workspace";
     const branch = config.branch ?? "work";
     if (!isHistoryNameValid(project) || !isHistoryNameValid(branch) || !isMountNameValid(mountName) || !isAllowedMountPath(mountPath)) fail("invalid_request");
-    await layerfsUnmount({ mountName, mountPath, discard: Boolean(config.discard) });
-    if (!(await isWorkspaceMounted(mountPath)) && config.storeBaseUrl) {
-      return layerfsMount({ ...config, existingOnly: true, skipFork: true, mountName, mountPath });
+    const remountDeadline = Date.now() + 53_000;
+    const unmountRes = await layerfsUnmount({ mountName, mountPath, discard: Boolean(config.discard), timeoutMs: 18_000 });
+    const stillMounted = unmountRes.stillMounted ?? await isWorkspaceMounted(mountPath);
+    if (!unmountRes.unmounted || stillMounted) {
+      const conflictOrBusy = stillMounted
+        || unmountRes.cliCode === "Busy"
+        || unmountRes.cliCode === "InUse"
+        || unmountRes.cliCode === "MountsActive"
+        || unmountRes.cliCode === "Dirty"
+        || unmountRes.cliCode === "Conflict"
+        || unmountRes.errorClass === "cli_busy"
+        || unmountRes.errorClass === "cli_conflict";
+      fail(conflictOrBusy ? "workspace_conflict" : "persistence_failed", {
+        command: "workspace unmount",
+        errorClass: unmountRes.errorClass ?? (stillMounted ? "fuse_error" : "cli_other"),
+        ...(unmountRes.cliCode ? { cliCode: unmountRes.cliCode } : {}),
+        ...(unmountRes.cliDetailCode ? { cliDetailCode: unmountRes.cliDetailCode } : {}),
+        ...(unmountRes.cliPhase ? { cliPhase: unmountRes.cliPhase } : {}),
+        ...(unmountRes.exitCode !== undefined ? { exitCode: unmountRes.exitCode } : {}),
+        stillMounted,
+        ...(unmountRes.detail ? { detail: unmountRes.detail } : {}),
+      });
     }
-    await ensureEmptyMountDir(mountPath, mountPath.startsWith("/workspaces/m/"));
-    await runLayerfs(["workspace", "mount", `ws/${project}`, branch, "--host", "--name", mountName, "--path", mountPath, "--json"], { timeoutMs: layerfsTimeoutMs });
+    const mountRemaining = remountDeadline - Date.now();
+    if (mountRemaining <= 2_000) {
+      fail("workspace_setup_failed", {
+        failedStep: "mount",
+        lastCompletedStep: "prepare",
+        errorClass: "timeout",
+        ms: 53_000,
+        steps: [{ step: "prepare", status: "failed", ms: 53_000 }],
+      });
+    }
+    if (config.storeBaseUrl) {
+      return layerfsMount({ ...config, existingOnly: true, skipFork: true, mountName, mountPath, timeoutMs: Math.min(35_000, mountRemaining) });
+    }
+    await ensureEmptyMountDir(mountPath, mountPath.startsWith("/workspaces/m/"), true);
+    const mountRes = await runWithOptionalDetail(
+      ["workspace", "mount", `ws/${project}`, branch, "--host", "--name", mountName, "--path", mountPath],
+      { allowFail: true, requireJson: true, timeoutMs: Math.min(35_000, mountRemaining) },
+    );
+    if (!mountRes.ok) {
+      fail("persistence_failed", cliFailureIssues(mountRes, "workspace mount"));
+    }
     if (!(await isWorkspaceMounted(mountPath))) fail("workspace_setup_failed");
     return { mounted: true, path: mountPath };
   }
@@ -1722,7 +2532,7 @@ export function createSandboxRuntime({
     resolve: async (raw, scope = "sandbox") => scope === "skill-state" ? resolveInside(stateRoot, raw) : scope === "skill-out" ? resolveInside(skillOutRoot, raw) : (await ensureSandboxDirs(), resolveInsideAny(sandboxRoots, raw, scratchRoot)),
     exec, abortExec, scratchFingerprint, clearOut: () => resetOwnedDir(exportOutRoot), readSkillDir, materializeSkill, execSkillBash,
     layerfsMount, layerfsCommit, layerfsUnmount,
-    layerfsBranchStatus, layerfsBranchFork, layerfsBranchDiff, layerfsBranchMerge, layerfsBranchPublish, layerfsBranchRemove, layerfsRemount, layerfsSnapshotRead,
+    layerfsBranchStatus, layerfsBranchInspect, layerfsCommitInBranch, layerfsBranchFork, layerfsBranchDiff, layerfsBranchMerge, layerfsBranchPublish, layerfsBranchRemove, layerfsRepairMountHolders, layerfsRemount, layerfsSnapshotRead,
     skillStateSnapshot: async () => { await fs.mkdir(stateRoot, { recursive: true }); await own(stateRoot); return stateWorkspace.scan(); },
     skillStateRestore: async ({ stage, snapshot }) => {
       if (typeof stage !== "string" || !/^\/tmp\/sandbox-import-[a-f0-9-]{36}$/.test(stage) || await fs.realpath(stage) !== stage) fail("path_denied");
@@ -1754,11 +2564,14 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       skillStateRestore: () => runtime.skillStateRestore(input), clearSkillOut: () => runtime.clearSkillOut(),
       layerfsMount: () => runtime.layerfsMount(timedInput), layerfsCommit: () => runtime.layerfsCommit(timedInput), layerfsUnmount: () => runtime.layerfsUnmount(input),
       layerfsBranchStatus: () => runtime.layerfsBranchStatus(input),
+      layerfsBranchInspect: () => runtime.layerfsBranchInspect(input),
+      layerfsCommitInBranch: () => runtime.layerfsCommitInBranch(input),
       layerfsBranchFork: () => runtime.layerfsBranchFork(input),
       layerfsBranchDiff: () => runtime.layerfsBranchDiff(input),
       layerfsBranchMerge: () => runtime.layerfsBranchMerge(input),
       layerfsBranchPublish: () => runtime.layerfsBranchPublish(input),
       layerfsBranchRemove: () => runtime.layerfsBranchRemove(input),
+      layerfsRepairMountHolders: () => runtime.layerfsRepairMountHolders(input),
       layerfsRemount: () => runtime.layerfsRemount(timedInput),
       layerfsSnapshotRead: () => runtime.layerfsSnapshotRead(input),
       sandboxStats: () => runtime.sandboxStats(),

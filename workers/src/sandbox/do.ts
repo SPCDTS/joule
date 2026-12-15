@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { DirectoryBackup } from "@cloudflare/sandbox";
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "../env";
@@ -8,9 +9,9 @@ import { TokenVault } from "../shared/crypto";
 import { publicOrigin } from "../mcp/config";
 import { logDiag } from "../shared/diagnostics";
 import { SkillStateManager, type SkillBashInput, type SkillRunOutcome, type SkillStateSummary } from "../skill-runtime/state";
-import { classifyContainerExit, SandboxError, WORKSPACE_ROOT, workspaceRootFor, type ExecResult, type ExportedOutput, type FileEdit, type LayerfsBranchDiffResult, type LayerfsBranchForkResult, type LayerfsBranchMergeResult, type LayerfsBranchPublishResult, type LayerfsBranchRemoveResult, type LayerfsBranchStatus, type LayerfsSnapshotReadResult, type ReadResult, type SandboxClient, type SandboxDaemonStats, type SandboxResourceSnapshot, type WorkspaceCancelSummary, type WorkspaceOperationCancellation, type WorkspaceStorageKind } from "./client";
-import { computeLayerfsUsage, deleteLayerfsObjectsWithStats, LAYERFS_STORE_KEY_PATTERN, layerfsConfigured, layerfsMaxBytes, layerfsStoreFetch, layerfsStoreKey, mintLayerfsCredentials, resolveLayerfsProjectStackId } from "./layerfs-gateway";
-import { deriveLayerfsBranchId, isValidLayerfsBranchName, isValidLayerfsCommitOrBranchRef, isValidLayerfsCommitRef, LAYERFS_BRANCH_ID_RE, LAYERFS_STACK_ID_RE } from "./layerfs-identity";
+import { classifyContainerExit, formatSandboxFailure, SandboxError, sandboxFailure, WORKSPACE_ROOT, workspaceRootFor, type ExecResult, type ExportedOutput, type FileEdit, type LayerfsBranchDiffResult, type LayerfsBranchForkResult, type LayerfsBranchInspectResult, type LayerfsBranchMergeResult, type LayerfsBranchPublishResult, type LayerfsBranchStatus, type LayerfsCommitInBranchResult, type LayerfsMountHolderRecord, type LayerfsSnapshotReadResult, type ReadResult, type SandboxClient, type SandboxDaemonStats, type SandboxResourceSnapshot, type WorkspaceCancelSummary, type WorkspaceOperationCancellation, type WorkspaceStorageKind } from "./client";
+import { computeLayerfsUsage, deleteLayerfsObjectsWithStats, inspectLayerfsStoreState, LAYERFS_STORE_KEY_PATTERN, layerfsConfigured, layerfsMaxBytes, layerfsStoreFetch, layerfsStoreKey, mintLayerfsCredentials, resolveLayerfsProjectStack, type LayerfsStoreGcIntentRecord } from "./layerfs-gateway";
+import { deriveLayerfsBranchId, isValidLayerfsBranchName, isValidLayerfsCommitOrBranchRef, isValidLayerfsCommitRef, LAYERFS_BRANCH_ID_RE, LAYERFS_INODE_SCOPE_RE, LAYERFS_STACK_ID_RE } from "./layerfs-identity";
 import type { LayerfsLedgerStatus, LayerfsStoreMetrics } from "./layerfs-quota-ledger";
 import {
   beginPrewarmEpisode,
@@ -163,8 +164,16 @@ type StoreBinding = {
   role: "branch_rw" | "ro";
   parentSandboxId?: string;
   stackId?: string;
+  scopeId?: string;
 };
+type Retirement = { storeKey: string; incarnation: number; project: string; branch: string; branchId: string; forkedFrom: string | null };
+type RemovalCheck =
+  | { mode: "merged_into"; intoBranch: string; expectedHead: string }
+  | { mode: "unmodified"; baselineCommit: string }
+  | { mode: "absent_verified" }
+  | { mode: "force" };
 type SubMountRecord = {
+  detached?: boolean;
   mountKey: string;
   mountName: string;
   mountPath: string;
@@ -177,6 +186,7 @@ type SubMountRecord = {
 };
 type SubMountEntry = SubMountRecord & { client: SandboxClient; workspace: WorkspaceManager };
 type SubMountRow = {
+  detached: number;
   mount_key: string;
   mount_name: string;
   mount_path: string;
@@ -197,6 +207,7 @@ type StoreBindingRow = {
   role: string;
   parent_sandbox_id: string | null;
   stack_id: string | null;
+  scope_id?: string | null;
 };
 
 function mergeCancelSummaries(items: WorkspaceCancelSummary[]): WorkspaceCancelSummary {
@@ -244,9 +255,12 @@ export class SandboxDO extends DurableObject<Env> {
   private storeEpoch = 0;
   private storeBinding: StoreBinding | null = null;
   private startInFlight: Promise<Container> | null = null;
+  private stopInFlight: Promise<boolean> | null = null;
+  private stopping = false;
   private mountQueue: Promise<void> = Promise.resolve();
+  private readonly branchQueues = new Map<string, Promise<void>>();
   private readonly subMounts = new Map<string, SubMountEntry>();
-  private readonly stackIdCache = new Map<string, string>();
+  private readonly stackInfoCache = new Map<string, { stackId: string; scopeId: string | null }>();
   private activeOps = 0;
   private lastActivityAt = 0;
   private lastRealActivityAt = 0;
@@ -256,6 +270,7 @@ export class SandboxDO extends DurableObject<Env> {
   private lifecycleCache: SandboxLifecycleState | null = null;
   private lifecycleQueue: Promise<void> = Promise.resolve();
   private cachedPolicy: { policy: SandboxLifecyclePolicy; at: number } | null = null;
+  private readonly destroyUnmountContext = new AsyncLocalStorage<boolean>();
   private nextIdleTimeoutMs: number | null = null;
   private prewarmToken = 0;
   private prewarmAbort: AbortController | null = null;
@@ -279,9 +294,15 @@ export class SandboxDO extends DurableObject<Env> {
           read_only INTEGER NOT NULL DEFAULT 0,
           role TEXT NOT NULL DEFAULT 'branch_rw',
           parent_sandbox_id TEXT,
-          stack_id TEXT
+          stack_id TEXT,
+          scope_id TEXT
+        );
+        CREATE TABLE IF NOT EXISTS layerfs_fences (
+          store_key TEXT NOT NULL, project TEXT NOT NULL, branch TEXT NOT NULL,
+          proof TEXT, retired INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(store_key, project, branch)
         );
         CREATE TABLE IF NOT EXISTS workspace_submounts (
+          detached INTEGER NOT NULL DEFAULT 0,
           mount_key TEXT PRIMARY KEY,
           mount_name TEXT NOT NULL,
           mount_path TEXT NOT NULL,
@@ -307,13 +328,20 @@ export class SandboxDO extends DurableObject<Env> {
       if (!cols.some(c => c.name === "store_epoch")) {
         this.ctx.storage.sql.exec("ALTER TABLE workspace_config ADD COLUMN store_epoch INTEGER NOT NULL DEFAULT 0");
       }
+      if (!this.ctx.storage.sql.exec<{ name: string }>("PRAGMA table_info(workspace_submounts)").toArray().some(c => c.name === "detached")) {
+        this.ctx.storage.sql.exec("ALTER TABLE workspace_submounts ADD COLUMN detached INTEGER NOT NULL DEFAULT 0");
+      }
+      const bindCols = this.ctx.storage.sql.exec<{ name: string }>("PRAGMA table_info(workspace_store_binding)").toArray();
+      if (!bindCols.some(c => c.name === "scope_id")) {
+        this.ctx.storage.sql.exec("ALTER TABLE workspace_store_binding ADD COLUMN scope_id TEXT");
+      }
       const row = this.ctx.storage.sql.exec<{ storage: string; layerfs_initialized?: number; store_epoch?: number }>(
         "SELECT storage, layerfs_initialized, store_epoch FROM workspace_config WHERE id=1",
       ).toArray()[0];
       if (row?.storage === "layerfs") this.currentStorage = "layerfs";
       this.layerfsInitializedFlag = Boolean(row?.layerfs_initialized);
       this.storeEpoch = typeof row?.store_epoch === "number" && Number.isSafeInteger(row.store_epoch) && row.store_epoch >= 0 ? row.store_epoch : 0;
-      const bindRow = this.ctx.storage.sql.exec<StoreBindingRow>("SELECT store_key, project, branch, branch_id, baseline_commit, read_only, role, parent_sandbox_id, stack_id FROM workspace_store_binding WHERE id=1").toArray()[0];
+      const bindRow = this.ctx.storage.sql.exec<StoreBindingRow>("SELECT store_key, project, branch, branch_id, baseline_commit, read_only, role, parent_sandbox_id, stack_id, scope_id FROM workspace_store_binding WHERE id=1").toArray()[0];
       if (bindRow) {
         this.storeBinding = {
           storeKey: bindRow.store_key,
@@ -325,11 +353,13 @@ export class SandboxDO extends DurableObject<Env> {
           role: bindRow.role === "ro" ? "ro" : "branch_rw",
           ...(bindRow.parent_sandbox_id ? { parentSandboxId: bindRow.parent_sandbox_id } : {}),
           ...(bindRow.stack_id ? { stackId: bindRow.stack_id } : {}),
+          ...(bindRow.scope_id ? { scopeId: bindRow.scope_id } : {}),
         };
         this.currentStorage = "layerfs";
       }
-      for (const sm of this.ctx.storage.sql.exec<SubMountRow>("SELECT mount_key, mount_name, mount_path, project, branch, fork_from, baseline_commit, read_only, created_at FROM workspace_submounts").toArray()) {
+      for (const sm of this.ctx.storage.sql.exec<SubMountRow>("SELECT detached, mount_key, mount_name, mount_path, project, branch, fork_from, baseline_commit, read_only, created_at FROM workspace_submounts").toArray()) {
         this.getOrCreateSubMountEntry({
+          detached: Boolean(sm.detached),
           mountKey: sm.mount_key,
           mountName: sm.mount_name,
           mountPath: sm.mount_path,
@@ -369,13 +399,76 @@ export class SandboxDO extends DurableObject<Env> {
     this.mountQueue = run.then(() => undefined, () => undefined);
     return run;
   }
+  private withBranchLock<T>(project: string, branch: string, work: () => Promise<T>): Promise<T> {
+    const key = `${project}:${branch}`;
+    const prev = this.branchQueues.get(key) ?? Promise.resolve();
+    const run = prev.then(work, work);
+    const tail = run.then(() => undefined, () => undefined);
+    this.branchQueues.set(key, tail);
+    void tail.finally(() => {
+      if (this.branchQueues.get(key) === tail) {
+        this.branchQueues.delete(key);
+      }
+    });
+    return run;
+  }
+  private withBranchesLock<T>(project: string, branches: string[], work: () => Promise<T>): Promise<T> {
+    const ordered = [...new Set(branches)].sort();
+    const runAt = (idx: number): Promise<T> => idx >= ordered.length
+      ? work()
+      : this.withBranchLock(project, ordered[idx]!, () => runAt(idx + 1));
+    return runAt(0);
+  }
+  private assertAccessible(project: string, branch: string, storeKey = this.layerfsKey()): void {
+    if (this.ctx.storage.sql.exec("SELECT 1 FROM layerfs_fences WHERE store_key=? AND project=? AND branch=?", storeKey, project, branch).toArray().length) {
+      throw new Error("operation_conflict");
+    }
+  }
+  private fenceBranch(project: string, branch: string, storeKey = this.layerfsKey()): void {
+    this.ctx.storage.sql.exec("INSERT OR IGNORE INTO layerfs_fences(store_key,project,branch) VALUES (?,?,?)", storeKey, project, branch);
+  }
+  async beginBranchReclaim(input: { storeKey: string; project: string; branch: string; isolated?: boolean }): Promise<boolean> {
+    const { storeKey, project, branch } = input;
+    if (!isValidLayerfsBranchName(project) || !isValidLayerfsBranchName(branch) || branch === "main" || branch === "work") throw new Error("invalid_request");
+    return this.withBranchLock(project, branch, async () => {
+      const binding = this.storeBinding;
+      if (input.isolated) {
+        if (binding && (binding.storeKey !== storeKey || binding.project !== project || binding.branch !== branch)) throw new Error("operation_conflict");
+        if (!binding && await this.isContainerRunning()) throw new Error("operation_conflict");
+        this.abortPendingPrewarm("reclaim");
+      } else if (storeKey !== this.layerfsKey() || binding?.branch === branch) throw new Error("operation_conflict");
+      return this.ctx.storage.sql.exec(
+        "INSERT OR IGNORE INTO layerfs_fences(store_key,project,branch) VALUES (?,?,?) RETURNING branch", storeKey, project, branch,
+      ).toArray().length === 1;
+    });
+  }
+  async cancelBranchPreflight(input: { storeKey: string; project: string; branch: string }): Promise<void> {
+    const { storeKey, project, branch } = input;
+    await this.withBranchLock(project, branch, async () => {
+      if (!this.ctx.storage.sql.exec(
+        "DELETE FROM layerfs_fences WHERE store_key=? AND project=? AND branch=? AND proof IS NULL AND retired=0 RETURNING branch",
+        storeKey, project, branch,
+      ).toArray().length) throw new Error("operation_conflict");
+    });
+  }
   private wrapClientMountLock(raw: SandboxClient): SandboxClient {
     const origMount = raw.layerfsMount?.bind(raw);
     const origRemount = raw.layerfsRemount?.bind(raw);
+    const origUnmount = raw.layerfsUnmount?.bind(raw);
+    const mount = <T>(config: Parameters<NonNullable<SandboxClient["layerfsMount"]>>[0], run: () => Promise<T>) =>
+      this.withMountLock(() => {
+        this.assertAccessible(config.project ?? "workspace", config.branch ?? "work", config.storeKey);
+        if (this.stopping) throw new Error("operation_conflict");
+        return run();
+      });
     return {
       ...raw,
-      ...(origMount ? { layerfsMount: (config, options) => this.withMountLock(() => origMount(config, options)) } : {}),
-      ...(origRemount ? { layerfsRemount: config => this.withMountLock(() => origRemount(config)) } : {}),
+      ...(origMount ? { layerfsMount: (config, options) => mount(config, () => origMount(config, options)) } : {}),
+      ...(origRemount ? { layerfsRemount: config => mount(config, () => origRemount(config)) } : {}),
+      ...(origUnmount ? { layerfsUnmount: options => this.withMountLock(() => {
+        if (options?.signal?.aborted || (this.stopping && !this.destroyUnmountContext.getStore())) throw new Error("operation_conflict");
+        return origUnmount(options);
+      }) } : {}),
     };
   }
   private readonly client = this.wrapClientMountLock(nativeSandboxClient({
@@ -438,9 +531,15 @@ export class SandboxDO extends DurableObject<Env> {
       },
       warmContainerOnly: async () => { await this.startRuntime(this.nextIdleTimeoutMs ?? undefined); },
       runtimeReady: () => this.isContainerReady(),
-      resetRuntime: async () => {
-        const running = this.isContainerReady();
-        if (running) await subClient.layerfsUnmount?.({ mountName: record.mountName, mountPath: record.mountPath, discard: true }).catch(() => {});
+      runtimeRunning: () => this.isContainerReady() || Boolean(this.ctx.container?.running),
+      resetRuntime: async options => {
+        const running = this.isContainerReady() || Boolean(this.ctx.container?.running);
+        if (running && !options?.defaultAlreadyUnmounted) {
+          const res = await subClient.layerfsUnmount?.({ mountName: record.mountName, mountPath: record.mountPath, discard: record.readOnly });
+          if (!res?.unmounted || res.stillMounted) throw new SandboxError("workspace_conflict", {
+            command: "workspace unmount", errorClass: res?.errorClass ?? "cli_busy", cliCode: res?.cliCode, cliDetailCode: res?.cliDetailCode,
+          });
+        }
         return running;
       },
       exportOutput: async (rel, bytes): Promise<ExportedOutput> => {
@@ -455,9 +554,14 @@ export class SandboxDO extends DurableObject<Env> {
     return entry;
   }
   private resolveManager(mountKey?: string): WorkspaceManager {
-    if (!mountKey || mountKey === "default") return this.workspace;
+    if (!mountKey || mountKey === "default") {
+      if (this.storeBinding) this.assertAccessible(this.storeBinding.project, this.storeBinding.branch);
+      return this.workspace;
+    }
     const entry = this.subMounts.get(mountKey);
     if (!entry) throw new Error("sandbox_not_assigned");
+    this.assertAccessible(entry.project, entry.branch);
+    if (entry.detached) throw new Error("operation_conflict");
     return entry.workspace;
   }
   private readonly workspace = new WorkspaceManager({
@@ -475,20 +579,37 @@ export class SandboxDO extends DurableObject<Env> {
       if (binding) {
         let branchId = binding.branchId;
         let stackId = binding.stackId;
-        if (!branchId) {
-          stackId ??= (await resolveLayerfsProjectStackId(this.env, binding.storeKey, binding.project)) ?? undefined;
-          if (stackId) branchId = deriveLayerfsBranchId(stackId, binding.branch);
+        let scopeId = binding.scopeId;
+        if (!branchId || !scopeId || !stackId) {
+          const stackInfo = await this.resolveProjectStackInfo(binding.project, binding.storeKey);
+          stackId ??= stackInfo?.stackId;
+          scopeId ??= stackInfo?.scopeId ?? undefined;
+          if (!branchId && stackId) branchId = deriveLayerfsBranchId(stackId, binding.branch);
+          if (stackId && !binding.stackId) binding.stackId = stackId;
+          if (branchId && !binding.branchId) binding.branchId = branchId;
+          if (scopeId && !binding.scopeId) {
+            binding.scopeId = scopeId;
+            this.ctx.storage.sql.exec("UPDATE workspace_store_binding SET stack_id=COALESCE(stack_id, ?), branch_id=COALESCE(branch_id, ?), scope_id=COALESCE(scope_id, ?) WHERE id=1", stackId ?? null, branchId ?? null, scopeId);
+          }
         }
         if (binding.readOnly || binding.role === "ro") {
+          if (!branchId || !scopeId) throw new Error("layerfs_unconfigured");
           scope = {
             role: "ro",
             ...(stackId ? { stackId } : {}),
-            ...(branchId ? { branchId } : {}),
+            branchId,
+            scopeId,
             branch: binding.branch,
           };
         } else {
           if (!branchId) throw new Error("layerfs_unconfigured");
-          scope = { role: "branch_rw", branchId, ...(stackId ? { stackId } : {}), branch: binding.branch };
+          scope = {
+            role: "branch_rw",
+            branchId,
+            ...(stackId ? { stackId } : {}),
+            ...(scopeId ? { scopeId } : {}),
+            branch: binding.branch,
+          };
         }
       }
       const creds = await mintLayerfsCredentials({
@@ -553,7 +674,8 @@ export class SandboxDO extends DurableObject<Env> {
           return this.env.LAYERFS_QUOTA!.getByName(storeKey).summary({ storeKey, maxBytes: layerfsMaxBytes(this.env), skipAutoReconcile: true });
         }
       : undefined,
-    runtimeReady: () => this.ready && Boolean(this.ctx.container?.running), resetRuntime: () => this.destroyRuntime(),
+    runtimeRunning: () => this.isContainerReady() || Boolean(this.ctx.container?.running),
+    runtimeReady: () => this.ready && Boolean(this.ctx.container?.running), resetRuntime: opts => this.destroyRuntime("explicit_stop", "reset sandbox container", opts),
     exportOutput: async (rel, bytes): Promise<ExportedOutput> => {
       const ref = temporaryFileRef(`out/${crypto.randomUUID()}-${cleanFileName(rel.split("/").at(-1) ?? rel)}`);
       return { path: ref, name: rel, bytes: (await this.objects.write(ref, bytes)).bytes };
@@ -640,11 +762,23 @@ export class SandboxDO extends DurableObject<Env> {
     this.prewarmAbort = null;
     this.prewarmLease = null;
   }
-  private async clearSubMounts(): Promise<void> {
-    for (const sub of this.subMounts.values()) await sub.workspace.unmountOnly(true).catch(() => {});
-    this.subMounts.clear();
-    this.ctx.storage.sql.exec("DELETE FROM workspace_submounts");
-    this.stackIdCache.clear();
+  private async clearSubMounts(options: { discard?: boolean; strict?: boolean } = {}): Promise<void> {
+    const discard = options.discard ?? true;
+    const strict = Boolean(options.strict);
+    for (const [mountKey, sub] of [...this.subMounts.entries()]) {
+      if (strict) {
+        await sub.workspace.unmountOnly(discard);
+      } else {
+        await sub.workspace.unmountOnly(discard).catch(() => {});
+      }
+      this.subMounts.delete(mountKey);
+      this.ctx.storage.sql.exec("DELETE FROM workspace_submounts WHERE mount_key=?", mountKey);
+    }
+    if (!strict) {
+      this.subMounts.clear();
+      this.ctx.storage.sql.exec("DELETE FROM workspace_submounts");
+    }
+    this.stackInfoCache.clear();
     this.mountProbeUntil = 0;
   }
   private async purgeLayerfsStore(storeKey: string, options: { runGc: boolean }): Promise<number> {
@@ -695,6 +829,7 @@ export class SandboxDO extends DurableObject<Env> {
     role?: "branch_rw" | "ro";
     parentSandboxId?: string;
     stackId?: string;
+    scopeId?: string;
   }): Promise<{ configured: true; storage: "layerfs" }> {
     if (!layerfsConfigured(this.env)) throw new Error("layerfs_unconfigured");
     const project = input.project ?? "workspace";
@@ -706,13 +841,19 @@ export class SandboxDO extends DurableObject<Env> {
     if (input.branch === "main" && !readOnly) throw new Error("invalid_request");
     if (input.branchId !== undefined && !LAYERFS_BRANCH_ID_RE.test(input.branchId)) throw new Error("invalid_request");
     if (input.stackId !== undefined && !LAYERFS_STACK_ID_RE.test(input.stackId)) throw new Error("invalid_request");
+    if (input.scopeId !== undefined && !LAYERFS_INODE_SCOPE_RE.test(input.scopeId)) throw new Error("invalid_request");
     if (input.baselineCommit !== undefined && !isValidLayerfsCommitRef(input.baselineCommit)) throw new Error("invalid_request");
+    this.assertAccessible(project, input.branch, input.storeKey);
     let stackId = input.stackId?.toLowerCase();
     let branchId = input.branchId?.toLowerCase();
-    if (!branchId) {
-      stackId ??= (await resolveLayerfsProjectStackId(this.env, input.storeKey, project)) ?? undefined;
-      if (stackId) branchId = deriveLayerfsBranchId(stackId, input.branch);
+    let scopeId = input.scopeId?.toLowerCase();
+    if (!branchId || !scopeId || !stackId) {
+      const stackInfo = await this.resolveProjectStackInfo(project, input.storeKey);
+      stackId ??= stackInfo?.stackId;
+      scopeId ??= stackInfo?.scopeId ?? undefined;
+      if (!branchId && stackId) branchId = deriveLayerfsBranchId(stackId, input.branch);
     }
+    if (stackId && branchId !== deriveLayerfsBranchId(stackId, input.branch)) throw new Error("operation_conflict");
     const nextBinding: StoreBinding = {
       storeKey: input.storeKey,
       project,
@@ -723,12 +864,14 @@ export class SandboxDO extends DurableObject<Env> {
       role,
       ...(input.parentSandboxId ? { parentSandboxId: input.parentSandboxId } : {}),
       ...(stackId ? { stackId } : {}),
+      ...(scopeId ? { scopeId } : {}),
     };
     await this.workspace.switchStorage(async () => {
+      this.assertAccessible(project, input.branch, input.storeKey);
       this.ctx.storage.sql.exec(
-        `INSERT INTO workspace_store_binding(id, store_key, project, branch, branch_id, baseline_commit, read_only, role, parent_sandbox_id, stack_id)
-         VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET store_key=excluded.store_key, project=excluded.project, branch=excluded.branch, branch_id=excluded.branch_id, baseline_commit=excluded.baseline_commit, read_only=excluded.read_only, role=excluded.role, parent_sandbox_id=excluded.parent_sandbox_id, stack_id=excluded.stack_id`,
+        `INSERT INTO workspace_store_binding(id, store_key, project, branch, branch_id, baseline_commit, read_only, role, parent_sandbox_id, stack_id, scope_id)
+         VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET store_key=excluded.store_key, project=excluded.project, branch=excluded.branch, branch_id=excluded.branch_id, baseline_commit=excluded.baseline_commit, read_only=excluded.read_only, role=excluded.role, parent_sandbox_id=excluded.parent_sandbox_id, stack_id=excluded.stack_id, scope_id=excluded.scope_id`,
         nextBinding.storeKey,
         nextBinding.project,
         nextBinding.branch,
@@ -738,6 +881,7 @@ export class SandboxDO extends DurableObject<Env> {
         nextBinding.role,
         nextBinding.parentSandboxId ?? null,
         nextBinding.stackId ?? null,
+        nextBinding.scopeId ?? null,
       );
       this.ctx.storage.sql.exec("INSERT INTO workspace_config(id, storage, layerfs_initialized) VALUES (1, 'layerfs', 1) ON CONFLICT(id) DO UPDATE SET storage='layerfs', layerfs_initialized=1");
       this.storeBinding = nextBinding;
@@ -864,7 +1008,7 @@ export class SandboxDO extends DurableObject<Env> {
         const latestDeadline = this.effectiveIdleDeadline(latest, true);
         return latestDeadline !== null && Date.now() >= latestDeadline;
       },
-      () => this.destroyRuntime("observed_stopped", "idle timeout reached"),
+      opts => this.destroyRuntime("observed_stopped", "idle timeout reached", opts),
     );
     if (stopped) {
       this.prewarmLease = null;
@@ -1022,7 +1166,18 @@ export class SandboxDO extends DurableObject<Env> {
     this.cachedPolicy = { policy: resolved, at: now };
     return resolved;
   }
-  private startRuntime(idleTimeoutMsOverride?: number): Promise<Container> {
+  private async startRuntime(idleTimeoutMsOverride?: number): Promise<Container> {
+    if (this.destroyUnmountContext.getStore()) {
+      const container = this.ctx.container;
+      if (!container?.running) throw new Error("container_not_running");
+      return container;
+    }
+    if (this.storeBinding) this.assertAccessible(this.storeBinding.project, this.storeBinding.branch);
+    while (this.stopInFlight || this.stopping) {
+      if (this.stopInFlight) await this.stopInFlight.catch(() => false);
+      else break;
+    }
+    if (this.storeBinding) this.assertAccessible(this.storeBinding.project, this.storeBinding.branch);
     if (this.startInFlight) return this.startInFlight;
     const container = this.container();
     if (!container.running) {
@@ -1104,12 +1259,11 @@ export class SandboxDO extends DurableObject<Env> {
     return container;
   }
   private runTracked(input: { operationId: string; operation: WorkspaceOperation; turnId?: string; turnFirst?: boolean; mountKey?: string }): Promise<{ outcome: WorkspaceRunResult; timing: WorkspaceRunTiming }> {
-    const manager = this.resolveManager(input.mountKey);
     const isSubMount = Boolean(input.mountKey && input.mountKey !== "default");
     return this.trackActivity(async () => {
       let run: { outcome: WorkspaceRunResult; timing: WorkspaceRunTiming };
       try {
-        run = await manager.runWithTiming(input);
+        run = await this.resolveManager(input.mountKey).runWithTiming(input);
       } catch (error) {
         if (error instanceof SandboxError && error.issues !== undefined) {
           throw new Error(`${error.message}:${JSON.stringify(error.issues)}`);
@@ -1230,7 +1384,7 @@ export class SandboxDO extends DurableObject<Env> {
   }
   readSkillDir(path: string, turn?: { turnId?: string; turnFirst?: boolean }) { return this.trackActivity(() => this.workspace.readSkillDir(path, turn)); }
   async scratchStatus() { return this.workspace.scratchStatus(); }
-  private assertLayerfsCapable(method: keyof Pick<SandboxClient, "layerfsBranchStatus" | "layerfsBranchFork" | "layerfsBranchDiff" | "layerfsBranchMerge" | "layerfsBranchPublish" | "layerfsBranchRemove" | "layerfsSnapshotRead">): void {
+  private assertLayerfsCapable(method: keyof Pick<SandboxClient, "layerfsBranchStatus" | "layerfsBranchInspect" | "layerfsCommitInBranch" | "layerfsBranchFork" | "layerfsBranchDiff" | "layerfsBranchMerge" | "layerfsBranchPublish" | "layerfsBranchRemove" | "layerfsRepairMountHolders" | "layerfsSnapshotRead">): void {
     if (this.currentStorage !== "layerfs" || !layerfsConfigured(this.env) || !this.client[method]) {
       throw new Error("layerfs_unconfigured");
     }
@@ -1239,14 +1393,19 @@ export class SandboxDO extends DurableObject<Env> {
     if (this.currentStorage !== "layerfs" || !layerfsConfigured(this.env)) throw new Error("layerfs_unconfigured");
     await this.workspace.serialReady(async () => {});
   }
-  private async resolveProjectStack(project: string): Promise<string | undefined> {
-    const storeKey = this.layerfsKey();
+  private async resolveProjectStackInfo(project: string, storeKey = this.layerfsKey()): Promise<{ stackId: string; scopeId: string | null } | undefined> {
     const cacheKey = `${storeKey}:${project}`;
-    const cached = this.stackIdCache.get(cacheKey);
+    const cached = this.stackInfoCache.get(cacheKey);
     if (cached) return cached;
-    const found = await resolveLayerfsProjectStackId(this.env, storeKey, project).catch(() => null);
-    if (found) this.stackIdCache.set(cacheKey, found);
-    return found ?? undefined;
+    const found = await resolveLayerfsProjectStack(this.env, storeKey, project).catch(() => null);
+    if (found) {
+      this.stackInfoCache.set(cacheKey, found);
+      return found;
+    }
+    return undefined;
+  }
+  private async resolveProjectStack(project: string): Promise<string | undefined> {
+    return (await this.resolveProjectStackInfo(project))?.stackId;
   }
   async branchBaseline(options: { autoCommit?: boolean; commitMessage?: string; project?: string; branch?: string; mountKey?: string } = {}): Promise<{
     storeKey: string;
@@ -1257,6 +1416,7 @@ export class SandboxDO extends DurableObject<Env> {
     dirty: boolean;
     changesCount: number;
     stackId?: string;
+    scopeId?: string;
     branchId?: string;
   }> {
     this.assertLayerfsCapable("layerfsBranchStatus");
@@ -1268,6 +1428,7 @@ export class SandboxDO extends DurableObject<Env> {
       project: string,
       branch: string,
     ) => {
+      this.assertAccessible(project, branch);
       let status: LayerfsBranchStatus = await client.layerfsBranchStatus!({
         project,
         branch,
@@ -1283,7 +1444,9 @@ export class SandboxDO extends DurableObject<Env> {
           ...(mountPath ? { mountPath } : {}),
         });
       }
-      const stackId = this.storeBinding?.stackId ?? await this.resolveProjectStack(project);
+      const stackInfo = await this.resolveProjectStackInfo(project);
+      const stackId = this.storeBinding?.stackId ?? stackInfo?.stackId;
+      const scopeId = this.storeBinding?.scopeId ?? stackInfo?.scopeId ?? undefined;
       const branchId = stackId ? deriveLayerfsBranchId(stackId, branch) : undefined;
       return {
         storeKey: this.layerfsKey(),
@@ -1294,6 +1457,7 @@ export class SandboxDO extends DurableObject<Env> {
         dirty: status.dirty,
         changesCount: status.changesCount,
         ...(stackId ? { stackId } : {}),
+        ...(scopeId ? { scopeId } : {}),
         ...(branchId ? { branchId } : {}),
       };
     };
@@ -1303,15 +1467,134 @@ export class SandboxDO extends DurableObject<Env> {
       const project = options.project ?? sub.project;
       const branch = options.branch ?? sub.branch;
       if (!isValidLayerfsBranchName(project) || !isValidLayerfsBranchName(branch)) throw new Error("invalid_request");
-      return this.trackActivity(() => sub.workspace.serialReady(async () => {
+      return this.trackActivity(async () => {
         await this.ensureDefaultLayerfsMounted();
-        return runStatus(sub.client, sub.mountName, sub.mountPath, Boolean(sub.readOnly || this.storeBinding?.readOnly), project, branch);
-      }), { touchContainerIdle: true });
+        this.resolveManager(sub.mountKey);
+        return sub.workspace.serialReady(() => runStatus(sub.client, sub.mountName, sub.mountPath, Boolean(sub.readOnly || this.storeBinding?.readOnly), project, branch));
+      }, { touchContainerIdle: true });
     }
     const project = options.project ?? this.storeBinding?.project ?? "workspace";
     const branch = options.branch ?? this.storeBinding?.branch ?? "work";
     if (!isValidLayerfsBranchName(project) || !isValidLayerfsBranchName(branch)) throw new Error("invalid_request");
     return this.trackActivity(() => this.workspace.serialReady(() => runStatus(this.client, "ws", undefined, Boolean(this.storeBinding?.readOnly), project, branch)), { touchContainerIdle: true });
+  }
+  private async wrapTaggedRpc<T>(work: () => Promise<T>): Promise<T> {
+    try {
+      return await work();
+    } catch (error) {
+      if (error instanceof SandboxError && error.issues !== undefined) {
+        throw new Error(`${error.message}:${JSON.stringify(error.issues)}`);
+      }
+      throw error;
+    }
+  }
+  private ensureRecoveryTable(): void {
+    this.ctx.storage.sql.exec(
+      "CREATE TABLE IF NOT EXISTS layerfs_reclaim_recovery (branch_key TEXT PRIMARY KEY, settled_ops_json TEXT NOT NULL, settle_requested_ops_json TEXT, updated_at INTEGER NOT NULL)",
+    );
+    const cols = this.ctx.storage.sql.exec<{ name: string }>("PRAGMA table_info(layerfs_reclaim_recovery)").toArray();
+    if (!cols.some(c => c.name === "settle_requested_ops_json")) {
+      this.ctx.storage.sql.exec("ALTER TABLE layerfs_reclaim_recovery ADD COLUMN settle_requested_ops_json TEXT");
+    }
+  }
+  private loadPersistedRecoveryOps(branchKey: string): { settled: Set<string>; settleRequested: Set<string> } {
+    this.ensureRecoveryTable();
+    const row = this.ctx.storage.sql
+      .exec<{ settled_ops_json: string; settle_requested_ops_json?: string | null }>(
+        "SELECT settled_ops_json, settle_requested_ops_json FROM layerfs_reclaim_recovery WHERE branch_key=?",
+        branchKey,
+      )
+      .toArray()[0];
+    const parseSet = (raw?: string | null) => {
+      if (!raw) return new Set<string>();
+      try {
+        const arr = JSON.parse(raw) as unknown;
+        return Array.isArray(arr) ? new Set(arr.filter((v): v is string => typeof v === "string").map(v => v.toLowerCase())) : new Set<string>();
+      } catch {
+        return new Set<string>();
+      }
+    };
+    return {
+      settled: parseSet(row?.settled_ops_json),
+      settleRequested: parseSet(row?.settle_requested_ops_json),
+    };
+  }
+  private persistRecoveryOps(branchKey: string, add: { settled?: string[]; settleRequested?: string[] }): void {
+    const existing = this.loadPersistedRecoveryOps(branchKey);
+    for (const op of add.settled ?? []) existing.settled.add(op.toLowerCase());
+    for (const op of add.settleRequested ?? []) existing.settleRequested.add(op.toLowerCase());
+    this.ctx.storage.sql.exec(
+      `INSERT INTO layerfs_reclaim_recovery(branch_key, settled_ops_json, settle_requested_ops_json, updated_at)
+       VALUES (?, ?, ?, ?)
+       ON CONFLICT(branch_key) DO UPDATE SET
+         settled_ops_json=excluded.settled_ops_json,
+         settle_requested_ops_json=excluded.settle_requested_ops_json,
+         updated_at=excluded.updated_at`,
+      branchKey,
+      JSON.stringify([...existing.settled]),
+      JSON.stringify([...existing.settleRequested]),
+      Date.now(),
+    );
+  }
+  async isContainerRunning(): Promise<boolean> {
+    const running = this.ctx.container?.running;
+    if (typeof running !== "boolean") throw new Error("sandbox_unavailable");
+    return running;
+  }
+
+  async detachIsolatedBranch(input: { storeKey: string; project: string; branch: string; branchId?: string; discard: boolean }): Promise<void> {
+    return this.wrapTaggedRpc(() => this.withBranchLock(input.project, input.branch, async () => {
+      const binding = this.storeBinding;
+      if (binding && (binding.storeKey !== input.storeKey || binding.branch !== input.branch || binding.project !== input.project
+          || (input.branchId && binding.branchId !== input.branchId))) throw new Error("operation_conflict");
+      if (!binding && await this.isContainerRunning()) throw new Error("operation_conflict");
+      this.fenceBranch(input.project, input.branch, input.storeKey);
+      this.abortPendingPrewarm("reclaim");
+      if (binding) {
+        const { unmounted } = await this.destroyUnmountContext.run(true, () => this.workspace.unmountOnly(input.discard));
+        await this.destroyRuntime("explicit_stop", "detach isolated branch", unmounted ? { defaultAlreadyUnmounted: true } : undefined);
+      }
+      if (await this.isContainerRunning()) throw new Error("operation_conflict");
+    }));
+  }
+
+  private async unmountSubMountsForBranch(project: string, branch: string, mountKey: string | undefined, discard: boolean): Promise<boolean> {
+    let unmounted = false;
+    const targetSubMounts = new Map<string, SubMountEntry>();
+    if (mountKey && mountKey !== "default") {
+      const exact = this.subMounts.get(mountKey);
+      if (exact) targetSubMounts.set(mountKey, exact);
+    }
+    if (branch) {
+      for (const [k, s] of this.subMounts.entries()) {
+        if (s.branch === branch && s.project === project) targetSubMounts.set(k, s);
+      }
+    }
+    for (const [k, sub] of targetSubMounts) {
+      if (branch && (sub.branch !== branch || sub.project !== project)) throw new Error("operation_conflict");
+      if (!sub.detached) {
+        await sub.workspace.unmountOnly(discard);
+        this.ctx.storage.sql.exec("UPDATE workspace_submounts SET detached=1 WHERE mount_key=?", k);
+        sub.detached = true;
+      }
+      unmounted = true;
+    }
+    if (mountKey && mountKey !== "default" && !targetSubMounts.has(mountKey) && (this.isContainerReady() || this.ctx.container?.running)) {
+      const short = sha256Hex(mountKey).slice(0, 12);
+      const res = await this.client.layerfsUnmount?.({ mountName: `ws_${short}`, mountPath: `/workspaces/m/${short}`, discard });
+      if (!res?.unmounted || res.stillMounted) {
+        const { unmounted: _, alreadyMissing: __, ...issues } = res ?? {};
+        throw new SandboxError("workspace_conflict", { command: "workspace unmount", errorClass: "cli_busy", ...issues });
+      }
+      unmounted = !res.alreadyMissing;
+    }
+    return unmounted;
+  }
+  private forgetDetachedBranch(project: string, branch: string): void {
+    this.ctx.storage.sql.exec("DELETE FROM workspace_submounts WHERE detached=1 AND project=? AND branch=?", project, branch);
+    for (const [key, sub] of this.subMounts) {
+      if (sub.detached && sub.project === project && sub.branch === branch) this.subMounts.delete(key);
+    }
   }
   async forkChildBranch(input: {
     mountKey?: string;
@@ -1321,7 +1604,7 @@ export class SandboxDO extends DurableObject<Env> {
     baselineCommit?: string;
     readOnly?: boolean;
     registerSubMount?: boolean;
-  }): Promise<LayerfsBranchForkResult & { storeKey: string; project: string; stackId?: string; branchId?: string; mountName?: string; mountPath?: string }> {
+  }): Promise<LayerfsBranchForkResult & { storeKey: string; project: string; stackId?: string; scopeId?: string; branchId?: string; mountName?: string; mountPath?: string; resolvedBaseline?: string }> {
     const project = input.project ?? "workspace";
     const forkFrom = input.forkFrom ?? "work";
     if (!isValidLayerfsBranchName(project) || !isValidLayerfsBranchName(input.branch) || !isValidLayerfsCommitOrBranchRef(forkFrom) || input.branch === "main") {
@@ -1331,52 +1614,72 @@ export class SandboxDO extends DurableObject<Env> {
       throw new Error("invalid_request");
     }
     this.assertLayerfsCapable("layerfsBranchFork");
-    return this.trackActivity(() => this.workspace.serialReady(async () => {
-      const res = await this.client.layerfsBranchFork!({
-        project,
-        branch: input.branch,
-        forkFrom,
-        ...(input.baselineCommit ? { baselineCommit: input.baselineCommit } : {}),
-      });
-      const stackId = await this.resolveProjectStack(project);
-      const branchId = stackId ? deriveLayerfsBranchId(stackId, input.branch) : undefined;
-      let mountName: string | undefined;
-      let mountPath: string | undefined;
-      if (input.registerSubMount && input.mountKey) {
-        const short = sha256Hex(input.mountKey).slice(0, 12);
-        mountName = `ws_${short}`;
-        mountPath = `/workspaces/m/${short}`;
-        const createdAt = Date.now();
-        this.ctx.storage.sql.exec(
-          `INSERT INTO workspace_submounts(mount_key, mount_name, mount_path, project, branch, fork_from, baseline_commit, read_only, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-           ON CONFLICT(mount_key) DO UPDATE SET branch=excluded.branch, fork_from=excluded.fork_from, baseline_commit=excluded.baseline_commit, read_only=excluded.read_only`,
-          input.mountKey, mountName, mountPath, project, input.branch, forkFrom, input.baselineCommit ?? null, input.readOnly ? 1 : 0, createdAt,
-        );
-        this.getOrCreateSubMountEntry({
-          mountKey: input.mountKey,
-          mountName,
-          mountPath,
+    return this.withBranchesLock(project, [input.branch, forkFrom], () =>
+      this.trackActivity(() => this.workspace.serialReady(async () => {
+        this.assertAccessible(project, input.branch);
+        this.assertAccessible(project, forkFrom);
+        if (input.mountKey) {
+          const prior = this.subMounts.get(input.mountKey);
+          if (prior && (prior.detached || prior.branch !== input.branch || prior.project !== project || prior.readOnly !== Boolean(input.readOnly))) throw new Error("operation_conflict");
+        }
+        const stackInfo = await this.resolveProjectStackInfo(project);
+        if (!stackInfo) throw new Error("persistence_failed");
+        const { stackId } = stackInfo;
+        const scopeId = stackInfo.scopeId ?? undefined;
+        const branchId = deriveLayerfsBranchId(stackId, input.branch);
+        const res = await this.client.layerfsBranchFork!({
+          expectedBranchId: branchId,
           project,
           branch: input.branch,
           forkFrom,
           ...(input.baselineCommit ? { baselineCommit: input.baselineCommit } : {}),
-          readOnly: Boolean(input.readOnly),
-          createdAt,
         });
-      }
-      return {
-        ...res,
-        storeKey: this.layerfsKey(),
-        project,
-        ...(stackId ? { stackId } : {}),
-        ...(branchId ? { branchId } : {}),
-        ...(mountName ? { mountName } : {}),
-        ...(mountPath ? { mountPath } : {}),
-      };
-    }), { touchContainerIdle: true });
+        if (res.branch !== input.branch || res.branchId !== branchId || !res.forkedFrom
+          || (input.baselineCommit?.length === 66 && res.forkedFrom !== input.baselineCommit.toLowerCase())) {
+          throw new Error("workspace_conflict");
+        }
+        const resolvedBaseline = res.forkedFrom;
+        let mountName: string | undefined;
+        let mountPath: string | undefined;
+        if (input.registerSubMount && input.mountKey) {
+          const short = sha256Hex(input.mountKey).slice(0, 12);
+          mountName = `ws_${short}`;
+          mountPath = `/workspaces/m/${short}`;
+          const createdAt = Date.now();
+          this.ctx.storage.sql.exec(
+            `INSERT INTO workspace_submounts(mount_key, mount_name, mount_path, project, branch, fork_from, baseline_commit, read_only, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(mount_key) DO UPDATE SET branch=excluded.branch, fork_from=excluded.fork_from, baseline_commit=excluded.baseline_commit, read_only=excluded.read_only`,
+            input.mountKey, mountName, mountPath, project, input.branch, forkFrom, resolvedBaseline ?? null, input.readOnly ? 1 : 0, createdAt,
+          );
+          this.getOrCreateSubMountEntry({
+            mountKey: input.mountKey,
+            mountName,
+            mountPath,
+            project,
+            branch: input.branch,
+            forkFrom,
+            ...(resolvedBaseline ? { baselineCommit: resolvedBaseline } : {}),
+            readOnly: Boolean(input.readOnly),
+            createdAt,
+          });
+        }
+        const { branchId: _forkBid, ...resRest } = res;
+        return {
+          ...resRest,
+          storeKey: this.layerfsKey(),
+          project,
+          ...(stackId ? { stackId } : {}),
+          ...(scopeId ? { scopeId } : {}),
+          ...(branchId ? { branchId } : {}),
+          ...(resolvedBaseline ? { resolvedBaseline } : {}),
+          ...(mountName ? { mountName } : {}),
+          ...(mountPath ? { mountPath } : {}),
+        };
+      }), { touchContainerIdle: true }),
+    );
   }
-  async diffBranch(input: { project?: string; ref: string; from?: string; path?: string; withPatch?: boolean; limit?: number; cursor?: string }): Promise<LayerfsBranchDiffResult> {
+  async diffBranch(input: { project?: string; ref: string; from?: string; path?: string; withPatch?: boolean; compact?: boolean; limit?: number; cursor?: string }): Promise<LayerfsBranchDiffResult> {
     const project = input.project ?? "workspace";
     if (!isValidLayerfsBranchName(project) || !isValidLayerfsCommitOrBranchRef(input.ref) || (input.from !== undefined && !isValidLayerfsCommitOrBranchRef(input.from))) {
       throw new Error("invalid_request");
@@ -1385,6 +1688,195 @@ export class SandboxDO extends DurableObject<Env> {
     return this.trackActivity(() => this.workspace.serialReady(async () => {
       return this.client.layerfsBranchDiff!({ ...input, project });
     }), { touchContainerIdle: true });
+  }
+  private async mintRuntimeCredentialsForBinding(ttlMs?: number) {
+    if (!layerfsConfigured(this.env) || !this.env.LAYERFS_SIGNING_KEY?.trim()) throw new Error("layerfs_unconfigured");
+    const origin = publicOrigin(this.env.PUBLIC_ORIGIN);
+    if (!origin) throw new Error("layerfs_unconfigured");
+    const binding = this.storeBinding;
+    let scope: Parameters<typeof mintLayerfsCredentials>[0]["scope"];
+    if (binding) {
+      let branchId = binding.branchId;
+      let stackId = binding.stackId;
+      let scopeId = binding.scopeId;
+      if (!branchId || !scopeId || !stackId) {
+        const stackInfo = await this.resolveProjectStackInfo(binding.project, binding.storeKey);
+        stackId ??= stackInfo?.stackId;
+        scopeId ??= stackInfo?.scopeId ?? undefined;
+        if (!branchId && stackId) branchId = deriveLayerfsBranchId(stackId, binding.branch);
+      }
+      if (binding.readOnly || binding.role === "ro") {
+        if (!branchId || !scopeId) throw new Error("layerfs_unconfigured");
+        scope = { role: "ro", ...(stackId ? { stackId } : {}), branchId, scopeId, branch: binding.branch };
+      } else {
+        if (!branchId) throw new Error("layerfs_unconfigured");
+        scope = { role: "branch_rw", branchId, ...(stackId ? { stackId } : {}), ...(scopeId ? { scopeId } : {}), branch: binding.branch };
+      }
+    }
+    return mintLayerfsCredentials({
+      signingKey: this.env.LAYERFS_SIGNING_KEY.trim(),
+      storeKey: this.layerfsKey(),
+      origin,
+      nowMs: Date.now(),
+      ...(ttlMs !== undefined ? { ttlMs } : {}),
+      ...(scope ? { scope } : {}),
+    });
+  }
+  private async refreshBranchMountsUnsafe(project: string, branch: string): Promise<{
+    status: "remounted" | "skipped_not_mounted" | "failed";
+    branch: string;
+    remountedCount: number;
+    error?: string;
+  }> {
+    this.assertAccessible(project, branch);
+    let remountedCount = 0;
+    const errors: string[] = [];
+    const activeBranch = this.storeBinding?.branch ?? "work";
+    const activeProject = this.storeBinding?.project ?? "workspace";
+    const matchesDefault = this.currentStorage === "layerfs"
+      && (this.layerfsInitializedFlag || Boolean(this.storeBinding))
+      && activeProject === project
+      && activeBranch === branch;
+
+    if (matchesDefault) {
+      let mounted = false;
+      if ((this.isContainerReady() || this.ctx.container?.running) && this.client.layerfsBranchStatus) {
+        try {
+          const st = await this.client.layerfsBranchStatus({ project, branch, mountName: "ws" });
+          mounted = st.mounted;
+        } catch (err) {
+          errors.push(formatSandboxFailure(sandboxFailure(err), err));
+        }
+      }
+      if (mounted && !this.client.layerfsRemount) errors.push("layerfs_remount_unavailable");
+      if (mounted && this.client.layerfsRemount) {
+        this.workspace.clearHydrated();
+        try {
+          const creds = await this.mintRuntimeCredentialsForBinding();
+          await this.client.layerfsRemount({
+            ...creds,
+            project,
+            branch,
+            mountName: "ws",
+            mountPath: WORKSPACE_ROOT,
+            discard: Boolean(this.storeBinding?.readOnly),
+            existingOnly: true,
+            skipFork: true,
+            readOnly: Boolean(this.storeBinding?.readOnly),
+          });
+          this.workspace.markHydrated(creds.expiresAt);
+          remountedCount += 1;
+        } catch (error) {
+          this.workspace.clearHydrated();
+          const code = sandboxFailure(error);
+          const msg = code === "sandbox_error" && error instanceof Error && error.message
+            ? error.message
+            : formatSandboxFailure(code, error);
+          errors.push(msg);
+          logDiag(this.env, this.ctx, {
+            level: "warn",
+            subsystem: "sandbox",
+            actor: this.alertScope(),
+            event: "layerfs_merge_remount_failed",
+            code,
+            error,
+            detail: { project, branch, mountName: "ws" },
+          });
+        }
+      } else {
+        this.workspace.clearHydrated();
+      }
+    }
+
+    for (const sub of this.subMounts.values()) {
+      if (sub.project !== project || sub.branch !== branch) continue;
+      await sub.workspace.serial(async () => {
+        let mounted = false;
+        if ((this.isContainerReady() || this.ctx.container?.running) && sub.client.layerfsBranchStatus) {
+          try {
+            const st = await sub.client.layerfsBranchStatus({
+              project: sub.project,
+              branch: sub.branch,
+              mountName: sub.mountName,
+              mountPath: sub.mountPath,
+            });
+            mounted = st.mounted;
+          } catch (error) {
+            errors.push(formatSandboxFailure(sandboxFailure(error), error));
+          }
+        }
+        if (mounted && !sub.client.layerfsRemount) errors.push("layerfs_remount_unavailable");
+        if (mounted && sub.client.layerfsRemount) {
+          sub.workspace.clearHydrated();
+          try {
+            const origin = publicOrigin(this.env.PUBLIC_ORIGIN);
+            if (!origin || !this.env.LAYERFS_SIGNING_KEY?.trim()) throw new Error("layerfs_unconfigured");
+            const creds = await mintLayerfsCredentials({
+              signingKey: this.env.LAYERFS_SIGNING_KEY.trim(),
+              storeKey: this.layerfsKey(),
+              origin,
+              nowMs: Date.now(),
+            });
+            await sub.client.layerfsRemount({
+              ...creds,
+              project: sub.project,
+              branch: sub.branch,
+              forkFrom: sub.forkFrom,
+              ...(sub.baselineCommit ? { baselineCommit: sub.baselineCommit } : {}),
+              mountName: sub.mountName,
+              mountPath: sub.mountPath,
+              discard: sub.readOnly,
+              existingOnly: true,
+              skipFork: true,
+              readOnly: sub.readOnly,
+            });
+            sub.workspace.markHydrated(creds.expiresAt);
+            remountedCount += 1;
+          } catch (error) {
+            sub.workspace.clearHydrated();
+            const code = sandboxFailure(error);
+            const msg = code === "sandbox_error" && error instanceof Error && error.message
+              ? error.message
+              : formatSandboxFailure(code, error);
+            errors.push(msg);
+            logDiag(this.env, this.ctx, {
+              level: "warn",
+              subsystem: "sandbox",
+              actor: this.alertScope(),
+              event: "layerfs_merge_remount_failed",
+              code,
+              error,
+              detail: { project, branch, mountName: sub.mountName },
+            });
+          }
+        } else {
+          sub.workspace.clearHydrated();
+        }
+      });
+    }
+
+    if (errors.length > 0) {
+      return { status: "failed", branch, remountedCount, error: errors.join("; ") };
+    }
+    return remountedCount > 0
+      ? { status: "remounted", branch, remountedCount }
+      : { status: "skipped_not_mounted", branch, remountedCount: 0 };
+  }
+  async refreshBranchMount(input: { project?: string; branch?: string } = {}): Promise<{
+    status: "remounted" | "skipped_not_mounted" | "failed";
+    branch: string;
+    remountedCount: number;
+    error?: string;
+  }> {
+    const project = input.project ?? this.storeBinding?.project ?? "workspace";
+    const branch = input.branch ?? this.storeBinding?.branch ?? "work";
+    if (!isValidLayerfsBranchName(project) || !isValidLayerfsBranchName(branch)) {
+      throw new Error("invalid_request");
+    }
+    this.assertLayerfsCapable("layerfsBranchStatus");
+    return this.wrapTaggedRpc(() => this.withBranchLock(project, branch, () =>
+      this.trackActivity(() => this.serialHistory(() => this.refreshBranchMountsUnsafe(project, branch)), { touchContainerIdle: true }),
+    ));
   }
   async mergeBranch(input: {
     fromBranch: string;
@@ -1404,45 +1896,49 @@ export class SandboxDO extends DurableObject<Env> {
     }
     this.assertLayerfsCapable("layerfsBranchMerge");
     this.assertLayerfsCapable("layerfsBranchStatus");
-    return this.trackActivity(() => this.workspace.serialReady(async () => {
-      const status = await this.client.layerfsBranchStatus!({ project, branch: intoBranch, mountName: "ws" });
-      if (status.dirty) {
-        return { status: "parent_dirty", branch: intoBranch, changesCount: status.changesCount };
-      }
-      const res = await this.client.layerfsBranchMerge!({
-        project,
-        into: intoBranch,
-        from: input.fromBranch,
-        ...(input.expectedHead ? { expected: input.expectedHead } : {}),
-        ...(input.message ? { message: input.message } : {}),
-      });
-      if ((res.status === "merged" || res.status === "fast_forward") && input.remountParent !== false && this.client.layerfsRemount) {
-        const origin = publicOrigin(this.env.PUBLIC_ORIGIN);
-        if (origin && this.env.LAYERFS_SIGNING_KEY?.trim()) {
-          const creds = await mintLayerfsCredentials({
-            signingKey: this.env.LAYERFS_SIGNING_KEY.trim(),
-            storeKey: this.layerfsKey(),
-            origin,
-            nowMs: Date.now(),
+    return this.wrapTaggedRpc(() => this.withBranchesLock(project, [input.fromBranch, intoBranch], () =>
+      this.trackActivity(() => this.serialHistory(async () => {
+        this.assertAccessible(project, input.fromBranch);
+        this.assertAccessible(project, intoBranch);
+        if (intoBranch.startsWith("sn-") || intoBranch === input.fromBranch || this.storeBinding?.readOnly) throw new Error("readonly_workspace");
+        const isDefault = intoBranch === (this.storeBinding?.branch ?? "work") && project === (this.storeBinding?.project ?? "workspace");
+        const target = isDefault ? undefined : [...this.subMounts.values()].find(s => s.project === project && s.branch === intoBranch);
+        if (!isDefault && (!target || target.detached || target.readOnly)) throw new Error("workspace_conflict");
+        const source = [...this.subMounts.values()].find(s => s.project === project && s.branch === input.fromBranch);
+        const merge = async (): Promise<LayerfsBranchMergeResult | { status: "parent_dirty"; branch: string; changesCount: number }> => {
+          const st = await (target?.client ?? this.client).layerfsBranchStatus!({
+            project, branch: intoBranch, mountName: target?.mountName ?? "ws",
+            ...(target ? { mountPath: target.mountPath } : {}),
           });
-          this.workspace.clearHydrated();
-          try {
-            await this.client.layerfsRemount({
-              ...creds,
-              project,
-              branch: intoBranch,
-              mountName: "ws",
-              mountPath: WORKSPACE_ROOT,
-            });
-            this.workspace.markHydrated(creds.expiresAt);
-          } catch (error) {
-            this.workspace.clearHydrated();
-            throw error;
+          if (st.branch !== intoBranch || st.project !== project || st.workspaceStatusChecked === false) throw new Error("workspace_conflict");
+          if (st.dirty || st.unhealthy || st.changesCount > 0 || st.branchMoved) {
+            return { status: "parent_dirty", branch: intoBranch, changesCount: st.changesCount };
           }
-        }
-      }
-      return res;
-    }), { touchContainerIdle: true });
+          const before = await this.client.layerfsBranchStatus!({ project, branch: input.fromBranch, skipWorkspaceStatus: true });
+          const sourceHead = before.headCommit ?? before.baseLayer;
+          if (!sourceHead || before.branch !== input.fromBranch || before.project !== project) throw new Error("persistence_failed");
+          const result = await this.client.layerfsBranchMerge!({
+            project, into: intoBranch, from: input.fromBranch,
+            ...(input.expectedHead ? { expected: input.expectedHead } : {}),
+            ...(input.message ? { message: input.message } : {}),
+          });
+          if (result.branch !== intoBranch) throw new Error("persistence_failed");
+          if (result.status === "conflict") return result;
+          if (result.status !== "unchanged" && !result.commit) throw new Error("persistence_failed");
+          return { ...result, sourceHead: result.secondParent ?? sourceHead };
+        };
+        const mergeTarget = () => target ? target.workspace.serial(merge) : merge();
+        const res = await (source ? source.workspace.serial(mergeTarget) : mergeTarget());
+        if (res.status === "parent_dirty" || res.status === "conflict" || res.status === "unchanged") return res;
+        if (input.remountParent === false) return { ...res, remounted: false };
+        const refresh = await this.refreshBranchMountsUnsafe(project, intoBranch);
+        return {
+          ...res,
+          remounted: refresh.status === "remounted" || refresh.status === "skipped_not_mounted",
+          ...(refresh.error !== undefined ? { remountError: refresh.error } : {}),
+        };
+      }), { touchContainerIdle: true }),
+    ));
   }
   async publishBranch(input: { branch?: string; expected?: string; at?: string; project?: string } = {}): Promise<LayerfsBranchPublishResult> {
     const project = input.project ?? "workspace";
@@ -1455,17 +1951,8 @@ export class SandboxDO extends DurableObject<Env> {
     }
     this.assertLayerfsCapable("layerfsBranchPublish");
     return this.trackActivity(() => this.workspace.serialReady(async () => {
+      this.assertAccessible(project, branch);
       return this.client.layerfsBranchPublish!({ project, branch, ...(input.expected ? { expected: input.expected } : {}), ...(input.at ? { at: input.at } : {}) });
-    }), { touchContainerIdle: true });
-  }
-  async removeBranch(input: { branch: string; project?: string }): Promise<LayerfsBranchRemoveResult> {
-    const project = input.project ?? "workspace";
-    if (!isValidLayerfsBranchName(project) || !isValidLayerfsBranchName(input.branch) || input.branch === "main") {
-      throw new Error("invalid_request");
-    }
-    this.assertLayerfsCapable("layerfsBranchRemove");
-    return this.trackActivity(() => this.workspace.serialReady(async () => {
-      return this.client.layerfsBranchRemove!({ project, branch: input.branch });
     }), { touchContainerIdle: true });
   }
   async snapshotRead(input: { project?: string; branch: string; path: string; at?: string; mode?: "read" | "list" | "stat"; line?: number; limit?: number; cursor?: string }): Promise<LayerfsSnapshotReadResult> {
@@ -1484,53 +1971,472 @@ export class SandboxDO extends DurableObject<Env> {
       throw new Error("invalid_request");
     }
     this.assertLayerfsCapable("layerfsBranchStatus");
-    if (input.mountKey && input.mountKey !== "default") {
-      const sub = this.subMounts.get(input.mountKey);
-      if (sub && sub.client.layerfsBranchStatus && this.isContainerReady() && sub.workspace.isHydratedReady()) {
-        await this.ensureDefaultLayerfsMounted();
-        return this.trackActivity(() => sub.workspace.serialReady(async () => {
-          return sub.client.layerfsBranchStatus!({
-            project,
-            branch: input.branch,
-            mountName: sub.mountName,
-            mountPath: sub.mountPath,
-          });
-        }), { touchContainerIdle: true });
-      }
+    const sub = input.mountKey && input.mountKey !== "default"
+      ? this.subMounts.get(input.mountKey)
+      : [...this.subMounts.values()].find(s => s.project === project && s.branch === input.branch);
+    if (sub && (sub.project !== project || sub.branch !== input.branch)) throw new Error("workspace_conflict");
+    if (sub && !sub.detached && sub.client.layerfsBranchStatus && (this.isContainerReady() || this.ctx.container?.running)) {
+      return this.wrapTaggedRpc(() => this.trackActivity(() => sub.workspace.serial(async () => {
+        return sub.client.layerfsBranchStatus!({
+          project,
+          branch: input.branch,
+          mountName: sub.mountName,
+          mountPath: sub.mountPath,
+        });
+      }), { touchContainerIdle: true }));
     }
-    const activeBranch = this.storeBinding?.branch ?? "work";
-    const skipWorkspaceStatus = Boolean(
-      (input.mountKey && input.mountKey !== "default")
-      || input.branch !== activeBranch,
-    );
-    return this.trackActivity(() => this.workspace.serialReady(async () => {
-      return this.client.layerfsBranchStatus!({
-        project,
-        branch: input.branch,
-        mountName: "ws",
-        ...(skipWorkspaceStatus ? { skipWorkspaceStatus: true } : {}),
-      });
+    const active = this.ctx.container?.running || this.isContainerReady();
+    const short = active && !sub && input.mountKey && input.mountKey !== "default" ? sha256Hex(input.mountKey).slice(0, 12) : null;
+    const probe = () => this.client.layerfsBranchStatus!({
+      project, branch: input.branch,
+      ...(short ? { mountName: `ws_${short}`, mountPath: `/workspaces/m/${short}` } : {
+        mountName: "ws", skipWorkspaceStatus: Boolean(sub || input.branch !== (this.storeBinding?.branch ?? "work")),
+      }),
+    });
+    return this.wrapTaggedRpc(() => this.trackActivity(() =>
+      active ? this.workspace.serial(() => this.ctx.container?.running ? this.destroyUnmountContext.run(true, probe) : probe())
+        : this.workspace.serialReady(probe), { touchContainerIdle: true }));
+  }
+  async inspectBranch(input: { branch: string; project?: string }): Promise<LayerfsBranchInspectResult> {
+    const project = input.project ?? "workspace";
+    if (!isValidLayerfsBranchName(project) || !isValidLayerfsBranchName(input.branch)) {
+      throw new Error("invalid_request");
+    }
+    this.assertLayerfsCapable("layerfsBranchInspect");
+    return this.trackActivity(() => this.serialHistory(async () => {
+      return this.client.layerfsBranchInspect!({ project, branch: input.branch });
     }), { touchContainerIdle: true });
   }
-  async reclaimChildMount(input: { mountKey?: string; branch?: string; project?: string; discard?: boolean }): Promise<{ unmounted: boolean; branchRemoved?: boolean; alreadyMissing?: boolean }> {
+  private serialHistory<T>(work: () => Promise<T>): Promise<T> {
+    const hasRunningContainer = Boolean(this.ctx.container?.running);
+    return hasRunningContainer ? this.workspace.serial(work) : this.workspace.serialReady(work);
+  }
+  async verifyBranchMergedInto(input: {
+    fromBranch: string;
+    intoBranch?: string;
+    baselineCommit?: string;
+    project?: string;
+  }): Promise<{
+    merged: boolean;
+    probeUnavailable?: boolean;
+    branchMissing?: boolean;
+    intoMissing?: boolean;
+    unchangedAtBaseline?: boolean;
+    movedConcurrently?: boolean;
+    childHead: string | null;
+    intoHead: string | null;
+    childBranchId?: string | null;
+    childBaseLayer?: string | null;
+    forkedFrom?: string | null;
+    diffCount?: number;
+  }> {
     const project = input.project ?? "workspace";
-    if (!isValidLayerfsBranchName(project)) throw new Error("invalid_request");
-    if (input.branch !== undefined && !isValidLayerfsBranchName(input.branch)) throw new Error("invalid_request");
-    let unmounted = false;
-    if (input.mountKey && input.mountKey !== "default") {
-      const sub = this.subMounts.get(input.mountKey);
-      if (sub) {
-        await sub.workspace.unmountOnly(input.discard ?? true);
-        this.subMounts.delete(input.mountKey);
-        unmounted = true;
+    const intoBranch = input.intoBranch ?? "work";
+    if (!isValidLayerfsBranchName(project) || !isValidLayerfsBranchName(input.fromBranch) || !isValidLayerfsBranchName(intoBranch)) {
+      throw new Error("invalid_request");
+    }
+    if (input.baselineCommit !== undefined && !isValidLayerfsCommitRef(input.baselineCommit)) {
+      throw new Error("invalid_request");
+    }
+    if (!this.client.layerfsBranchInspect || !this.client.layerfsCommitInBranch) {
+      return { merged: false, probeUnavailable: true, childHead: null, intoHead: null };
+    }
+    return this.wrapTaggedRpc(() => this.withBranchesLock(project, [input.fromBranch, intoBranch], () =>
+      this.trackActivity(() => this.serialHistory(async () => {
+        const from1 = await this.client.layerfsBranchInspect!({ project, branch: input.fromBranch });
+        const into1 = await this.client.layerfsBranchInspect!({ project, branch: intoBranch });
+        if (from1.exists === false) {
+          return { merged: false, branchMissing: true, childHead: null, intoHead: into1.headCommit ?? null };
+        }
+        if (!into1.exists) {
+          return { merged: false, intoMissing: true, childHead: from1.headCommit ?? null, intoHead: null };
+        }
+        const fromHead1 = from1.headCommit ?? null;
+        const intoHead1 = into1.headCommit ?? null;
+        if (!fromHead1) {
+          return { merged: false, childHead: null, intoHead: intoHead1, childBranchId: from1.branchId ?? null, childBaseLayer: from1.baseLayer ?? null, forkedFrom: from1.forkedFrom ?? null };
+        }
+        let diffCount = 0;
+        let diffHasMore = false;
+        if (input.baselineCommit && this.client.layerfsBranchDiff) {
+          let cursor: string | undefined;
+          for (let page = 0; page < 16; page++) {
+            const diff = await this.client.layerfsBranchDiff({
+              project,
+              ref: input.fromBranch,
+              from: input.baselineCommit,
+              limit: 100,
+              ...(cursor ? { cursor } : {}),
+            });
+            diffCount += diff.items.length;
+            if (diffCount > 0 || !diff.nextCursor) {
+              diffHasMore = Boolean(diff.nextCursor);
+              break;
+            }
+            cursor = diff.nextCursor;
+          }
+          if (fromHead1 === input.baselineCommit && diffCount === 0 && !diffHasMore) {
+            return {
+              merged: false,
+              unchangedAtBaseline: true,
+              childHead: fromHead1,
+              intoHead: intoHead1,
+              childBranchId: from1.branchId ?? null,
+              childBaseLayer: from1.baseLayer ?? null,
+              forkedFrom: from1.forkedFrom ?? null,
+              diffCount: 0,
+            };
+          }
+        }
+        const check: LayerfsCommitInBranchResult = await this.client.layerfsCommitInBranch!({
+          project,
+          commit: fromHead1,
+          branch: intoBranch,
+        });
+        const [from2, into2] = await Promise.all([
+          this.client.layerfsBranchInspect!({ project, branch: input.fromBranch }),
+          this.client.layerfsBranchInspect!({ project, branch: intoBranch }),
+        ]);
+        if (from2.exists === false) {
+          return { merged: false, branchMissing: true, childHead: null, intoHead: into2.headCommit ?? intoHead1 };
+        }
+        if (!into2.exists) {
+          return { merged: false, intoMissing: true, childHead: from2.headCommit ?? fromHead1, intoHead: null };
+        }
+        if (from2.headCommit !== fromHead1 || into2.headCommit !== intoHead1 || from2.branchId !== from1.branchId
+            || into2.branchId !== into1.branchId || from2.forkedFrom !== from1.forkedFrom) {
+          return {
+            merged: false,
+            movedConcurrently: true,
+            childHead: from2.headCommit ?? null,
+            intoHead: into2.headCommit ?? null,
+            childBranchId: from2.branchId ?? from1.branchId ?? null,
+          };
+        }
+        return {
+          merged: Boolean(check.found && check.isAncestor),
+          childHead: fromHead1,
+          intoHead: intoHead1,
+          childBranchId: from1.branchId ?? null,
+          childBaseLayer: from1.baseLayer ?? null,
+          forkedFrom: from1.forkedFrom ?? null,
+          ...(input.baselineCommit ? { diffCount } : {}),
+        };
+      }), { touchContainerIdle: true }),
+    ));
+  }
+  async verifyBranchUnmodifiedFromBaseline(input: {
+    branch: string;
+    baselineCommit?: string | null;
+    project?: string;
+  }): Promise<{
+    exists: boolean;
+    clean: boolean;
+    baselineMissing?: boolean;
+    headCommit: string | null;
+    branchId: string | null;
+    baseLayer: string | null;
+    forkedFrom: string | null;
+    diffCount: number;
+  }> {
+    const project = input.project ?? "workspace";
+    if (!isValidLayerfsBranchName(project) || !isValidLayerfsBranchName(input.branch)) {
+      throw new Error("invalid_request");
+    }
+    if (input.baselineCommit && !isValidLayerfsCommitRef(input.baselineCommit)) {
+      throw new Error("invalid_request");
+    }
+    this.assertLayerfsCapable("layerfsBranchDiff");
+    this.assertLayerfsCapable("layerfsBranchInspect");
+    return this.wrapTaggedRpc(() => this.withBranchLock(project, input.branch, () =>
+      this.trackActivity(() => this.serialHistory(async () => {
+        const inspect = await this.client.layerfsBranchInspect!({ project, branch: input.branch });
+        if (inspect.exists === false) {
+          return { exists: false, clean: true, headCommit: null, branchId: null, baseLayer: null, forkedFrom: null, diffCount: 0 };
+        }
+        if (!input.baselineCommit) {
+          return {
+            exists: true,
+            clean: false,
+            baselineMissing: true,
+            headCommit: inspect.headCommit ?? null,
+            branchId: inspect.branchId ?? null,
+            baseLayer: inspect.baseLayer ?? null,
+            forkedFrom: inspect.forkedFrom ?? null,
+            diffCount: 0,
+          };
+        }
+        let diffCount = 0;
+        let cursor: string | undefined;
+        let hasMore = false;
+        for (let page = 0; page < 16; page++) {
+          const diff = await this.client.layerfsBranchDiff!({
+            project,
+            ref: input.branch,
+            from: input.baselineCommit,
+            limit: 100,
+            ...(cursor ? { cursor } : {}),
+          });
+          diffCount += diff.items.length;
+          if (diffCount > 0 || !diff.nextCursor) {
+            hasMore = Boolean(diff.nextCursor);
+            break;
+          }
+          cursor = diff.nextCursor;
+        }
+        const inspectAfter = await this.client.layerfsBranchInspect!({ project, branch: input.branch });
+        const headAfter = inspectAfter.headCommit ?? null;
+        const baseAfter = inspectAfter.baseLayer ?? inspect.baseLayer ?? null;
+        const headMatches = inspectAfter.exists && headAfter === (inspect.headCommit ?? null);
+        const baselineLower = input.baselineCommit.toLowerCase();
+        const baselineMatched = Boolean(
+          (headAfter && headAfter.toLowerCase() === baselineLower)
+          || (!headAfter && baseAfter && baseAfter.toLowerCase() === baselineLower),
+        );
+        return {
+          exists: inspectAfter.exists,
+          clean: headMatches && baselineMatched && !hasMore && diffCount === 0,
+          headCommit: headAfter,
+          branchId: inspectAfter.branchId ?? inspect.branchId ?? null,
+          baseLayer: baseAfter,
+          forkedFrom: inspectAfter.forkedFrom ?? inspect.forkedFrom ?? null,
+          diffCount,
+        };
+      }), { touchContainerIdle: true }),
+    ));
+  }
+  private validateMatchedMountHolder(
+    holder: LayerfsMountHolderRecord, intent: LayerfsStoreGcIntentRecord | undefined,
+    proof: Retirement, status: "live" | "uncertain",
+  ): string | null {
+    if (!intent || !/^[0-9a-f]{32}$/.test(holder.operation) || holder.operation !== intent.opId) return "operation mismatch";
+    if (holder.kind !== "mount" || intent.kind !== "mount"
+      || holder.scopeKind !== "branch" || intent.scopeKind !== "branch"
+      || holder.scopeId !== proof.branchId || intent.scopeId !== proof.branchId
+      || holder.project !== proof.project || intent.project !== proof.project
+      || holder.branch !== proof.branch || intent.branch !== proof.branch) return "missing or mismatched mount scope";
+    for (const key of ["workspace", "sandbox", "machine", "ownerRuntime", "ownerBoot"] as const) {
+      if (!holder[key]?.trim() || holder[key] !== intent[key]) return `missing or mismatched ${key}`;
+    }
+    if (holder.legacy || (!intent.machineIncarnation && !intent.sandboxGeneration)
+      || (holder.machineIncarnation ?? null) !== intent.machineIncarnation
+      || (holder.sandboxGeneration ?? null) !== intent.sandboxGeneration) return "missing or mismatched place evidence";
+    if (holder.liveness !== "dead") return "owner death not proven";
+    if (intent.status !== status || holder.status !== status || status === "live" && holder.uncertain) return "unexpected holder status";
+    return null;
+  }
+
+  private async repairDeadHolders(
+    proof: Retirement, ownerStopped: () => Promise<boolean>, cause: SandboxError,
+  ): Promise<string[]> {
+    const { project, branch, branchId, storeKey, incarnation } = proof;
+    const deadline = Date.now() + 25_000;
+    const controller = new AbortController();
+    const signal = controller.signal;
+    const original = cause.issues as { cliCode?: string; cliDetailCode?: string; holders?: unknown[] };
+    let diagnostics: unknown[] = original.holders ?? [];
+    const refused = (detail: string) => new SandboxError("workspace_conflict", {
+      ...original, command: "store repair-mount-holders", errorClass: "cli_conflict", detail, holders: diagnostics,
+    });
+    const remaining = () => {
+      const ms = deadline - Date.now();
+      if (signal.aborted || ms <= 0) throw refused("holder recovery deadline exceeded");
+      return ms;
+    };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        controller.abort();
+        reject(refused("holder recovery deadline exceeded"));
+      }, 25_000);
+    });
+    const repair = async (action: "preview" | "settle" | "release", operation?: string) =>
+      Promise.race([timeout, this.client.layerfsRepairMountHolders!({
+        project, branch, action, timeoutMs: remaining(), signal,
+        ...(operation ? { operation, force: false, operator: "joule-reclaim" } : { limit: 50 }),
+      })]);
+    const inspect = async (settledOp?: string) => {
+      const page = await repair("preview");
+      if (page.holders?.length) diagnostics = page.holders.slice(0, 50);
+      if (page.action !== "preview" || page.nextCursor != null || (page.total !== undefined && page.total !== page.holders?.length) || !page.holders?.length || page.holders.length > 4
+        || page.branch !== branch || page.project !== project) throw refused("incomplete or oversized holder preview");
+      remaining();
+      const state = await Promise.race([timeout, inspectLayerfsStoreState(this.env, storeKey, { project, branchId, signal })]);
+      if (!state?.projectStack || state.incarnation !== incarnation || deriveLayerfsBranchId(state.projectStack.stackId, branch) !== branchId) {
+        throw refused("Store replay or incarnation mismatch");
       }
-      this.ctx.storage.sql.exec("DELETE FROM workspace_submounts WHERE mount_key=?", input.mountKey);
+      const byOp = new Map(state.activeIntents.map(i => [i.opId, i]));
+      const result = new Map<string, string>();
+      for (const holder of page.holders) {
+        const op = holder.operation;
+        const intent = byOp.get(op);
+        const reason = this.validateMatchedMountHolder(holder, intent, proof, op === settledOp ? "uncertain" : "live");
+        if (reason || !intent || result.has(op)) throw refused(reason ?? "invalid or duplicate operation");
+        result.set(op, JSON.stringify([intent.workspace, intent.sandbox, intent.machine, intent.ownerRuntime, intent.ownerBoot,
+          intent.machineIncarnation, intent.sandboxGeneration]));
+      }
+      if (result.size !== byOp.size) throw refused("additional Store holders block recovery");
+      if (!(await Promise.race([timeout, ownerStopped()]))) throw refused("original container death not proven");
+      remaining();
+      return result;
+    };
+    try {
+      const pending = await inspect();
+      const released: string[] = [];
+      const confirm = (current: Map<string, string>) => {
+        if (pending.size !== current.size || [...pending].some(([op, identity]) => current.get(op) !== identity)) {
+          throw refused("holder set or owner changed");
+        }
+      };
+      for (const [op, identity] of pending) {
+        if (released.length) confirm(await inspect());
+        const key = JSON.stringify([storeKey, incarnation, project, branch, branchId, op, identity]);
+        this.persistRecoveryOps(key, { settleRequested: [op] });
+        const settled = await repair("settle", op);
+        if (settled.action !== "settle" || settled.operation !== op || settled.status !== "uncertain") throw refused("invalid settle reply");
+        this.persistRecoveryOps(key, { settled: [op] });
+        confirm(await inspect(op));
+        const done = await repair("release", op);
+        if (done.action !== "release" || done.operation !== op || done.status !== "done") throw refused("invalid release reply");
+        pending.delete(op);
+        released.push(op);
+      }
+      return released;
+    } catch (error) {
+      if (error instanceof SandboxError && error.issues && "holders" in Object(error.issues)) throw error;
+      throw refused(formatSandboxFailure(sandboxFailure(error), error).slice(0, 900));
+    } finally {
+      clearTimeout(timer);
+      controller.abort();
     }
-    if (input.branch && input.branch !== "main" && input.branch !== "work") {
-      const removed = await this.removeBranch({ branch: input.branch, project });
-      return { unmounted, branchRemoved: removed.removed, ...(removed.alreadyMissing ? { alreadyMissing: true } : {}) };
+  }
+
+  private async verifyRemoval(proof: Retirement, check: RemovalCheck): Promise<boolean> {
+    const { branch, branchId, project, forkedFrom } = proof;
+    const conflict = (kind: string): never => {
+      throw new SandboxError("workspace_conflict", { command: "branch remove", errorClass: "cli_conflict", conflict: { kind, target: branch } });
+    };
+    const inspect = async () => {
+      const value = await this.client.layerfsBranchInspect!({ project, branch });
+      if (value.branch !== branch || value.project !== project) return conflict("branch_mismatch");
+      if (typeof value.exists !== "boolean") return conflict("invalid_inspection");
+      if (value.exists) {
+        if (check.mode === "absent_verified") return conflict("branch_reappeared");
+        if (value.branchId?.toLowerCase() !== branchId) return conflict("branch_id_mismatch");
+        if (forkedFrom && value.forkedFrom?.toLowerCase() !== forkedFrom) return conflict("fork_mismatch");
+      }
+      return value;
+    };
+    const before = await inspect();
+    if (!before.exists) return false;
+    const head = before.headCommit ?? before.baseLayer;
+    if (check.mode === "merged_into") {
+      if (!head || head !== check.expectedHead || check.intoBranch === branch) return conflict("head_moved");
+      const target = () => this.client.layerfsBranchInspect!({ project, branch: check.intoBranch });
+      const first = await target();
+      if (!first.exists || !first.headCommit || !first.branchId || first.branch !== check.intoBranch || first.project !== project) return conflict("target_missing");
+      const ancestor = await this.client.layerfsCommitInBranch!({ project, commit: head, branch: check.intoBranch });
+      const last = await target();
+      if (!ancestor.found || !ancestor.isAncestor || ancestor.branch !== check.intoBranch || ancestor.commit !== head
+        || last.branch !== first.branch || last.project !== project || !last.exists || last.headCommit !== first.headCommit || last.branchId !== first.branchId) {
+        return conflict("not_merged");
+      }
+    } else if (check.mode === "unmodified") {
+      if (!head || head !== check.baselineCommit || forkedFrom !== check.baselineCommit) return conflict("baseline_mismatch");
+      const diff = await this.client.layerfsBranchDiff!({ project, ref: branch, from: check.baselineCommit, limit: 100 });
+      if (diff.items.length || diff.nextCursor) return conflict("unmerged_changes");
+    } else if (check.mode !== "force") {
+      return conflict("invalid_verification");
     }
-    return { unmounted };
+    const after = await inspect();
+    if (!after.exists || after.headCommit !== before.headCommit || after.baseLayer !== before.baseLayer) return conflict("head_moved");
+    return true;
+  }
+
+  async recoverDeadMountHoldersAndRemoveBranch(input: {
+    mountKey?: string; branch: string; project?: string; expectedStoreKey: string; expectedBranchId?: string;
+    expectedForkedFrom?: string; verifyPreRemove: RemovalCheck; retirement?: Retirement;
+    discard?: boolean; ownerKind: "shared" | "isolated"; childSandboxName?: string;
+    ownerDeadProof: { taskNotRunning: boolean; noSiblingRefs: boolean };
+  }) {
+    const { project = "workspace", branch, expectedStoreKey: storeKey, verifyPreRemove: check } = input;
+    if (!isValidLayerfsBranchName(project) || !isValidLayerfsBranchName(branch) || branch === "main" || branch === "work"
+      || !check || !["merged_into", "unmodified", "absent_verified", "force"].includes(check.mode)
+      || (input.discard === true && check.mode !== "force" && !branch.startsWith("sn-") && check.mode !== "absent_verified")
+      || input.ownerDeadProof?.taskNotRunning !== true || input.ownerDeadProof.noSiblingRefs !== true
+      || (input.ownerKind !== "shared" && input.ownerKind !== "isolated")
+      || (input.expectedForkedFrom !== undefined && !isValidLayerfsCommitRef(input.expectedForkedFrom))) throw new Error("invalid_request");
+    this.assertLayerfsCapable("layerfsBranchRemove");
+    this.assertLayerfsCapable("layerfsBranchInspect");
+    const branches = check.mode === "merged_into" ? [branch, check.intoBranch] : [branch];
+    return this.wrapTaggedRpc(() => this.withBranchesLock(project, branches, async () => {
+      if (storeKey !== this.layerfsKey() || this.storeBinding?.branch === branch) throw new Error("workspace_conflict");
+      const sub = input.mountKey ? this.subMounts.get(input.mountKey) : undefined;
+      if (sub && (sub.branch !== branch || sub.project !== project)) throw new Error("workspace_conflict");
+      this.fenceBranch(project, branch);
+      const stoppedBeforeStart = this.ctx.container?.running === false;
+      return this.trackActivity(() => this.serialHistory(async () => {
+        const identity = async (): Promise<Retirement> => {
+          if (storeKey !== this.layerfsKey()) throw new Error("workspace_conflict");
+          const state = await inspectLayerfsStoreState(this.env, storeKey, { project });
+          if (!state?.projectStack || state.incarnation === null) throw new Error("persistence_failed");
+          const branchId = deriveLayerfsBranchId(state.projectStack.stackId, branch);
+          if (input.expectedBranchId !== undefined && branchId !== input.expectedBranchId.toLowerCase()) throw new Error("workspace_conflict");
+          return { storeKey, incarnation: state.incarnation, project, branch, branchId, forkedFrom: input.expectedForkedFrom?.toLowerCase() ?? null };
+        };
+        const retirement = await identity();
+        const bound = this.ctx.storage.sql.exec<{ proof: string | null; retired: number }>(
+          "SELECT proof, retired FROM layerfs_fences WHERE store_key=? AND project=? AND branch=?", storeKey, project, branch,
+        ).one();
+        const serialized = JSON.stringify(retirement);
+        if ((bound.proof && bound.proof !== serialized) || (input.retirement && Object.entries(retirement).some(
+          ([key, value]) => input.retirement![key as keyof Retirement] !== value,
+        ))) throw new Error("workspace_conflict");
+        this.ctx.storage.sql.exec("UPDATE layerfs_fences SET proof=? WHERE store_key=? AND project=? AND branch=?", serialized, storeKey, project, branch);
+        const verification: RemovalCheck = bound.retired || input.retirement ? { mode: "absent_verified" } : check;
+        if (verification.mode === "absent_verified") await this.verifyRemoval(retirement, verification);
+        const unmounted = bound.retired ? false : await this.unmountSubMountsForBranch(project, branch, input.mountKey, input.discard === true);
+        const ownerStopped = async () => {
+          if (input.ownerKind === "isolated") {
+            if (!input.childSandboxName) return false;
+            return await this.env.SANDBOX.getByName(input.childSandboxName).isContainerRunning() === false;
+          }
+          if (!stoppedBeforeStart || !input.mountKey) return false;
+          if (this.ctx.container?.running === false) return true;
+          const short = sha256Hex(input.mountKey).slice(0, 12);
+          const st = await this.client.layerfsBranchStatus!({ project, branch, mountName: `ws_${short}`, mountPath: `/workspaces/m/${short}` });
+          return st.mounted === false;
+        };
+        const verifyIdentity = async () => {
+          if (JSON.stringify(await identity()) !== serialized) throw new Error("workspace_conflict");
+        };
+        const remove = async () => {
+          await verifyIdentity();
+          if (input.ownerKind === "isolated" && !await ownerStopped()) throw new Error("workspace_conflict");
+          if (!await this.verifyRemoval(retirement, verification)) return true;
+          const result = await this.client.layerfsBranchRemove!({ project, branch });
+          if (result.removed !== true || result.branch !== branch) throw new Error("persistence_failed");
+          return Boolean(result.alreadyMissing);
+        };
+        let releasedOps: string[] = [];
+        let alreadyMissing: boolean;
+        try {
+          alreadyMissing = await remove();
+        } catch (error) {
+          const issues = error instanceof SandboxError ? error.issues as { cliCode?: string; cliDetailCode?: string; command?: string } | undefined : undefined;
+          if (!(error instanceof SandboxError) || sandboxFailure(error) !== "workspace_conflict" || issues?.command !== "branch remove"
+            || ![issues.cliCode, issues.cliDetailCode].some(code => code === "InUse" || code === "MountsActive" || code === "Unresolved")
+            || !this.client.layerfsRepairMountHolders) throw error;
+          releasedOps = await this.repairDeadHolders(retirement, ownerStopped, error);
+          alreadyMissing = await remove();
+        }
+        await verifyIdentity();
+        await this.verifyRemoval(retirement, { mode: "absent_verified" });
+        this.ctx.storage.sql.exec("UPDATE layerfs_fences SET retired=1 WHERE store_key=? AND project=? AND branch=?", storeKey, project, branch);
+        this.forgetDetachedBranch(project, branch);
+        return { unmounted, branchRemoved: true, retirement, alreadyMissing, newlySettleRequestedOps: releasedOps, newlySettledOps: releasedOps, releasedOps };
+      }), { touchContainerIdle: true });
+    }));
   }
   async exportAsset(path: string, scope: string, name?: string): Promise<AssetRef> {
     const file = path.startsWith("r2://") ? { bytes: await this.readObject(path), name: path.split("/").at(-1)! } : await this.readBlob(path);
@@ -1581,6 +2487,7 @@ export class SandboxDO extends DurableObject<Env> {
     | WorkspacePrewarmOutcome
     | { status: "skipped"; reason: "disabled" | "storage_scope" | "cooldown" | "budget" | "sandbox_unavailable" }
   > {
+    if (this.storeBinding) this.assertAccessible(this.storeBinding.project, this.storeBinding.branch);
     if (this.prewarmInFlightPromise) {
       const outcome = await this.prewarmInFlightPromise;
       if (outcome.status === "skipped") return outcome;
@@ -1737,19 +2644,114 @@ export class SandboxDO extends DurableObject<Env> {
     await this.reconcileAlarm().catch(() => {});
     return { cancelled, reset };
   }
-  private async destroyRuntime(reason: "explicit_stop" | "observed_stopped" = "explicit_stop", destroyReason = "reset sandbox container"): Promise<boolean> {
-    const c = this.ctx.container;
-    this.ready = false;
-    this.bootedInstance = null;
-    this.prewarmLease = null;
-    this.lastRealActivityAt = 0;
-    ++this.runtimeGeneration;
-    for (const sub of this.subMounts.values()) sub.workspace.clearHydrated();
-    const running = Boolean(c?.running);
-    if (running) await c!.destroy(destroyReason);
-    await this.mutateLifecycleState(s => { settleEpisodeOnStop(s, Date.now(), reason); }).catch(() => {});
-    await this.reconcileAlarm().catch(() => {});
-    return running;
+  private async unmountAllBeforeDestroy(defaultAlreadyUnmounted = false, forceDestroy = false): Promise<void> {
+    if (this.currentStorage !== "layerfs" || !this.ctx.container?.running) return;
+    await this.destroyUnmountContext.run(true, async () => {
+      const deadline = Date.now() + 18_000;
+      const unmountOne = async (
+        label: string,
+        client: SandboxClient,
+        opts: { mountName: string; mountPath: string; discard: boolean },
+        onSuccess: () => void,
+      ) => {
+        const rem = deadline - Date.now();
+        if (rem <= 250 || !client.layerfsUnmount) {
+          if (forceDestroy) return;
+          throw new SandboxError("persistence_failed", { command: "workspace unmount", errorClass: "timeout", detail: label });
+        }
+        const stepBudget = Math.min(5_000, rem);
+        const controller = new AbortController();
+        let timerId: ReturnType<typeof setTimeout> | undefined;
+        try {
+          const res = await Promise.race([
+            client.layerfsUnmount({ ...opts, timeoutMs: stepBudget, signal: controller.signal }),
+            new Promise<never>((_, reject) => {
+              timerId = setTimeout(() => {
+                const err = new Error(`unmount_timeout:${label}`);
+                controller.abort(err);
+                reject(err);
+              }, stepBudget);
+            }),
+          ]);
+          if (!res) throw new SandboxError("persistence_failed");
+          if (res.unmounted !== true || res.stillMounted) {
+            throw new SandboxError("workspace_conflict", {
+              command: "workspace unmount",
+              errorClass: res.errorClass ?? "cli_busy",
+              ...(res.cliCode ? { cliCode: res.cliCode } : {}),
+              ...(res.cliDetailCode ? { cliDetailCode: res.cliDetailCode } : {}),
+              ...(res.stillMounted !== undefined ? { stillMounted: res.stillMounted } : {}),
+              ...(res.detail ? { detail: res.detail } : {}),
+            });
+          }
+          onSuccess();
+        } catch (error) {
+          logDiag(this.env, this.ctx, {
+            level: "warn",
+            subsystem: "sandbox",
+            actor: this.alertScope(),
+            event: "sandbox_destroy_unmount_failed",
+            error,
+            detail: { label },
+          });
+          if (!forceDestroy) throw error;
+        } finally {
+          if (timerId !== undefined) clearTimeout(timerId);
+        }
+      };
+
+      for (const sub of this.subMounts.values()) {
+        if (!sub.detached) {
+          await unmountOne(
+            sub.mountName,
+            sub.client,
+            { mountName: sub.mountName, mountPath: sub.mountPath, discard: sub.readOnly },
+            () => sub.workspace.clearHydrated(),
+          );
+        }
+      }
+      if (!defaultAlreadyUnmounted) {
+        await unmountOne(
+          "ws",
+          this.client,
+          { mountName: "ws", mountPath: WORKSPACE_ROOT, discard: Boolean(this.storeBinding?.readOnly) },
+          () => this.workspace.clearHydrated(),
+        );
+      }
+    });
+  }
+  private async destroyRuntime(
+    reason: "explicit_stop" | "observed_stopped" = "explicit_stop",
+    destroyReason = "reset sandbox container",
+    options?: { defaultAlreadyUnmounted?: boolean; forceDestroy?: boolean },
+  ): Promise<boolean> {
+    if (this.stopInFlight) return this.stopInFlight;
+    let run!: Promise<boolean>;
+    run = (async () => {
+      this.stopping = true;
+      try {
+        await this.startInFlight?.catch(() => {});
+        const c = this.ctx.container;
+        await this.unmountAllBeforeDestroy(options?.defaultAlreadyUnmounted, options?.forceDestroy);
+        this.ready = false;
+        this.bootedInstance = null;
+        this.prewarmLease = null;
+        this.lastRealActivityAt = 0;
+        ++this.runtimeGeneration;
+        const running = Boolean(c?.running);
+        if (running) await c!.destroy(destroyReason);
+        this.workspace.clearHydrated();
+        for (const sub of this.subMounts.values()) sub.workspace.clearHydrated();
+        await this.mutateLifecycleState(s => { settleEpisodeOnStop(s, Date.now(), reason); }).catch(() => {});
+        await this.reconcileAlarm().catch(() => {});
+        return running;
+      } finally {
+        this.stopping = false;
+        if (this.stopInFlight === run) this.stopInFlight = null;
+      }
+    })();
+    this.stopInFlight = run;
+    return run;
   }
   gc(options?: Parameters<WorkspaceManager["gc"]>[0]) { return this.workspace.gc(options); }
   resetRuntime() {
@@ -1770,11 +2772,11 @@ export class SandboxDO extends DurableObject<Env> {
     if (this.storeBinding) throw new Error("cannot_reset_borrowed_store");
     if (this.currentStorage !== "layerfs") throw new Error("invalid_request");
     this.abortPendingPrewarm("reset_layerfs");
-    await this.clearSubMounts();
+    await this.clearSubMounts({ discard: true, strict: true });
     return this.workspace.resetLayerfs(async () => {
       if (this.storeBinding) throw new Error("cannot_reset_borrowed_store");
       if (this.currentStorage !== "layerfs") throw new Error("invalid_request");
-      await this.clearSubMounts();
+      await this.clearSubMounts({ discard: true, strict: true });
       const previousStoreKey = this.layerfsKey();
       const deletedObjects = await this.purgeLayerfsStore(previousStoreKey, { runGc: false });
       const nextEpoch = this.storeEpoch + 1;
@@ -1788,17 +2790,15 @@ export class SandboxDO extends DurableObject<Env> {
       return { reset: true as const, previousStoreKey, storeKey, storeEpoch: nextEpoch, deletedObjects };
     });
   }
-  async purge(): Promise<{ clearedScratch: boolean; reset: boolean; deletedObjects: number }> {
+  async purge(options: { discard?: boolean } = {}): Promise<{ clearedScratch: boolean; reset: boolean; deletedObjects: number }> {
+    const discard = options.discard ?? true;
     this.abortPendingPrewarm("purge");
-    await this.clearSubMounts();
+    await this.clearSubMounts({ discard, strict: true });
     const hadStoreBinding = Boolean(this.storeBinding);
-    if (hadStoreBinding) {
-      await this.workspace.unmountOnly(true).catch(() => {});
-    }
-    const ws = await this.workspace.purge();
+    const ws = await this.workspace.purge({ discard });
     this.ctx.storage.sql.exec("DELETE FROM workspace_store_binding");
     this.storeBinding = null;
-    this.stackIdCache.clear();
+    this.stackInfoCache.clear();
     this.mountProbeUntil = 0;
     const nextEpoch = hadStoreBinding ? this.storeEpoch : this.storeEpoch + 1;
     this.ctx.storage.sql.exec(

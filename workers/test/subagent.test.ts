@@ -26,12 +26,13 @@ import { createRegistry } from "@earendil-works/pi-durable";
 import { Check } from "typebox/value";
 import { installDelegatedCapabilities } from "../src/mcp/delegated";
 import { workspaceExecutionEnv } from "../src/sandbox/execution-env";
-import { isValidLayerfsBranchName, isValidLayerfsCommitOrBranchRef, isValidLayerfsCommitRef } from "../src/sandbox/layerfs-identity";
+import { deriveLayerfsBranchId, isValidLayerfsBranchName, isValidLayerfsCommitOrBranchRef, isValidLayerfsCommitRef } from "../src/sandbox/layerfs-identity";
 import { SandboxToolCreateSchema } from "../src/sandbox/resources";
 import { sha256Hex } from "../src/shared/hash";
 import { createSubagentCapabilityHost } from "../src/mcp/delegated";
 import { ModelAlarm } from "../src/models";
 import { toolNames } from "../src/mcp/config";
+import { SandboxError } from "../src/sandbox/client";
 import { SandboxDO } from "../src/sandbox/do";
 import { defaultSandboxLifecyclePolicy } from "../src/sandbox/lifecycle";
 import { CloudflareWorkspaceResourcesDO, defaultSandboxId } from "../src/sandbox/resources";
@@ -1411,6 +1412,8 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
     const C_MERGED_PARENT = "12" + "99".repeat(32);
 
     const branchHeads: Record<string, string | null> = { work: C_WORK_BASE };
+    const branchForkedFrom: Record<string, string | null> = { work: LAYER_0 };
+    const mergedAncestors: Record<string, Set<string>> = {};
     const mounts = new Map<string, { mountPath: string; branch: string; readOnly: boolean }>();
     const dirtyBranches = new Set<string>();
     const commitMounts: string[] = [];
@@ -1430,15 +1433,17 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
           if (body.discover !== true && !body.binding_key) {
             return Response.json({ code: "invalid_input" }, { status: 400 });
           }
-          return Response.json({ ok: true, head_seq: 1, snapshot_seq: null, compacted_seq: 0 });
+          return Response.json({ ok: true, incarnation: 1, head_seq: 1, snapshot_seq: null, compacted_seq: 0 });
         }
         if (u.pathname.endsWith("/v1/sync")) {
           const afterSeq = Number(u.searchParams.get("after_seq") ?? "0");
           return Response.json(afterSeq === 0 ? {
             reset_required: false,
-            entries: [{ seq: 1, kind: "initialize_layerstack", payload: { layer_stack: { id: stackId, name: "workspace" } } }],
+            incarnation: 1,
+            head_seq: 1,
+            entries: [{ seq: 1, kind: "initialize_layerstack", payload: { layer_stack: { id: stackId, name: "workspace", scope: "51".repeat(32) } } }],
             has_more: false,
-          } : { reset_required: false, entries: [], has_more: false });
+          } : { reset_required: false, incarnation: 1, head_seq: 1, entries: [], has_more: false });
         }
         return Response.json({ entries: [], has_more: false });
       },
@@ -1450,13 +1455,15 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
       PUBLIC_ORIGIN: "https://joule.test",
     };
 
-    const makeRuntime = (opts: { mountKey: string; mountName: string; rootPath: string; readOnly: boolean }) => ({
+    const makeRuntime = (opts: { containerId?: string; mountKey: string; mountName: string; rootPath: string; readOnly: boolean }) => {
+      const mKey = (mName?: string) => `${opts.containerId ?? "parent"}:${mName ?? opts.mountName}`;
+      return {
       ...sandboxRuntimeFixture().client,
       async layerfsMount(cfg: { branch?: string; forkFrom?: string; baselineCommit?: string; mountName?: string; mountPath?: string; readOnly?: boolean }) {
         if (cfg.branch && !isValidLayerfsBranchName(cfg.branch)) throw new Error("invalid_request");
         if (cfg.forkFrom && !isValidLayerfsCommitOrBranchRef(cfg.forkFrom)) throw new Error("invalid_request");
         if (cfg.baselineCommit !== undefined && !isValidLayerfsCommitRef(cfg.baselineCommit)) throw new Error("invalid_request");
-        mounts.set(cfg.mountName ?? opts.mountName, {
+        mounts.set(mKey(cfg.mountName), {
           mountPath: cfg.mountPath ?? opts.rootPath,
           branch: cfg.branch ?? "work",
           readOnly: Boolean(cfg.readOnly),
@@ -1467,7 +1474,7 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
         if (cOpts?.readOnly || opts.readOnly) return { status: "skipped" as const, committed: false, commit: null };
         const mName = cOpts?.mountName ?? opts.mountName;
         commitMounts.push(mName);
-        const m = mounts.get(mName);
+        const m = mounts.get(mKey(mName));
         if (m?.branch === "work") parentDirty = false;
         if (m) {
           dirtyBranches.delete(m.branch);
@@ -1476,33 +1483,64 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
         return { status: "committed" as const, committed: true, commit: m ? (branchHeads[m.branch] ?? C_WORK_BASE) : C_WORK_BASE };
       },
       async layerfsUnmount(uOpts?: { mountName?: string }) {
-        if (uOpts?.mountName) mounts.delete(uOpts.mountName);
+        mounts.delete(mKey(uOpts?.mountName));
+        return { unmounted: true, stillMounted: false };
       },
       async layerfsRemount(cfg: { branch?: string }) {
         if (cfg.branch) remountBranches.push(cfg.branch);
         return { mounted: true as const, path: "/workspace" };
       },
-      async layerfsBranchStatus(sOpts: { branch: string; mountName?: string }) {
+      async layerfsBranchStatus(sOpts: { branch: string; mountName?: string; skipWorkspaceStatus?: boolean }) {
         if (!isValidLayerfsBranchName(sOpts.branch)) throw new Error("invalid_request");
-        const dirty = sOpts.branch === "work" ? parentDirty : dirtyBranches.has(sOpts.branch);
+        const m = sOpts.skipWorkspaceStatus ? undefined : mounts.get(mKey(sOpts.mountName));
+        const isMounted = Boolean(m && m.branch === sOpts.branch);
+        const dirty = isMounted && (sOpts.branch === "work" ? parentDirty : dirtyBranches.has(sOpts.branch));
         return {
           project: "workspace",
           branch: sOpts.branch,
           headCommit: branchHeads[sOpts.branch] ?? null,
           baseLayer: LAYER_0,
-          mounted: mounts.has(sOpts.mountName ?? opts.mountName),
+          mounted: isMounted,
           dirty,
           changesCount: dirty ? 1 : 0,
           branchMoved: false,
           mountName: sOpts.mountName ?? opts.mountName,
         };
       },
+      async layerfsBranchInspect(iOpts: { branch: string }) {
+        const head = branchHeads[iOpts.branch];
+        if (!head && iOpts.branch !== "work") {
+          return { exists: false, project: "workspace", branch: iOpts.branch };
+        }
+        return {
+          exists: true,
+          project: "workspace",
+          branch: iOpts.branch,
+          branchId: deriveLayerfsBranchId(stackId, iOpts.branch),
+          headCommit: head ?? C_WORK_BASE,
+          baseLayer: LAYER_0,
+          forkedFrom: branchForkedFrom[iOpts.branch] ?? C_WORK_BASE,
+        };
+      },
+      async layerfsCommitInBranch(cOpts: { commit: string; branch: string }) {
+        const isAncestor = mergedAncestors[cOpts.branch]?.has(cOpts.commit)
+          || cOpts.commit === branchHeads[cOpts.branch];
+        return {
+          project: "workspace",
+          commit: cOpts.commit,
+          branch: cOpts.branch,
+          found: true,
+          isAncestor: Boolean(isAncestor),
+        };
+      },
       async layerfsBranchFork(fOpts: { branch: string; forkFrom?: string; baselineCommit?: string }) {
         if (!isValidLayerfsBranchName(fOpts.branch)) throw new Error("invalid_request");
         if (fOpts.forkFrom && !isValidLayerfsCommitOrBranchRef(fOpts.forkFrom)) throw new Error("invalid_request");
         if (fOpts.baselineCommit !== undefined && !isValidLayerfsCommitRef(fOpts.baselineCommit)) throw new Error("invalid_request");
-        branchHeads[fOpts.branch] = fOpts.baselineCommit ?? branchHeads.work ?? C_WORK_BASE;
-        return { branch: fOpts.branch, commit: branchHeads[fOpts.branch] ?? null, base: branchHeads.work ?? null, outcome: "forked" as const };
+        const origin = fOpts.baselineCommit ?? (fOpts.forkFrom ? branchHeads[fOpts.forkFrom] : undefined) ?? branchHeads.work ?? C_WORK_BASE;
+        branchHeads[fOpts.branch] = origin;
+        branchForkedFrom[fOpts.branch] = origin;
+        return { branch: fOpts.branch, commit: origin, base: branchHeads.work ?? null, branchId: deriveLayerfsBranchId(stackId, fOpts.branch), forkedFrom: origin, outcome: "forked" as const };
       },
       async layerfsBranchDiff(dOpts: { ref: string; from?: string }) {
         if (!isValidLayerfsCommitOrBranchRef(dOpts.ref) || (dOpts.from !== undefined && !isValidLayerfsCommitOrBranchRef(dOpts.from))) {
@@ -1528,8 +1566,12 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
             conflicts: [{ path: "src/feature.ts", kind: "content" }],
           };
         }
+        const prevInto = branchHeads[mOpts.into] ?? C_WORK_BASE;
+        const fromHead = branchHeads[mOpts.from] ?? C_WORK_BASE;
+        mergedAncestors[mOpts.into] ??= new Set();
+        mergedAncestors[mOpts.into]!.add(fromHead);
         branchHeads[mOpts.into] = C_MERGED_PARENT;
-        return { status: "merged" as const, branch: mOpts.into, commit: C_MERGED_PARENT, overwritten: [], overwrittenCount: 0 };
+        return { status: "merged" as const, branch: mOpts.into, commit: C_MERGED_PARENT, parent: prevInto, secondParent: fromHead, overwritten: [], overwrittenCount: 0 };
       },
       async layerfsBranchRemove(rOpts: { branch: string }) {
         cleanupOrder.push(`remove:${rOpts.branch}`);
@@ -1546,7 +1588,8 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
       async readFile(p: string) {
         return { text: filesByPath.get(p) ?? "ok", startLine: 1, endLine: 1, totalLines: 1 };
       },
-    });
+    };
+    };
 
     await runInDurableObject(parentSbx, inst => {
       Object.assign((inst as unknown as { env: Record<string, unknown> }).env, lfsEnv);
@@ -1556,16 +1599,16 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
         createSubClient: (rec: { mountKey: string; mountName: string; mountPath: string; readOnly: boolean }) => unknown;
         workspace: { deps: Record<string, unknown> };
       };
-      const def = makeRuntime({ mountKey: "default", mountName: "ws", rootPath: "/workspace", readOnly: false });
+      const def = makeRuntime({ containerId: "parent", mountKey: "default", mountName: "ws", rootPath: "/workspace", readOnly: false });
       internal.client = def;
-      internal.isContainerReady = () => mounts.has("ws");
-      internal.createSubClient = rec => makeRuntime({ mountKey: rec.mountKey, mountName: rec.mountName, rootPath: rec.mountPath, readOnly: rec.readOnly });
+      internal.isContainerReady = () => mounts.has("parent:ws");
+      internal.createSubClient = rec => makeRuntime({ containerId: "parent", mountKey: rec.mountKey, mountName: rec.mountName, rootPath: rec.mountPath, readOnly: rec.readOnly });
       internal.workspace.deps.runtime = def;
-      internal.workspace.deps.runtimeReady = () => mounts.has("ws");
-      internal.workspace.deps.resetRuntime = async () => { mounts.delete("ws"); return true; };
+      internal.workspace.deps.runtimeReady = () => mounts.has("parent:ws");
+      internal.workspace.deps.resetRuntime = async () => { mounts.delete("parent:ws"); return true; };
     });
     await parentSbx.setStorageMode("layerfs");
-    mounts.set("ws", { mountPath: "/workspace", branch: "work", readOnly: false });
+    mounts.set("parent:ws", { mountPath: "/workspace", branch: "work", readOnly: false });
 
     // Pre-wire expected isolated child SandboxDOs for 2 writers + 1 reader
     const wireIsoChild = async (taskId: string, readOnly: boolean) => {
@@ -1578,11 +1621,16 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
           client: unknown;
           workspace: { deps: Record<string, unknown> };
         };
-        const def = makeRuntime({ mountKey: "default", mountName: "ws", rootPath: "/workspace", readOnly });
+        let running = true;
+        Object.defineProperty((inst as unknown as { ctx: object }).ctx, "container", {
+          configurable: true, value: { get running() { return running; }, async destroy() { running = false; cleanupOrder.push(`stop:${taskId}`); }, async setInactivityTimeout() {} },
+        });
+        const def = makeRuntime({ containerId: taskId, mountKey: "default", mountName: "ws", rootPath: "/workspace", readOnly });
         internal.client = def;
         internal.workspace.deps.runtime = def;
-        internal.workspace.deps.runtimeReady = () => true;
+        internal.workspace.deps.runtimeReady = () => running;
         internal.workspace.deps.resetRuntime = async () => {
+          mounts.delete(`${taskId}:ws`);
           cleanupOrder.push(`purge:${taskId}`);
           return true;
         };
@@ -1791,6 +1839,16 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
       }, mkApi("task-grand-shared"), ctx);
       grandSharedId = idOf((resGrandShared.output?.[0] as { text: string }).text);
 
+      const inherited = branchAccess!.capabilities;
+      const hostEnv = (host.subagentHost as unknown as { deps: { env: typeof env } }).deps.env;
+      const innerParentSbx = hostEnv.SANDBOX.getByName(parentResource.name);
+      const innerResourcesDo = hostEnv.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner");
+      const beforeRollback = await innerParentSbx.subMountSummary();
+      await host.subagentHost.cleanupWorkspaceOnFailedSpawn("unsaved-grandchild", inherited);
+      expect(await innerParentSbx.subMountSummary()).toEqual(beforeRollback);
+      expect(await innerResourcesDo.get("owner", parentResource.id)).not.toBeNull();
+      expect(removedBranches).not.toContain(branchWs!.branch);
+
       // While running, merge & reclaim are refused
       const mergeRunning = await tool.execute({ action: "merge", id: branchId }, mkApi("m-run"), ctx);
       expect(mergeRunning.isError).toBe(true);
@@ -1927,7 +1985,6 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
       const reclaimPinnedForce = await tool.execute({ action: "reclaim", id: snapId, force: true }, mkApi("rec-pin-ok"), ctx);
       expect(reclaimPinnedForce.isError).not.toBe(true);
 
-      // Force-reclaim unmerged isolated branch purges child DO BEFORE removing branch on parent (release mount lease first)
       cleanupOrder.length = 0;
       const reclaimIsoForce = await tool.execute({ action: "reclaim", id: isoBranchSubId, force: true }, mkApi("rec-iso-force"), ctx);
       expect(reclaimIsoForce.isError).not.toBe(true);
@@ -1935,8 +1992,10 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
     expect(await resourcesDo.get("owner", isoBranchSbxId)).toBeNull();
     const purgeIdx = cleanupOrder.indexOf("purge:task-iso-branch");
     const removeIdx = cleanupOrder.indexOf(`remove:${isoBranchName}`);
-    expect(purgeIdx).toBeGreaterThanOrEqual(0);
-    expect(removeIdx).toBeGreaterThan(purgeIdx);
+    const stopIdx = cleanupOrder.indexOf("stop:task-iso-branch");
+    expect(stopIdx).toBeGreaterThanOrEqual(0);
+    expect(removeIdx).toBeGreaterThan(stopIdx);
+    expect(purgeIdx).toBeGreaterThan(removeIdx);
 
     // Parent sandbox STILL protected while un-reclaimed children existed, now deletable once all reclaimed!
     try {
@@ -1978,15 +2037,17 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
             if (body.discover !== true && !body.binding_key) {
               return Response.json({ code: "invalid_input" }, { status: 400 });
             }
-            return Response.json({ ok: true, head_seq: 1, snapshot_seq: null, compacted_seq: 0 });
+            return Response.json({ ok: true, incarnation: 1, head_seq: 1, snapshot_seq: null, compacted_seq: 0 });
           }
           if (u.pathname.endsWith("/v1/sync")) {
             const afterSeq = Number(u.searchParams.get("after_seq") ?? "0");
             return Response.json(afterSeq === 0 ? {
               reset_required: false,
-              entries: [{ seq: 1, kind: "initialize_layerstack", payload: { layer_stack: { id: stackId, name: "workspace" } } }],
+              incarnation: 1,
+              head_seq: 1,
+              entries: [{ seq: 1, kind: "initialize_layerstack", payload: { layer_stack: { id: stackId, name: "workspace", scope: "52".repeat(32) } } }],
               has_more: false,
-            } : { reset_required: false, entries: [], has_more: false });
+            } : { reset_required: false, incarnation: 1, head_seq: 1, entries: [], has_more: false });
           }
           return Response.json({ entries: [], has_more: false });
         },
@@ -2000,27 +2061,56 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
     const C_UNK_NEXT = "12" + "22".repeat(32);
     const C_UNK_MERGE = "12" + "33".repeat(32);
     const LAYER_UNK_0 = "32" + "11".repeat(32);
+    const unkHeads = new Map<string, string>([["work", C_UNK_0]]);
+    const unkMerged = new Set<string>();
     const makeRt = () => ({
       ...sandboxRuntimeFixture().client,
       async layerfsMount(cfg: { mountName?: string; mountPath?: string }) {
         mounts.set(cfg.mountName ?? "ws", true);
         return { mounted: true as const, path: cfg.mountPath ?? "/workspace" };
       },
-      async layerfsCommit() {
+      async layerfsCommit(_msg: string, cOpts?: { mountName?: string }) {
         if (commitThrow) {
           commitGateEntered = true;
           await new Promise<void>(resolve => { releaseCommit = resolve; });
         }
         return { status: "committed" as const, committed: true, commit: C_UNK_NEXT };
       },
-      async layerfsUnmount() {},
+      async layerfsUnmount() { return { unmounted: true }; },
       async layerfsBranchStatus(s: { branch: string; mountName?: string }) {
-        return { project: "workspace", branch: s.branch, headCommit: C_UNK_0, baseLayer: LAYER_UNK_0, mounted: true, dirty: false, changesCount: 0, branchMoved: false, mountName: s.mountName ?? "ws" };
+        return { project: "workspace", branch: s.branch, headCommit: unkHeads.get(s.branch) ?? C_UNK_0, baseLayer: LAYER_UNK_0, mounted: true, dirty: false, changesCount: 0, branchMoved: false, mountName: s.mountName ?? "ws" };
       },
-      async layerfsBranchFork(f: { branch: string }) { return { branch: f.branch, commit: C_UNK_0, base: C_UNK_0, outcome: "forked" as const }; },
+      async layerfsBranchInspect(iOpts: { branch: string }) {
+        const head = unkHeads.get(iOpts.branch);
+        if (!head && iOpts.branch !== "work") return { exists: false, project: "workspace", branch: iOpts.branch };
+        return {
+          exists: true,
+          project: "workspace",
+          branch: iOpts.branch,
+          branchId: deriveLayerfsBranchId(stackId, iOpts.branch),
+          headCommit: head ?? C_UNK_0,
+          baseLayer: LAYER_UNK_0,
+          forkedFrom: C_UNK_0,
+        };
+      },
+      async layerfsCommitInBranch(cOpts: { commit: string }) {
+        return { project: "workspace", commit: cOpts.commit, branch: "work", found: true, isAncestor: unkMerged.has(cOpts.commit) };
+      },
+      async layerfsBranchFork(f: { branch: string }) {
+        unkHeads.set(f.branch, C_UNK_0);
+        return { branch: f.branch, commit: C_UNK_0, base: C_UNK_0, branchId: deriveLayerfsBranchId(stackId, f.branch), forkedFrom: C_UNK_0, outcome: "forked" as const };
+      },
       async layerfsBranchDiff() { return { from: C_UNK_0, to: C_UNK_NEXT, items: [{ path: "x.ts", change: "modified" }], nextCursor: null }; },
-      async layerfsBranchMerge(m: { into: string }) { return { status: "merged" as const, branch: m.into, commit: C_UNK_MERGE, overwritten: [], overwrittenCount: 0 }; },
-      async layerfsBranchRemove(r: { branch: string }) { return { removed: true, branch: r.branch }; },
+      async layerfsBranchMerge(m: { into: string; from: string }) {
+        const fromHead = unkHeads.get(m.from) ?? C_UNK_0;
+        unkMerged.add(fromHead);
+        unkHeads.set(m.into, C_UNK_MERGE);
+        return { status: "merged" as const, branch: m.into, commit: C_UNK_MERGE, parent: C_UNK_0, secondParent: fromHead, overwritten: [], overwrittenCount: 0 };
+      },
+      async layerfsBranchRemove(r: { branch: string }) {
+        unkHeads.delete(r.branch);
+        return { removed: true, branch: r.branch };
+      },
       async exec() {
         execEntered = true;
         await new Promise<void>(resolve => { releaseExec = resolve; });
@@ -2191,13 +2281,14 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
     const C_MERGED = "12" + "77".repeat(32);
 
     const branchHeads: Record<string, string | null> = { work: C_BASE };
+    const mergedCommits = new Set<string>();
     const mounts = new Map<string, { branch: string; readOnly: boolean; path: string }>();
     const dirtyBranches = new Set<string>(["work"]);
     const committedDiffs = new Map<string, Array<{ path: string; change: string }>>();
     const failBranches = new Set<string>();
     const activeGatewayIntents = new Map<string, Record<string, unknown>>();
     const changeLog: Array<{ seq: number; kind: string; payload: Record<string, unknown> }> = [
-      { seq: 1, kind: "initialize_layerstack", payload: { layer_stack: { id: stackId, name: "workspace" } } },
+      { seq: 1, kind: "initialize_layerstack", payload: { layer_stack: { id: stackId, name: "workspace", scope: "53".repeat(32) } } },
     ];
     let childSubMountAttempts = 0;
 
@@ -2209,11 +2300,11 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
         const body = txt ? JSON.parse(txt) as Record<string, unknown> : {};
         if (u.pathname.endsWith("/v1/health")) return Response.json({ ok: true });
         if (u.pathname.endsWith("/v1/open")) {
-          return Response.json({ ok: true, head_seq: changeLog.at(-1)?.seq ?? 0, snapshot_seq: null, compacted_seq: 0 });
+          return Response.json({ ok: true, incarnation: 1, head_seq: changeLog.at(-1)?.seq ?? 0, snapshot_seq: null, compacted_seq: 0 });
         }
         if (u.pathname.endsWith("/v1/sync")) {
           const afterSeq = Number(u.searchParams.get("after_seq") ?? "0");
-          return Response.json({ reset_required: false, entries: changeLog.filter(e => e.seq > afterSeq), has_more: false });
+          return Response.json({ reset_required: false, incarnation: 1, head_seq: changeLog.at(-1)?.seq ?? 0, entries: changeLog.filter(e => e.seq > afterSeq), has_more: false });
         }
         if (u.pathname.endsWith("/v1/lease/heartbeat")) {
           return Response.json({ lease_id: body.lease_id, active: body.release !== true, expires_ms: Date.now() + 60_000 });
@@ -2222,10 +2313,11 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
           if (body.op === "gc_register_mount") {
             const intent = body.intent as Record<string, unknown>;
             activeGatewayIntents.set(String(intent.op_id).toLowerCase(), intent);
-            changeLog.push({ seq: changeLog.length + 1, kind: "gc_register", payload: intent });
+            changeLog.push({ seq: changeLog.length + 1, kind: "gc_register", payload: { ...intent, state: "live", uncertain: 0, evidence: null } });
             return Response.json({ markers: { kind: "not_read" } });
           }
           if (body.op === "gc_release") {
+            changeLog.push({ seq: changeLog.length + 1, kind: "gc_release", payload: { op_id: body.op_id } });
             return Response.json({ released: activeGatewayIntents.delete(String(body.op_id).toLowerCase()) });
           }
           if (body.op === "gc_remove_branch") {
@@ -2265,7 +2357,7 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
         headers: { Authorization: `Bearer ${cfg.storeToken}`, "Content-Type": "application/json" },
         body: JSON.stringify({
           op: "gc_register_mount",
-          intent: { op_id: opHex, kind: "mount", scope_kind: "branch", scope_id: bId, project_id: stackId, branch: cfg.branch },
+          intent: { op_id: opHex, kind: "mount", scope_kind: "branch", scope_id: bId, branch: cfg.branch, project: "workspace", workspace: "ab".repeat(32), sandbox: "host", machine: "linux-host", owner_runtime: "pid:100@1", owner_boot: "boot:1" },
           stack: stackId,
         }),
       }), gwEnv);
@@ -2309,6 +2401,7 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
             mountedCfg = null;
           }
           mounts.delete(uOpts?.mountName ?? opts.mountName);
+          return { unmounted: true, stillMounted: false };
         },
         async layerfsRemount(cfg: { branch?: string }) {
           mounts.set("ws", { branch: cfg.branch ?? "work", readOnly: false, path: "/workspace" });
@@ -2329,16 +2422,35 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
             mountName: sOpts.mountName ?? opts.mountName,
           };
         },
+        async layerfsBranchInspect(iOpts: { branch: string }) {
+          const head = branchHeads[iOpts.branch];
+          if (!head && iOpts.branch !== "work") return { exists: false, project: "workspace", branch: iOpts.branch };
+          return {
+            exists: true,
+            project: "workspace",
+            branch: iOpts.branch,
+            branchId: deriveLayerfsBranchId(stackId, iOpts.branch),
+            headCommit: head ?? C_BASE,
+            baseLayer: LAYER_0,
+            forkedFrom: C_BASE,
+          };
+        },
+        async layerfsCommitInBranch(cOpts: { commit: string }) {
+          return { project: "workspace", commit: cOpts.commit, branch: "work", found: true, isAncestor: mergedCommits.has(cOpts.commit) };
+        },
         async layerfsBranchFork(fOpts: { branch: string; baselineCommit?: string }) {
           branchHeads[fOpts.branch] = fOpts.baselineCommit ?? C_BASE;
-          return { branch: fOpts.branch, commit: branchHeads[fOpts.branch] ?? null, base: LAYER_0, outcome: "forked" as const };
+          return { branch: fOpts.branch, commit: branchHeads[fOpts.branch] ?? null, base: LAYER_0, branchId: deriveLayerfsBranchId(stackId, fOpts.branch), forkedFrom: branchHeads[fOpts.branch] ?? null, outcome: "forked" as const };
         },
         async layerfsBranchDiff(dOpts: { ref: string }) {
           return { from: C_BASE, to: branchHeads[dOpts.ref] ?? null, items: committedDiffs.get(dOpts.ref) ?? [], nextCursor: null };
         },
         async layerfsBranchMerge(mOpts: { into: string; from: string }) {
+          const fromHead = branchHeads[mOpts.from] ?? C_BASE;
+          mergedCommits.add(fromHead);
+          const prevInto = branchHeads[mOpts.into] ?? C_BASE;
           branchHeads[mOpts.into] = C_MERGED;
-          return { status: "merged" as const, branch: mOpts.into, commit: C_MERGED, overwritten: [], overwrittenCount: 0 };
+          return { status: "merged" as const, branch: mOpts.into, commit: C_MERGED, parent: prevInto, secondParent: fromHead, overwritten: [], overwrittenCount: 0 };
         },
         async layerfsBranchRemove(rOpts: { branch: string }) {
           const branchId = deriveLayerfsBranchId(stackId, rOpts.branch);
@@ -2393,10 +2505,14 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
       await runInDurableObject(env.SANDBOX.getByName(childName), inst => {
         Object.assign((inst as unknown as { env: Record<string, unknown> }).env, lfsEnv);
         const internal = inst as unknown as { client: unknown; workspace: { deps: Record<string, unknown> } };
+        let running = true;
+        Object.defineProperty((inst as unknown as { ctx: object }).ctx, "container", {
+          configurable: true, value: { get running() { return running; }, async destroy() { running = false; }, async setInactivityTimeout() {} },
+        });
         const def = makeMockClient({ mountName: "ws", rootPath: "/workspace", readOnly, gwOpHex });
         internal.client = def;
         internal.workspace.deps.runtime = def;
-        internal.workspace.deps.runtimeReady = () => mounts.has("ws") || true;
+        internal.workspace.deps.runtimeReady = () => running;
         internal.workspace.deps.resetRuntime = async () => true;
       });
     };
@@ -2492,6 +2608,554 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
       expect(activeGatewayIntents.size).toBe(0);
       expect((await tool.execute({ action: "reclaim", id: sharedWriterId, force: true }, mkApi("r-sw"), ctx)).isError).not.toBe(true);
     });
+
+    try {
+      expect((await admin("DELETE", `/admin/threads/owner/workspace/resources/${parentResource.id}`)).status).toBe(200);
+    } finally {
+      hold.open();
+    }
+  });
+
+  it("persists a merge across remount failure and retains nine blocked workspaces until external holder release", async () => {
+    const { deriveLayerfsBranchId } = await import("../src/sandbox/layerfs-identity");
+    const hold = gate();
+    fakeRemote();
+    twoModels([], [{ text: "done", after: hold.promise }]);
+    await login();
+    await seedThreadInput("owner", 10000002, 904);
+
+    const resourcesDo = env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner");
+    const parentResource = await resourcesDo.create("owner", "layerfs-239-9tasks", { label: "parent", storage: "layerfs" });
+    const parentSbx = env.SANDBOX.getByName(parentResource.name);
+    const stackId = "31" + "77".repeat(16);
+    const LAYER_0 = "32" + "01".repeat(32);
+    const C_BASE = "12" + "10".repeat(32);
+    const C_WORK_CUR = "12" + "20".repeat(32);
+
+    type BranchState = {
+      exists: boolean;
+      head: string;
+      dirty?: boolean;
+      ancestors: Record<string, Set<string>>;
+      diffs: Array<{ path: string; change: string }>;
+      holder?: { op: string; kind: string; status: string; uncertain: boolean; safe: boolean; liveness?: string };
+    };
+    const branches = new Map<string, BranchState>();
+    const syncEntries: Array<{ seq: number; kind: string; payload: Record<string, unknown> }> = [
+      { seq: 1, kind: "initialize_layerstack", payload: { layer_stack: { id: stackId, name: "workspace", scope: "54".repeat(32) } } },
+    ];
+    let remountShouldDeny = false;
+    let parentRunning = true;
+    const repairOps: Array<{ branch: string; action: string; op?: string }> = [];
+    const mergeCalls: Array<{ from: string; into: string }> = [];
+
+    const mockStore = {
+      async fetch(req: RequestInfo | URL, init?: RequestInit) {
+        const u = new URL(typeof req === "string" ? req : req instanceof URL ? req.href : req.url);
+        const bodyTxt = req instanceof Request ? await req.clone().text() : typeof init?.body === "string" ? init.body : "";
+        const body = bodyTxt ? JSON.parse(bodyTxt) as { discover?: boolean } : {};
+        if (u.pathname.endsWith("/v1/open")) {
+          if (body.discover !== true) return Response.json({ code: "invalid_input" }, { status: 400 });
+          return Response.json({ ok: true, incarnation: 1, head_seq: syncEntries.at(-1)?.seq ?? 1, snapshot_seq: null, compacted_seq: 0 });
+        }
+        if (u.pathname.endsWith("/v1/sync")) {
+          const afterSeq = Number(u.searchParams.get("after_seq") ?? "0");
+          return Response.json({
+            reset_required: false,
+            incarnation: 1,
+            head_seq: syncEntries.at(-1)?.seq ?? 1,
+            entries: syncEntries.filter(e => e.seq > afterSeq),
+            has_more: false,
+          });
+        }
+        return Response.json({ ok: true });
+      },
+    };
+
+    const setBranch = (name: string, state: BranchState) => {
+      branches.set(name, state);
+      if (state.holder) {
+        syncEntries.push({
+          seq: syncEntries.length + 1,
+          kind: "gc_register",
+          payload: {
+            op_id: state.holder.op,
+            kind: state.holder.kind,
+            scope_kind: "branch",
+            scope_id: deriveLayerfsBranchId(stackId, name),
+            project: "workspace",
+            branch: name,
+            workspace: "dd".repeat(32),
+            sandbox: "host",
+            machine: "linux-host",
+            owner_runtime: "pid:100@1",
+            owner_boot: "boot:1",
+            evidence: "place:v1;inc=inc:1",
+            state: state.holder.status,
+            uncertain: state.holder.uncertain ? 1 : 0,
+          },
+        });
+        if (state.holder.uncertain) {
+          syncEntries.push({ seq: syncEntries.length + 1, kind: "gc_mark_uncertain", payload: { op_id: state.holder.op } });
+        }
+      }
+    };
+
+    const mockClient = {
+      ...sandboxRuntimeFixture().client,
+      async layerfsMount() { return { mounted: true as const, path: "/workspace" }; },
+      async layerfsUnmount() { return { unmounted: true, stillMounted: false }; },
+      async layerfsRemount() {
+        if (remountShouldDeny) {
+          throw new SandboxError("permission_denied", {
+            command: "workspace mount",
+            errorClass: "fs_permission",
+            detail: "EACCES on fuse mount dir",
+          });
+        }
+        return { mounted: true as const, path: "/workspace" };
+      },
+      async layerfsBranchStatus(sOpts: { branch: string; mountName?: string; skipWorkspaceStatus?: boolean }) {
+        const st = branches.get(sOpts.branch);
+        const mounted = parentRunning && !sOpts.skipWorkspaceStatus && sOpts.branch === "work";
+        const dirty = Boolean(st?.dirty);
+        return {
+          project: "workspace",
+          branch: sOpts.branch,
+          headCommit: st?.head ?? (sOpts.branch === "work" ? C_WORK_CUR : C_BASE),
+          baseLayer: LAYER_0,
+          mounted,
+          dirty,
+          changesCount: dirty ? 1 : 0,
+          branchMoved: false,
+          mountName: sOpts.mountName ?? "ws",
+        };
+      },
+      async layerfsBranchInspect(iOpts: { branch: string }) {
+        if (iOpts.branch === "work" || iOpts.branch === "alt-target") {
+          return { exists: true, project: "workspace", branch: iOpts.branch, branchId: deriveLayerfsBranchId(stackId, iOpts.branch), headCommit: C_WORK_CUR, baseLayer: LAYER_0 };
+        }
+        const st = branches.get(iOpts.branch);
+        if (!st || !st.exists) return { exists: false, project: "workspace", branch: iOpts.branch };
+        return {
+          exists: true,
+          project: "workspace",
+          branch: iOpts.branch,
+          branchId: deriveLayerfsBranchId(stackId, iOpts.branch),
+          headCommit: st.head,
+          baseLayer: LAYER_0,
+          forkedFrom: C_BASE,
+        };
+      },
+      async layerfsCommitInBranch(cOpts: { commit: string; branch: string }) {
+        let isAncestor = false;
+        for (const st of branches.values()) {
+          const set = st.ancestors[cOpts.branch];
+          if (set?.has(cOpts.commit)) isAncestor = true;
+        }
+        return { project: "workspace", commit: cOpts.commit, branch: cOpts.branch, found: true, isAncestor, ...(isAncestor ? {} : { cliDetailCode: "NotInHistory" as const }) };
+      },
+      async layerfsBranchDiff(dOpts: { ref: string }) {
+        const st = branches.get(dOpts.ref);
+        return { from: C_BASE, to: st?.head ?? null, items: st?.diffs ?? [], nextCursor: null };
+      },
+      async layerfsBranchMerge(mOpts: { into: string; from: string }) {
+        mergeCalls.push({ from: mOpts.from, into: mOpts.into });
+        const st = branches.get(mOpts.from);
+        const mergeCommit = "12" + sha256Hex(`merge:${mOpts.from}:${mOpts.into}`).slice(0, 64);
+        if (st) {
+          st.ancestors[mOpts.into] ??= new Set();
+          st.ancestors[mOpts.into]!.add(st.head);
+        }
+        return { status: "merged" as const, branch: mOpts.into, commit: mergeCommit, parent: C_WORK_CUR, secondParent: st?.head ?? C_BASE, overwritten: [], overwrittenCount: 0 };
+      },
+      async layerfsBranchRemove(rOpts: { branch: string }) {
+        const st = branches.get(rOpts.branch);
+        if (!st || !st.exists) return { removed: true, branch: rOpts.branch, alreadyMissing: true };
+        if (st.holder) {
+          throw new SandboxError("workspace_conflict", {
+            command: "branch remove",
+            errorClass: "cli_busy",
+            cliCode: "InUse",
+            cliDetailCode: "MountsActive",
+            cliPhase: "gc_admission",
+            exitCode: 125,
+          });
+        }
+        st.exists = false;
+        return { removed: true, branch: rOpts.branch };
+      },
+      async layerfsRepairMountHolders(rOpts: { branch?: string; action: "preview" | "settle" | "release"; operation?: string }) {
+        const branch = rOpts.branch ?? "";
+        repairOps.push({ branch, action: rOpts.action, op: rOpts.operation });
+        const st = branches.get(branch);
+        if (rOpts.action === "preview") {
+          const h = st?.holder;
+          return {
+            action: "preview" as const,
+            project: "workspace",
+            branch,
+            branchId: deriveLayerfsBranchId(stackId, branch),
+            holders: h ? [{
+              operation: h.op,
+              kind: h.kind,
+              scopeKind: null,
+              scopeId: null,
+              project: "workspace",
+              branch,
+              workspace: "dd".repeat(32),
+              sandbox: "host",
+              machine: "linux-host",
+              ownerRuntime: "pid:100@1",
+              ownerBoot: "boot:1",
+              machineIncarnation: "inc:1",
+              status: h.status,
+              liveness: h.liveness ?? "uncertain",
+              uncertain: h.uncertain,
+              safe: h.safe,
+            }] : [],
+            nextCursor: null,
+          };
+        }
+        if (rOpts.action === "settle" && st?.holder) {
+          st.holder.status = "uncertain";
+          st.holder.uncertain = true;
+          syncEntries.push({ seq: syncEntries.length + 1, kind: "gc_mark_uncertain", payload: { op_id: st.holder.op } });
+          return { action: "settle" as const, project: "workspace", branch, holders: [], nextCursor: null, applied: true, operation: rOpts.operation ?? null, status: "uncertain" as const };
+        }
+        if (rOpts.action === "release" && st?.holder) {
+          syncEntries.push({ seq: syncEntries.length + 1, kind: "gc_release_done", payload: { op_id: st.holder.op } });
+          st.holder = undefined;
+          return { action: "release" as const, project: "workspace", branch, holders: [], nextCursor: null, applied: true, operation: rOpts.operation ?? null, status: "done" as const };
+        }
+        return { action: rOpts.action, project: "workspace", branch, holders: [], nextCursor: null };
+      },
+    };
+
+    const lfsEnv = {
+      LAYERFS_STORE: mockStore,
+      LAYERFS_STORE_TOKEN: "tok",
+      LAYERFS_SIGNING_KEY: "c".repeat(64),
+      PUBLIC_ORIGIN: "https://joule.test",
+    };
+
+    await runInDurableObject(parentSbx, inst => {
+      Object.assign((inst as unknown as { env: Record<string, unknown> }).env, lfsEnv);
+      const internal = inst as unknown as { client: unknown; isContainerReady: () => boolean; workspace: { deps: Record<string, unknown> } };
+      internal.client = mockClient;
+      internal.isContainerReady = () => parentRunning;
+      internal.workspace.deps.runtime = mockClient;
+      internal.workspace.deps.runtimeReady = () => parentRunning;
+    });
+    await parentSbx.setStorageMode("layerfs");
+    const realStoreKey = (await parentSbx.layerfsStoreIdentity()).storeKey;
+    const isoBlockedRes = await resourcesDo.create("owner", "iso-keep-on-fail", { label: "keep", storage: "layerfs", parentSandboxId: parentResource.id, branch: "sa-iso-keep" });
+    const runningChildren = new Set(["ret-merged-2"]);
+    for (const id of ["ret-merged-2", "ret-merged-3", "ret-snap-1", "ret-empty-2", "red-iso-keep"]) {
+      const name = id === "red-iso-keep" ? isoBlockedRes.name : "resource:" + sha256Hex(id);
+      await runInDurableObject(env.SANDBOX.getByName(name), child => {
+        Object.defineProperty((child as unknown as { ctx: object }).ctx, "container", {
+          configurable: true, value: { get running() { return runningChildren.has(id); }, async setInactivityTimeout() {} },
+        });
+      });
+    }
+
+    await runInDurableObject(thread("owner"), async inst => {
+      const host = inst as unknown as { initialize(): Promise<void>; database: { run(sql: string, ...args: unknown[]): Promise<unknown> }; subagents: ParentSubagents; subagentHost: ThreadSubagentRuntime };
+      await host.initialize();
+      const now = Date.now();
+      const seedTask = async (input: {
+        id: string;
+        mode: "branch" | "snapshot";
+        placement: "shared" | "isolated";
+        branch: string;
+        mergeStatus: "none" | "pending" | "merged" | "skipped";
+        reclaimStatus?: "active" | "blocked_unknown" | "blocked_pinned";
+        sandboxId?: string;
+        mountKey?: string;
+      }) => {
+        await host.database.run(
+          "INSERT INTO subagents(id, task, summary, created_at, status, ended_at, identity_json, origin_json, timeout_ms, deadline, child_version) VALUES (?, ?, ?, ?, 'done', ?, '{}', '{}', 60000, ?, 1)",
+          input.id, `task ${input.id}`, `summary ${input.id}`, now, now, now + 60000,
+        );
+        await host.database.run(
+          `INSERT INTO subagent_workspaces(subagent_id, parent_sandbox_id, mode, placement, storage_kind, store_key, project, parent_branch, branch, branch_id, sandbox_id, mount_key, mount_path, baseline_commit, head_commit, merge_status, reclaim_status, created_at, updated_at)
+           VALUES (?, ?, ?, ?, 'layerfs', ?, 'workspace', 'work', ?, ?, ?, ?, '/workspaces/m/sub', ?, ?, ?, ?, ?, ?)`,
+          input.id,
+          parentResource.id,
+          input.mode,
+          input.placement,
+          realStoreKey,
+          input.branch,
+          deriveLayerfsBranchId(stackId, input.branch),
+          input.sandboxId ?? (input.placement === "shared" ? parentResource.id : null),
+          input.mountKey ?? null,
+          C_BASE,
+          branches.get(input.branch)?.head ?? C_BASE,
+          input.mergeStatus,
+          input.reclaimStatus ?? "active",
+          now,
+          now,
+        );
+      };
+
+      const mergeSplitId = "sa-merge-remount-split";
+      const C_SPLIT_1 = "12" + "31".repeat(32);
+      const C_SPLIT_2 = "12" + "32".repeat(32);
+      setBranch("sa-split", { exists: true, head: C_SPLIT_1, ancestors: {}, diffs: [{ path: "a.txt", change: "added" }] });
+      await seedTask({ id: mergeSplitId, mode: "branch", placement: "shared", branch: "sa-split", mergeStatus: "pending", mountKey: "sub:split" });
+
+      remountShouldDeny = true;
+      const m1 = await host.subagentHost.mergeSubagentWorkspace(mergeSplitId, {});
+      expect(m1.error).not.toBe(true);
+      expect(m1.text).toContain("permission_denied");
+      const wsAfterM1 = await host.subagents.workspaceOf(mergeSplitId);
+      expect(wsAfterM1?.mergeStatus).toBe("merged");
+      expect(wsAfterM1?.mergeCommit).toBeTruthy();
+
+      const callsBeforeSkip = mergeCalls.length;
+      const mSkip = await host.subagentHost.mergeSubagentWorkspace(mergeSplitId, {});
+      expect(mSkip.text).toContain("幂等跳过");
+      expect(mergeCalls.length).toBe(callsBeforeSkip);
+
+      branches.get("sa-split")!.head = C_SPLIT_2;
+      remountShouldDeny = false;
+      const m2 = await host.subagentHost.mergeSubagentWorkspace(mergeSplitId, {});
+      expect(m2.error).not.toBe(true);
+      expect(mergeCalls.length).toBe(callsBeforeSkip + 1);
+      const mAlt = await host.subagentHost.mergeSubagentWorkspace(mergeSplitId, { targetBranch: "alt-target" });
+      expect(mAlt.error).toBe(true);
+      expect(mergeCalls.some(c => c.into === "alt-target")).toBe(false);
+      expect((await host.subagentHost.mergeSubagentWorkspace(mergeSplitId, { targetBranch: "sn-read" })).error).toBe(true);
+      await seedTask({ id: "snapshot-target", branch: "legacy-snapshot", placement: "shared", mode: "snapshot", mergeStatus: "none" });
+      expect((await host.subagentHost.mergeSubagentWorkspace(mergeSplitId, { targetBranch: "legacy-snapshot" })).error).toBe(true);
+      expect((await host.subagentHost.reclaimSubagentWorkspace("snapshot-target")).error).not.toBe(true);
+
+      parentRunning = false;
+      const nineIds: string[] = [];
+      for (let i = 0; i < 4; i++) {
+        const br = `sa-ret-merged-${i}`;
+        const head = "12" + `${40 + i}`.repeat(32);
+        const placement = i < 2 ? "shared" : "isolated";
+        setBranch(br, {
+          exists: true,
+          head,
+          ancestors: { work: new Set([head]) },
+          diffs: [{ path: `f${i}.txt`, change: "added" }],
+          holder: { op: `${10 + i}`.repeat(16), kind: "mount", status: "live", uncertain: false, safe: true },
+        });
+        const id = `ret-merged-${i}`;
+        nineIds.push(id);
+        await seedTask({
+          id,
+          mode: "branch",
+          placement,
+          branch: br,
+          mergeStatus: "pending",
+          sandboxId: placement === "isolated" ? "sbx:" + sha256Hex(id) : parentResource.id,
+          mountKey: placement === "shared" ? `sub:${id}` : undefined,
+        });
+      }
+      for (let i = 0; i < 2; i++) {
+        const br = `sn-ret-${i}`;
+        const placement = i === 0 ? "shared" : "isolated";
+        setBranch(br, {
+          exists: true,
+          head: C_BASE,
+          ancestors: {},
+          diffs: [],
+          holder: { op: `${20 + i}`.repeat(16), kind: "mount", status: "live", uncertain: false, safe: true },
+        });
+        const id = `ret-snap-${i}`;
+        nineIds.push(id);
+        await seedTask({
+          id,
+          mode: "snapshot",
+          placement,
+          branch: br,
+          mergeStatus: "none",
+          sandboxId: placement === "isolated" ? "sbx:" + sha256Hex(id) : parentResource.id,
+          mountKey: placement === "shared" ? `sub:${id}` : undefined,
+        });
+      }
+      for (let i = 0; i < 3; i++) {
+        const br = `sa-ret-empty-${i}`;
+        const placement = i < 2 ? "shared" : "isolated";
+        setBranch(br, {
+          exists: true,
+          head: C_BASE,
+          ancestors: {},
+          diffs: [],
+          holder: { op: `${30 + i}`.repeat(16), kind: "mount", status: "live", uncertain: false, safe: true },
+        });
+        const id = `ret-empty-${i}`;
+        nineIds.push(id);
+        await seedTask({
+          id,
+          mode: "branch",
+          placement,
+          branch: br,
+          mergeStatus: "skipped",
+          sandboxId: placement === "isolated" ? "sbx:" + sha256Hex(id) : parentResource.id,
+          mountKey: placement === "shared" ? `sub:${id}` : undefined,
+        });
+      }
+
+      expect((await host.subagentHost.reclaimSubagentWorkspace("ret-merged-2", { force: true })).error).toBe(true);
+      expect(repairOps).toHaveLength(0);
+      runningChildren.clear();
+      const externalRelease = (branch: string) => {
+        const state = branches.get(branch)!;
+        syncEntries.push({ seq: syncEntries.length + 1, kind: "gc_release_done", payload: { op_id: state.holder!.op } });
+        state.holder = undefined;
+      };
+      for (const sid of nineIds) {
+        const branch = (await host.subagents.workspaceOf(sid))!.branch!;
+        const refusal = await host.subagentHost.reclaimSubagentWorkspace(sid);
+        expect(refusal.error).toBe(true);
+        expect(refusal.text).toContain("MountsActive");
+        expect(refusal.text).toContain(branches.get(branch)!.holder!.op);
+        expect(branches.get(branch)?.exists).toBe(true);
+        expect((await host.subagents.workspaceRecoveryOf(sid)).branchRemoved).not.toBe(true);
+        expect(repairOps.every(c => c.action === "preview")).toBe(true);
+        externalRelease(branch);
+        const r = await host.subagentHost.reclaimSubagentWorkspace(sid);
+        expect(r.error).not.toBe(true);
+        expect((await host.subagents.workspaceOf(sid))?.reclaimStatus).toBe("reclaimed");
+      }
+      for (let i = 0; i < 4; i++) {
+        expect((await host.subagents.workspaceOf(`ret-merged-${i}`))?.mergeStatus).toBe("skipped");
+      }
+
+      setBranch("sa-uncertain", {
+        exists: true,
+        head: C_BASE,
+        ancestors: {},
+        diffs: [],
+        holder: { op: "44".repeat(16), kind: "mount", status: "uncertain", uncertain: true, safe: true },
+      });
+      await seedTask({ id: "red-uncertain", mode: "branch", placement: "shared", branch: "sa-uncertain", mergeStatus: "skipped" });
+      const rUnc = await host.subagentHost.reclaimSubagentWorkspace("red-uncertain");
+      expect(rUnc.error).toBe(true);
+      expect((await host.subagents.workspaceOf("red-uncertain"))?.reclaimStatus).toBe("active");
+
+      const C_LATE = "12" + "99".repeat(32);
+      setBranch("sa-late", { exists: true, head: C_LATE, ancestors: {}, diffs: [{ path: "late.txt", change: "added" }] });
+      await seedTask({ id: "red-late", mode: "branch", placement: "shared", branch: "sa-late", mergeStatus: "skipped" });
+      const rLate = await host.subagentHost.reclaimSubagentWorkspace("red-late");
+      expect(rLate.error).toBe(true);
+      expect(rLate.text).toContain("未合并");
+      expect((await host.subagents.workspaceOf("red-late"))?.reclaimPhase ?? "none").toBe("none");
+      await host.database.run(
+        `WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<55)
+         INSERT INTO subagents(id,task,summary,created_at,status,identity_json,origin_json,timeout_ms,deadline,child_version)
+         SELECT 'sibling-'||x,'sibling','sibling',?+x,'running','{}',CASE WHEN x=1 THEN ? ELSE '{}' END,60000,?,1 FROM n`,
+        now, JSON.stringify({ capabilities: { branch: "sa-late", sandboxId: parentResource.id } }), now + 60000,
+      );
+      expect(await host.subagents.hasActiveWorkspaceReference({ sandboxId: parentResource.id, runningOnly: true })).toBe(true);
+      expect((await host.subagentHost.reclaimSubagentWorkspace("red-late", { force: true })).error).toBe(true);
+      expect(branches.get("sa-late")?.exists).toBe(true);
+      await host.database.run("DELETE FROM subagents WHERE id LIKE 'sibling-%'");
+
+      setBranch("sa-iso-keep", {
+        exists: true,
+        head: C_BASE,
+        ancestors: {},
+        diffs: [],
+        holder: { op: "55".repeat(16), kind: "mount", status: "live", uncertain: false, safe: true, liveness: "live" },
+      });
+      await seedTask({
+        id: "red-iso-keep",
+        mode: "branch",
+        placement: "isolated",
+        branch: "sa-iso-keep",
+        mergeStatus: "pending",
+        reclaimStatus: "blocked_unknown",
+        sandboxId: isoBlockedRes.id,
+      });
+      const rForceBlocked = await host.subagentHost.reclaimSubagentWorkspace("red-iso-keep", { force: true });
+      expect(rForceBlocked.error).toBe(true);
+
+      const C_H1 = "12" + "61".repeat(32);
+      const C_H2 = "12" + "62".repeat(32);
+      setBranch("sa-post-merge-write", {
+        exists: true,
+        head: C_H1,
+        ancestors: { work: new Set([C_H1]) },
+        diffs: [{ path: "h2.txt", change: "added" }],
+      });
+      await seedTask({
+        id: "red-h1-h2",
+        mode: "branch",
+        placement: "shared",
+        branch: "sa-post-merge-write",
+        mergeStatus: "merged",
+      });
+      branches.get("sa-post-merge-write")!.head = C_H2;
+      const rH2Blocked = await host.subagentHost.reclaimSubagentWorkspace("red-h1-h2");
+      expect(rH2Blocked.error).toBe(true);
+      expect(rH2Blocked.text).toContain("未合并");
+
+      setBranch("sa-no-base", { exists: true, head: C_BASE, ancestors: {}, diffs: [] });
+      await seedTask({ id: "red-no-base", mode: "branch", placement: "shared", branch: "sa-no-base", mergeStatus: "skipped" });
+      await host.database.run("UPDATE subagent_workspaces SET baseline_commit=NULL WHERE subagent_id=?", "red-no-base");
+      const rNoBase = await host.subagentHost.reclaimSubagentWorkspace("red-no-base");
+      expect(rNoBase.error).toBe(true);
+      expect((await host.subagents.workspaceOf("red-no-base"))?.reclaimPhase).toBe("fencing");
+
+      await host.subagents.updateWorkspace("red-no-base", { reclaimPhase: "removing_branch" });
+      const fencedCode = await host.subagentHost.subagentCoding("red-no-base", { kind: "read", operationId: "r-fenced", path: "a.txt" });
+      expect(fencedCode.isError).toBe(true);
+      const fencedMerge = await host.subagentHost.mergeSubagentWorkspace("red-no-base", {});
+      expect(fencedMerge.error).toBe(true);
+      await host.subagents.updateWorkspace("red-no-base", { reclaimPhase: "none" });
+
+      const C_DIRTY = "12" + "71".repeat(32);
+      setBranch("sa-dirty-rollback", {
+        exists: true,
+        head: C_DIRTY,
+        dirty: true,
+        ancestors: {},
+        diffs: [{ path: "dirty.txt", change: "added" }],
+      });
+      await seedTask({ id: "red-dirty-rollback", mode: "branch", placement: "shared", branch: "sa-dirty-rollback", mergeStatus: "pending" });
+      const rDirty = await host.subagentHost.reclaimSubagentWorkspace("red-dirty-rollback");
+      expect(rDirty.error).toBe(true);
+      expect(rDirty.text).toContain("未提交修改");
+      expect((await host.subagents.workspaceOf("red-dirty-rollback"))?.reclaimPhase ?? "none").toBe("none");
+      const afterDirtyMerge = await host.subagentHost.mergeSubagentWorkspace("red-dirty-rollback", {});
+      expect(afterDirtyMerge.error).not.toBe(true);
+      branches.get("sa-dirty-rollback")!.dirty = false;
+      const sibSpy = vi.spyOn(host.subagents, "hasSiblingWorkspaceReference")
+        .mockResolvedValueOnce(false)
+        .mockResolvedValueOnce(true);
+      const rRace = await host.subagentHost.reclaimSubagentWorkspace("red-dirty-rollback");
+      sibSpy.mockRestore();
+      expect(rRace.error).toBe(true);
+      expect((await host.subagents.workspaceOf("red-dirty-rollback"))?.reclaimPhase ?? "none").toBe("none");
+      const rAfterDirty = await host.subagentHost.reclaimSubagentWorkspace("red-dirty-rollback");
+      expect(rAfterDirty.error).not.toBe(true);
+      expect((await host.subagents.workspaceOf("red-dirty-rollback"))?.reclaimStatus).toBe("reclaimed");
+    });
+    expect(await resourcesDo.get("owner", isoBlockedRes.id)).not.toBeNull();
+
+    expect((await admin("DELETE", `/admin/threads/owner/workspace/resources/${parentResource.id}`)).status).toBe(409);
+
+    await runInDurableObject(thread("owner"), async inst => {
+      const host = inst as unknown as { subagents: ParentSubagents; subagentHost: ThreadSubagentRuntime };
+      for (const name of ["sa-uncertain", "sa-iso-keep"]) {
+        const state = branches.get(name)!;
+        syncEntries.push({ seq: syncEntries.length + 1, kind: "gc_release_done", payload: { op_id: state.holder!.op } });
+        state.holder = undefined;
+      }
+      expect((await host.subagentHost.reclaimSubagentWorkspace("sa-merge-remount-split")).error).not.toBe(true);
+      expect((await host.subagentHost.reclaimSubagentWorkspace("red-uncertain")).error).not.toBe(true);
+      expect((await host.subagentHost.reclaimSubagentWorkspace("red-late", { force: true })).error).not.toBe(true);
+      expect((await host.subagentHost.reclaimSubagentWorkspace("red-iso-keep", { force: true })).error).not.toBe(true);
+      expect((await host.subagentHost.reclaimSubagentWorkspace("red-h1-h2", { force: true })).error).not.toBe(true);
+      expect((await host.subagentHost.reclaimSubagentWorkspace("red-no-base", { force: true })).error).not.toBe(true);
+    });
+    expect(await resourcesDo.get("owner", isoBlockedRes.id)).toBeNull();
 
     try {
       expect((await admin("DELETE", `/admin/threads/owner/workspace/resources/${parentResource.id}`)).status).toBe(200);

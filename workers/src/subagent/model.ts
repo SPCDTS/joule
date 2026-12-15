@@ -150,6 +150,7 @@ export type SubagentWorkspaceMode = "shared" | "isolated" | "branch" | "snapshot
 export type SubagentWorkspacePlacement = "shared" | "isolated";
 export type SubagentMergeStatus = "none" | "pending" | "merged" | "fast_forward" | "conflict" | "skipped";
 export type SubagentReclaimStatus = "active" | "reclaimed" | "blocked_unknown" | "blocked_pinned" | "failed";
+export type SubagentReclaimPhase = "none" | "fencing" | "detached" | "removing_branch" | "cleaning_resource" | "reclaimed";
 export type SubagentWorkspaceInfo = {
   parentSandboxId: string;
   mode: SubagentWorkspaceMode;
@@ -169,8 +170,10 @@ export type SubagentWorkspaceInfo = {
   diffSummary?: { files: number; paths: string[] };
   mergeStatus: SubagentMergeStatus;
   mergeCommit?: string | null;
+  mergeTargetBranch?: string | null;
   mergedAt?: number;
   reclaimStatus: SubagentReclaimStatus;
+  reclaimPhase?: SubagentReclaimPhase;
 };
 export type SubagentCapabilities = {
   sandboxId?: string;
