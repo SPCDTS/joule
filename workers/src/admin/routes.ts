@@ -193,18 +193,6 @@ const MindMemoryUpdateSchema = Type.Object({
   kind: Type.Optional(Type.String({ minLength: 1, maxLength: 40 })),
   subjectPersonId: Type.Optional(Type.Union([Type.String({ maxLength: 64 }), Type.Null()])),
 }, strict);
-type ThreadSubagentRow = Awaited<ReturnType<ReturnType<typeof threadView>["subagentList"]>>[number];
-function hasActiveSandboxRef(subs: ThreadSubagentRow[], sandboxId: string): boolean {
-  return subs.some(s =>
-    (s.status === "running" && (s.sandboxId === sandboxId || s.workspace?.parentSandboxId === sandboxId))
-    || Boolean(
-      s.workspace
-      && (s.workspace.mode === "branch" || s.workspace.mode === "snapshot")
-      && s.workspace.reclaimStatus !== "reclaimed"
-      && (s.workspace.sandboxId === sandboxId || s.workspace.parentSandboxId === sandboxId),
-    ),
-  );
-}
 const wsRoute = (method: AdminRoute["method"], suffix: string, fn: (api: ReturnType<typeof workspaceView>, ctx: AdminContext) => Promise<Response>): AdminRoute => ({
   method, path: new RegExp(`^/admin/threads/(?<thread>${THREAD_KEY})/workspace${suffix}$`),
   handle: async c => {
@@ -287,7 +275,7 @@ const ADMIN_ROUTES: AdminRoute[] = [
     const t = params.thread!;
     const [list, subs] = await Promise.all([
       env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner").list(t),
-      threadView(env, t).subagentList().catch(() => []),
+      threadView(env, t).subagentList(),
     ]);
     const runningBySandbox = new Map<string, number>();
     const activeBranchesBySandbox = new Map<string, number>();
@@ -333,8 +321,7 @@ const ADMIN_ROUTES: AdminRoute[] = [
     const resources = env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner");
     const resource = await resources.get(t, id);
     if (!resource) return json({ error: "not_found" }, 404);
-    const subs = await threadView(env, t).subagentList();
-    if (hasActiveSandboxRef(subs, id)) return json({ error: "sandbox_in_use" }, 409);
+    if (await threadView(env, t).hasActiveSandboxRef(id)) return json({ error: "sandbox_in_use" }, 409);
     await env.SANDBOX.getByName(resource.name).purge();
     await resources.delete(t, id);
     await threadView(env, t).markSandboxReclaimed(id).catch(() => {});
@@ -366,8 +353,7 @@ const ADMIN_ROUTES: AdminRoute[] = [
   wsRoute("POST", "/reset-layerfs", async (api, c) => {
     const t = c.params.thread!;
     const resourceId = c.url.searchParams.get("sandboxId") ?? defaultSandboxId(t);
-    const subs = await threadView(c.env, t).subagentList().catch(() => []);
-    if (hasActiveSandboxRef(subs, resourceId)) throw new Error("sandbox_in_use");
+    if (await threadView(c.env, t).hasActiveSandboxRef(resourceId)) throw new Error("sandbox_in_use");
     return json(await api.resetLayerfs());
   }),
   wsRoute("PUT", "/storage", async (api, c) => {
@@ -375,8 +361,7 @@ const ADMIN_ROUTES: AdminRoute[] = [
     if (storage === "layerfs" && !layerfsConfigured(c.env)) throw new Error("layerfs_unconfigured");
     const t = c.params.thread!;
     const resourceId = c.url.searchParams.get("sandboxId") ?? defaultSandboxId(t);
-    const subs = await threadView(c.env, t).subagentList().catch(() => []);
-    if (hasActiveSandboxRef(subs, resourceId)) throw new Error("sandbox_in_use");
+    if (await threadView(c.env, t).hasActiveSandboxRef(resourceId)) throw new Error("sandbox_in_use");
     const res = await api.setStorage(storage);
     await c.env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner").setStorage(t, resourceId, storage);
     return json(res);

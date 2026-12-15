@@ -1,9 +1,10 @@
 import { timingSafeEqual } from "node:crypto";
 import type { Env } from "../env";
-import { BodyLimitError, readBoundedBytes } from "../shared/http-body";
+import { BodyLimitError, readBoundedBytes, readBoundedJson } from "../shared/http-body";
 import {
   LAYERFS_BRANCH_ID_RE,
   LAYERFS_BRANCH_NAME_RE,
+  LAYERFS_INODE_SCOPE_RE,
   LAYERFS_STACK_ID_RE,
 } from "./layerfs-identity";
 import {
@@ -35,6 +36,7 @@ export const LAYERFS_BUCKET_NAME = "joule-layerfs";
 export const LAYERFS_DEFAULT_MAX_BYTES = 1024 * 1024 * 1024;
 export const LAYERFS_MAX_OBJECT_BYTES = 64 * 1024 * 1024;
 export const LAYERFS_MAX_STORE_BODY_BYTES = 32 * 1024 * 1024;
+export const LAYERFS_MAX_SYNC_RESPONSE_BYTES = 8 * 1024 * 1024;
 export const LAYERFS_UPSTREAM_TIMEOUT_MS = 30_000;
 export const LAYERFS_CREDENTIAL_TTL_MS = 2 * 3600_000;
 
@@ -48,13 +50,13 @@ const SCOPED_TOKEN_PREFIX = "lfs2";
 export type LayerfsAccessRole = "admin" | "branch_rw" | "ro";
 export type LayerfsCredentialScope =
   | { role?: "admin" }
-  | { role: "ro"; stackId?: string; branchId?: string; branch?: string }
-  | { role: "branch_rw"; branchId: string; stackId?: string; branch?: string };
+  | { role: "ro"; stackId?: string; branchId?: string; branch?: string; scopeId?: string }
+  | { role: "branch_rw"; branchId: string; stackId?: string; branch?: string; scopeId?: string };
 
 export type LayerfsTokenClaims =
   | { storeKey: string; expSec: number; role: "admin" }
-  | { storeKey: string; expSec: number; role: "ro"; stackId?: string; branchId?: string; branch?: string }
-  | { storeKey: string; expSec: number; role: "branch_rw"; branchId: string; stackId?: string; branch?: string };
+  | { storeKey: string; expSec: number; role: "ro"; stackId?: string; branchId?: string; branch?: string; scopeId?: string }
+  | { storeKey: string; expSec: number; role: "branch_rw"; branchId: string; stackId?: string; branch?: string; scopeId?: string };
 
 export interface LayerfsCredentials {
   storeKey: string;
@@ -138,10 +140,14 @@ async function deriveScopedR2SecretKey(signingKey: string, roleTag: "adm" | "rw"
   return toHex(await hmacSha256(signingKey, `layerfs-r2-v2:${roleTag}:${storeKey}:${expSec}`));
 }
 
-function normalizeScope(scope?: LayerfsCredentialScope): { role: "admin" } | { role: "ro"; stackId?: string; branchId?: string; branch?: string } | { role: "branch_rw"; branchId: string; stackId?: string; branch?: string } {
+function normalizeScope(scope?: LayerfsCredentialScope):
+  | { role: "admin" }
+  | { role: "ro"; stackId?: string; branchId?: string; branch?: string; scopeId?: string }
+  | { role: "branch_rw"; branchId: string; stackId?: string; branch?: string; scopeId?: string } {
   if (!scope || (scope.role !== "ro" && scope.role !== "branch_rw")) return { role: "admin" };
   if (scope.stackId !== undefined && !LAYERFS_STACK_ID_RE.test(scope.stackId)) throw new Error("invalid_request");
   if (scope.branch !== undefined && !LAYERFS_BRANCH_NAME_RE.test(scope.branch)) throw new Error("invalid_request");
+  if (scope.scopeId !== undefined && !LAYERFS_INODE_SCOPE_RE.test(scope.scopeId)) throw new Error("invalid_request");
   if (scope.role === "ro") {
     if (scope.branchId !== undefined && !LAYERFS_BRANCH_ID_RE.test(scope.branchId)) throw new Error("invalid_request");
     return {
@@ -149,6 +155,7 @@ function normalizeScope(scope?: LayerfsCredentialScope): { role: "admin" } | { r
       ...(scope.stackId ? { stackId: scope.stackId.toLowerCase() } : {}),
       ...(scope.branchId ? { branchId: scope.branchId.toLowerCase() } : {}),
       ...(scope.branch ? { branch: scope.branch } : {}),
+      ...(scope.scopeId ? { scopeId: scope.scopeId.toLowerCase() } : {}),
     };
   }
   if (!LAYERFS_BRANCH_ID_RE.test(scope.branchId)) throw new Error("invalid_request");
@@ -157,6 +164,7 @@ function normalizeScope(scope?: LayerfsCredentialScope): { role: "admin" } | { r
     branchId: scope.branchId.toLowerCase(),
     ...(scope.stackId ? { stackId: scope.stackId.toLowerCase() } : {}),
     ...(scope.branch ? { branch: scope.branch } : {}),
+    ...(scope.scopeId ? { scopeId: scope.scopeId.toLowerCase() } : {}),
   };
 }
 
@@ -203,6 +211,7 @@ export async function mintLayerfsCredentials(input: {
     ...(scope.branchId ? { b: scope.branchId } : {}),
     ...(scope.stackId ? { s: scope.stackId } : {}),
     ...(scope.branch ? { n: scope.branch } : {}),
+    ...(scope.scopeId ? { c: scope.scopeId } : {}),
   };
   const payloadB64 = toBase64Url(TEXT_ENCODER.encode(JSON.stringify(payload)));
   const [storeSig, r2SecretKey] = await Promise.all([
@@ -298,11 +307,12 @@ async function verifyStoreBearerToken(
     try { parsed = JSON.parse(TEXT_DECODER.decode(rawBytes)); } catch { return null; }
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
     const rec = parsed as Record<string, unknown>;
-    const tokenStoreKey = rec.k, expSec = rec.e, role = rec.r, branchId = rec.b, stackId = rec.s, branch = rec.n;
+    const tokenStoreKey = rec.k, expSec = rec.e, role = rec.r, branchId = rec.b, stackId = rec.s, branch = rec.n, scopeId = rec.c;
     if (typeof tokenStoreKey !== "string" || !(await timingSafeEqualStr(tokenStoreKey, expectedStoreKey))) return null;
     if (typeof expSec !== "number" || !Number.isSafeInteger(expSec) || expSec * 1000 <= nowMs) return null;
     if (stackId !== undefined && (typeof stackId !== "string" || !LAYERFS_STACK_ID_RE.test(stackId))) return null;
     if (branch !== undefined && (typeof branch !== "string" || !LAYERFS_BRANCH_NAME_RE.test(branch))) return null;
+    if (scopeId !== undefined && (typeof scopeId !== "string" || !LAYERFS_INODE_SCOPE_RE.test(scopeId))) return null;
     if (role === "admin") return { storeKey: expectedStoreKey, expSec, role: "admin" };
     if (role === "ro") {
       if (branchId !== undefined && (typeof branchId !== "string" || !LAYERFS_BRANCH_ID_RE.test(branchId))) return null;
@@ -311,6 +321,7 @@ async function verifyStoreBearerToken(
         ...(typeof stackId === "string" ? { stackId: stackId.toLowerCase() } : {}),
         ...(typeof branchId === "string" ? { branchId: branchId.toLowerCase() } : {}),
         ...(typeof branch === "string" ? { branch } : {}),
+        ...(typeof scopeId === "string" ? { scopeId: scopeId.toLowerCase() } : {}),
       };
     }
     if (role === "branch_rw" && typeof branchId === "string" && LAYERFS_BRANCH_ID_RE.test(branchId)) {
@@ -318,6 +329,7 @@ async function verifyStoreBearerToken(
         storeKey: expectedStoreKey, expSec, role: "branch_rw", branchId: branchId.toLowerCase(),
         ...(typeof stackId === "string" ? { stackId: stackId.toLowerCase() } : {}),
         ...(typeof branch === "string" ? { branch } : {}),
+        ...(typeof scopeId === "string" ? { scopeId: scopeId.toLowerCase() } : {}),
       };
     }
     return null;
@@ -462,6 +474,178 @@ const BRANCH_RW_METADATA_OPS = new Set(["reserve_inodes", "record_bindings", "re
 const BRANCH_RW_MUTATION_OPS = new Set(["commit_branch", "merge_into_branch"]);
 const SCOPED_MOUNT_GC_OPS = new Set(["gc_register_mount", "gc_release", "gc_mark_uncertain"]);
 const GC_OP_ID_RE = /^[0-9a-f]{32}$/i;
+const INODE_SCOPE_LOWER_HEX_RE = /^[0-9a-f]{64}$/;
+export const LAYERFS_RO_RESERVE_INODES_MAX_COUNT = 4096;
+export const LAYERFS_RO_RESERVE_INODES_MAX_OPS = 16;
+export const LAYERFS_RO_RESERVE_INODES_MAX_SERIALS = 32_768;
+const LAYERFS_RO_TOKEN_TRACK_LIMIT = 1024;
+const LAYERFS_RO_MAX_REGISTERED_LEASES_PER_TOKEN = 16;
+
+const roInodeReserveUsage = new Map<string, { ops: number; serials: number; expSec: number }>();
+const roRegisteredLeases = new Map<string, { leases: Set<string>; expSec: number }>();
+const proxyKeyLocks = new Map<string, Promise<void>>();
+
+async function withProxyKeyLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const prev = proxyKeyLocks.get(key) ?? Promise.resolve();
+  let release!: () => void;
+  const mine = new Promise<void>(resolve => { release = resolve; });
+  const tail = prev.then(() => mine, () => mine);
+  proxyKeyLocks.set(key, tail);
+  await prev.catch(() => {});
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (proxyKeyLocks.get(key) === tail) {
+      proxyKeyLocks.delete(key);
+    }
+  }
+}
+
+function canonicalizeBearerToken(authHeader: string | null): string | undefined {
+  const bearerMatch = /^Bearer\s+(.+)$/i.exec((authHeader ?? "").trim());
+  const raw = bearerMatch?.[1]?.trim();
+  if (!raw) return undefined;
+  const parts = raw.split(".");
+  if (parts.length === 4 && parts[0] === STORE_TOKEN_PREFIX) {
+    return `${parts[0]}.${parts[1]}.${parts[2]}.${parts[3]!.toLowerCase()}`;
+  }
+  if (parts.length === 3 && parts[0] === SCOPED_TOKEN_PREFIX) {
+    return `${parts[0]}.${parts[1]}.${parts[2]!.toLowerCase()}`;
+  }
+  return raw;
+}
+
+function pruneExpiredRoTracking(nowSec: number): void {
+  for (const [k, entry] of roInodeReserveUsage.entries()) {
+    if (entry.expSec <= nowSec) roInodeReserveUsage.delete(k);
+  }
+  for (const [k, entry] of roRegisteredLeases.entries()) {
+    if (entry.expSec <= nowSec) roRegisteredLeases.delete(k);
+  }
+}
+
+function consumeRoReserveInodeBudget(
+  tokenDigestKey: string,
+  expSec: number,
+  count: number,
+): { status: 403 | 429; code: string; message: string } | null {
+  const nowSec = Math.floor(Date.now() / 1000);
+  pruneExpiredRoTracking(nowSec);
+  if (!roInodeReserveUsage.has(tokenDigestKey) && roInodeReserveUsage.size >= LAYERFS_RO_TOKEN_TRACK_LIMIT) {
+    return {
+      status: 429,
+      code: "rate_limited",
+      message: "Read-only LayerFS token reserve_inodes tracking capacity reached",
+    };
+  }
+  const prev = roInodeReserveUsage.get(tokenDigestKey);
+  const current = prev && prev.expSec > nowSec ? prev : { ops: 0, serials: 0, expSec };
+  if (current.ops + 1 > LAYERFS_RO_RESERVE_INODES_MAX_OPS) {
+    return {
+      status: 403,
+      code: "readonly_token",
+      message: `Read-only LayerFS token reserve_inodes call budget (${LAYERFS_RO_RESERVE_INODES_MAX_OPS}) exhausted`,
+    };
+  }
+  if (current.serials + count > LAYERFS_RO_RESERVE_INODES_MAX_SERIALS) {
+    return {
+      status: 403,
+      code: "readonly_token",
+      message: `Read-only LayerFS token reserve_inodes serial budget (${LAYERFS_RO_RESERVE_INODES_MAX_SERIALS}) exhausted`,
+    };
+  }
+  roInodeReserveUsage.set(tokenDigestKey, {
+    ops: current.ops + 1,
+    serials: current.serials + count,
+    expSec: Math.max(current.expSec, expSec),
+  });
+  return null;
+}
+
+type PendingRoLeaseMutation = {
+  action: "register" | "release";
+  tokenDigestKey: string;
+  leaseId: string;
+  expSec: number;
+};
+
+function authorizeRoLeaseHeartbeat(
+  claims: Extract<LayerfsTokenClaims, { role: "ro" }>,
+  parsed: Record<string, unknown>,
+  tokenDigestKey: string | undefined,
+): StoreAuthResult {
+  const leaseId = typeof parsed.lease_id === "string" ? parsed.lease_id.trim() : "";
+  if (!leaseId || leaseId !== parsed.lease_id || leaseId.length > 256) {
+    return { error: storeJsonError(400, "invalid_input", "lease/heartbeat requires a valid lease_id") };
+  }
+  if (!tokenDigestKey) {
+    return { error: storeJsonError(401, "unauthorized", "missing bearer digest for read-only lease tracking") };
+  }
+  const nowSec = Math.floor(Date.now() / 1000);
+  pruneExpiredRoTracking(nowSec);
+  if (parsed.release === true) {
+    const entry = roRegisteredLeases.get(tokenDigestKey);
+    if (!entry || entry.expSec <= nowSec || !entry.leases.has(leaseId)) {
+      return { error: storeJsonError(403, "readonly_token", "Read-only LayerFS token can only release leases it registered") };
+    }
+    return {
+      roLeaseMutation: {
+        action: "release",
+        tokenDigestKey,
+        leaseId,
+        expSec: claims.expSec,
+      },
+    };
+  }
+  const machine = typeof parsed.machine === "string" ? parsed.machine.trim() : "";
+  const holder = typeof parsed.holder === "string" ? parsed.holder.trim() : "";
+  if (!machine || machine.length > 256 || !holder || holder.length > 256) {
+    return { error: storeJsonError(400, "invalid_input", "lease/heartbeat requires non-empty machine and holder") };
+  }
+  if (!roRegisteredLeases.has(tokenDigestKey) && roRegisteredLeases.size >= LAYERFS_RO_TOKEN_TRACK_LIMIT) {
+    return { error: storeJsonError(429, "rate_limited", "Read-only LayerFS lease tracking capacity reached") };
+  }
+  const entry = roRegisteredLeases.get(tokenDigestKey);
+  if (entry && entry.expSec > nowSec && !entry.leases.has(leaseId) && entry.leases.size >= LAYERFS_RO_MAX_REGISTERED_LEASES_PER_TOKEN) {
+    return { error: storeJsonError(403, "readonly_token", "Read-only LayerFS token registered lease limit exceeded") };
+  }
+  return {
+    roLeaseMutation: {
+      action: "register",
+      tokenDigestKey,
+      leaseId,
+      expSec: claims.expSec,
+    },
+  };
+}
+
+function applyRoLeaseMutationAfterUpstreamOk(mutation: PendingRoLeaseMutation): void {
+  const nowSec = Math.floor(Date.now() / 1000);
+  pruneExpiredRoTracking(nowSec);
+  if (mutation.action === "release") {
+    const entry = roRegisteredLeases.get(mutation.tokenDigestKey);
+    if (!entry) return;
+    entry.leases.delete(mutation.leaseId);
+    if (entry.leases.size === 0 || entry.expSec <= nowSec) {
+      roRegisteredLeases.delete(mutation.tokenDigestKey);
+    }
+    return;
+  }
+  let entry = roRegisteredLeases.get(mutation.tokenDigestKey);
+  if (!entry || entry.expSec <= nowSec) {
+    if (!roRegisteredLeases.has(mutation.tokenDigestKey) && roRegisteredLeases.size >= LAYERFS_RO_TOKEN_TRACK_LIMIT) {
+      return;
+    }
+    entry = { leases: new Set<string>(), expSec: mutation.expSec };
+    roRegisteredLeases.set(mutation.tokenDigestKey, entry);
+  }
+  if (!entry.leases.has(mutation.leaseId) && entry.leases.size >= LAYERFS_RO_MAX_REGISTERED_LEASES_PER_TOKEN) {
+    return;
+  }
+  entry.leases.add(mutation.leaseId);
+  entry.expSec = Math.max(entry.expSec, mutation.expSec);
+}
 
 function parseJsonBodyRecord(body: Uint8Array | undefined): Record<string, unknown> | null {
   if (!body) return null;
@@ -474,7 +658,73 @@ function parseJsonBodyRecord(body: Uint8Array | undefined): Record<string, unkno
 }
 
 type ScopedClaims = Extract<LayerfsTokenClaims, { role: "ro" | "branch_rw" }>;
-type StoreAuthResult = { error: Response } | { verifyMountOpId?: string };
+type RegisterMountVerification = {
+  opId: string;
+  kind: "mount";
+  scopeKind: "branch";
+  scopeId: string;
+  stackId: string | null;
+  branch: string | null;
+  intentBranch: string | null;
+  project: string | null;
+  workspace: string | null;
+  sandbox: string | null;
+  machine: string | null;
+  ownerRuntime: string | null;
+  ownerBoot: string | null;
+  machineIncarnation: string | null;
+  sandboxGeneration: string | null;
+};
+type StoreAuthResult =
+  | { error: Response }
+  | { verifyMountOpId?: string; verifyRegisterMount?: RegisterMountVerification; roLeaseMutation?: PendingRoLeaseMutation };
+
+function authorizeRoReserveInodes(
+  claims: Extract<LayerfsTokenClaims, { role: "ro" }>,
+  parsed: Record<string, unknown>,
+  tokenDigestKey?: string,
+): StoreAuthResult {
+  if (!claims.branchId || !claims.scopeId) {
+    return {
+      error: storeJsonError(
+        403,
+        "readonly_token",
+        "Read-only LayerFS token without branchId and project scopeId cannot reserve inodes",
+      ),
+    };
+  }
+  if (typeof parsed.scope !== "string" || !INODE_SCOPE_LOWER_HEX_RE.test(parsed.scope)) {
+    return { error: storeJsonError(400, "invalid_input", "reserve_inodes requires a 64-character lowercase hex scope") };
+  }
+  if (parsed.scope !== claims.scopeId) {
+    return {
+      error: storeJsonError(
+        403,
+        "readonly_token",
+        "Read-only LayerFS token reserve_inodes scope does not match assigned project scope",
+      ),
+    };
+  }
+  if (typeof parsed.count !== "number" || !Number.isSafeInteger(parsed.count) || parsed.count < 1) {
+    return { error: storeJsonError(400, "invalid_input", "reserve_inodes count must be a positive integer") };
+  }
+  if (parsed.count > LAYERFS_RO_RESERVE_INODES_MAX_COUNT) {
+    return {
+      error: storeJsonError(
+        403,
+        "readonly_token",
+        `Read-only LayerFS token reserve_inodes count ${parsed.count} exceeds limit ${LAYERFS_RO_RESERVE_INODES_MAX_COUNT}`,
+      ),
+    };
+  }
+  if (tokenDigestKey) {
+    const budgetError = consumeRoReserveInodeBudget(tokenDigestKey, claims.expSec, parsed.count);
+    if (budgetError) {
+      return { error: storeJsonError(budgetError.status, budgetError.code, budgetError.message) };
+    }
+  }
+  return {};
+}
 
 function scopedScopeError(role: ScopedClaims["role"], message: string): Response {
   return storeJsonError(403, role === "ro" ? "readonly_token" : "branch_scope_denied", message);
@@ -497,20 +747,59 @@ function authorizeScopedMountGcOp(
     if (typeof intent.op_id !== "string" || !GC_OP_ID_RE.test(intent.op_id)) {
       return { error: storeJsonError(400, "invalid_input", "invalid gc_register_mount intent.op_id") };
     }
+    if (
+      intent.generation != null
+      || (intent.uncertain != null && intent.uncertain !== false && intent.uncertain !== 0)
+      || (intent.state !== undefined && (typeof intent.state !== "string" || intent.state.toLowerCase() !== "live"))
+    ) {
+      return { error: scopedScopeError(claims.role, "Scoped token can only register live mount intents") };
+    }
     const scopeId = typeof intent.scope_id === "string" ? intent.scope_id.toLowerCase() : "";
     const projectId = typeof intent.project_id === "string" ? intent.project_id.toLowerCase() : null;
     const reqStack = typeof parsed.stack === "string" ? parsed.stack.toLowerCase() : null;
+    const intentBranch = typeof intent.branch === "string" && intent.branch ? intent.branch : null;
+    const project = asOptionalString(intent.project);
+    const workspace = asOptionalLowerString(intent.workspace);
+    const sandbox = asOptionalString(intent.sandbox);
+    const machine = asOptionalString(intent.machine);
+    const ownerRuntime = asOptionalString(intent.owner_runtime);
+    const ownerBoot = asOptionalString(intent.owner_boot);
+    const tokens = [intent.machine_incarnation, intent.sandbox_generation];
+    if (intent.evidence != null || tokens.some(v => v != null && (typeof v !== "string" || !v.trim() || v.includes(";")))) {
+      return { error: storeJsonError(400, "invalid_input", "invalid gc_register_mount intent.evidence") };
+    }
     if (
       intent.kind !== "mount"
       || intent.scope_kind !== "branch"
       || scopeId !== claims.branchId
       || (claims.stackId && ((intent.project_id !== undefined && intent.project_id !== null && projectId !== claims.stackId)
         || (parsed.stack !== undefined && parsed.stack !== null && reqStack !== claims.stackId)))
-      || (claims.branch && intent.branch !== undefined && intent.branch !== null && intent.branch !== claims.branch)
+      || (claims.branch && intentBranch !== claims.branch)
     ) {
       return { error: scopedScopeError(claims.role, "Scoped token can only register mount intent for its assigned branch") };
     }
-    return {};
+    if (!workspace || !/^[0-9a-f]{64}$/.test(workspace) || !sandbox?.trim() || !machine?.trim() || !ownerRuntime?.trim() || !ownerBoot?.trim()) {
+      return { error: storeJsonError(400, "invalid_input", "gc_register_mount requires workspace, sandbox, machine, owner_runtime, and owner_boot") };
+    }
+    return {
+      verifyRegisterMount: {
+        opId: intent.op_id.toLowerCase(),
+        kind: "mount",
+        scopeKind: "branch",
+        scopeId: claims.branchId,
+        stackId: claims.stackId ?? projectId ?? reqStack,
+        branch: claims.branch ?? null,
+        intentBranch,
+        project,
+        workspace,
+        sandbox,
+        machine,
+        ownerRuntime,
+        ownerBoot,
+        machineIncarnation: asOptionalString(intent.machine_incarnation),
+        sandboxGeneration: asOptionalString(intent.sandbox_generation),
+      },
+    };
   }
   if (typeof parsed.op_id !== "string" || !GC_OP_ID_RE.test(parsed.op_id)) {
     return { error: storeJsonError(400, "invalid_input", `invalid ${op} op_id`) };
@@ -518,7 +807,13 @@ function authorizeScopedMountGcOp(
   return { verifyMountOpId: parsed.op_id.toLowerCase() };
 }
 
-function authorizeStoreRequest(claims: LayerfsTokenClaims, method: string, v1Path: string, body: Uint8Array | undefined): StoreAuthResult {
+function authorizeStoreRequest(
+  claims: LayerfsTokenClaims,
+  method: string,
+  v1Path: string,
+  body: Uint8Array | undefined,
+  tokenDigestKey?: string,
+): StoreAuthResult {
   if (claims.role === "admin") return {};
   const routeKey = `${method.toUpperCase()} ${v1Path}`;
   if (claims.role === "ro") {
@@ -528,14 +823,14 @@ function authorizeStoreRequest(claims: LayerfsTokenClaims, method: string, v1Pat
     if (routeKey === "POST /v1/lease/heartbeat") {
       const parsed = parseJsonBodyRecord(body);
       if (!parsed) return { error: storeJsonError(400, "invalid_input", "invalid lease heartbeat JSON") };
-      if (parsed.release === true) {
-        return { error: storeJsonError(403, "readonly_token", "Read-only LayerFS token cannot release leases") };
-      }
-      return {};
+      return authorizeRoLeaseHeartbeat(claims, parsed, tokenDigestKey);
     }
     if (routeKey === "POST /v1/history/op") {
       const parsed = parseJsonBodyRecord(body);
       if (!parsed || typeof parsed.op !== "string") return { error: storeJsonError(400, "invalid_input", "invalid history/op JSON") };
+      if (parsed.op === "reserve_inodes") {
+        return authorizeRoReserveInodes(claims, parsed, tokenDigestKey);
+      }
       if (SCOPED_MOUNT_GC_OPS.has(parsed.op)) {
         return authorizeScopedMountGcOp(claims, parsed, parsed.op);
       }
@@ -580,144 +875,706 @@ function authorizeStoreRequest(claims: LayerfsTokenClaims, method: string, v1Pat
   return {};
 }
 
-type OwnershipVerdict = "owned" | "foreign" | "not_found";
+type GcIntentLifecycleStatus = "live" | "uncertain";
 
-function classifyGcRegisterEntry(rawPayload: unknown, claims: ScopedClaims, opIdHex: string): OwnershipVerdict {
-  if (!rawPayload || typeof rawPayload !== "object" || Array.isArray(rawPayload)) return "not_found";
-  const payload = rawPayload as Record<string, unknown>;
-  const opId = typeof payload.op_id === "string" ? payload.op_id.toLowerCase() : "";
-  if (opId !== opIdHex) return "not_found";
-  const scopeId = typeof payload.scope_id === "string" ? payload.scope_id.toLowerCase() : "";
-  const branch = typeof payload.branch === "string" ? payload.branch : null;
-  if (
-    payload.kind !== "mount"
-    || payload.scope_kind !== "branch"
-    || !claims.branchId
-    || scopeId !== claims.branchId
-    || (claims.branch && branch !== null && branch !== claims.branch)
-  ) {
-    return "foreign";
-  }
-  return "owned";
+export interface LayerfsStoreGcIntentRecord {
+  opId: string;
+  kind: string | null;
+  scopeKind: string | null;
+  scopeId: string | null;
+  projectId: string | null;
+  workspace: string | null;
+  sandbox: string | null;
+  machine: string | null;
+  project: string | null;
+  branch: string | null;
+  ownerRuntime: string | null;
+  ownerBoot: string | null;
+  machineIncarnation: string | null;
+  sandboxGeneration: string | null;
+  evidence: string | null;
+  phase: string | null;
+  updatedMs: number | null;
+  status: GcIntentLifecycleStatus;
 }
 
-function scanEntriesForMountIntent(
-  entries: unknown,
-  claims: ScopedClaims,
-  opIdHex: string,
-): { verdict: OwnershipVerdict; lastSeq: number | null } {
-  if (!Array.isArray(entries)) return { verdict: "not_found", lastSeq: null };
-  let lastSeq: number | null = null;
-  for (const raw of entries) {
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
-    const entry = raw as { seq?: unknown; kind?: unknown; payload?: unknown };
-    if (typeof entry.seq === "number" && Number.isInteger(entry.seq)) lastSeq = entry.seq;
-    if (entry.kind !== "gc_register") continue;
-    const verdict = classifyGcRegisterEntry(entry.payload, claims, opIdHex);
-    if (verdict !== "not_found") return { verdict, lastSeq };
-  }
-  return { verdict: "not_found", lastSeq };
+const MAX_STORE_SYNC_REPLAY_PAGES = 256;
+const LAYERFS_MAX_SNAPSHOT_DECOMPRESSED_BYTES = 32 * 1024 * 1024;
+const LAYERFS_MAX_SNAPSHOT_LINE_BYTES = 1024 * 1024;
+const LAYERFS_MAX_ACTIVE_REPLAY_RECORDS = 16_384;
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
-async function verifyBranchMountIntentOwnership(
+async function streamSnapshotNdjson(
+  snapRes: Response,
+  expectedStoreKey: string,
+  validateHeaderIdentity: (meta: { incarnation: number; catalogId: string | null }) => boolean,
+  onRow: (table: string, row: Record<string, unknown>) => boolean,
+): Promise<{ ok: boolean; snapshotSeq: number | null }> {
+  const reader = snapRes.body?.getReader();
+  if (!reader) return { ok: false, snapshotSeq: null };
+  const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false });
+  let totalBytes = 0;
+  let pending = "";
+  let sawHeader = false;
+  let sawFooter = false;
+  let snapSeq: number | null = null;
+  let headerIncarnation: number | null = null;
+  let rowCount = 0;
+
+  const processLine = (rawLine: string): boolean => {
+    const line = rawLine.endsWith("\r") ? rawLine.slice(0, -1) : rawLine;
+    if (!line.trim()) return true;
+    if (TEXT_ENCODER.encode(line).byteLength > LAYERFS_MAX_SNAPSHOT_LINE_BYTES) return false;
+    if (sawFooter) return false;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      return false;
+    }
+    if (!isPlainRecord(parsed) || typeof parsed.type !== "string") return false;
+    if (!sawHeader) {
+      if (parsed.type !== "header") return false;
+      if (typeof parsed.snapshot_seq !== "number" || !Number.isSafeInteger(parsed.snapshot_seq) || parsed.snapshot_seq < 0) {
+        return false;
+      }
+      if (typeof parsed.incarnation !== "number" || !Number.isSafeInteger(parsed.incarnation) || parsed.incarnation < 0) {
+        return false;
+      }
+      if (parsed.store_key !== undefined && parsed.store_key !== expectedStoreKey) {
+        return false;
+      }
+      const catalogId = typeof parsed.catalog_id === "string" && parsed.catalog_id
+        ? parsed.catalog_id
+        : (typeof parsed.store_id === "string" && parsed.store_id ? parsed.store_id : null);
+      if (parsed.catalog_id !== undefined && catalogId === null) return false;
+      if (parsed.store_id !== undefined && catalogId === null) return false;
+      if (!validateHeaderIdentity({ incarnation: parsed.incarnation, catalogId })) return false;
+      sawHeader = true;
+      snapSeq = parsed.snapshot_seq;
+      headerIncarnation = parsed.incarnation;
+      return true;
+    }
+    if (parsed.type === "row") {
+      if (typeof parsed.table !== "string" || !isPlainRecord(parsed.row)) return false;
+      rowCount += 1;
+      return onRow(parsed.table, parsed.row);
+    }
+    if (parsed.type === "footer") {
+      if (typeof parsed.snapshot_seq !== "number" || parsed.snapshot_seq !== snapSeq) return false;
+      if (typeof parsed.row_count !== "number" || !Number.isInteger(parsed.row_count) || parsed.row_count !== rowCount) {
+        return false;
+      }
+      if (parsed.incarnation !== undefined && parsed.incarnation !== headerIncarnation) return false;
+      sawFooter = true;
+      return true;
+    }
+    return false;
+  };
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      totalBytes += value.byteLength;
+      if (totalBytes > LAYERFS_MAX_SNAPSHOT_DECOMPRESSED_BYTES) {
+        await reader.cancel().catch(() => {});
+        return { ok: false, snapshotSeq: null };
+      }
+      let decoded: string;
+      try {
+        decoded = decoder.decode(value, { stream: true });
+      } catch {
+        await reader.cancel().catch(() => {});
+        return { ok: false, snapshotSeq: null };
+      }
+      pending += decoded;
+      let nlIdx = pending.indexOf("\n");
+      while (nlIdx !== -1) {
+        const line = pending.slice(0, nlIdx);
+        pending = pending.slice(nlIdx + 1);
+        if (!processLine(line)) {
+          await reader.cancel().catch(() => {});
+          return { ok: false, snapshotSeq: null };
+        }
+        nlIdx = pending.indexOf("\n");
+      }
+      if (TEXT_ENCODER.encode(pending).byteLength > LAYERFS_MAX_SNAPSHOT_LINE_BYTES) {
+        await reader.cancel().catch(() => {});
+        return { ok: false, snapshotSeq: null };
+      }
+    }
+    try {
+      pending += decoder.decode();
+    } catch {
+      return { ok: false, snapshotSeq: null };
+    }
+    if (pending.length > 0 && !processLine(pending)) {
+      return { ok: false, snapshotSeq: null };
+    }
+  } catch {
+    return { ok: false, snapshotSeq: null };
+  }
+  if (!sawHeader || !sawFooter || snapSeq === null) {
+    return { ok: false, snapshotSeq: null };
+  }
+  return { ok: true, snapshotSeq: snapSeq };
+}
+
+async function replayStoreSnapshotAndSync(
   env: Pick<Env, "LAYERFS_STORE" | "LAYERFS_STORE_TOKEN">,
   storeKey: string,
-  claims: ScopedClaims,
-  opIdHex: string,
-): Promise<boolean> {
-  if (!claims.branchId || !GC_OP_ID_RE.test(opIdHex)) return false;
+  handlers: {
+    signal?: AbortSignal;
+    reset: () => void;
+    onSnapshotRow: (table: string, row: Record<string, unknown>) => boolean;
+    onSyncEntry: (kind: string, payload: Record<string, unknown>, seq: number) => boolean;
+  },
+): Promise<{ ok: boolean; headSeq: number | null; incarnation: number | null }> {
+  const { signal } = handlers;
   const openRes = await layerfsStoreFetch(env, storeKey, "/v1/open", {
+    signal,
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ discover: true }),
   });
-  if (!openRes.ok) return false;
-  const openJson = await openRes.json().catch(() => null) as {
-    head_seq?: unknown;
-    compacted_seq?: unknown;
-  } | null;
-  const headSeq = typeof openJson?.head_seq === "number" && Number.isInteger(openJson.head_seq) && openJson.head_seq >= 0
+  if (!openRes.ok) return { ok: false, headSeq: null, incarnation: null };
+  const openJson = await readBoundedJson(openRes, { maxBytes: LAYERFS_MAX_SYNC_RESPONSE_BYTES }).catch(() => null);
+  if (!isPlainRecord(openJson)) return { ok: false, headSeq: null, incarnation: null };
+  if (openJson.store_key !== undefined && openJson.store_key !== storeKey) {
+    return { ok: false, headSeq: null, incarnation: null };
+  }
+  const openCatalogId = typeof openJson.catalog_id === "string" && openJson.catalog_id
+    ? openJson.catalog_id
+    : (typeof openJson.store_id === "string" && openJson.store_id ? openJson.store_id : null);
+  if (openJson.catalog_id !== undefined && openCatalogId === null) return { ok: false, headSeq: null, incarnation: null };
+  if (openJson.store_id !== undefined && openCatalogId === null) return { ok: false, headSeq: null, incarnation: null };
+
+  const openHeadSeq = typeof openJson.head_seq === "number" && Number.isSafeInteger(openJson.head_seq) && openJson.head_seq >= 0
     ? openJson.head_seq
     : null;
-  const compactedSeq = typeof openJson?.compacted_seq === "number" && Number.isInteger(openJson.compacted_seq) && openJson.compacted_seq >= 0
-    ? openJson.compacted_seq
-    : 0;
+  if (openHeadSeq === null) return { ok: false, headSeq: null, incarnation: null };
+  if (
+    openJson.compacted_seq !== undefined
+    && (typeof openJson.compacted_seq !== "number" || !Number.isInteger(openJson.compacted_seq) || openJson.compacted_seq < 0)
+  ) {
+    return { ok: false, headSeq: null, incarnation: null };
+  }
+  const compactedSeq = typeof openJson.compacted_seq === "number" ? openJson.compacted_seq : 0;
+  let openIncarnation: number | null = null;
+  if (openJson.incarnation !== undefined) {
+    if (typeof openJson.incarnation !== "number" || !Number.isSafeInteger(openJson.incarnation) || openJson.incarnation < 0) {
+      return { ok: false, headSeq: null, incarnation: null };
+    }
+    openIncarnation = openJson.incarnation;
+  }
 
-  // 大多数挂载卸载发生在近期变更窗口内，先查尾部窗口避免全量翻页。
-  const tailAfter = headSeq !== null ? Math.max(compactedSeq, headSeq - 512) : 0;
-  let needSnapshot = false;
-  let scanCursor: number | null = null;
-  const tailRes = await layerfsStoreFetch(env, storeKey, `/v1/sync?after_seq=${tailAfter}&limit=512`);
-  if (tailRes.ok) {
-    const tailJson = await tailRes.json().catch(() => null) as {
-      reset_required?: boolean;
-      entries?: unknown[];
-      has_more?: boolean;
-    } | null;
-    if (tailJson) {
-      if (tailJson.reset_required) {
-        needSnapshot = true;
+  let latestHeadSeq = openHeadSeq;
+  let latestIncarnation = openIncarnation;
+  let expectedCatalogId = openCatalogId;
+
+  const checkCatalogIdentity = (
+    obj: Record<string, unknown>,
+    attemptState: { catalogId: string | null },
+  ): boolean => {
+    if (obj.store_key !== undefined && obj.store_key !== storeKey) return false;
+    const cid = typeof obj.catalog_id === "string" && obj.catalog_id
+      ? obj.catalog_id
+      : (typeof obj.store_id === "string" && obj.store_id ? obj.store_id : null);
+    if (obj.catalog_id !== undefined && cid === null) return false;
+    if (obj.store_id !== undefined && cid === null) return false;
+    if (cid !== null) {
+      if (expectedCatalogId !== null && cid !== expectedCatalogId) return false;
+      if (attemptState.catalogId !== null && cid !== attemptState.catalogId) return false;
+      attemptState.catalogId = cid;
+      if (expectedCatalogId === null) expectedCatalogId = cid;
+    }
+    return true;
+  };
+
+  const consumeSyncPage = (
+    pageJson: unknown,
+    afterSeq: number,
+    attemptState: { incarnation: number | null; maxHeadSeq: number; catalogId: string | null },
+  ): { kind: "done"; afterSeq: number } | { kind: "more"; afterSeq: number } | { kind: "reset" } | { kind: "failed" } => {
+    if (!isPlainRecord(pageJson)) return { kind: "failed" };
+    if (typeof pageJson.reset_required !== "boolean") return { kind: "failed" };
+    if (typeof pageJson.incarnation !== "number" || !Number.isSafeInteger(pageJson.incarnation) || pageJson.incarnation < 0) {
+      return { kind: "failed" };
+    }
+    if (typeof pageJson.head_seq !== "number" || !Number.isSafeInteger(pageJson.head_seq) || pageJson.head_seq < 0) return { kind: "failed" };
+    if (pageJson.reset_required) return { kind: "reset" };
+    if (!checkCatalogIdentity(pageJson, attemptState)) return { kind: "failed" };
+    if (attemptState.incarnation === null) {
+      attemptState.incarnation = pageJson.incarnation;
+    } else if (pageJson.incarnation !== attemptState.incarnation) {
+      return { kind: "failed" };
+    }
+    if (typeof pageJson.has_more !== "boolean" || !Array.isArray(pageJson.entries)) return { kind: "failed" };
+    if (pageJson.head_seq < attemptState.maxHeadSeq) {
+      return { kind: "failed" };
+    }
+    attemptState.maxHeadSeq = pageJson.head_seq;
+
+    let expectedSeq = afterSeq + 1;
+    for (const raw of pageJson.entries) {
+      if (!isPlainRecord(raw)) return { kind: "failed" };
+      if (typeof raw.seq !== "number" || !Number.isSafeInteger(raw.seq) || raw.seq !== expectedSeq) {
+        return { kind: "failed" };
+      }
+      if (typeof raw.kind !== "string" || !raw.kind) return { kind: "failed" };
+      const payload = raw.payload === undefined ? {} : (isPlainRecord(raw.payload) ? raw.payload : null);
+      if (!payload) return { kind: "failed" };
+      if (!handlers.onSyncEntry(raw.kind, payload, raw.seq)) return { kind: "failed" };
+      expectedSeq += 1;
+    }
+
+    const lastSeq = expectedSeq - 1;
+    if (pageJson.has_more) {
+      if (lastSeq <= afterSeq) return { kind: "failed" };
+      return { kind: "more", afterSeq: lastSeq };
+    }
+    if (lastSeq !== pageJson.head_seq) {
+      return { kind: "failed" };
+    }
+    return { kind: "done", afterSeq: lastSeq };
+  };
+
+  for (let snapshotAttempts = 0; snapshotAttempts < 2; snapshotAttempts++) {
+    handlers.reset();
+    let afterSeq = 0;
+    const isInitialAttempt = snapshotAttempts === 0;
+    const attemptState = {
+      incarnation: isInitialAttempt ? openIncarnation : null,
+      maxHeadSeq: isInitialAttempt ? openHeadSeq : 0,
+      catalogId: isInitialAttempt ? openCatalogId : null,
+    };
+    if (!isInitialAttempt) {
+      expectedCatalogId = null;
+      latestHeadSeq = 0;
+      latestIncarnation = null;
+    }
+    let useSnapshot = compactedSeq > 0 || snapshotAttempts > 0;
+
+    if (!useSnapshot) {
+      const firstPageRes = await layerfsStoreFetch(env, storeKey, "/v1/sync?after_seq=0&limit=512", { signal });
+      if (!firstPageRes.ok) {
+        useSnapshot = true;
       } else {
-        const { verdict, lastSeq } = scanEntriesForMountIntent(tailJson.entries, claims, opIdHex);
-        if (verdict === "owned") return true;
-        if (verdict === "foreign") return false;
-        if (tailAfter === 0) {
-          if (!tailJson.has_more || lastSeq === null || lastSeq === 0) return false;
-          scanCursor = lastSeq;
+        const firstJson = await readBoundedJson(firstPageRes, { maxBytes: LAYERFS_MAX_SYNC_RESPONSE_BYTES }).catch(() => null);
+        const step = consumeSyncPage(firstJson, afterSeq, attemptState);
+        if (step.kind === "failed") return { ok: false, headSeq: null, incarnation: attemptState.incarnation };
+        if (step.kind === "reset") {
+          handlers.reset();
+          afterSeq = 0;
+          latestHeadSeq = 0;
+          latestIncarnation = null;
+          attemptState.catalogId = null;
+          expectedCatalogId = null;
+          attemptState.incarnation = null;
+          attemptState.maxHeadSeq = 0;
+          useSnapshot = true;
+        } else if (step.kind === "done") {
+          return { ok: true, headSeq: Math.max(latestHeadSeq, attemptState.maxHeadSeq), incarnation: attemptState.incarnation };
+        } else {
+          latestHeadSeq = Math.max(latestHeadSeq, attemptState.maxHeadSeq);
+          latestIncarnation = attemptState.incarnation;
+          afterSeq = step.afterSeq;
         }
       }
     }
-  } else if (tailAfter === 0) {
-    needSnapshot = true;
-  }
 
-  let afterSeq = scanCursor ?? 0;
-  if (needSnapshot || tailAfter > 0) {
-    const snapRes = await layerfsStoreFetch(env, storeKey, "/v1/snapshot");
-    if (snapRes.ok) {
-      let snapAfterSeq: number | null = null;
-      const text = await snapRes.text();
-      for (const line of text.split("\n")) {
-        if (!line.trim()) continue;
-        try {
-          const rec = JSON.parse(line) as { type?: unknown; table?: unknown; row?: unknown; snapshot_seq?: unknown };
-          if (rec.type === "header" && typeof rec.snapshot_seq === "number" && Number.isInteger(rec.snapshot_seq)) {
-            snapAfterSeq = rec.snapshot_seq;
+    if (useSnapshot) {
+      const snapRes = await layerfsStoreFetch(env, storeKey, "/v1/snapshot", { signal });
+      if (!snapRes.ok) return { ok: false, headSeq: null, incarnation: latestIncarnation };
+      const snapParsed = await streamSnapshotNdjson(
+        snapRes,
+        storeKey,
+        ({ incarnation, catalogId }) => {
+          if (catalogId !== null) {
+            if (expectedCatalogId !== null && catalogId !== expectedCatalogId) return false;
+            if (attemptState.catalogId !== null && catalogId !== attemptState.catalogId) return false;
+            attemptState.catalogId = catalogId;
+            if (expectedCatalogId === null) expectedCatalogId = catalogId;
           }
-          if (rec.type !== "row" || rec.table !== "gc_intent") continue;
-          const verdict = classifyGcRegisterEntry(rec.row, claims, opIdHex);
-          if (verdict === "owned") return true;
-          if (verdict === "foreign") return false;
-        } catch {}
+          if (attemptState.incarnation === null) {
+            attemptState.incarnation = incarnation;
+            return true;
+          }
+          return incarnation === attemptState.incarnation;
+        },
+        handlers.onSnapshotRow,
+      );
+      if (!snapParsed.ok || snapParsed.snapshotSeq === null) {
+        return { ok: false, headSeq: null, incarnation: attemptState.incarnation };
       }
-      if (snapAfterSeq !== null) afterSeq = Math.max(afterSeq, snapAfterSeq);
+      afterSeq = snapParsed.snapshotSeq;
+      attemptState.maxHeadSeq = Math.max(attemptState.maxHeadSeq, afterSeq);
+    }
+
+    let resetTriggered = false;
+    for (let page = 0; page < MAX_STORE_SYNC_REPLAY_PAGES; page++) {
+      const pageRes = await layerfsStoreFetch(env, storeKey, `/v1/sync?after_seq=${afterSeq}&limit=512`, { signal });
+      if (!pageRes.ok) return { ok: false, headSeq: null, incarnation: attemptState.incarnation };
+      const pageJson = await readBoundedJson(pageRes, { maxBytes: LAYERFS_MAX_SYNC_RESPONSE_BYTES }).catch(() => null);
+      const step = consumeSyncPage(pageJson, afterSeq, attemptState);
+      if (step.kind === "failed") return { ok: false, headSeq: null, incarnation: attemptState.incarnation };
+      if (step.kind === "reset") {
+        resetTriggered = true;
+        break;
+      }
+      latestHeadSeq = Math.max(latestHeadSeq, attemptState.maxHeadSeq);
+      latestIncarnation = attemptState.incarnation;
+      if (step.kind === "done") {
+        return { ok: true, headSeq: latestHeadSeq, incarnation: attemptState.incarnation };
+      }
+      afterSeq = step.afterSeq;
+    }
+    if (!resetTriggered) return { ok: false, headSeq: null, incarnation: attemptState.incarnation };
+  }
+  return { ok: false, headSeq: null, incarnation: latestIncarnation };
+}
+
+function asOptionalLowerString(v: unknown): string | null {
+  return typeof v === "string" && v ? v.toLowerCase() : null;
+}
+
+function asOptionalString(v: unknown): string | null {
+  return typeof v === "string" && v ? v : null;
+}
+
+function asOptionalInt(v: unknown): number | null {
+  return typeof v === "number" && Number.isInteger(v) ? v : null;
+}
+
+function decodePlaceTokens(
+  evidence: string | null,
+): { valid: boolean; machineIncarnation: string | null; sandboxGeneration: string | null } {
+  if (evidence === null) {
+    return { valid: true, machineIncarnation: null, sandboxGeneration: null };
+  }
+  if (!evidence.startsWith("place:v1;")) {
+    return { valid: false, machineIncarnation: null, sandboxGeneration: null };
+  }
+  const rest = evidence.slice("place:v1;".length);
+  if (!rest) {
+    return { valid: false, machineIncarnation: null, sandboxGeneration: null };
+  }
+  let machineIncarnation: string | null = null;
+  let sandboxGeneration: string | null = null;
+  for (const part of rest.split(";")) {
+    if (!part) {
+      return { valid: false, machineIncarnation: null, sandboxGeneration: null };
+    }
+    if (part.startsWith("inc=")) {
+      const val = part.slice(4);
+      if (!val.trim() || machineIncarnation !== null) {
+        return { valid: false, machineIncarnation: null, sandboxGeneration: null };
+      }
+      machineIncarnation = val;
+    } else if (part.startsWith("gen=")) {
+      const val = part.slice(4);
+      if (!val.trim() || sandboxGeneration !== null) {
+        return { valid: false, machineIncarnation: null, sandboxGeneration: null };
+      }
+      sandboxGeneration = val;
+    } else {
+      return { valid: false, machineIncarnation: null, sandboxGeneration: null };
+    }
+  }
+  if (machineIncarnation === null && sandboxGeneration === null) {
+    return { valid: false, machineIncarnation: null, sandboxGeneration: null };
+  }
+  return { valid: true, machineIncarnation, sandboxGeneration };
+}
+
+function parseGcIntentRecord(
+  payload: Record<string, unknown>,
+  status: GcIntentLifecycleStatus,
+): LayerfsStoreGcIntentRecord | null {
+  const opId = asOptionalLowerString(payload.op_id);
+  if (!opId || !GC_OP_ID_RE.test(opId)) return null;
+  if (payload.evidence !== undefined && payload.evidence !== null && typeof payload.evidence !== "string") {
+    return null;
+  }
+  const evidence = asOptionalString(payload.evidence);
+  if (payload.evidence === "") return null;
+  const place = decodePlaceTokens(evidence);
+  if (!place.valid) return null;
+  return {
+    opId,
+    kind: asOptionalString(payload.kind),
+    scopeKind: asOptionalString(payload.scope_kind),
+    scopeId: asOptionalLowerString(payload.scope_id),
+    projectId: asOptionalLowerString(payload.project_id),
+    workspace: asOptionalLowerString(payload.workspace),
+    sandbox: asOptionalString(payload.sandbox),
+    machine: asOptionalString(payload.machine),
+    project: asOptionalString(payload.project),
+    branch: asOptionalString(payload.branch),
+    ownerRuntime: asOptionalString(payload.owner_runtime),
+    ownerBoot: asOptionalString(payload.owner_boot),
+    machineIncarnation: place.machineIncarnation,
+    sandboxGeneration: place.sandboxGeneration,
+    evidence,
+    phase: asOptionalString(payload.phase),
+    updatedMs: asOptionalInt(payload.updated_ms),
+    status,
+  };
+}
+
+function parseGcStateFlag(raw: Record<string, unknown>): GcIntentLifecycleStatus | "done" | null {
+  const rawState = typeof raw.state === "string" ? raw.state.toLowerCase() : null;
+  if (rawState === "done") return "done";
+  if (rawState !== "live" && rawState !== "uncertain") return null;
+  if (raw.uncertain !== undefined && ![0, 1, false, true].includes(raw.uncertain as number | boolean)) return null;
+  const uncertain = rawState === "uncertain" || raw.uncertain === 1 || raw.uncertain === true;
+  return uncertain ? "uncertain" : "live";
+}
+
+function createGcIntentReplayCollector(intents: Map<string, LayerfsStoreGcIntentRecord>) {
+  return {
+    reset() {
+      intents.clear();
+    },
+    onSnapshotRow(table: string, row: Record<string, unknown>): boolean {
+      if (table !== "gc_intent") return true;
+      const opId = asOptionalLowerString(row.op_id);
+      if (!opId || !GC_OP_ID_RE.test(opId)) return false;
+      const status = parseGcStateFlag(row);
+      if (!status) return false;
+      if (status === "done") {
+        intents.delete(opId);
+        return true;
+      }
+      const rec = parseGcIntentRecord(row, status);
+      if (!rec) return false;
+      if (!intents.has(rec.opId) && intents.size >= LAYERFS_MAX_ACTIVE_REPLAY_RECORDS) return false;
+      intents.set(rec.opId, rec);
+      return true;
+    },
+    onSyncEntry(kind: string, payload: Record<string, unknown>): boolean {
+      if (kind === "gc_register") {
+        const opId = asOptionalLowerString(payload.op_id);
+        if (!opId || !GC_OP_ID_RE.test(opId)) return false;
+        const status = parseGcStateFlag(payload);
+        if (!status) return false;
+        if (status === "done") {
+          intents.delete(opId);
+          return true;
+        }
+        const rec = parseGcIntentRecord(payload, status);
+        if (!rec) return false;
+        if (!intents.has(rec.opId) && intents.size >= LAYERFS_MAX_ACTIVE_REPLAY_RECORDS) return false;
+        intents.set(rec.opId, rec);
+        return true;
+      }
+      if (kind === "gc_reconcile_machine") {
+        if (!Array.isArray(payload.settled)) return false;
+        for (const rawOp of payload.settled) {
+          if (typeof rawOp !== "string" || !GC_OP_ID_RE.test(rawOp)) return false;
+          intents.delete(rawOp.toLowerCase());
+        }
+        return true;
+      }
+      if (kind === "gc_mark_uncertain") {
+        const opId = asOptionalLowerString(payload.op_id);
+        if (!opId || !GC_OP_ID_RE.test(opId)) return false;
+        const prev = intents.get(opId);
+        const phase = asOptionalString(payload.phase) ?? prev?.phase ?? null;
+        const updatedMs = asOptionalInt(payload.updated_ms) ?? prev?.updatedMs ?? null;
+        if (!prev && intents.size >= LAYERFS_MAX_ACTIVE_REPLAY_RECORDS) return false;
+        intents.set(opId, prev ? { ...prev, phase, updatedMs, status: "uncertain" } : {
+          opId,
+          kind: null,
+          scopeKind: null,
+          scopeId: null,
+          projectId: null,
+          workspace: null,
+          sandbox: null,
+          machine: null,
+          project: null,
+          branch: null,
+          ownerRuntime: null,
+          ownerBoot: null,
+          machineIncarnation: null,
+          sandboxGeneration: null,
+          evidence: null,
+          phase,
+          updatedMs,
+          status: "uncertain",
+        });
+        return true;
+      }
+      if (kind === "gc_release" || kind === "gc_release_done") {
+        const opId = asOptionalLowerString(payload.op_id);
+        if (!opId || !GC_OP_ID_RE.test(opId)) return false;
+        intents.delete(opId);
+        return true;
+      }
+      return true;
+    },
+  };
+}
+
+function collectSnapshotStackRow(
+  table: string,
+  row: Record<string, unknown>,
+  stacks: Map<string, StackRecord>,
+  retired: Set<string>,
+): boolean {
+  if (table === "layer_stack" && typeof row.layer_stack_id === "string" && typeof row.name === "string") {
+    const id = row.layer_stack_id.toLowerCase();
+    if (!LAYERFS_STACK_ID_RE.test(id)) return false;
+    const scopeId = typeof row.scope_id === "string" && LAYERFS_INODE_SCOPE_RE.test(row.scope_id)
+      ? row.scope_id.toLowerCase()
+      : null;
+    if (!stacks.has(id) && stacks.size >= LAYERFS_MAX_ACTIVE_REPLAY_RECORDS) return false;
+    stacks.set(id, { name: row.name, scopeId });
+  } else if (table === "layer_stack_retired" && typeof row.layer_stack_id === "string") {
+    retired.add(row.layer_stack_id.toLowerCase());
+  }
+  return true;
+}
+
+export async function inspectLayerfsStoreState(
+  env: Pick<Env, "LAYERFS_STORE" | "LAYERFS_STORE_TOKEN">,
+  storeKey: string,
+  filter?: { project?: string; branchId?: string; stackId?: string; signal?: AbortSignal },
+): Promise<{
+  activeIntents: LayerfsStoreGcIntentRecord[];
+  headSeq: number | null;
+  incarnation: number | null;
+  projectStack: { stackId: string; scopeId: string | null } | null;
+} | null> {
+  const intents = new Map<string, LayerfsStoreGcIntentRecord>();
+  const intentCollector = createGcIntentReplayCollector(intents);
+  const stacks = new Map<string, StackRecord>();
+  const retired = new Set<string>();
+  const replayed = await replayStoreSnapshotAndSync(env, storeKey, {
+    signal: filter?.signal,
+    reset() {
+      intentCollector.reset();
+      stacks.clear();
+      retired.clear();
+    },
+    onSnapshotRow(table, row) {
+      if (!intentCollector.onSnapshotRow(table, row)) return false;
+      return collectSnapshotStackRow(table, row, stacks, retired);
+    },
+    onSyncEntry(kind, payload) {
+      if (!intentCollector.onSyncEntry(kind, payload)) return false;
+      return applyStackSyncEvent(kind, payload, stacks, retired);
+    },
+  });
+  if (!replayed.ok) return null;
+
+  let projectStack: { stackId: string; scopeId: string | null } | null = null;
+  if (filter?.project) {
+    for (const [id, rec] of [...stacks.entries()].reverse()) {
+      if (rec.name === filter.project && !retired.has(id)) {
+        projectStack = { stackId: id, scopeId: rec.scopeId };
+        break;
+      }
     }
   }
 
-  for (let pages = 0; pages < 32; pages++) {
-    const pageRes = await layerfsStoreFetch(env, storeKey, `/v1/sync?after_seq=${afterSeq}&limit=512`);
-    if (!pageRes.ok) break;
-    const pageJson = await pageRes.json().catch(() => null) as {
-      reset_required?: boolean;
-      entries?: unknown[];
-      has_more?: boolean;
-    } | null;
-    if (!pageJson || pageJson.reset_required) break;
-    const { verdict, lastSeq } = scanEntriesForMountIntent(pageJson.entries, claims, opIdHex);
-    if (verdict === "owned") return true;
-    if (verdict === "foreign") return false;
-    if (!pageJson.has_more || lastSeq === null || lastSeq === afterSeq) break;
-    afterSeq = lastSeq;
-    if (tailAfter > 0 && afterSeq >= tailAfter) break;
+  const activeIntents: LayerfsStoreGcIntentRecord[] = [];
+  const wantBranchId = filter?.branchId?.toLowerCase();
+  const wantStackId = filter?.stackId?.toLowerCase() ?? projectStack?.stackId;
+  const wantProject = filter?.project;
+  for (const rec of intents.values()) {
+    if (rec.scopeKind === "store") {
+      activeIntents.push(rec);
+      continue;
+    }
+    if (rec.scopeKind === "project") {
+      if (wantStackId && rec.scopeId !== null && rec.scopeId !== wantStackId) continue;
+      if (!wantStackId && wantProject && rec.project !== null && rec.project !== wantProject) continue;
+      activeIntents.push(rec);
+      continue;
+    }
+    if (rec.scopeKind === "branch") {
+      if (wantBranchId && rec.scopeId !== null && rec.scopeId !== wantBranchId) continue;
+      if (wantStackId && rec.projectId !== null && rec.projectId !== wantStackId) continue;
+      if (wantProject && rec.project !== null && rec.project !== wantProject) continue;
+      activeIntents.push(rec);
+      continue;
+    }
+    activeIntents.push(rec);
   }
+  return {
+    activeIntents,
+    headSeq: replayed.headSeq,
+    incarnation: replayed.incarnation,
+    projectStack,
+  };
+}
+
+export async function inspectLayerfsStoreGcIntents(
+  env: Pick<Env, "LAYERFS_STORE" | "LAYERFS_STORE_TOKEN">,
+  storeKey: string,
+  filter?: { project?: string; branchId?: string; stackId?: string },
+): Promise<{ activeIntents: LayerfsStoreGcIntentRecord[]; headSeq: number | null; incarnation: number | null } | null> {
+  const state = await inspectLayerfsStoreState(env, storeKey, filter);
+  if (!state) return null;
+  return {
+    activeIntents: state.activeIntents,
+    headSeq: state.headSeq,
+    incarnation: state.incarnation,
+  };
+}
+
+function isOwnedLiveMountIntent(rec: LayerfsStoreGcIntentRecord | undefined, claims: ScopedClaims): boolean {
+  if (!rec || rec.status !== "live") return false;
+  if (rec.kind !== "mount" || rec.scopeKind !== "branch" || !claims.branchId) return false;
+  if (rec.scopeId !== claims.branchId) return false;
+  if (claims.stackId && rec.projectId && rec.projectId !== claims.stackId) return false;
+  if (claims.branch && rec.branch !== claims.branch) return false;
+  return true;
+}
+
+function registerMountConflictWithExisting(
+  existing: LayerfsStoreGcIntentRecord | undefined,
+  req: RegisterMountVerification,
+): boolean {
+  if (!existing) return false;
+  if (existing.status === "uncertain") return true;
+  if (existing.kind !== "mount" || existing.scopeKind !== "branch" || existing.scopeId !== req.scopeId) return true;
+  if (existing.projectId !== null && existing.projectId !== req.stackId) return true;
+  const expectedBranch = req.intentBranch;
+  if (expectedBranch !== null && existing.branch !== expectedBranch) return true;
+  if (expectedBranch === null && existing.branch !== null) return true;
+  if (existing.project !== req.project) return true;
+  if (!existing.workspace || !req.workspace || existing.workspace !== req.workspace) return true;
+  if (!existing.sandbox || !req.sandbox || existing.sandbox !== req.sandbox) return true;
+  if (!existing.machine || !req.machine || existing.machine !== req.machine) return true;
+  if (!existing.ownerRuntime || !req.ownerRuntime || existing.ownerRuntime !== req.ownerRuntime) return true;
+  if (!existing.ownerBoot || !req.ownerBoot || existing.ownerBoot !== req.ownerBoot) return true;
+  if (existing.machineIncarnation !== req.machineIncarnation) return true;
+  if (existing.sandboxGeneration !== req.sandboxGeneration) return true;
   return false;
+}
+
+async function replayStoreGcIntentMap(
+  env: Pick<Env, "LAYERFS_STORE" | "LAYERFS_STORE_TOKEN">,
+  storeKey: string,
+): Promise<Map<string, LayerfsStoreGcIntentRecord> | null> {
+  const intents = new Map<string, LayerfsStoreGcIntentRecord>();
+  const replayed = await replayStoreSnapshotAndSync(env, storeKey, createGcIntentReplayCollector(intents));
+  return replayed.ok ? intents : null;
 }
 
 async function handleStoreProxy(request: Request, url: URL, env: Env, storeKey: string, v1Path: string): Promise<Response> {
   if (!layerfsConfigured(env)) {
     return storeJsonError(503, "layerfs_unconfigured", "LayerFS store binding is not configured");
   }
-  const claims = await verifyStoreBearerToken(request.headers.get("Authorization"), storeKey, env.LAYERFS_SIGNING_KEY!.trim(), Date.now());
+  const authHeader = request.headers.get("Authorization");
+  const claims = await verifyStoreBearerToken(authHeader, storeKey, env.LAYERFS_SIGNING_KEY!.trim(), Date.now());
   if (!claims) {
     return storeJsonError(401, "unauthorized", "invalid, expired, or mismatched LayerFS store token");
   }
@@ -740,18 +1597,55 @@ async function handleStoreProxy(request: Request, url: URL, env: Env, storeKey: 
       return storeJsonError(400, "invalid_input", "failed to read LayerFS store request body");
     }
   }
-  const authResult = authorizeStoreRequest(claims, request.method, v1Path, body);
-  if ("error" in authResult) return authResult.error;
-  if (authResult.verifyMountOpId && claims.role !== "admin") {
-    const owned = await verifyBranchMountIntentOwnership(env, storeKey, claims, authResult.verifyMountOpId);
-    if (!owned) {
-      return scopedScopeError(claims.role, "Scoped token cannot release or mark unowned mount intent");
-    }
-  }
-  return env.LAYERFS_STORE!.fetch(
+  const canonicalToken = canonicalizeBearerToken(authHeader);
+  const bearerDigestKey = canonicalToken ? toHex(await sha256Bytes(canonicalToken)) : undefined;
+
+  const forwardUpstream = async () => env.LAYERFS_STORE!.fetch(
     `https://layerfs-store.internal/stores/${encodeURIComponent(storeKey)}${v1Path}${url.search}`,
     { method: request.method, headers: forwardHeaders, ...(body !== undefined ? { body } : {}), signal: AbortSignal.timeout(LAYERFS_UPSTREAM_TIMEOUT_MS) },
   );
+
+  if (claims.role === "ro" && request.method.toUpperCase() === "POST" && v1Path === "/v1/lease/heartbeat") {
+    return withProxyKeyLock(`ro:${bearerDigestKey ?? "anon"}`, async () => {
+      const authResult = authorizeStoreRequest(claims, request.method, v1Path, body, bearerDigestKey);
+      if ("error" in authResult) return authResult.error;
+      const upstreamRes = await forwardUpstream();
+      if (upstreamRes.ok && authResult.roLeaseMutation) {
+        applyRoLeaseMutationAfterUpstreamOk(authResult.roLeaseMutation);
+      }
+      return upstreamRes;
+    });
+  }
+
+  const authResult = authorizeStoreRequest(claims, request.method, v1Path, body, bearerDigestKey);
+  if ("error" in authResult) return authResult.error;
+  if (authResult.verifyMountOpId && claims.role !== "admin") {
+    if (!claims.branchId || !GC_OP_ID_RE.test(authResult.verifyMountOpId)) {
+      return scopedScopeError(claims.role, "Scoped token cannot release or mark unowned mount intent");
+    }
+    const opId = authResult.verifyMountOpId;
+    return withProxyKeyLock(`gc:${storeKey}:${opId}`, async () => {
+      const intents = await replayStoreGcIntentMap(env, storeKey);
+      if (!intents || !isOwnedLiveMountIntent(intents.get(opId), claims)) {
+        return scopedScopeError(claims.role, "Scoped token cannot release or mark unowned mount intent");
+      }
+      return forwardUpstream();
+    });
+  }
+  if (authResult.verifyRegisterMount && claims.role !== "admin") {
+    const regReq = authResult.verifyRegisterMount;
+    return withProxyKeyLock(`gc:${storeKey}:${regReq.opId}`, async () => {
+      const intents = await replayStoreGcIntentMap(env, storeKey);
+      if (!intents) {
+        return storeJsonError(503, "store_unavailable", "Unable to verify active mount intents before registration");
+      }
+      if (registerMountConflictWithExisting(intents.get(regReq.opId), regReq)) {
+        return scopedScopeError(claims.role, "Scoped token cannot overwrite an existing mount intent with mismatched scope or uncertain state");
+      }
+      return forwardUpstream();
+    });
+  }
+  return forwardUpstream();
 }
 
 async function handleR2Proxy(request: Request, url: URL, env: Env): Promise<Response> {
@@ -1027,34 +1921,65 @@ async function handleR2Proxy(request: Request, url: URL, env: Env): Promise<Resp
   return s3XmlError(405, "MethodNotAllowed", `Unsupported method: ${request.method}`);
 }
 
-function collectStackIdsFromSync(
-  entries: unknown,
-  stacks: Map<string, string>,
+type StackRecord = { name: string; scopeId: string | null };
+
+function applyStackSyncEvent(
+  kind: string,
+  payload: Record<string, unknown>,
+  stacks: Map<string, StackRecord>,
   retired: Set<string>,
-): number | null {
-  if (!Array.isArray(entries)) return null;
-  let lastSeq: number | null = null;
-  for (const raw of entries) {
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
-    const entry = raw as { seq?: unknown; kind?: unknown; payload?: unknown };
-    if (typeof entry.seq === "number" && Number.isInteger(entry.seq)) lastSeq = entry.seq;
-    const payload = entry.payload && typeof entry.payload === "object" && !Array.isArray(entry.payload)
-      ? entry.payload as Record<string, unknown>
-      : null;
-    if (!payload) continue;
-    if (entry.kind === "initialize_layerstack") {
-      const ls = payload.layer_stack && typeof payload.layer_stack === "object" && !Array.isArray(payload.layer_stack)
-        ? payload.layer_stack as Record<string, unknown>
-        : null;
-      const id = typeof ls?.id === "string" ? ls.id : (typeof ls?.layer_stack_id === "string" ? ls.layer_stack_id : undefined);
-      const name = typeof ls?.name === "string" ? ls.name : undefined;
-      if (id && name && LAYERFS_STACK_ID_RE.test(id)) stacks.set(id.toLowerCase(), name);
-    } else if (entry.kind === "remove_layerstack" || entry.kind === "delete_layerstack" || entry.kind === "retire_layerstack") {
-      const id = typeof payload.layer_stack_id === "string" ? payload.layer_stack_id : (typeof payload.stack === "string" ? payload.stack : undefined);
-      if (id) retired.add(id.toLowerCase());
+): boolean {
+  if (kind === "initialize_layerstack") {
+    const ls = isPlainRecord(payload.layer_stack) ? payload.layer_stack : null;
+    const id = typeof ls?.id === "string" ? ls.id : (typeof ls?.layer_stack_id === "string" ? ls.layer_stack_id : undefined);
+    const name = typeof ls?.name === "string" ? ls.name : undefined;
+    const rawScope = typeof ls?.scope === "string" ? ls.scope : (typeof ls?.scope_id === "string" ? ls.scope_id : undefined);
+    const scopeId = rawScope && LAYERFS_INODE_SCOPE_RE.test(rawScope) ? rawScope.toLowerCase() : null;
+    if (id && name && LAYERFS_STACK_ID_RE.test(id)) {
+      if (!stacks.has(id.toLowerCase()) && stacks.size >= LAYERFS_MAX_ACTIVE_REPLAY_RECORDS) return false;
+      stacks.set(id.toLowerCase(), { name, scopeId });
+    }
+  } else if (
+    kind === "remove_layerstack"
+    || kind === "delete_layerstack"
+    || kind === "retire_layerstack"
+    || kind === "mark_stack_deleted"
+  ) {
+    const id = typeof payload.layer_stack_id === "string"
+      ? payload.layer_stack_id
+      : (typeof payload.stack === "string" ? payload.stack : undefined);
+    if (id) retired.add(id.toLowerCase());
+  }
+  return true;
+}
+
+export async function resolveLayerfsProjectStack(
+  env: Pick<Env, "LAYERFS_STORE" | "LAYERFS_STORE_TOKEN">,
+  storeKey: string,
+  project: string,
+): Promise<{ stackId: string; scopeId: string | null } | null> {
+  const stacks = new Map<string, StackRecord>();
+  const retired = new Set<string>();
+  const replayed = await replayStoreSnapshotAndSync(env, storeKey, {
+    reset() {
+      stacks.clear();
+      retired.clear();
+    },
+    onSnapshotRow(table, row) {
+      return collectSnapshotStackRow(table, row, stacks, retired);
+    },
+    onSyncEntry(kind, payload) {
+      return applyStackSyncEvent(kind, payload, stacks, retired);
+    },
+  });
+  if (!replayed.ok) return null;
+
+  for (const [id, rec] of [...stacks.entries()].reverse()) {
+    if (rec.name === project && !retired.has(id)) {
+      return { stackId: id, scopeId: rec.scopeId };
     }
   }
-  return lastSeq;
+  return null;
 }
 
 export async function resolveLayerfsProjectStackId(
@@ -1062,87 +1987,8 @@ export async function resolveLayerfsProjectStackId(
   storeKey: string,
   project: string,
 ): Promise<string | null> {
-  const openRes = await layerfsStoreFetch(env, storeKey, "/v1/open", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ discover: true }),
-  });
-  if (!openRes.ok) return null;
-  const openJson = await openRes.json().catch(() => null) as {
-    ok?: boolean;
-    head_seq?: number;
-    snapshot_seq?: number | null;
-  } | null;
-  if (!openJson) return null;
-
-  const stacks = new Map<string, string>();
-  const retired = new Set<string>();
-  let afterSeq = 0;
-  let needSnapshot = false;
-
-  let pages = 0;
-  while (pages < 16) {
-    pages++;
-    const pageRes = await layerfsStoreFetch(env, storeKey, `/v1/sync?after_seq=${afterSeq}&limit=256`);
-    if (!pageRes.ok) {
-      needSnapshot = pages === 1;
-      break;
-    }
-    const pageJson = await pageRes.json().catch(() => null) as { reset_required?: boolean; entries?: unknown[]; has_more?: boolean } | null;
-    if (!pageJson) {
-      needSnapshot = pages === 1;
-      break;
-    }
-    if (pageJson.reset_required) {
-      needSnapshot = true;
-      break;
-    }
-    const nextSeq = collectStackIdsFromSync(pageJson.entries, stacks, retired);
-    if (nextSeq === null || nextSeq === afterSeq) break;
-    afterSeq = nextSeq;
-    if (!pageJson.has_more) break;
-  }
-
-  if (needSnapshot) {
-    const snapRes = await layerfsStoreFetch(env, storeKey, "/v1/snapshot");
-    if (snapRes.ok) {
-      let snapAfterSeq: number | null = null;
-      const text = await snapRes.text();
-      for (const line of text.split("\n")) {
-        if (!line.trim()) continue;
-        try {
-          const rec = JSON.parse(line) as { type?: unknown; table?: unknown; row?: unknown; snapshot_seq?: unknown };
-          if (rec.type === "header" && typeof rec.snapshot_seq === "number") snapAfterSeq = rec.snapshot_seq;
-          if (rec.type !== "row" || !rec.row || typeof rec.row !== "object") continue;
-          const row = rec.row as Record<string, unknown>;
-          if (rec.table === "layer_stack" && typeof row.layer_stack_id === "string" && typeof row.name === "string") {
-            stacks.set(row.layer_stack_id.toLowerCase(), row.name);
-          } else if (rec.table === "layer_stack_retired" && typeof row.layer_stack_id === "string") {
-            retired.add(row.layer_stack_id.toLowerCase());
-          }
-        } catch {}
-      }
-      if (snapAfterSeq !== null) {
-        let snapPages = 0;
-        let cursorSeq = snapAfterSeq;
-        while (snapPages < 16) {
-          snapPages++;
-          const pageRes = await layerfsStoreFetch(env, storeKey, `/v1/sync?after_seq=${cursorSeq}&limit=256`);
-          if (!pageRes.ok) break;
-          const pageJson = await pageRes.json().catch(() => null) as { entries?: unknown[]; has_more?: boolean } | null;
-          if (!pageJson) break;
-          const nextSeq = collectStackIdsFromSync(pageJson.entries, stacks, retired);
-          if (nextSeq === null || nextSeq === cursorSeq || !pageJson.has_more) break;
-          cursorSeq = nextSeq;
-        }
-      }
-    }
-  }
-
-  for (const [id, name] of [...stacks.entries()].reverse()) {
-    if (name === project && !retired.has(id)) return id;
-  }
-  return null;
+  const resolved = await resolveLayerfsProjectStack(env, storeKey, project);
+  return resolved?.stackId ?? null;
 }
 
 export async function handleLayerfsGateway(request: Request, env: Env): Promise<Response | null> {

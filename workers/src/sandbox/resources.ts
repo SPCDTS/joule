@@ -6,6 +6,10 @@ import { sha256Hex } from "../shared/hash";
 import { isValidLayerfsBranchName } from "./layerfs-identity";
 
 export const SANDBOX_RESOURCE_LIMIT = 256;
+export function resourceSandboxName(id: string): string {
+  if (!/^sbx:[a-f0-9-]{36,64}$/.test(id)) throw new Error("invalid_request");
+  return "resource:" + id.slice(4);
+}
 export const defaultSandboxId = (owner: string) => "sbx:" + sha256Hex(owner + ":cloudflare");
 const NameSchema = Type.String({ pattern: "^[a-zA-Z0-9:_-]{1,160}$" });
 export const ResourceIdSchema = Type.String({ pattern: "^sbx:[a-f0-9-]{36,64}$" });
@@ -58,6 +62,9 @@ export class CloudflareWorkspaceResourcesDO extends DurableObject<Env> {
     return { resources: [...records.values()].filter(r => isCloudflareRecord(r) && r.kind === "ready" && r.resource.owner === owner).map(r => normalizeResource(r.resource)), ...(records.size === 5 ? { cursor: [...records.keys()].at(-1)! } : {}) };
   }
   async create(owner: string, operationId: string, input: unknown): Promise<SandboxResource> {
+    return (await this.allocate(owner, operationId, input)).resource;
+  }
+  async allocate(owner: string, operationId: string, input: unknown): Promise<{ resource: SandboxResource; created: boolean }> {
     if (!Check(NameSchema, owner) || !Check(NameSchema, operationId) || !Check(CreateResourceSchema, input)) throw new Error("invalid_request");
     const label = input.label === undefined ? undefined : input.label.trim();
     if (input.label !== undefined && !label) throw new Error("invalid_request");
@@ -81,24 +88,24 @@ export class CloudflareWorkspaceResourcesDO extends DurableObject<Env> {
       createdAt: Date.now(),
       kind: "cloudflare",
       providerId: "cloudflare",
-      name: "resource:" + id.slice(4),
+      name: resourceSandboxName(id),
       ...(label ? { label } : {}),
       storage,
       ...(parentSandboxId ? { parentSandboxId } : {}),
       ...(branch ? { branch } : {}),
       ...(readOnly ? { readOnly } : {}),
     };
-    const record = await this.ctx.storage.transaction(async tx => {
+    const { record, created } = await this.ctx.storage.transaction(async tx => {
       const prior = await tx.get<ResourceRecord>(key(id));
-      if (prior) return prior;
+      if (prior) return { record: prior, created: false };
       if ([...(await tx.list<ResourceRecord>({ prefix })).values()].filter(isCloudflareRecord).length >= SANDBOX_RESOURCE_LIMIT) throw new Error("sandbox_limit");
       const ready: ResourceRecord = { kind: "ready", resource, fingerprint };
       await tx.put(key(id), ready);
-      return ready;
+      return { record: ready, created: true };
     });
     if (!isCloudflareRecord(record) || record.resource.owner !== owner || (record.fingerprint && record.fingerprint !== fingerprint)) throw new Error("operation_conflict");
     if (record.kind === "preparing") await this.ctx.storage.put(key(id), { kind: "ready", resource: normalizeResource(record.resource), fingerprint } satisfies ResourceRecord);
-    return normalizeResource(record.resource);
+    return { resource: normalizeResource(record.resource), created };
   }
   async setStorage(owner: string, id: string, storage: WorkspaceStorageKind): Promise<SandboxResource> {
     if (!Check(NameSchema, owner) || !Check(ResourceIdSchema, id) || !Check(WorkspaceStorageSchema, storage)) throw new Error("invalid_request");

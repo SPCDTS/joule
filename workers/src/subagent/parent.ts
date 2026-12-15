@@ -37,6 +37,7 @@ import {
   type SubagentCapabilities,
   type SubagentIdentity,
   type SubagentMergeStatus,
+  type SubagentReclaimPhase,
   type SubagentReclaimStatus,
   type SubagentReport,
   type SubagentState,
@@ -47,8 +48,33 @@ import {
   type SubagentWorkspacePlacement,
 } from "./model";
 
-export const SUBAGENT_SCHEMA = `CREATE TABLE IF NOT EXISTS subagents (id TEXT PRIMARY KEY, task TEXT NOT NULL, summary TEXT, created_at INTEGER NOT NULL, status TEXT NOT NULL CHECK (status IN ('running', 'done', 'failed', 'cancelled', 'timeout')), ended_at INTEGER, identity_json TEXT NOT NULL, last_report_at INTEGER, origin_json TEXT NOT NULL, timeout_ms INTEGER NOT NULL, deadline INTEGER NOT NULL, child_version INTEGER NOT NULL DEFAULT 0, last_watch_at INTEGER, last_progress_at INTEGER, watch_alert_at INTEGER, watch_seq INTEGER NOT NULL DEFAULT 0, cancel_detail_json TEXT); CREATE INDEX IF NOT EXISTS subagents_deadline ON subagents(status, deadline); CREATE TABLE IF NOT EXISTS subagent_workspaces (subagent_id TEXT PRIMARY KEY, parent_sandbox_id TEXT NOT NULL, mode TEXT NOT NULL CHECK (mode IN ('shared', 'isolated', 'branch', 'snapshot')), placement TEXT NOT NULL CHECK (placement IN ('shared', 'isolated')), storage_kind TEXT NOT NULL CHECK (storage_kind IN ('scratch', 'layerfs')), store_key TEXT, project TEXT NOT NULL, parent_branch TEXT, branch TEXT, branch_id TEXT, sandbox_id TEXT, mount_key TEXT, mount_path TEXT, baseline_commit TEXT, baseline_dirty_parent INTEGER NOT NULL DEFAULT 0, head_commit TEXT, diff_summary_json TEXT, merge_status TEXT NOT NULL DEFAULT 'none' CHECK (merge_status IN ('none', 'pending', 'merged', 'fast_forward', 'conflict', 'skipped')), merge_commit TEXT, merged_at INTEGER, reclaim_status TEXT NOT NULL DEFAULT 'active' CHECK (reclaim_status IN ('active', 'reclaimed', 'blocked_unknown', 'blocked_pinned', 'failed')), created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL); CREATE INDEX IF NOT EXISTS subagent_workspaces_parent ON subagent_workspaces(parent_sandbox_id, reclaim_status);`;
+export const SUBAGENT_SCHEMA = `CREATE TABLE IF NOT EXISTS subagents (id TEXT PRIMARY KEY, task TEXT NOT NULL, summary TEXT, created_at INTEGER NOT NULL, status TEXT NOT NULL CHECK (status IN ('running', 'done', 'failed', 'cancelled', 'timeout')), ended_at INTEGER, identity_json TEXT NOT NULL, last_report_at INTEGER, origin_json TEXT NOT NULL, timeout_ms INTEGER NOT NULL, deadline INTEGER NOT NULL, child_version INTEGER NOT NULL DEFAULT 0, last_watch_at INTEGER, last_progress_at INTEGER, watch_alert_at INTEGER, watch_seq INTEGER NOT NULL DEFAULT 0, cancel_detail_json TEXT); CREATE INDEX IF NOT EXISTS subagents_deadline ON subagents(status, deadline); CREATE TABLE IF NOT EXISTS subagent_workspaces (subagent_id TEXT PRIMARY KEY, parent_sandbox_id TEXT NOT NULL, mode TEXT NOT NULL CHECK (mode IN ('shared', 'isolated', 'branch', 'snapshot')), placement TEXT NOT NULL CHECK (placement IN ('shared', 'isolated')), storage_kind TEXT NOT NULL CHECK (storage_kind IN ('scratch', 'layerfs')), store_key TEXT, project TEXT NOT NULL, parent_branch TEXT, branch TEXT, branch_id TEXT, sandbox_id TEXT, mount_key TEXT, mount_path TEXT, baseline_commit TEXT, baseline_dirty_parent INTEGER NOT NULL DEFAULT 0, head_commit TEXT, diff_summary_json TEXT, merge_status TEXT NOT NULL DEFAULT 'none' CHECK (merge_status IN ('none', 'pending', 'merged', 'fast_forward', 'conflict', 'skipped')), merge_commit TEXT, merge_target_branch TEXT, merged_at INTEGER, reclaim_status TEXT NOT NULL DEFAULT 'active' CHECK (reclaim_status IN ('active', 'reclaimed', 'blocked_unknown', 'blocked_pinned', 'failed')), reclaim_phase TEXT DEFAULT 'none', recovery_json TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL); CREATE INDEX IF NOT EXISTS subagent_workspaces_parent ON subagent_workspaces(parent_sandbox_id, reclaim_status);`;
+
+export type SubagentMergedRecoveryProof = {
+  sourceHead: string;
+  targetBranch: string;
+  targetHead: string;
+  storeKey: string;
+  branchId: string;
+  verifiedAt: number;
+};
+
+export type SubagentWorkspaceRecovery = {
+  mergedProof?: SubagentMergedRecoveryProof;
+  childSandboxName?: string;
+  childPurged?: boolean;
+  detached?: boolean;
+  childResDeleted?: boolean;
+  settleRequestedOps?: string[];
+  settledOps?: string[];
+  releasedOps?: string[];
+  verifiedEmpty?: boolean;
+  branchRemoved?: boolean;
+  retirement?: { storeKey: string; incarnation: number; project: string; branch: string; branchId: string; forkedFrom: string | null };
+  updatedAt?: number;
+};
 export type SubagentWorkspaceInit = {
+  allocated?: { branch: boolean; resource: boolean };
   parentSandboxId: string;
   mode: SubagentWorkspaceMode;
   placement: SubagentWorkspacePlacement;
@@ -66,6 +92,7 @@ export type SubagentWorkspaceInit = {
   headCommit?: string | null;
   mergeStatus?: SubagentMergeStatus;
   reclaimStatus?: SubagentReclaimStatus;
+  recovery?: SubagentWorkspaceRecovery;
 };
 export type SubagentOrigin = { sourceInputId?: string; workspaceEpoch?: string; domain?: ExecutionDomain; inboundMail?: true; capabilities?: SubagentCapabilities; model?: ModelSelection; generation?: number; target: Target; selfId: string; scopeName: string; replyChannel?: "web" };
 export type SubagentCaller = { identity: SubagentIdentity; origin: SubagentOrigin; workspaceInit?: SubagentWorkspaceInit };
@@ -104,8 +131,11 @@ type WorkspaceRow = {
   diff_summary_json: string | null;
   merge_status: SubagentMergeStatus;
   merge_commit: string | null;
+  merge_target_branch?: string | null;
   merged_at: number | null;
   reclaim_status: SubagentReclaimStatus;
+  reclaim_phase?: SubagentReclaimPhase | null;
+  recovery_json?: string | null;
   created_at: number;
   updated_at: number;
 };
@@ -122,7 +152,7 @@ type Host = {
   wakeBy(at: number): Promise<void>;
   audit(kind: string, detail: object): Promise<unknown>;
   cancelWorkspace?(id: string, confirmTimeoutMs?: number): Promise<WorkspaceCancelSummary | "no_sandbox">;
-  cleanupWorkspaceOnFailedSpawn?(id: string, capabilities: SubagentCapabilities, workspaceInit?: SubagentWorkspaceInit): Promise<void>;
+  cleanupWorkspaceOnFailedSpawn?(id: string, capabilities: SubagentCapabilities, workspaceInit?: SubagentWorkspaceInit): Promise<boolean>;
   diffWorkspace?(id: string): Promise<SubagentReply>;
   mergeWorkspace?(id: string, opts: { targetBranch?: string; expectedTargetCommit?: string; message?: string }): Promise<SubagentReply>;
   reclaimWorkspace?(id: string, opts: { force?: boolean }): Promise<SubagentReply>;
@@ -176,8 +206,10 @@ const workspaceInfoFromRow = (row: WorkspaceRow): SubagentWorkspaceInfo => {
     ...(diffSummary ? { diffSummary } : {}),
     mergeStatus: row.merge_status,
     ...(row.merge_commit !== null ? { mergeCommit: row.merge_commit } : {}),
+    ...(row.merge_target_branch ? { mergeTargetBranch: row.merge_target_branch } : {}),
     ...(row.merged_at !== null ? { mergedAt: row.merged_at } : {}),
     reclaimStatus: row.reclaim_status,
+    ...(row.reclaim_phase && row.reclaim_phase !== "none" ? { reclaimPhase: row.reclaim_phase } : {}),
   };
 };
 const COMMIT_REF_SCHEMA = Type.String({ pattern: LAYERFS_COMMIT_REF_RE.source, description: "可选：LayerFS Commit/Layer ID（66 位无前缀小写十六进制，或 8–66 位前缀）" });
@@ -236,13 +268,13 @@ export class ParentSubagents {
   }
   private async cleanupIsolatedSandbox(scope: string, sandboxId: string): Promise<void> {
     const resources = this.host.env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner");
-    const resource = await resources.get(scope, sandboxId).catch(() => null);
-    if (!resource) return;
-    await this.host.env.SANDBOX.getByName(resource.name).purge().catch(() => {});
-    await resources.delete(scope, sandboxId).catch(() => {});
+    const resource = await resources.get(scope, sandboxId);
+    if (!resource || resource.parentSandboxId || await this.hasActiveWorkspaceReference({ sandboxId })) return;
+    await this.host.env.SANDBOX.getByName(resource.name).purge({ discard: false });
+    await resources.delete(scope, sandboxId);
   }
   async workspaceOf(id: string): Promise<SubagentWorkspaceInfo | undefined> {
-    const row = await this.host.db.get<WorkspaceRow>("SELECT * FROM subagent_workspaces WHERE subagent_id=?", id).catch(() => undefined);
+    const row = await this.host.db.get<WorkspaceRow>("SELECT * FROM subagent_workspaces WHERE subagent_id=?", id);
     return row ? workspaceInfoFromRow(row) : undefined;
   }
   async updateWorkspace(
@@ -252,8 +284,10 @@ export class ParentSubagents {
       diffSummary?: { files: number; paths: string[] };
       mergeStatus?: SubagentMergeStatus;
       mergeCommit?: string | null;
+      mergeTargetBranch?: string | null;
       mergedAt?: number;
       reclaimStatus?: SubagentReclaimStatus;
+      reclaimPhase?: SubagentReclaimPhase;
     },
   ): Promise<void> {
     const sets: string[] = [];
@@ -262,12 +296,14 @@ export class ParentSubagents {
     if (patch.diffSummary !== undefined) { sets.push("diff_summary_json=?"); params.push(JSON.stringify(patch.diffSummary)); }
     if (patch.mergeStatus !== undefined) { sets.push("merge_status=?"); params.push(patch.mergeStatus); }
     if (patch.mergeCommit !== undefined) { sets.push("merge_commit=?"); params.push(patch.mergeCommit); }
+    if (patch.mergeTargetBranch !== undefined) { sets.push("merge_target_branch=?"); params.push(patch.mergeTargetBranch); }
     if (patch.mergedAt !== undefined) { sets.push("merged_at=?"); params.push(patch.mergedAt); }
     if (patch.reclaimStatus !== undefined) { sets.push("reclaim_status=?"); params.push(patch.reclaimStatus); }
+    if (patch.reclaimPhase !== undefined) { sets.push("reclaim_phase=?"); params.push(patch.reclaimPhase); }
     if (!sets.length) return;
     sets.push("updated_at=?");
     params.push(Date.now(), id);
-    await this.host.db.run(`UPDATE subagent_workspaces SET ${sets.join(",")} WHERE subagent_id=?`, ...params).catch(() => {});
+    await this.host.db.run(`UPDATE subagent_workspaces SET ${sets.join(",")} WHERE subagent_id=?`, ...params);
   }
   async markWorkspaceUnknown(id: string): Promise<void> {
     await this.host.db.run(
@@ -278,54 +314,96 @@ export class ParentSubagents {
   }
   async markSandboxReclaimed(sandboxId: string): Promise<void> {
     await this.host.db.run(
-      "UPDATE subagent_workspaces SET reclaim_status='reclaimed', updated_at=? WHERE sandbox_id=? AND reclaim_status!='reclaimed'",
+      "UPDATE subagent_workspaces SET reclaim_status='reclaimed', reclaim_phase='reclaimed', updated_at=? WHERE sandbox_id=? AND reclaim_status!='reclaimed'",
       Date.now(),
       sandboxId,
     ).catch(() => {});
   }
-  async hasSiblingWorkspaceReference(id: string, target: { branch?: string; sandboxId?: string; runningOnly?: boolean }): Promise<boolean> {
-    if (!target.runningOnly) {
-      const wsRows = await this.host.db.all<{ subagent_id: string; branch: string | null; sandbox_id: string | null; status: ParentSubagentStatus }>(
-        `SELECT w.subagent_id, w.branch, w.sandbox_id, s.status
-         FROM subagent_workspaces w JOIN subagents s ON s.id = w.subagent_id
-         WHERE w.subagent_id != ? AND w.reclaim_status IN ('active', 'blocked_pinned', 'blocked_unknown')`,
-        id,
-      ).catch(() => []);
-      if (wsRows.some(r => (target.branch && r.branch === target.branch) || (target.sandboxId && r.sandbox_id === target.sandboxId && r.status === "running"))) {
-        return true;
-      }
-    }
-    const running = await this.host.db.all<{ id: string; origin_json: string }>(
-      "SELECT id, origin_json FROM subagents WHERE id != ? AND status='running'",
+  async workspaceRecoveryOf(id: string): Promise<SubagentWorkspaceRecovery> {
+    const row = await this.host.db.get<{ recovery_json?: string | null }>(
+      "SELECT recovery_json FROM subagent_workspaces WHERE subagent_id=?",
       id,
-    ).catch(() => []);
-    for (const r of running) {
-      try {
-        const caps = (JSON.parse(r.origin_json) as { capabilities?: { branch?: string; sandboxId?: string } }).capabilities;
-        if ((target.branch && caps?.branch === target.branch) || (target.sandboxId && caps?.sandboxId === target.sandboxId)) {
-          return true;
-        }
-      } catch {}
+    );
+    if (!row?.recovery_json) return {};
+    const parsed = JSON.parse(row.recovery_json) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("persistence_failed");
+    return parsed as SubagentWorkspaceRecovery;
+  }
+  async updateWorkspaceRecovery(id: string, patch: Partial<SubagentWorkspaceRecovery>): Promise<SubagentWorkspaceRecovery> {
+    const prev = await this.workspaceRecoveryOf(id);
+    const mergeUniqueOps = (a?: string[], b?: string[]) => {
+      const set = new Set([...(a ?? []), ...(b ?? [])].map(v => v.toLowerCase()));
+      return set.size > 0 ? [...set] : undefined;
+    };
+    const nextSettleRequested = mergeUniqueOps(prev.settleRequestedOps, patch.settleRequestedOps);
+    const nextSettled = mergeUniqueOps(prev.settledOps, patch.settledOps);
+    const nextReleased = mergeUniqueOps(prev.releasedOps, patch.releasedOps);
+    const next: SubagentWorkspaceRecovery = {
+      ...prev,
+      ...patch,
+      ...(nextSettleRequested ? { settleRequestedOps: nextSettleRequested } : {}),
+      ...(nextSettled ? { settledOps: nextSettled } : {}),
+      ...(nextReleased ? { releasedOps: nextReleased } : {}),
+      updatedAt: Date.now(),
+    };
+    if ("mergedProof" in patch && patch.mergedProof === undefined) {
+      delete next.mergedProof;
     }
-    return false;
+    await this.host.db.run(
+      "UPDATE subagent_workspaces SET recovery_json=?, updated_at=? WHERE subagent_id=?",
+      JSON.stringify(next),
+      next.updatedAt!,
+      id,
+    );
+    return next;
+  }
+  async hasActiveWorkspaceReference(target: { sandboxId?: string; branch?: string; mountKey?: string; exclude?: string; runningOnly?: boolean }): Promise<boolean> {
+    const { sandboxId = null, branch = null, mountKey = null, exclude = "" } = target;
+    return Boolean(await this.host.db.get(
+      `SELECT 1 FROM subagents s LEFT JOIN subagent_workspaces w ON w.subagent_id=s.id
+       WHERE s.id!=? AND s.status='running' AND (
+         json_extract(s.origin_json,'$.capabilities.sandboxId')=? OR w.sandbox_id=? OR w.parent_sandbox_id=?
+         OR json_extract(s.origin_json,'$.capabilities.branch')=? OR w.branch=?
+         OR json_extract(s.origin_json,'$.capabilities.mountKey')=? OR w.mount_key=?)
+       UNION ALL
+       SELECT 1 FROM subagent_workspaces WHERE subagent_id!=? AND ?=0 AND reclaim_status!='reclaimed'
+         AND mode IN ('branch','snapshot') AND (sandbox_id=? OR parent_sandbox_id=? OR branch=? OR mount_key=?)
+       LIMIT 1`,
+      exclude, sandboxId, sandboxId, sandboxId, branch, branch, mountKey, mountKey,
+      exclude, target.runningOnly ? 1 : 0, sandboxId, sandboxId, branch, mountKey,
+    ));
+  }
+  async hasSiblingWorkspaceReference(id: string, target: { branch?: string; sandboxId?: string; mountKey?: string; runningOnly?: boolean }): Promise<boolean> {
+    return this.hasActiveWorkspaceReference({ ...target, exclude: id });
+  }
+  async workspaceFenced(id: string, caps?: SubagentCapabilities, db: SqliteExecutor = this.host.db): Promise<boolean> {
+    return Boolean(await db.get(
+      `SELECT 1 FROM subagent_workspaces WHERE (subagent_id=? OR branch=? OR mount_key=? OR (placement='isolated' AND sandbox_id=?))
+       AND (reclaim_status='reclaimed' OR COALESCE(reclaim_phase,'none')!='none') LIMIT 1`,
+      id, caps?.branch ?? null, caps?.mountKey ?? null, caps?.sandboxId ?? null,
+    ));
   }
   async spawn(caller: SubagentCaller, task: string, timeoutMs: number | undefined, model: ModelSelection, seed: string, summary?: string, isolated = false, cleanupNewIsolated = false): Promise<Reply> {
     const thread = await this.host.thread(), id = await stableId(`${thread}:${seed}`), now = Date.now();
     const allocatedSbxId = caller.origin.capabilities?.sandboxId;
-    const allocatedFresh = cleanupNewIsolated || caller.origin.capabilities?.sandboxMode === "branch" || caller.origin.capabilities?.sandboxMode === "snapshot";
+    const allocation = caller.workspaceInit?.allocated;
+    const allocatedFresh = allocation?.branch || allocation?.resource;
     const cleanupIfFresh = async () => {
-      if (!allocatedFresh) return;
+      if (!allocatedFresh) return false;
       if (this.host.cleanupWorkspaceOnFailedSpawn && caller.origin.capabilities) {
-        await this.host.cleanupWorkspaceOnFailedSpawn(id, caller.origin.capabilities, caller.workspaceInit).catch(() => {});
-        return;
+        return this.host.cleanupWorkspaceOnFailedSpawn(id, caller.origin.capabilities, caller.workspaceInit).catch(() => false);
       }
-      if (cleanupNewIsolated && allocatedSbxId) await this.cleanupIsolatedSandbox(thread, allocatedSbxId);
+      if (allocation?.resource && cleanupNewIsolated && allocatedSbxId) await this.cleanupIsolatedSandbox(thread, allocatedSbxId);
+      return false;
     };
     if (!validSpawnTimeout(timeoutMs, now)) {
       await cleanupIfFresh();
       return { text: "timeoutMs 必须为至少 1000 的安全整数，且截止时间不能溢出。", error: true };
     }
     const existing = await this.row(id);
+    if (await this.workspaceFenced(id, (existing ? JSON.parse(existing.origin_json) as SubagentOrigin : caller.origin).capabilities)) {
+      return { text: "工作区正在回收或已回收，不能启动子任务。", error: true };
+    }
     if (existing?.status === "failed") {
       await cleanupIfFresh();
       return { text: "子 agent 启动失败，请稍后再试。", error: true };
@@ -334,12 +412,13 @@ export class ParentSubagents {
     let row: Row;
     try {
       await this.host.db.transaction(async tx => {
+        if (await this.workspaceFenced(id, origin.capabilities, tx)) throw new Error("operation_conflict");
         await tx.run(`INSERT OR IGNORE INTO subagents (id,task,summary,created_at,status,identity_json,origin_json,timeout_ms,deadline,last_progress_at) VALUES (?,?,?,?,'running',?,?,?,?,?)`, id, task, shortSummary(summary || task), now, JSON.stringify(caller.identity), JSON.stringify(origin), timeout, timeout ? now + timeout : 0, now);
         if (!existing && caller.workspaceInit) {
           const w = caller.workspaceInit;
           await tx.run(
-            `INSERT OR IGNORE INTO subagent_workspaces (subagent_id,parent_sandbox_id,mode,placement,storage_kind,store_key,project,parent_branch,branch,branch_id,sandbox_id,mount_key,mount_path,baseline_commit,baseline_dirty_parent,head_commit,merge_status,reclaim_status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-            id, w.parentSandboxId, w.mode, w.placement, w.storageKind, w.storeKey ?? null, w.project, w.parentBranch ?? null, w.branch ?? null, w.branchId ?? null, w.sandboxId ?? null, w.mountKey ?? null, w.mountPath ?? null, w.baselineCommit ?? null, w.baselineDirtyParent ? 1 : 0, w.headCommit ?? w.baselineCommit ?? null, w.mergeStatus ?? (w.mode === "branch" ? "pending" : "none"), w.reclaimStatus ?? "active", now, now,
+            `INSERT OR IGNORE INTO subagent_workspaces (subagent_id,parent_sandbox_id,mode,placement,storage_kind,store_key,project,parent_branch,branch,branch_id,sandbox_id,mount_key,mount_path,baseline_commit,baseline_dirty_parent,head_commit,merge_status,reclaim_status,reclaim_phase,recovery_json,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+            id, w.parentSandboxId, w.mode, w.placement, w.storageKind, w.storeKey ?? null, w.project, w.parentBranch ?? null, w.branch ?? null, w.branchId ?? null, w.sandboxId ?? null, w.mountKey ?? null, w.mountPath ?? null, w.baselineCommit ?? null, w.baselineDirtyParent ? 1 : 0, w.headCommit ?? w.baselineCommit ?? null, w.mergeStatus ?? (w.mode === "branch" ? "pending" : "none"), w.reclaimStatus ?? "active", "none", w.recovery ? JSON.stringify(w.recovery) : null, now, now,
           );
         }
       });
@@ -355,9 +434,9 @@ export class ParentSubagents {
       logDiag(this.host.env, this.host.ctx, { event: "subagent_start_failed", thread, actor: id, error });
       let nextOrigin = origin;
       if (allocatedFresh && !existing) {
-        await cleanupIfFresh();
+        const cleaned = await cleanupIfFresh();
         nextOrigin = stripSandboxCapability(origin);
-        await this.host.db.run("UPDATE subagent_workspaces SET reclaim_status='failed',updated_at=? WHERE subagent_id=?", Date.now(), id).catch(() => {});
+        await this.host.db.run("UPDATE subagent_workspaces SET reclaim_status=?,updated_at=? WHERE subagent_id=?", cleaned ? "reclaimed" : "failed", Date.now(), id);
       }
       await this.host.db.run("UPDATE subagents SET status='failed',ended_at=?,origin_json=? WHERE id=? AND status='running'", Date.now(), JSON.stringify(nextOrigin), id);
       notifyAdmin(this.host.env, this.host.ctx, { topics: ["subagents", "chat"], thread, actor: id });
@@ -409,6 +488,9 @@ export class ParentSubagents {
     if (nextModel && (caller.identity.turn !== "message" || !caller.identity.as?.owner || (caller.origin.domain ?? "owner") !== "owner")) return { text: "只有 owner 权限的非子任务交互回合可以切换子 agent 的模型。", error: true };
     const row = await this.row(id); if (!row) return { text: `本会话没有子 agent ${id}`, error: true };
     if (row.status === "cancelled" || row.status === "timeout") return { text: `子 agent ${id} ${STATUS_TEXT[row.status]}，不能再发消息；需要的话重新 spawn。`, error: true };
+    if (await this.workspaceFenced(id, (JSON.parse(row.origin_json) as SubagentOrigin).capabilities)) {
+      return { text: `子 agent ${id} 工作区已进入回收流程或已回收，不能继续发送执行消息；需要的话重新 spawn。`, error: true };
+    }
     const savedOrigin = JSON.parse(row.origin_json) as SubagentOrigin;
     if (row.revoked || savedOrigin.generation !== caller.origin.generation || !await this.sourceActive(savedOrigin)) return { text: "该子任务属于已归档或已中止会话，请重新 spawn。", error: true };
     if (savedOrigin.replyChannel !== caller.origin.replyChannel) return { text: "这个子任务属于另一个回复入口，请在当前入口新建子任务。", error: true };
@@ -418,6 +500,7 @@ export class ParentSubagents {
     }
     const thread = await this.host.thread();
     let receipt: AgentReceipt;
+    if (await this.workspaceFenced(id, savedOrigin.capabilities)) return { text: "工作区正在回收或已回收，不能恢复执行。", error: true };
     try { receipt = await this.host.communicate(subagentName(thread, id), text, seed, caller.identity, nextModel, steer); } catch (error) {
       const current = await this.child(thread, id).status().catch(() => undefined);
       const missing = error instanceof Error && /subagent_missing|no such table: meta|agent_session_ended/.test(error.message) && !current;
@@ -446,6 +529,9 @@ export class ParentSubagents {
     const check = await this.host.env.REGISTRY.getByName("main").validateModel(nextModel);
     if (!check.ok) { await this.host.audit("model_change", { target: "subagent_instance", subagentId: id, model: `${nextModel.provider}/${nextModel.id}`, result: "invalid_model" }); return { text: `目标模型不可用（${check.reason}），请先经 codemode 调用 model_manage 查看已就绪模型。`, error: true }; }
     const row = await this.row(id);
+    if (row && await this.workspaceFenced(id, (JSON.parse(row.origin_json) as SubagentOrigin).capabilities)) {
+      return { text: "工作区正在回收或已回收，不能切换模型。", error: true };
+    }
     if (!row) return { text: `本会话没有子 agent ${id}`, error: true };
     if (row.status === "cancelled" || row.status === "timeout") return { text: `子 agent ${id} ${STATUS_TEXT[row.status]}，不能切换模型。`, error: true };
     const savedOrigin = JSON.parse(row.origin_json) as SubagentOrigin;
@@ -651,7 +737,7 @@ export class ParentSubagents {
       const wsRows = await this.host.db.all<WorkspaceRow>(
         `SELECT * FROM subagent_workspaces WHERE subagent_id IN (${placeholders})`,
         ...rows.map(r => r.id),
-      ).catch(() => [] as WorkspaceRow[]);
+      );
       for (const ws of wsRows) wsMap.set(ws.subagent_id, workspaceInfoFromRow(ws));
     }
     return rows.map(row => {
@@ -678,6 +764,7 @@ export class ParentSubagents {
     const row = await this.row(id);
     if (!row || row.status !== "running" && !(completed && (row.status === "done" || row.status === "failed"))) return;
     const origin = JSON.parse(row.origin_json) as SubagentOrigin, revoked = Boolean(row.revoked) || !await this.sourceActive(origin);
+    if (await this.workspaceFenced(id, origin.capabilities)) return;
     return { scope: scopeOf(origin.target), origin, revoked, identity: confirmedIdentity(JSON.parse(row.identity_json) as SubagentIdentity, ownerIds(this.host.env)) };
   }
   async refresh(id: string): Promise<void> {
@@ -789,7 +876,7 @@ export class ParentSubagents {
             if (!spawnEntered && allocatingNew && who.origin.capabilities) {
               if (this.host.cleanupWorkspaceOnFailedSpawn) {
                 await this.host.cleanupWorkspaceOnFailedSpawn(expectedSubagentId!, who.origin.capabilities, who.workspaceInit).catch(() => {});
-              } else if (allocatedId) {
+              } else if (allocatedId && who.workspaceInit?.allocated?.resource) {
                 await this.cleanupIsolatedSandbox(await this.host.thread(), allocatedId);
               }
             }

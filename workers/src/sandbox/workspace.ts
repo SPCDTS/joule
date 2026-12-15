@@ -99,7 +99,7 @@ export class WorkspaceManager {
     purgeLayerfs?(): Promise<void>;
     gcLayerfs?(options: { dryRun: boolean; graceMs: number }): Promise<{ scanned: number; candidates: number; deleted: number }>;
     layerfsQuotaSummary?(): Promise<{ metrics: { putRejectedQuota: number } } | null>;
-    resetRuntime(): Promise<unknown>; runtimeReady(): boolean;
+    resetRuntime(options?: { defaultAlreadyUnmounted?: boolean }): Promise<unknown>; runtimeReady(): boolean; runtimeRunning?(): boolean;
     exportOutput?(relativePath: string, bytes: Uint8Array): Promise<ExportedOutput>; discardOutput?(ref: string): Promise<void>;
     onScratchChanged?(): Promise<void>; onDiag?(input: { level?: "warn" | "error"; event: string; stage?: string; error?: unknown; code?: string; detail?: Record<string, string | number | boolean | null> }): void;
     onTelemetryEvent?(kind: "scratch_restore_failed" | "out_export_failed"): void;
@@ -405,27 +405,66 @@ export class WorkspaceManager {
       return work();
     });
   }
-  private async unmountAndClearIfHydrated(discard?: boolean, timeoutMs?: number): Promise<void> {
-    if (this.mode() === "layerfs" && this.deps.runtimeReady() && this.hydrated) {
-      const unmount = this.deps.runtime.layerfsUnmount?.(discard !== undefined ? { discard } : undefined).catch(() => {}) ?? Promise.resolve();
-      if (timeoutMs !== undefined && timeoutMs > 0) {
-        let timerId: ReturnType<typeof setTimeout> | undefined;
-        try {
-          await Promise.race([
-            unmount,
-            new Promise<void>(resolve => { timerId = setTimeout(resolve, timeoutMs); }),
-          ]);
-        } finally {
-          if (timerId !== undefined) clearTimeout(timerId);
-        }
-      } else {
-        await unmount;
+  private async runUnmountStrict(discard?: boolean, timeoutMs?: number): Promise<{ unmounted: boolean }> {
+    const running = this.deps.runtimeReady() || this.deps.runtimeRunning?.() === true;
+    const attempted = this.mode() === "layerfs" && running;
+    if (attempted) {
+      if (!this.deps.runtime.layerfsUnmount) throw new SandboxError("persistence_failed");
+      const controller = timeoutMs !== undefined && timeoutMs > 0 ? new AbortController() : undefined;
+      const invoke = this.deps.runtime.layerfsUnmount({ discard, ...(timeoutMs ? { timeoutMs, ...(controller ? { signal: controller.signal } : {}) } : {}) });
+      const res = timeoutMs !== undefined && timeoutMs > 0
+        ? await (async () => {
+            let timerId: ReturnType<typeof setTimeout> | undefined;
+            try {
+              return await Promise.race([
+                invoke,
+                new Promise<never>((_, reject) => {
+                  timerId = setTimeout(() => {
+                    const err = new SandboxError("persistence_failed", {
+                      command: "workspace unmount",
+                      errorClass: "timeout",
+                      stillMounted: true,
+                      detail: `layerfs unmount timed out after ${timeoutMs}ms`,
+                    });
+                    controller?.abort(err);
+                    reject(err);
+                  }, timeoutMs);
+                }),
+              ]);
+            } finally {
+              if (timerId !== undefined) clearTimeout(timerId);
+            }
+          })()
+        : await invoke;
+      if (!res) throw new SandboxError("persistence_failed");
+      if (res.unmounted !== true || res.stillMounted) {
+        const conflictOrBusy = Boolean(
+          res.stillMounted
+          || res.cliCode === "Busy"
+          || res.cliCode === "InUse"
+          || res.cliCode === "MountsActive"
+          || res.cliCode === "Dirty"
+          || res.cliCode === "Conflict"
+          || res.errorClass === "cli_busy"
+          || res.errorClass === "cli_conflict",
+        );
+        throw new SandboxError(conflictOrBusy ? "workspace_conflict" : "persistence_failed", {
+          command: "workspace unmount",
+          errorClass: res.errorClass ?? (res.stillMounted ? "fuse_error" : "cli_other"),
+          ...(res.cliCode ? { cliCode: res.cliCode } : {}),
+          ...(res.cliDetailCode ? { cliDetailCode: res.cliDetailCode } : {}),
+          ...(res.cliPhase ? { cliPhase: res.cliPhase } : {}),
+          ...(res.exitCode !== undefined ? { exitCode: res.exitCode } : {}),
+          ...(res.stillMounted !== undefined ? { stillMounted: res.stillMounted } : {}),
+          ...(res.detail ? { detail: res.detail } : {}),
+        });
       }
     }
     this.clearRuntimeState();
+    return { unmounted: attempted };
   }
-  unmountOnly(discard = false): Promise<void> {
-    return this.serial(() => this.unmountAndClearIfHydrated(discard));
+  unmountOnly(discard = false): Promise<{ unmounted: boolean }> {
+    return this.serial(() => this.runUnmountStrict(discard));
   }
   private clearRuntimeState() {
     this.hydrated = false;
@@ -574,18 +613,28 @@ export class WorkspaceManager {
   cancelUnusedPrewarm(shouldReset: () => boolean | Promise<boolean>): Promise<{ reset: boolean }> {
     return this.serial(async () => {
       if (!(await shouldReset())) return { reset: false };
-      await this.unmountAndClearIfHydrated();
-      return { reset: Boolean(await this.deps.resetRuntime()) };
+      try {
+        const { unmounted } = await this.runUnmountStrict();
+        return { reset: Boolean(await this.deps.resetRuntime(unmounted ? { defaultAlreadyUnmounted: true } : undefined)) };
+      } catch (error) {
+        this.diag({ level: "warn", event: "workspace_unmount_failed", error });
+        return { reset: false };
+      }
     });
   }
   stopIfIdle(
     shouldStop: () => boolean | Promise<boolean>,
-    stopRuntime: () => Promise<boolean>,
+    stopRuntime: (options?: { defaultAlreadyUnmounted?: boolean }) => Promise<boolean>,
   ): Promise<{ stopped: boolean }> {
     return this.serial(async () => {
       if (!(await shouldStop())) return { stopped: false };
-      await this.unmountAndClearIfHydrated(undefined, 5_000);
-      return { stopped: await stopRuntime() };
+      try {
+        const { unmounted } = await this.runUnmountStrict(Boolean(this.deps.readOnly?.()), 12_000);
+        return { stopped: await stopRuntime(unmounted ? { defaultAlreadyUnmounted: true } : undefined) };
+      } catch (error) {
+        this.diag({ level: "warn", event: "workspace_unmount_failed", error });
+        return { stopped: false };
+      }
     });
   }
   private async collectExecOutputs(exec: ExecResult): Promise<ExecResult> {
@@ -1291,21 +1340,20 @@ export class WorkspaceManager {
   }
   resetRuntime(): Promise<{ reset: boolean }> {
     return this.serial(async () => {
-      if (this.mode() === "layerfs" && this.deps.runtimeReady()) await this.deps.runtime.layerfsUnmount?.().catch(() => {});
-      this.clearRuntimeState();
+      const { unmounted } = await this.runUnmountStrict(true, 12_000);
       await this.deps.storage.put(this.epochKey(), (await this.deps.storage.get<number>(this.epochKey()) ?? 0) + 1);
-      return { reset: Boolean(await this.deps.resetRuntime()) };
+      return { reset: Boolean(await this.deps.resetRuntime(unmounted ? { defaultAlreadyUnmounted: true } : undefined)) };
     });
   }
   switchStorage(apply: () => Promise<void>): Promise<{ reset: boolean }> {
     return this.serial(async () => {
-      if (this.mode() === "layerfs" && this.deps.runtimeReady()) await this.deps.runtime.layerfsUnmount?.().catch(() => {});
+      const { unmounted } = await this.runUnmountStrict(true, 12_000);
       await apply();
       this.clearTimingState();
       this.timingTracker.reset();
       this.clearRuntimeState();
       await this.deps.storage.put(this.epochKey(), (await this.deps.storage.get<number>(this.epochKey()) ?? 0) + 1);
-      return { reset: Boolean(await this.deps.resetRuntime()) };
+      return { reset: Boolean(await this.deps.resetRuntime(unmounted ? { defaultAlreadyUnmounted: true } : undefined)) };
     });
   }
   clearScratch(): Promise<{ cleared: boolean; reset: boolean }> {
@@ -1335,20 +1383,17 @@ export class WorkspaceManager {
   }
   resetLayerfs<T>(onReset: () => Promise<T>): Promise<T> {
     return this.serial(async () => {
-      this.clearRuntimeState();
-      if (this.mode() === "layerfs" && this.deps.runtimeReady()) {
-        await this.deps.runtime.layerfsUnmount?.({ discard: true }).catch(() => {});
-      }
+      const { unmounted } = await this.runUnmountStrict(true, 15_000);
       this.ensureTables();
-      await this.deps.resetRuntime();
+      await this.deps.resetRuntime(unmounted ? { defaultAlreadyUnmounted: true } : undefined);
       const result = await onReset();
       await this.clearOpsTimingAndEpoch();
       return result;
     });
   }
-  purge(): Promise<{ clearedScratch: boolean; reset: boolean }> {
+  purge(options: { discard?: boolean } = {}): Promise<{ clearedScratch: boolean; reset: boolean }> {
     return this.serial(async () => {
-      if (this.mode() === "layerfs" && this.deps.runtimeReady()) await this.deps.runtime.layerfsUnmount?.().catch(() => {});
+      const { unmounted } = await this.runUnmountStrict(options.discard ?? true, 18_000);
       this.ensureTables();
       const row = this.deps.storage.sql.exec<ScratchRow>("SELECT record_json, expires_at FROM workspace_scratch WHERE id=1").toArray()[0];
       if (row) await this.deleteScratchObject(row.record_json, true);
@@ -1358,7 +1403,7 @@ export class WorkspaceManager {
       this.deps.storage.sql.exec("DELETE FROM workspace_scratch");
       await this.notifyScratchChanged();
       await this.clearOpsTimingAndEpoch();
-      const reset = Boolean(await this.deps.resetRuntime());
+      const reset = Boolean(await this.deps.resetRuntime(unmounted ? { defaultAlreadyUnmounted: true } : undefined));
       return { clearedScratch: Boolean(row), reset };
     });
   }

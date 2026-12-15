@@ -525,7 +525,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
               ...(opts?.timing ? { timing: { helperMs: 6, cliMs: 4 } } : {}),
             };
           }),
-          layerfsUnmount: vi.fn(async () => { unmounted += 1; }),
+          layerfsUnmount: vi.fn(async () => { unmounted += 1; return { unmounted: true, stillMounted: false }; }),
         },
         resetRuntime: async () => { const prev = fakeReady; fakeReady = false; return prev; },
         runtimeReady: () => fakeReady,
@@ -1141,7 +1141,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
           exec: vi.fn(async () => ({ ...nextExecResult })),
           layerfsMount: vi.fn(async () => { fakeReady = true; mounts += 1; return { mounted: true as const, path: "/workspace" }; }),
           layerfsCommit: vi.fn(async (msg: string) => { commits.push(msg); return { committed: true, commit: "c1" }; }),
-          layerfsUnmount: vi.fn(async () => { unmounted += 1; }),
+          layerfsUnmount: vi.fn(async () => { unmounted += 1; return { unmounted: true, stillMounted: false }; }),
         },
         resetRuntime: async () => { resets += 1; const prev = fakeReady; fakeReady = false; return prev; },
         runtimeReady: () => fakeReady,
@@ -1305,7 +1305,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
             if (commitBehavior === "fail") throw new Error("persistence_failed");
             return { committed: true, commit: "c-ok" };
           },
-          layerfsUnmount: async () => {},
+          layerfsUnmount: async () => ({ unmounted: true }),
           exec: async (command: string) => {
             execCalls.push(command);
             if (execBehavior === "unavailable") throw new Error("sandbox_unavailable");
@@ -1561,7 +1561,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
               return { mounted: true as const, path: "/workspace" };
             },
             layerfsCommit: async () => ({ committed: true, commit: "c-1" }),
-            layerfsUnmount: async () => { unmountCalls++; },
+            layerfsUnmount: async () => { unmountCalls++; return { unmounted: true, stillMounted: false }; },
             exec: async (cmd: string) => {
               await (inst as unknown as { startRuntime(): Promise<unknown> }).startRuntime();
               return { stdout: `ok:${cmd}`, stderr: "", code: 0, timedOut: false, truncated: false };
@@ -2199,7 +2199,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
             }
             return { committed: true, commit: "c-recovered" };
           },
-          layerfsUnmount: async () => {},
+          layerfsUnmount: async () => ({ unmounted: true }),
           exec: async (command: string, opts?: { onLayerfsCommit?: (commit: unknown) => void }) => {
             execCalls.push(command);
             if (commitOutcomeMode === "quota_507_unknown") {
@@ -2330,7 +2330,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
             ...(mode === "layerfs" ? {
               layerfsMount: async () => { sharedReady = true; return { mounted: true as const, path: "/workspace" }; },
               layerfsCommit: async () => { sharedCommits += 1; return { committed: true, commit: `c-${sharedCommits}` }; },
-              layerfsUnmount: async () => {},
+              layerfsUnmount: async () => ({ unmounted: true }),
             } : {
               scratchFingerprint: async () => ({ empty: false, signature: `sig-${sharedFiles.size}`, totalBytes: 64, fileCount: sharedFiles.size }),
               backupScratch: async () => ({ id: "b-shared", dir: "/scratch", size: 64 } as never),
@@ -2400,7 +2400,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
               ...(mode === "layerfs" ? {
                 layerfsMount: async () => { isoReady = true; return { mounted: true as const, path: "/workspace" }; },
                 layerfsCommit: async () => ({ committed: true, commit: `iso-c-${idx}` }),
-                layerfsUnmount: async () => {},
+                layerfsUnmount: async () => ({ unmounted: true }),
               } : {}),
               readFile: async () => {
                 isoActive += 1;
@@ -2555,7 +2555,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
                 else { committedB.clear(); for (const [k, v] of workingB) committedB.set(k, v); }
                 return { committed: true, commit: "c-ok" };
               },
-              layerfsUnmount: async () => {},
+              layerfsUnmount: async () => ({ unmounted: true }),
             } : {
               scratchFingerprint: async () => ({ empty: false, signature: `sig-${kind}-${(kind === "A" ? workingA : workingB).size}-${[...(kind === "A" ? workingA : workingB).values()].join(",")}`, totalBytes: 64, fileCount: 1 }),
               backupScratch: async () => {
@@ -2675,7 +2675,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
               for (const [k, v] of uncommittedFs.entries()) committedStore.set(k, v);
               return { status: "committed", committed: true, commit: `c-${commitCount}` };
             },
-            async layerfsUnmount() { mounted = false; },
+            async layerfsUnmount() { mounted = false; return { unmounted: true }; },
             async readBlob(p: string) {
               const val = uncommittedFs.get(p);
               if (val === undefined) throw new SandboxError("not_found");
@@ -2874,6 +2874,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
         },
         async layerfsUnmount() {
           mounted = false;
+        return { unmounted: true, stillMounted: false };
         },
         async readBlob(p: string) {
           const val = uncommittedFs.get(p);
@@ -3027,21 +3028,24 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
           if (body.discover !== true && !body.binding_key) {
             return Response.json({ code: "invalid_input" }, { status: 400 });
           }
-          return Response.json({ ok: true, head_seq: 1, snapshot_seq: null, compacted_seq: 0 });
+          return Response.json({ ok: true, incarnation: 1, head_seq: 1, snapshot_seq: null, compacted_seq: 0 });
         }
         if (u.pathname.endsWith("/v1/sync")) {
           const afterSeq = Number(u.searchParams.get("after_seq") ?? "0");
           return Response.json(afterSeq === 0 ? {
-            reset_required: false,
-            entries: [{ seq: 1, kind: "initialize_layerstack", payload: { layer_stack: { id: stackId, name: "workspace" } } }],
+            reset_required: false, incarnation: 1, head_seq: 1,
+            entries: [{ seq: 1, kind: "initialize_layerstack", payload: { layer_stack: { id: stackId, name: "workspace", scope: "ab".repeat(32) } } }],
             has_more: false,
-          } : { reset_required: false, entries: [], has_more: false });
+          } : { reset_required: false, incarnation: 1, head_seq: 1, entries: [], has_more: false });
         }
         if (u.pathname.endsWith("/v1/gc/run")) return new Response("gc_should_not_run_on_child", { status: 500 });
         return Response.json({ ok: true });
       },
     };
 
+    let targetStatus = {};
+    let targetProbeFails = false;
+    let advanceSourceOnMerge = false;
     const makeMockClient = (opts: { mountKey: string; mountName: string; rootPath: string; readOnly: boolean }) => ({
       ...sandboxRuntimeFixture().client,
       async layerfsMount(cfg: { branch?: string; mountName?: string; mountPath?: string; readOnly?: boolean }) {
@@ -3066,6 +3070,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
       async layerfsUnmount(uOpts?: { mountName?: string; mountPath?: string; discard?: boolean }) {
         unmountCalls.push(uOpts ?? {});
         if (uOpts?.mountName) mounts.delete(uOpts.mountName);
+        return { unmounted: true, stillMounted: false };
       },
       async layerfsRemount(cfg: { mountName?: string; branch?: string }) {
         if (remountShouldFail) throw new Error("remount_failed");
@@ -3073,6 +3078,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
         return { mounted: true as const, path: "/workspace" };
       },
       async layerfsBranchStatus(sOpts: { branch: string; mountName?: string }) {
+        if (targetProbeFails && sOpts.branch === "sa-sub-c") throw new SandboxError("permission_denied");
         const dirty = sOpts.branch === "work" ? parentDirty : dirtyBranches.has(sOpts.branch);
         return {
           project: "workspace",
@@ -3083,12 +3089,13 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
           dirty,
           changesCount: dirty ? 1 : 0,
           branchMoved: false,
+          ...(sOpts.branch === "sa-sub-c" ? targetStatus : {}),
           mountName: sOpts.mountName ?? opts.mountName,
         };
       },
       async layerfsBranchFork(fOpts: { branch: string; baselineCommit?: string }) {
         branchHeads[fOpts.branch] = fOpts.baselineCommit ?? branchHeads.work ?? C_WORK_0;
-        return { branch: fOpts.branch, commit: branchHeads[fOpts.branch] ?? null, base: branchHeads.work ?? null, outcome: "forked" as const };
+        return { branch: fOpts.branch, commit: branchHeads[fOpts.branch] ?? null, base: branchHeads.work ?? null, branchId: deriveLayerfsBranchId(stackId, fOpts.branch), forkedFrom: branchHeads[fOpts.branch] ?? null, outcome: "forked" as const };
       },
       async layerfsBranchDiff(dOpts: { ref: string; from?: string }) {
         return {
@@ -3109,8 +3116,13 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
             conflicts: [{ path: "shared.txt", kind: "content" }],
           };
         }
+        if (advanceSourceOnMerge) branchHeads[mOpts.from] = "12" + "dd".repeat(32);
         branchHeads[mOpts.into] = C_MERGED_FINAL;
         return { status: "merged" as const, branch: mOpts.into, commit: C_MERGED_FINAL, overwritten: [], overwrittenCount: 0 };
+      },
+      async layerfsBranchInspect({ branch }: { branch: string }) {
+        return { exists: Boolean(branchHeads[branch]), branch, project: "workspace",
+          branchId: deriveLayerfsBranchId(stackId, branch), headCommit: branchHeads[branch] };
       },
       async layerfsBranchRemove(rOpts: { branch: string }) {
         removedBranches.push(rOpts.branch);
@@ -3174,7 +3186,6 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     await expect((async () => await parentSbx.diffBranch({ ref: "--help" }))()).rejects.toThrow("invalid_request");
     await expect((async () => await parentSbx.mergeBranch({ fromBranch: "sa-sub-a", intoBranch: "work", expectedHead: "-bad" }))()).rejects.toThrow("invalid_request");
     await expect((async () => await parentSbx.publishBranch({ branch: "main" }))()).rejects.toThrow("invalid_request");
-    await expect((async () => await parentSbx.removeBranch({ branch: "main" }))()).rejects.toThrow("invalid_request");
     await expect((async () => await parentSbx.snapshotRead({ branch: "sn-sub-b", path: "/file.txt", at: `0x${C_WORK_0}` }))()).rejects.toThrow("invalid_request");
 
     // 2 writers + 1 reader on shared container with real 66-hex CommitId / LayerId baselines
@@ -3248,11 +3259,10 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     expect(await parentSbx.mergeBranch({ fromBranch: "sa-sub-c", intoBranch: "work", expectedHead: C_MERGED_FINAL })).toMatchObject({ status: "merged", commit: C_MERGED_FINAL });
     expect(remountCalls.some(r => r.mountName === "ws" && r.branch === "work")).toBe(true);
 
-    // Admin summary exposes active subMounts without secrets; cancelA discarded only sub:a mount, never parent ws
     const adminWs = await createWorkspaceAdminApi({ sandbox: () => parentSbx }).summary();
     expect(adminWs.subMounts).toHaveLength(3);
     expect(unmountCalls.some(u => (u.mountName ?? "ws") === "ws")).toBe(false);
-    expect(unmountCalls.some(u => Boolean(u.mountName) && u.mountName !== "ws" && u.discard)).toBe(true);
+    expect(unmountCalls.some(u => u.mountName === forkA.mountName)).toBe(true);
 
     // branchBaseline({ mountKey: "sub:a", autoCommit: true }) commits ONLY sub:a mountName, never parent "ws"
     dirtyBranches.add("sa-sub-a");
@@ -3261,9 +3271,13 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     expect(subBase.branch).toBe("sa-sub-a");
     expect(commitCalls).toEqual([{ mountName: forkA.mountName!, msg: "sub checkpoint" }]);
 
-    // Remount failure after merge clears parent hydrated state so next read cleanly re-hydrates instead of stale cache
     remountShouldFail = true;
-    await expect((async () => await parentSbx.mergeBranch({ fromBranch: "sa-sub-a", intoBranch: "work" }))()).rejects.toThrow("remount_failed");
+    await expect((async () => await parentSbx.mergeBranch({ fromBranch: "sa-sub-a", intoBranch: "work" }))()).resolves.toMatchObject({
+      status: "merged",
+      commit: C_MERGED_FINAL,
+      remounted: false,
+      remountError: "remount_failed",
+    });
     const hydratedAfterRemountFail = await runInDurableObject(parentSbx, inst =>
       (inst as unknown as { workspace: { isHydratedReady(): boolean } }).workspace.isHydratedReady(),
     );
@@ -3271,9 +3285,26 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     remountShouldFail = false;
     await expect((async () => await parentSbx.readFile("note.txt"))()).resolves.toBeDefined();
 
-    // Reclaim sub-mount unmounts ONLY target submount and removes its branch
-    expect(await parentSbx.reclaimChildMount({ mountKey: "sub:b", branch: "sn-sub-b", discard: true })).toMatchObject({ unmounted: true, branchRemoved: true });
-    expect(await parentSbx.reclaimChildMount({ mountKey: "sub:c", branch: "sa-sub-c", discard: true })).toMatchObject({ unmounted: true, branchRemoved: true });
+    await expect((async () => await parentSbx.mergeBranch({ fromBranch: "sa-sub-a", intoBranch: "feature-branch" }))()).rejects.toThrow("workspace_conflict");
+    await expect((async () => await parentSbx.mergeBranch({ fromBranch: "sa-sub-a", intoBranch: "sn-sub-b" }))()).rejects.toThrow("readonly_workspace");
+    for (targetStatus of [{ dirty: true }, { unhealthy: true }, { branchMoved: true }, { changesCount: 1 }]) {
+      expect(await parentSbx.mergeBranch({ fromBranch: "sa-sub-a", intoBranch: "sa-sub-c" })).toMatchObject({ status: "parent_dirty" });
+    }
+    targetStatus = {};
+    targetProbeFails = true;
+    expect(await parentSbx.refreshBranchMount({ branch: "sa-sub-c" })).toMatchObject({ status: "failed" });
+    targetProbeFails = false;
+    const sourceHead = branchHeads["sa-sub-a"];
+    advanceSourceOnMerge = true;
+    expect(await parentSbx.mergeBranch({ fromBranch: "sa-sub-a", intoBranch: "sa-sub-c" })).toMatchObject({ sourceHead });
+    expect(branchHeads["sa-sub-a"]).not.toBe(sourceHead);
+    const { storeKey: expectedStoreKey } = await parentSbx.layerfsStoreIdentity();
+    for (const [mountKey, branch] of [["sub:b", "sn-sub-b"], ["sub:c", "sa-sub-c"]] as const) {
+      expect(await parentSbx.recoverDeadMountHoldersAndRemoveBranch({
+        mountKey, branch, expectedStoreKey, ownerKind: "shared", discard: true, verifyPreRemove: { mode: "force" },
+        ownerDeadProof: { taskNotRunning: true, noSiblingRefs: true },
+      })).toMatchObject({ unmounted: true, branchRemoved: true });
+    }
     expect(removedBranches).toContain("sn-sub-b");
     expect(removedBranches).toContain("sa-sub-c");
     expect(mounts.has("ws")).toBe(true);
@@ -3292,7 +3323,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
       project: "workspace",
       branch: "sa-iso",
       stackId,
-      branchId: forkA.branchId,
+      branchId: deriveLayerfsBranchId(stackId, "sa-iso"),
       baselineCommit: C_WORK_0,
       role: "branch_rw",
       parentSandboxId: "sbx:parent",
@@ -3330,7 +3361,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
           });
         }
         if (u.pathname.endsWith("/v1/gc/run")) return new Response("gc_not_expected_on_reset", { status: 500 });
-        return Response.json({ ok: true, head_seq: 1, snapshot_seq: null, compacted_seq: 0 });
+        return Response.json({ ok: true, incarnation: 1, head_seq: 1, snapshot_seq: null, compacted_seq: 0 });
       },
     } as unknown as Fetcher;
 
@@ -3356,6 +3387,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
         },
         layerfsUnmount: async (opts?: { discard?: boolean }) => {
           unmountEvents.push(opts ?? {});
+          return { unmounted: true, stillMounted: false };
         },
         writeFile: async (_p: string, data: string | Uint8Array) => ({
           bytes: typeof data === "string" ? data.length : data.byteLength,
@@ -3421,7 +3453,10 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     // Initialize epoch 0 store, seed stackIdCache, seed R2 pack + quota ledger, and cancel an op
     await sbx.writeFile("app.ts", "v1", "op-reset-reuse");
     await runInDurableObject(sbx, inst => {
-      (inst as unknown as { stackIdCache: Map<string, string> }).stackIdCache.set(`${epoch0Key}:workspace`, "31" + "cc".repeat(16));
+      (inst as unknown as { stackInfoCache: Map<string, { stackId: string; scopeId: string | null }> }).stackInfoCache.set(`${epoch0Key}:workspace`, {
+        stackId: "31" + "cc".repeat(16),
+        scopeId: "4f".repeat(32),
+      });
     });
     expect(mountedStoreKeys).toEqual([epoch0Key]);
     const oldPackKey = `${layerfsR2Prefix(epoch0Key)}packs/old-v1`;
@@ -3485,11 +3520,11 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     await runInDurableObject(sbx, (inst, state) => {
       const host = inst as unknown as {
         layerfsInitializedFlag: boolean;
-        stackIdCache: Map<string, string>;
+        stackInfoCache: Map<string, { stackId: string; scopeId: string | null }>;
         workspace: { hasPriorCommittedOps(): boolean };
       };
       expect(host.layerfsInitializedFlag).toBe(false);
-      expect(host.stackIdCache.size).toBe(0);
+      expect(host.stackInfoCache.size).toBe(0);
       expect(host.workspace.hasPriorCommittedOps()).toBe(false);
       expect(state.storage.sql.exec("SELECT COUNT(*) AS n FROM workspace_cancelled_ops").one().n).toBe(0);
     });
@@ -3511,6 +3546,10 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
           containerRunning = true;
           internal.ready = true;
           return { mounted: true as const, path: "/workspace" };
+        },
+        layerfsUnmount: async (opts?: { discard?: boolean }) => {
+          unmountEvents.push(opts ?? {});
+          return { unmounted: true, stillMounted: false };
         },
         writeFile: async (_p: string, data: string | Uint8Array) => ({
           bytes: typeof data === "string" ? data.length : data.byteLength,
@@ -3571,7 +3610,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     expect(await env.ASSETS.head(`${layerfsR2Prefix(epoch1Key)}packs/e1`)).toBeNull();
     expect(await sbx.layerfsSummary()).toMatchObject({ storeKey: epoch2Key, storeEpoch: 2, objects: 0, bytes: 0 });
     await runInDurableObject(sbx, inst => {
-      expect((inst as unknown as { stackIdCache: Map<string, string> }).stackIdCache.size).toBe(0);
+      expect((inst as unknown as { stackInfoCache: Map<string, { stackId: string; scopeId: string | null }> }).stackInfoCache.size).toBe(0);
     });
   });
 
@@ -4057,7 +4096,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
             return { mounted: true as const, path: "/workspace" };
           },
           layerfsCommit: async () => ({ committed: true, commit: "c-1" }),
-          layerfsUnmount: async () => { unmountCalls++; },
+          layerfsUnmount: async () => { unmountCalls++; return { unmounted: true, stillMounted: false }; },
           layerfsBranchStatus: async () => ({ dirty: false, changesCount: 0, headCommit: "c-1" }),
           exec: async (cmd: string) => {
             await (inst as unknown as { startRuntime(): Promise<unknown> }).startRuntime();
@@ -4275,25 +4314,29 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     const LAYER_0 = "32" + "01".repeat(32);
     const C_PARENT_HEAD = "12" + "90".repeat(32);
 
+    const scopeId = "8a".repeat(32);
     const storeEntries: Array<{ seq: number; kind: string; payload: Record<string, unknown> }> = [
-      { seq: 1, kind: "initialize_layerstack", payload: { layer_stack: { id: stackId, name: "workspace" } } },
+      { seq: 1, kind: "initialize_layerstack", payload: { layer_stack: { id: stackId, name: "workspace", scope: scopeId } } },
     ];
     const sharedStoreMock = {
       async fetch(req: RequestInfo | URL, init?: RequestInit) {
         const request = new Request(req, init);
         const u = new URL(request.url);
         if (u.pathname.endsWith("/v1/open")) {
-          return Response.json({ ok: true, head_seq: storeEntries.length, snapshot_seq: null, compacted_seq: 0 });
+          return Response.json({ ok: true, incarnation: 1, head_seq: storeEntries.length, snapshot_seq: null, compacted_seq: 0 });
         }
         if (u.pathname.endsWith("/v1/sync")) {
           const afterSeq = Number(u.searchParams.get("after_seq") ?? "0");
-          return Response.json({ reset_required: false, entries: storeEntries.filter(e => e.seq > afterSeq), has_more: false });
+          return Response.json({ reset_required: false, incarnation: 1, head_seq: storeEntries.length, entries: storeEntries.filter(e => e.seq > afterSeq), has_more: false });
         }
         if (u.pathname.endsWith("/v1/history/op")) {
           const body = await request.json() as { op?: string; intent?: Record<string, unknown> };
           if (body.op === "gc_register_mount" && body.intent) {
-            storeEntries.push({ seq: storeEntries.length + 1, kind: "gc_register", payload: body.intent });
+            storeEntries.push({ seq: storeEntries.length + 1, kind: "gc_register", payload: { ...body.intent, uncertain: 0, state: "live", evidence: null } });
             return Response.json({ markers: { kind: "not_read" } });
+          }
+          if (body.op === "reserve_inodes") {
+            return Response.json({ op: body.op, result: { reservation: { scope: scopeId, start: 1, count: 1024 } }, head_seq: storeEntries.length, incarnation: 1, change_entries: [] });
           }
           return Response.json({ released: true });
         }
@@ -4317,6 +4360,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
       };
       const fakeRoClient = {
         ...sandboxRuntimeFixture().client,
+        async layerfsUnmount() { return { unmounted: true }; },
         async layerfsMount(cfg: { storeToken: string }) {
           roMintedToken = cfg.storeToken;
           return { mounted: true as const, path: "/workspace" };
@@ -4343,12 +4387,24 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     expect(roMintedToken).toMatch(/^lfs2\./);
     const derivedRoBranchId = deriveLayerfsBranchId(stackId, roBranch);
     const gwEnv = { ...env, ...lfsAutoEnv } as unknown as Env;
+    const roReserveOk = await handleLayerfsGateway(new Request(`https://joule.test/_internal/layerfs/stores/${parentStoreKey}/v1/history/op`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${roMintedToken}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ op: "reserve_inodes", scope: scopeId, count: 1024 }),
+    }), gwEnv);
+    expect(roReserveOk?.status).toBe(200);
+    const roReserveForeign = await handleLayerfsGateway(new Request(`https://joule.test/_internal/layerfs/stores/${parentStoreKey}/v1/history/op`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${roMintedToken}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ op: "reserve_inodes", scope: "12".repeat(32), count: 1024 }),
+    }), gwEnv);
+    expect(roReserveForeign?.status).toBe(403);
     const roGwReg = await handleLayerfsGateway(new Request(`https://joule.test/_internal/layerfs/stores/${parentStoreKey}/v1/history/op`, {
       method: "POST",
       headers: { Authorization: `Bearer ${roMintedToken}`, "Content-Type": "application/json" },
       body: JSON.stringify({
         op: "gc_register_mount",
-        intent: { op_id: "aa".repeat(16), kind: "mount", scope_kind: "branch", scope_id: derivedRoBranchId, project_id: stackId, branch: roBranch },
+        intent: { op_id: "aa".repeat(16), kind: "mount", scope_kind: "branch", scope_id: derivedRoBranchId, branch: roBranch, project: "workspace", workspace: "cc".repeat(32), sandbox: "host", machine: "linux-host", owner_runtime: "pid:1@1", owner_boot: "boot:1" },
         stack: stackId,
       }),
     }), gwEnv);
@@ -4373,12 +4429,13 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
       };
       const defClient = {
         ...sandboxRuntimeFixture().client,
+        async layerfsUnmount() { return { unmounted: true }; },
         async layerfsMount() {
           containerUp = true;
           return { mounted: true as const, path: "/workspace" };
         },
         async layerfsBranchFork(opts: { branch: string }) {
-          return { branch: opts.branch, commit: C_PARENT_HEAD, base: LAYER_0, outcome: "forked" as const };
+          return { branch: opts.branch, commit: C_PARENT_HEAD, base: LAYER_0, branchId: deriveLayerfsBranchId(stackId, opts.branch), forkedFrom: C_PARENT_HEAD, outcome: "forked" as const };
         },
         async layerfsBranchStatus(opts: { branch: string; mountName?: string; skipWorkspaceStatus?: boolean }) {
           branchHeadCalls.push(opts);
@@ -4425,7 +4482,396 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     expect(childMountCount).toBe(0);
     expect(headAfterRestart).toMatchObject({ headCommit: C_PARENT_HEAD, dirty: false, mounted: false });
     expect(branchHeadCalls.some(c => c.branch === "sa-restarted" && c.skipWorkspaceStatus === true)).toBe(true);
-    await restartParent.reclaimChildMount({ mountKey: "sub:restarted", branch: "sa-restarted", discard: true });
     await restartParent.purge();
+  });
+
+  it("fails closed on unmountOnly/reclaim/destroyRuntime unmount and guards recoverDeadMountHoldersAndRemoveBranch against unsafe holders", async () => {
+    const { SandboxDO } = await import("../src/sandbox/do");
+    void SandboxDO;
+    const parentSbx = env.SANDBOX.getByName("lfs-recover-guards");
+    const stackId = "31" + "ab".repeat(16);
+    const projectScopeId = "9c".repeat(32);
+    const branchName = "sa-recover";
+    const childBranchId = deriveLayerfsBranchId(stackId, branchName);
+    const opLive = "11".repeat(16);
+    const opUncertain = "22".repeat(16);
+    const C_BASE = "12" + "aa".repeat(32);
+    const C_HEAD = "12" + "bb".repeat(32);
+
+    let unmountShouldFail = true;
+    let holderKind: string = "mount";
+    let holderLiveness: string = "uncertain";
+    let holderStatus: string = "live";
+    let holderUncertain = false;
+    let previewHasScope = false;
+    let previewPage: string | null = null;
+    let previewSize = 1;
+    let ownerStopped = true;
+    let changedAfterSettle = false;
+    let nextHead = C_HEAD;
+    let observedId: string | null = childBranchId;
+    let observedFork: string | null = C_BASE;
+    let incarnation = 1;
+    let removeCalls = 0;
+    let branchRemoved = false;
+    let branchExists = true;
+    let containerUp = true;
+    const storeIntents: Array<{ seq: number; kind: string; payload: Record<string, unknown> }> = [
+      { seq: 1, kind: "initialize_layerstack", payload: { layer_stack: { id: stackId, name: "workspace", scope: projectScopeId } } },
+      {
+        seq: 2,
+        kind: "gc_register",
+        payload: {
+          op_id: opUncertain,
+          kind: "mount",
+          scope_kind: "branch",
+          scope_id: childBranchId,
+          state: "live", uncertain: 0,
+          project: "workspace",
+          branch: branchName,
+          workspace: "cc".repeat(32),
+          sandbox: "host",
+          machine: "linux-host",
+          owner_runtime: "pid:101@1",
+          owner_boot: "boot:old",
+          evidence: "place:v1;inc=inc:old",
+        },
+      },
+      { seq: 3, kind: "gc_mark_uncertain", payload: { op_id: opUncertain } },
+    ];
+    const repairCalls: Array<{ action: string; op?: string; force?: boolean }> = [];
+    const destroyedUnmounts: string[] = [];
+
+    const mockStore = {
+      async fetch(req: RequestInfo | URL, init?: RequestInit) {
+        const u = new URL(typeof req === "string" ? req : req instanceof URL ? req.href : req.url);
+        const bodyTxt = req instanceof Request ? await req.clone().text() : typeof init?.body === "string" ? init.body : "";
+        const body = bodyTxt ? JSON.parse(bodyTxt) as { discover?: boolean } : {};
+        if (u.pathname.endsWith("/v1/open")) {
+          if (body.discover !== true) return Response.json({ code: "invalid_input" }, { status: 400 });
+          return Response.json({ ok: true, incarnation, head_seq: storeIntents.at(-1)?.seq ?? 1, snapshot_seq: null, compacted_seq: 0 });
+        }
+        if (u.pathname.endsWith("/v1/sync")) {
+          const afterSeq = Number(u.searchParams.get("after_seq") ?? "0");
+          return Response.json({
+            reset_required: false,
+            incarnation,
+            head_seq: storeIntents.at(-1)?.seq ?? 1,
+            entries: storeIntents.filter(e => e.seq > afterSeq),
+            has_more: false,
+          });
+        }
+        return Response.json({ ok: true });
+      },
+    };
+
+    const makeClient = (opts: { mountName: string }) => ({
+      ...sandboxRuntimeFixture().client,
+      async layerfsMount() { return { mounted: true as const, path: "/workspace" }; },
+      async layerfsUnmount(uOpts?: { mountName?: string; timeoutMs?: number }) {
+        if (uOpts?.mountName) expect(uOpts.timeoutMs).toBeLessThanOrEqual(5000);
+        if (uOpts?.mountName) destroyedUnmounts.push(uOpts.mountName);
+        if (unmountShouldFail) {
+          return {
+            unmounted: false,
+            stillMounted: true,
+            cliCode: "Busy" as const,
+            cliPhase: "kernel_teardown",
+            exitCode: 125,
+            errorClass: "cli_busy" as const,
+            detail: "open file handle",
+          };
+        }
+        return { unmounted: true, stillMounted: false };
+      },
+      async layerfsBranchStatus(sOpts: { branch: string; mountName?: string }) {
+        return {
+          project: "workspace",
+          branch: sOpts.branch,
+          headCommit: C_HEAD,
+          baseLayer: C_BASE,
+          mounted: false,
+          dirty: false,
+          changesCount: 0,
+          branchMoved: false,
+          mountName: sOpts.mountName ?? opts.mountName,
+        };
+      },
+      async layerfsBranchFork(fOpts: { branch: string }) {
+        return { branch: fOpts.branch, commit: C_BASE, base: C_BASE, branchId: deriveLayerfsBranchId(stackId, fOpts.branch), forkedFrom: C_BASE, outcome: "forked" as const };
+      },
+      async layerfsBranchInspect(iOpts: { branch: string }) {
+        return {
+          exists: iOpts.branch === "work" || branchExists,
+          project: "workspace", branch: iOpts.branch,
+          branchId: iOpts.branch === branchName ? observedId : deriveLayerfsBranchId(stackId, iOpts.branch),
+          headCommit: iOpts.branch === branchName ? nextHead : C_HEAD,
+          baseLayer: C_BASE, forkedFrom: observedFork,
+        };
+      },
+      async layerfsCommitInBranch({ commit, branch }: { commit: string; branch: string }) {
+        return { project: "workspace", commit, branch, found: true, isAncestor: true, matchedCommit: commit };
+      },
+      async layerfsBranchRemove(rOpts: { branch: string }) {
+        removeCalls++;
+        if (!branchRemoved) {
+          throw new SandboxError("workspace_conflict", {
+            command: "branch remove",
+            errorClass: "cli_busy",
+            cliCode: "InUse",
+            cliDetailCode: "MountsActive",
+            cliPhase: "gc_admission",
+            exitCode: 125,
+          });
+        }
+        branchExists = false;
+        return { removed: true, branch: rOpts.branch };
+      },
+      async layerfsRepairMountHolders(rOpts: { project?: string; branch?: string; action: "preview" | "settle" | "release"; operation?: string; force?: boolean }) {
+        repairCalls.push({ action: rOpts.action, op: rOpts.operation, force: rOpts.force });
+        if (rOpts.action === "preview") {
+          const activeOp = holderUncertain ? opUncertain : opLive;
+          expect(rOpts).toMatchObject({ limit: 50 });
+          expect((rOpts as { timeoutMs?: number }).timeoutMs).toBeLessThanOrEqual(25_000);
+          return {
+            action: "preview" as const,
+            project: "workspace",
+            branch: branchName,
+            branchId: childBranchId,
+            holders: branchRemoved ? [] : Array.from({ length: previewSize }, () => ({
+              operation: activeOp,
+              kind: holderKind,
+              scopeKind: previewHasScope ? "branch" : null,
+              scopeId: previewHasScope ? childBranchId : null,
+              project: "workspace",
+              branch: branchName,
+              workspace: "cc".repeat(32),
+              sandbox: "host",
+              machine: "linux-host",
+              ownerRuntime: holderUncertain ? "pid:101@1" : "pid:102@1",
+              ownerBoot: holderUncertain ? "boot:old" : "boot:prev",
+              machineIncarnation: holderUncertain ? "inc:old" : "inc:prev",
+              status: holderStatus,
+              liveness: changedAfterSettle && holderStatus === "uncertain" ? "live" : holderLiveness,
+              uncertain: holderUncertain,
+              safe: true,
+            })),
+            nextCursor: previewPage,
+          };
+        }
+        if (rOpts.action === "settle") {
+          const opId = rOpts.operation ?? opLive;
+          holderStatus = "uncertain";
+          storeIntents.push({ seq: storeIntents.length + 1, kind: "gc_mark_uncertain", payload: { op_id: opId } });
+          return { action: "settle" as const, project: "workspace", branch: branchName, holders: [], nextCursor: null, applied: true, operation: opId, status: "uncertain" as const };
+        }
+        const opId = rOpts.operation ?? opLive;
+        storeIntents.push({ seq: storeIntents.length + 1, kind: "gc_release_done", payload: { op_id: opId } });
+        branchRemoved = true;
+        return { action: "release" as const, project: "workspace", branch: branchName, holders: [], nextCursor: null, applied: true, operation: opId, status: "done" as const };
+      },
+    });
+
+    await runInDurableObject(parentSbx, inst => {
+      Object.assign((inst as unknown as { env: Record<string, unknown> }).env, {
+        LAYERFS_STORE: mockStore,
+        LAYERFS_STORE_TOKEN: "tok",
+        LAYERFS_SIGNING_KEY: "d".repeat(64),
+        PUBLIC_ORIGIN: "https://joule.test",
+      });
+      const internal = inst as unknown as {
+        client: unknown;
+        isContainerReady: () => boolean;
+        createSubClient: (rec: { mountName: string }) => unknown;
+        workspace: { deps: Record<string, unknown>; isHydratedReady(): boolean };
+        subMounts: Map<string, { workspace: { isHydratedReady(): boolean } }>;
+      };
+      const def = makeClient({ mountName: "ws" });
+      Object.defineProperty((inst as unknown as { ctx: object }).ctx, "container", {
+        configurable: true, value: { get running() { return !ownerStopped; }, async destroy() { ownerStopped = true; }, async setInactivityTimeout() {} },
+      });
+      internal.client = def;
+      internal.isContainerReady = () => containerUp;
+      internal.workspace.deps.runtime = def;
+      internal.workspace.deps.runtimeReady = () => containerUp;
+      internal.createSubClient = rec => makeClient({ mountName: rec.mountName });
+    });
+
+    await parentSbx.setStorageMode("layerfs");
+    await parentSbx.forkChildBranch({
+      mountKey: "sub:rec",
+      project: "workspace",
+      branch: branchName,
+      forkFrom: "work",
+      baselineCommit: C_BASE,
+      registerSubMount: true,
+    });
+    ownerStopped = false;
+    await runInDurableObject(parentSbx, inst => {
+      const sub = (inst as unknown as { subMounts: Map<string, { workspace: { markHydrated(): void } }> }).subMounts.get("sub:rec");
+      sub?.workspace.markHydrated();
+    });
+
+    const { storeKey: expectedStoreKey } = await parentSbx.layerfsStoreIdentity();
+    const input = {
+      mountKey: "sub:rec", project: "workspace", branch: branchName, expectedStoreKey, expectedBranchId: childBranchId,
+      expectedForkedFrom: C_BASE, verifyPreRemove: { mode: "merged_into", intoBranch: "work", expectedHead: C_HEAD },
+      ownerKind: "shared", ownerDeadProof: { taskNotRunning: true, noSiblingRefs: true },
+    } as const;
+    const reclaim = async () => await parentSbx.recoverDeadMountHoldersAndRemoveBranch(input);
+    const registrations = () => runInDurableObject(parentSbx, (_inst, state) =>
+      state.storage.sql.exec<{ detached: number }>("SELECT detached FROM workspace_submounts WHERE mount_key='sub:rec'").toArray(),
+    );
+    await expect(reclaim()).rejects.toThrow("workspace_conflict");
+    expect(await registrations()).toEqual([{ detached: 0 }]);
+    unmountShouldFail = false;
+    await runInDurableObject(parentSbx, async inst => {
+      const sub = (inst as unknown as { subMounts: Map<string, { workspace: WorkspaceManager }> }).subMounts.get("sub:rec")!;
+      const drain = gate();
+      const unmount = sub.workspace.unmountOnly.bind(sub.workspace);
+      vi.spyOn(sub.workspace, "unmountOnly").mockImplementationOnce(discard => {
+        expect(discard).toBe(false);
+        drain.open();
+        return unmount(discard);
+      });
+      const writer = sub.workspace.serial(async () => { await drain.promise; nextHead = "12" + "cd".repeat(32); });
+      const pending = inst.recoverDeadMountHoldersAndRemoveBranch(input);
+      await writer;
+      await expect(pending).rejects.toThrow("workspace_conflict");
+    });
+    expect(await registrations()).toEqual([{ detached: 1 }]);
+    await expect((async () => await parentSbx.writeFile("x", "x", "blocked", { mountKey: input.mountKey }))()).rejects.toThrow();
+    nextHead = C_HEAD;
+    await expect((async () => await parentSbx.recoverDeadMountHoldersAndRemoveBranch({ ...input, verifyPreRemove: { mode: "absent_verified" } }))()).rejects.toThrow("workspace_conflict");
+    observedId = null;
+    await expect(reclaim()).rejects.toThrow("workspace_conflict");
+    observedId = childBranchId;
+    observedFork = null;
+    await expect(reclaim()).rejects.toThrow("workspace_conflict");
+    observedFork = C_BASE;
+    expect(removeCalls).toBe(0);
+
+    holderUncertain = true;
+    holderStatus = "uncertain";
+    holderLiveness = "dead";
+    await expect(reclaim()).rejects.toThrow("workspace_conflict");
+    previewHasScope = true;
+    await expect(reclaim()).rejects.toThrow("workspace_conflict");
+    const liveIntent = { ...storeIntents[1]!.payload, op_id: opLive, owner_runtime: "pid:102@1", owner_boot: "boot:prev", evidence: "place:v1;inc=inc:prev" };
+    storeIntents.splice(1, 2, { seq: 2, kind: "gc_register", payload: liveIntent });
+    holderUncertain = false;
+    holderStatus = "live";
+    await expect(reclaim()).rejects.toThrow("workspace_conflict");
+    ownerStopped = true;
+    for (holderLiveness of ["live", "uncertain"]) await expect(reclaim()).rejects.toThrow("workspace_conflict");
+    holderLiveness = "dead";
+    holderKind = "removal";
+    await expect(reclaim()).rejects.toThrow("workspace_conflict");
+    holderKind = "mount";
+    previewPage = "more";
+    await expect(reclaim()).rejects.toThrow("workspace_conflict");
+    previewPage = null;
+    previewSize = 5;
+    await expect(reclaim()).rejects.toThrow("oversized");
+    previewSize = 1;
+    liveIntent.owner_boot = "";
+    await expect(reclaim()).rejects.toThrow("workspace_conflict");
+    liveIntent.owner_boot = "boot:prev";
+    expect(repairCalls.every(c => c.action === "preview")).toBe(true);
+
+    changedAfterSettle = true;
+    await expect(reclaim()).rejects.toThrow("workspace_conflict");
+    expect(repairCalls.filter(c => c.action === "settle")).toEqual([{ action: "settle", op: opLive, force: false }]);
+    expect(repairCalls.some(c => c.action === "release")).toBe(false);
+    changedAfterSettle = false;
+    await expect(reclaim()).rejects.toThrow("workspace_conflict");
+    expect(await registrations()).toEqual([{ detached: 1 }]);
+    holderStatus = "live";
+    storeIntents.push({ seq: storeIntents.length + 1, kind: "gc_register", payload: liveIntent });
+    const result = await reclaim();
+    expect(result.releasedOps).toEqual([opLive]);
+    expect(await registrations()).toEqual([]);
+    expect(result.retirement).toMatchObject({ storeKey: expectedStoreKey, incarnation: 1, branchId: childBranchId });
+    incarnation = 2;
+    await expect(reclaim()).rejects.toThrow("workspace_conflict");
+    incarnation = 1;
+    branchExists = true;
+    await expect((async () => await parentSbx.recoverDeadMountHoldersAndRemoveBranch({ ...input, retirement: result.retirement }))()).rejects.toThrow("workspace_conflict");
+    ownerStopped = false;
+
+    destroyedUnmounts.length = 0;
+    branchExists = true;
+    const destroyMount = await parentSbx.forkChildBranch({
+      mountKey: "sub:destroy-check",
+      project: "workspace",
+      branch: "sa-destroy-check",
+      forkFrom: "work",
+      baselineCommit: C_BASE,
+      registerSubMount: true,
+    });
+    await runInDurableObject(parentSbx, async inst => {
+      const internal = inst as unknown as {
+        ready: boolean;
+        ctx: Record<string, unknown>;
+        subMounts: Map<string, { workspace: { markHydrated(): void } }>;
+        destroyRuntime(): Promise<boolean>;
+        isContainerReady(): boolean;
+        workspace: WorkspaceManager;
+      };
+      const origContainer = internal.ctx.container;
+      Object.defineProperty(internal.ctx, "container", {
+        configurable: true,
+        value: {
+          running: true,
+          destroy: async () => { containerUp = false; },
+          setInactivityTimeout: async () => {},
+        },
+      });
+      internal.ready = true;
+      const sub = internal.subMounts.get("sub:destroy-check");
+      sub?.workspace.markHydrated();
+      try {
+        unmountShouldFail = true;
+        internal.ready = false;
+        const ready = vi.spyOn(internal, "isContainerReady").mockReturnValue(false);
+        const reset = vi.spyOn(internal.workspace, "resetRuntime");
+        await inst.branchHead({ project: "workspace", branch: "sa-destroy-check", mountKey: "sub:destroy-check" });
+        expect(reset).not.toHaveBeenCalled();
+        ready.mockRestore();
+        await expect(internal.destroyRuntime()).rejects.toThrow();
+        expect(containerUp).toBe(true);
+        unmountShouldFail = false;
+        destroyedUnmounts.length = 0;
+        await internal.destroyRuntime();
+      } finally {
+        Object.defineProperty(internal.ctx, "container", { configurable: true, value: origContainer });
+      }
+    });
+    expect(destroyedUnmounts).toEqual([destroyMount.mountName, "ws"]);
+
+    containerUp = true;
+    branchRemoved = true;
+    await parentSbx.forkChildBranch({
+      mountKey: "sub:race",
+      project: "workspace",
+      branch: "sa-race",
+      forkFrom: "work",
+      baselineCommit: C_BASE,
+      registerSubMount: true,
+    });
+    await Promise.all([
+      parentSbx.branchHead({ project: "workspace", branch: "sa-race", mountKey: "sub:race" }),
+      parentSbx.recoverDeadMountHoldersAndRemoveBranch({ ...input, mountKey: "sub:race", branch: "sa-race",
+        expectedBranchId: deriveLayerfsBranchId(stackId, "sa-race"), verifyPreRemove: { mode: "force" }, discard: true }),
+    ]);
+
+    expect(await parentSbx.refreshBranchMount({ project: "workspace", branch: "sa-unmounted" })).toMatchObject({
+      status: "skipped_not_mounted",
+      branch: "sa-unmounted",
+      remountedCount: 0,
+    });
+
+    ownerStopped = true;
+    await parentSbx.purge();
   });
 });

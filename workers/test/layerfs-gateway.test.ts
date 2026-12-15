@@ -1,17 +1,21 @@
 import { createHash, createHmac } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { Env } from "../src/env";
 import {
   computeLayerfsUsage,
   deleteLayerfsObjectsWithStats,
   handleLayerfsGateway,
+  inspectLayerfsStoreGcIntents,
   LAYERFS_BUCKET_NAME,
   LAYERFS_MAX_OBJECT_BYTES,
+  LAYERFS_RO_RESERVE_INODES_MAX_COUNT,
+  LAYERFS_RO_RESERVE_INODES_MAX_OPS,
   layerfsConfigured,
   layerfsR2Prefix,
   layerfsStoreKey,
   mintLayerfsCredentials,
+  resolveLayerfsProjectStack,
   resolveLayerfsProjectStackId,
 } from "../src/sandbox/layerfs-gateway";
 import {
@@ -1130,7 +1134,8 @@ describe("layerfs-gateway", () => {
     expect(binary?.headers.get("Content-Type")).toBe("application/vnd.layerfs.snapshot; version=1");
     expect(new Uint8Array(await binary!.arrayBuffer())).toEqual(snapshot);
     expect((await callStore(roCreds.storeToken, "POST", "/v1/lease/heartbeat", { lease_id: "l1", machine: "m", holder: "h" }))?.status).toBe(200);
-    expect((await callStore(roCreds.storeToken, "POST", "/v1/lease/heartbeat", { lease_id: "l1", release: true }))?.status).toBe(403);
+    expect((await callStore(roCreds.storeToken, "POST", "/v1/lease/heartbeat", { lease_id: "l1", release: true }))?.status).toBe(200);
+    expect((await callStore(roCreds.storeToken, "POST", "/v1/lease/heartbeat", { lease_id: "l-foreign", release: true }))?.status).toBe(403);
     expect((await callStore(roCreds.storeToken, "POST", "/v1/commit/fused", { branch: childBranchId }))?.status).toBe(403);
     expect((await callStore(roCreds.storeToken, "POST", "/v1/reserve", { packs: 1 }))?.status).toBe(403);
     expect((await callStore(roCreds.storeToken, "POST", "/v1/publish", {}))?.status).toBe(403);
@@ -1195,19 +1200,24 @@ describe("layerfs-gateway", () => {
     const roMountOp = "33".repeat(16);
     const compactedMountOp = "44".repeat(16);
 
+    const projectScope = "5f".repeat(32);
     const activeIntents = new Map<string, Record<string, unknown>>();
     const changeLog: Array<{ seq: number; kind: string; payload: Record<string, unknown> }> = [
-      { seq: 1, kind: "initialize_layerstack", payload: { layer_stack: { id: stackId, name: "workspace" } } },
+      { seq: 1, kind: "initialize_layerstack", payload: { layer_stack: { id: stackId, name: "workspace", scope: projectScope } } },
     ];
     let compactedSeq = 0;
     let snapshotSeq = 0;
     const compactedRows: Array<Record<string, unknown>> = [];
 
+    let heartbeatStatus = 200;
     const appendIntent = (intent: Record<string, unknown>) => {
       const opId = String(intent.op_id).toLowerCase();
-      activeIntents.set(opId, intent);
+      const { machine_incarnation, sandbox_generation, ...fields } = intent;
+      const place = [machine_incarnation && "inc=" + machine_incarnation, sandbox_generation && "gen=" + sandbox_generation].filter(Boolean);
+      const payload = { ...fields, state: "live", uncertain: 0, evidence: place.length ? "place:v1;" + place.join(";") : null, updated_ms: Date.now() };
+      activeIntents.set(opId, payload);
       const seq = changeLog.length + 1;
-      changeLog.push({ seq, kind: "gc_register", payload: intent });
+      changeLog.push({ seq, kind: "gc_register", payload });
       return seq;
     };
     appendIntent({
@@ -1215,7 +1225,6 @@ describe("layerfs-gateway", () => {
       kind: "mount",
       scope_kind: "branch",
       scope_id: parentBranchId,
-      project_id: stackId,
       branch: "work",
     });
 
@@ -1237,6 +1246,7 @@ describe("layerfs-gateway", () => {
           if (url.pathname.endsWith("/v1/open")) {
             return Response.json({
               ok: true,
+              incarnation: 1,
               head_seq: changeLog.at(-1)?.seq ?? 0,
               compacted_seq: compactedSeq,
               snapshot_seq: snapshotSeq || null,
@@ -1246,12 +1256,13 @@ describe("layerfs-gateway", () => {
             const afterSeq = Number(url.searchParams.get("after_seq") ?? "0");
             const limit = Number(url.searchParams.get("limit") ?? "256");
             if (afterSeq < compactedSeq) {
-              return Response.json({ reset_required: true, compacted_seq: compactedSeq, entries: [], has_more: false });
+              return Response.json({ reset_required: true, incarnation: 1, compacted_seq: compactedSeq, head_seq: changeLog.at(-1)?.seq ?? 0, entries: [], has_more: false });
             }
             const filtered = changeLog.filter(e => e.seq > afterSeq);
             const slice = filtered.slice(0, limit);
             return Response.json({
               reset_required: false,
+              incarnation: 1,
               head_seq: changeLog.at(-1)?.seq ?? 0,
               entries: slice,
               has_more: filtered.length > slice.length,
@@ -1262,13 +1273,15 @@ describe("layerfs-gateway", () => {
               return new Response(Uint8Array.of(1, 2, 3), { headers: { "Content-Type": "application/vnd.layerfs.snapshot; version=1" } });
             }
             const lines = [
-              JSON.stringify({ type: "header", snapshot_seq: snapshotSeq }),
-              JSON.stringify({ type: "row", table: "layer_stack", row: { layer_stack_id: stackId, name: "workspace" } }),
-              ...compactedRows.map(row => JSON.stringify({ type: "row", table: "gc_intent", row })),
+              JSON.stringify({ type: "header", incarnation: 1, snapshot_seq: snapshotSeq }),
+              JSON.stringify({ type: "row", table: "layer_stack", row: { layer_stack_id: stackId, name: "workspace", scope_id: projectScope } }),
+              ...compactedRows.map(row => JSON.stringify({ type: "row", table: "gc_intent", row: { state: "live", uncertain: 0, ...row } })),
+              JSON.stringify({ type: "footer", row_count: 1 + compactedRows.length, snapshot_seq: snapshotSeq }),
             ];
             return new Response(lines.join("\n") + "\n", { headers: { "Content-Type": "application/x-ndjson" } });
           }
           if (url.pathname.endsWith("/v1/lease/heartbeat")) {
+            if (heartbeatStatus !== 200) return new Response(null, { status: heartbeatStatus });
             return Response.json({ lease_id: body.lease_id, active: body.release !== true, expires_ms: body.release ? 0 : Date.now() + 120_000 });
           }
           if (url.pathname.endsWith("/v1/history/op")) {
@@ -1278,10 +1291,12 @@ describe("layerfs-gateway", () => {
             }
             if (body.op === "gc_release") {
               const released = activeIntents.delete(String(body.op_id).toLowerCase());
+              if (released) changeLog.push({ seq: changeLog.length + 1, kind: "gc_release", payload: { op_id: body.op_id } });
               return Response.json({ released });
             }
             if (body.op === "gc_mark_uncertain") {
               const opId = String(body.op_id).toLowerCase();
+              changeLog.push({ seq: changeLog.length + 1, kind: "gc_mark_uncertain", payload: { op_id: opId } });
               return Response.json({ marked: activeIntents.has(opId) });
             }
             return Response.json({ ok: true });
@@ -1349,7 +1364,6 @@ describe("layerfs-gateway", () => {
           kind: "mount",
           scope_kind: "branch",
           scope_id: branchId,
-          project_id: stackId,
           workspace: "aa".repeat(32),
           sandbox: "host",
           machine: "linux-host",
@@ -1387,21 +1401,21 @@ describe("layerfs-gateway", () => {
     for (const creds of [rwCreds, roCreds]) {
       expect((await callStore(creds, "POST", "/v1/history/op", {
         op: "gc_register_mount",
-        intent: { op_id: "55".repeat(16), kind: "mount", scope_kind: "branch", scope_id: parentBranchId, project_id: stackId, branch: "work" },
+        intent: { op_id: "55".repeat(16), kind: "mount", scope_kind: "branch", scope_id: parentBranchId, branch: "work" },
         stack: stackId,
       }))?.status).toBe(403);
       expect((await callStore(creds, "POST", "/v1/history/op", {
         op: "gc_register_mount",
-        intent: { op_id: "56".repeat(16), kind: "mount", scope_kind: "branch", scope_id: siblingBranchId, project_id: stackId, branch: "sa-sibling" },
+        intent: { op_id: "56".repeat(16), kind: "mount", scope_kind: "branch", scope_id: siblingBranchId, branch: "sa-sibling" },
         stack: stackId,
       }))?.status).toBe(403);
       expect((await callStore(creds, "POST", "/v1/history/op", {
         op: "gc_register_mount",
-        intent: { op_id: "57".repeat(16), kind: "removal", scope_kind: "branch", scope_id: creds === rwCreds ? rwBranchId : roBranchId, project_id: stackId },
+        intent: { op_id: "57".repeat(16), kind: "removal", scope_kind: "branch", scope_id: creds === rwCreds ? rwBranchId : roBranchId },
       }))?.status).toBe(403);
       expect((await callStore(creds, "POST", "/v1/history/op", {
         op: "gc_register_mount",
-        intent: { op_id: "58".repeat(16), kind: "mount", scope_kind: "project", scope_id: stackId, project_id: stackId },
+        intent: { op_id: "58".repeat(16), kind: "mount", scope_kind: "project", scope_id: stackId },
       }))?.status).toBe(403);
     }
     expect((await callStore(roCreds, "POST", "/v1/history/op", { op: "commit_branch", branch: roBranchId }))?.status).toBe(403);
@@ -1412,16 +1426,44 @@ describe("layerfs-gateway", () => {
     expect((await callStore(roCreds, "POST", "/v1/history/op", { op: "gc_mark_uncertain", op_id: rwMountOp }))?.status).toBe(403);
     expect(activeIntents.has(parentMountOp)).toBe(true);
 
-    // 4. Child tokens CAN gc_mark_uncertain and gc_release their OWN mount intent op_id, and release rw lease cleanly
+    const heartbeat = (args: Record<string, unknown>) => callStore(roCreds, "POST", "/v1/lease/heartbeat", { lease_id: "pending", ...args });
+    expect((await heartbeat({ machine: "host" }))?.status).toBe(400);
+    expect((await heartbeat({ holder: "ws" }))?.status).toBe(400);
+    heartbeatStatus = 500;
+    expect((await heartbeat({ machine: "host", holder: "ws" }))?.status).toBe(500);
+    expect((await heartbeat({ release: true }))?.status).toBe(403);
+    heartbeatStatus = 200;
+    expect((await heartbeat({ machine: "host", holder: "ws" }))?.status).toBe(200);
+    heartbeatStatus = 503;
+    expect((await heartbeat({ release: true }))?.status).toBe(503);
+    heartbeatStatus = 200;
+    expect((await heartbeat({ release: true }))?.status).toBe(200);
+    expect((await heartbeat({ release: true }))?.status).toBe(403);
+
+    const register = (patch: Record<string, unknown>) => callStore(roCreds, "POST", "/v1/history/op", {
+      op: "gc_register_mount", stack: stackId, node: headCommit,
+      intent: { op_id: roMountOp, kind: "mount", scope_kind: "branch", scope_id: roBranchId,
+        workspace: "aa".repeat(32), sandbox: "host", machine: "linux-host", project: "workspace", branch: roBranch,
+        owner_runtime: "pid:100@1", owner_boot: "boot:abc", ...patch },
+    });
+    expect((await register({}))?.status).toBe(200);
+    for (const patch of [{ workspace: "bb".repeat(32) }, { sandbox: "other" }, { machine: "other" },
+      { owner_runtime: "pid:200@2" }, { owner_boot: "boot:other" }, { machine_incarnation: "inc:1" },
+      { sandbox_generation: "gen:1" }, { scope_kind: "project" }, { scope_id: siblingBranchId }, { branch: "work" }]) {
+      expect((await register(patch))?.status).toBe(403);
+    }
+    const race = await Promise.all(["pid:1", "pid:2"].map(owner_runtime => register({ op_id: "99".repeat(16), owner_runtime })));
+    expect(race.map(res => res?.status).sort()).toEqual([200, 403]);
     expect((await callStore(roCreds, "POST", "/v1/history/op", { op: "gc_mark_uncertain", op_id: roMountOp }))?.status).toBe(200);
-    expect((await callStore(roCreds, "POST", "/v1/history/op", { op: "gc_release", op_id: roMountOp }))?.status).toBe(200);
+    expect((await register({}))?.status).toBe(403);
+    expect((await callStore(roCreds, "POST", "/v1/history/op", { op: "gc_release", op_id: roMountOp }))?.status).toBe(403);
     expect((await callStore(rwCreds, "POST", "/v1/history/op", { op: "gc_release", op_id: rwMountOp }))?.status).toBe(200);
     expect((await callStore(rwCreds, "POST", "/v1/lease/heartbeat", { lease_id: `lease-${rwBranch}`, release: true }))?.status).toBe(200);
-    expect(activeIntents.has(roMountOp)).toBe(false);
+    expect(activeIntents.has(roMountOp)).toBe(true);
     expect(activeIntents.has(rwMountOp)).toBe(false);
 
     // 5. Snapshot-compacted fallback: when change_log is compacted past mount registration, gateway verifies ownership via /v1/snapshot gc_intent rows
-    const compactedRow = { op_id: compactedMountOp, kind: "mount", scope_kind: "branch", scope_id: rwBranchId, project_id: stackId, branch: rwBranch };
+    const compactedRow = { op_id: compactedMountOp, kind: "mount", scope_kind: "branch", scope_id: rwBranchId, branch: rwBranch };
     const compactSeq = appendIntent(compactedRow);
     compactedRows.push(compactedRow);
     snapshotSeq = compactSeq + 5;
@@ -1445,6 +1487,7 @@ describe("layerfs-gateway", () => {
     const { bucket } = createMockBucket();
     const expectedStack = "31" + "ab".repeat(16);
     const retiredStack = "31" + "cd".repeat(16);
+    const expectedScope = "7e".repeat(32);
     const makeEnv = (mode: "init_changelog" | "snapshot_fallback") => ({
       ASSETS: bucket,
       LAYERFS_STORE_TOKEN: "store-tok",
@@ -1460,7 +1503,8 @@ describe("layerfs-gateway", () => {
             }
             return Response.json({
               ok: true,
-              head_seq: 2,
+              incarnation: 1,
+              head_seq: mode === "init_changelog" ? 3 : 2,
               snapshot_seq: mode === "snapshot_fallback" ? 2 : null,
               compacted_seq: mode === "snapshot_fallback" ? 2 : 0,
             });
@@ -1468,25 +1512,28 @@ describe("layerfs-gateway", () => {
           if (u.pathname.endsWith("/v1/sync")) {
             const afterSeq = Number(u.searchParams.get("after_seq") ?? "0");
             if (mode === "snapshot_fallback" && afterSeq < 2) {
-              return Response.json({ reset_required: true, entries: [], has_more: false });
+              return Response.json({ reset_required: true, incarnation: 1, compacted_seq: 2, head_seq: 2, entries: [], has_more: false });
             }
             if (mode === "init_changelog" && afterSeq === 0) {
               return Response.json({
                 reset_required: false,
+                incarnation: 1,
+                head_seq: 3,
                 entries: [
-                  { seq: 1, kind: "initialize_layerstack", payload: { layer_stack: { id: retiredStack, name: "workspace" } } },
-                  { seq: 2, kind: "remove_layerstack", payload: { stack: retiredStack } },
-                  { seq: 3, kind: "initialize_layerstack", payload: { layer_stack: { id: expectedStack, name: "workspace" } } },
+                  { seq: 1, kind: "initialize_layerstack", payload: { layer_stack: { id: retiredStack, name: "workspace", scope: "11".repeat(32) } } },
+                  { seq: 2, kind: "mark_stack_deleted", payload: { layer_stack_id: retiredStack } },
+                  { seq: 3, kind: "initialize_layerstack", payload: { layer_stack: { id: expectedStack, name: "workspace", scope: expectedScope } } },
                 ],
                 has_more: false,
               });
             }
-            return Response.json({ reset_required: false, entries: [], has_more: false });
+            return Response.json({ reset_required: false, incarnation: 1, head_seq: mode === "init_changelog" ? 3 : 2, entries: [], has_more: false });
           }
           if (u.pathname.endsWith("/v1/snapshot")) {
             return new Response(
-              JSON.stringify({ type: "header", snapshot_seq: 2 }) + "\n"
-              + JSON.stringify({ type: "row", table: "layer_stack", row: { layer_stack_id: expectedStack, name: "workspace" } }) + "\n",
+              JSON.stringify({ type: "header", incarnation: 1, snapshot_seq: 2 }) + "\n"
+              + JSON.stringify({ type: "row", table: "layer_stack", row: { layer_stack_id: expectedStack, name: "workspace", scope_id: expectedScope } }) + "\n"
+              + JSON.stringify({ type: "footer", row_count: 1, snapshot_seq: 2 }) + "\n",
               { headers: { "Content-Type": "application/x-ndjson" } },
             );
           }
@@ -1498,5 +1545,266 @@ describe("layerfs-gateway", () => {
     const sk = layerfsStoreKey("workspace:stack-probe");
     expect(await resolveLayerfsProjectStackId(makeEnv("init_changelog"), sk, "workspace")).toBe(expectedStack);
     expect(await resolveLayerfsProjectStackId(makeEnv("snapshot_fallback"), sk, "workspace")).toBe(expectedStack);
+    expect(await resolveLayerfsProjectStack(makeEnv("init_changelog"), sk, "workspace")).toEqual({ stackId: expectedStack, scopeId: expectedScope });
+    expect(await resolveLayerfsProjectStack(makeEnv("snapshot_fallback"), sk, "workspace")).toEqual({ stackId: expectedStack, scopeId: expectedScope });
+  });
+
+  it("allows strictly scoped reserve_inodes for ro branch tokens, replays full gc_intent lifecycle chronologically, and handles mark_stack_deleted", async () => {
+    const { bucket } = createMockBucket();
+    const storeKey = layerfsStoreKey("workspace:ro-reserve-and-replay");
+    const stackId = "31" + "22".repeat(16);
+    const deletedStackId = "31" + "33".repeat(16);
+    const roBranch = snapshotBranchName("33333333-3333-3333-3333-333333333333");
+    const roBranchId = deriveLayerfsBranchId(stackId, roBranch);
+    const foreignBranchId = deriveLayerfsBranchId(stackId, "work");
+    const opReleased = "aa".repeat(16);
+    const opUncertain = "bb".repeat(16);
+    const opReowned = "cc".repeat(16);
+    const opLostOwner = "dd".repeat(16);
+    const opReconciled = "ee".repeat(16);
+    const opStoreScope = "ff".repeat(16);
+    const inodeScope = "9f".repeat(32);
+    const foreignInodeScope = "8e".repeat(32);
+
+    const changeLog: Array<{ seq: number; kind: string; payload: Record<string, unknown> }> = [
+      { seq: 1, kind: "initialize_layerstack", payload: { layer_stack: { id: deletedStackId, name: "gone", scope: "01".repeat(32) } } },
+      { seq: 2, kind: "mark_stack_deleted", payload: { layer_stack_id: deletedStackId } },
+      { seq: 3, kind: "initialize_layerstack", payload: { layer_stack: { id: stackId, name: "workspace", scope: inodeScope } } },
+      { seq: 4, kind: "gc_register", payload: { state: "live", uncertain: 0, op_id: opReleased, kind: "mount", scope_kind: "branch", scope_id: roBranchId, branch: roBranch, workspace: "01".repeat(32) } },
+      { seq: 5, kind: "gc_release", payload: { op_id: opReleased } },
+      { seq: 6, kind: "gc_register", payload: { state: "live", uncertain: 0, op_id: opUncertain, kind: "mount", scope_kind: "branch", scope_id: roBranchId, branch: roBranch, workspace: "02".repeat(32) } },
+      { seq: 7, kind: "gc_mark_uncertain", payload: { op_id: opUncertain } },
+      { seq: 8, kind: "gc_register", payload: { state: "live", uncertain: 0, op_id: opReowned, kind: "mount", scope_kind: "branch", scope_id: foreignBranchId, branch: "work", workspace: "03".repeat(32) } },
+      { seq: 9, kind: "gc_register", payload: { state: "live", uncertain: 0, op_id: opReowned, kind: "mount", scope_kind: "branch", scope_id: roBranchId, branch: roBranch, workspace: "04".repeat(32) } },
+      { seq: 10, kind: "gc_register", payload: { state: "live", uncertain: 0, op_id: opLostOwner, kind: "mount", scope_kind: "branch", scope_id: roBranchId, branch: roBranch, workspace: "05".repeat(32) } },
+      { seq: 11, kind: "gc_register", payload: { state: "live", uncertain: 0, op_id: opLostOwner, kind: "mount", scope_kind: "branch", scope_id: foreignBranchId, branch: "work", workspace: "06".repeat(32) } },
+      { seq: 12, kind: "gc_register", payload: { state: "live", uncertain: 0, op_id: opReconciled, kind: "mount", scope_kind: "branch", scope_id: roBranchId, branch: roBranch, workspace: "07".repeat(32) } },
+      { seq: 13, kind: "gc_reconcile_machine", payload: { machine: "linux-host", settled: [opReconciled] } },
+      { seq: 14, kind: "gc_register", payload: { state: "live", uncertain: 0, op_id: opStoreScope, kind: "compaction", scope_kind: "store", scope_id: "ab".repeat(32) } },
+    ];
+
+    const env = {
+      ASSETS: bucket,
+      LAYERFS_QUOTA: createNodeQuotaNamespace(bucket).namespace,
+      LAYERFS_STORE_TOKEN: "store-tok",
+      LAYERFS_SIGNING_KEY: "signing-secret-key",
+      LAYERFS_STORE: {
+        async fetch(input: RequestInfo | URL, init?: RequestInit) {
+          const u = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+          if (u.pathname.endsWith("/v1/open")) {
+            return Response.json({ ok: true, incarnation: 1, head_seq: changeLog.at(-1)?.seq ?? 0, compacted_seq: 0, snapshot_seq: null });
+          }
+          if (u.pathname.endsWith("/v1/sync")) {
+            const afterSeq = Number(u.searchParams.get("after_seq") ?? "0");
+            const entries = changeLog.filter(e => e.seq > afterSeq);
+            return Response.json({ reset_required: false, incarnation: 1, head_seq: changeLog.at(-1)?.seq ?? 0, entries, has_more: false });
+          }
+          if (u.pathname.endsWith("/v1/history/op")) {
+            const body = await new Request(input, init).json() as { op: string; count: number };
+            return Response.json({ op: body.op, result: body.op === "reserve_inodes"
+              ? { reservation: { scope: inodeScope, start: 1, count: body.count } } : { released: true },
+              head_seq: changeLog.length, incarnation: 1, change_entries: [] });
+          }
+          return Response.json({ ok: true });
+        },
+      } as unknown as Fetcher,
+    } as unknown as Env;
+
+    const callStore = (token: string, body: unknown) =>
+      handleLayerfsGateway(
+        new Request(`https://joule.example/_internal/layerfs/stores/${storeKey}/v1/history/op`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        }),
+        env,
+      );
+
+    expect(await resolveLayerfsProjectStack(env, storeKey, "gone")).toBeNull();
+    expect(await resolveLayerfsProjectStack(env, storeKey, "workspace")).toEqual({ stackId, scopeId: inodeScope });
+
+    const gcSummary = await inspectLayerfsStoreGcIntents(env, storeKey, { project: "workspace", stackId });
+    expect(gcSummary?.activeIntents.some(i => i.opId === opReleased)).toBe(false);
+    expect(gcSummary?.activeIntents.some(i => i.opId === opReconciled)).toBe(false);
+    expect(gcSummary?.activeIntents.find(i => i.opId === opUncertain)?.status).toBe("uncertain");
+    expect(gcSummary?.activeIntents.find(i => i.opId === opReowned)).toMatchObject({ status: "live", scopeId: roBranchId });
+    expect(gcSummary?.activeIntents.find(i => i.opId === opStoreScope)).toMatchObject({ scopeKind: "store", kind: "compaction" });
+
+    const unscopedRo = await mintLayerfsCredentials({ signingKey: env.LAYERFS_SIGNING_KEY!, storeKey, origin: "https://joule.example", scope: { role: "ro" } });
+    const roNoProjectScope = await mintLayerfsCredentials({ signingKey: env.LAYERFS_SIGNING_KEY!, storeKey, origin: "https://joule.example", scope: { role: "ro", stackId, branch: roBranch, branchId: roBranchId } });
+    const scopedRo = await mintLayerfsCredentials({ signingKey: env.LAYERFS_SIGNING_KEY!, storeKey, origin: "https://joule.example", scope: { role: "ro", stackId, branch: roBranch, branchId: roBranchId, scopeId: inodeScope } });
+
+    expect((await callStore(unscopedRo.storeToken, { op: "reserve_inodes", scope: inodeScope, count: 1024 }))?.status).toBe(403);
+    expect((await callStore(roNoProjectScope.storeToken, { op: "reserve_inodes", scope: inodeScope, count: 1024 }))?.status).toBe(403);
+    expect((await callStore(scopedRo.storeToken, { op: "reserve_inodes", scope: foreignInodeScope, count: 1024 }))?.status).toBe(403);
+    expect((await callStore(scopedRo.storeToken, { op: "reserve_inodes", scope: roBranchId, count: 1024 }))?.status).toBe(400);
+    expect((await callStore(scopedRo.storeToken, { op: "reserve_inodes", scope: inodeScope.toUpperCase(), count: 1024 }))?.status).toBe(400);
+    expect((await callStore(scopedRo.storeToken, { op: "reserve_inodes", scope: inodeScope, count: 0 }))?.status).toBe(400);
+    expect((await callStore(scopedRo.storeToken, { op: "reserve_inodes", scope: inodeScope, count: LAYERFS_RO_RESERVE_INODES_MAX_COUNT + 1 }))?.status).toBe(403);
+    expect((await callStore(scopedRo.storeToken, { op: "reserve_inodes", scope: inodeScope, count: 1024 }))?.status).toBe(200);
+    for (let i = 1; i < LAYERFS_RO_RESERVE_INODES_MAX_OPS; i++) {
+      expect((await callStore(scopedRo.storeToken, { op: "reserve_inodes", scope: inodeScope, count: 1 }))?.status).toBe(200);
+    }
+    expect((await callStore(scopedRo.storeToken, { op: "reserve_inodes", scope: inodeScope, count: 1 }))?.status).toBe(403);
+
+    const upperSig = scopedRo.storeToken.replace(/[a-f0-9]+$/, s => s.toUpperCase());
+    expect(upperSig).not.toBe(scopedRo.storeToken);
+    expect((await callStore(upperSig, { op: "reserve_inodes", scope: inodeScope, count: 1 }))?.status).toBe(403);
+
+    expect((await callStore(scopedRo.storeToken, { op: "gc_release", op_id: opReleased }))?.status).toBe(403);
+    expect((await callStore(scopedRo.storeToken, { op: "gc_release", op_id: opUncertain }))?.status).toBe(403);
+    expect((await callStore(scopedRo.storeToken, { op: "gc_release", op_id: opLostOwner }))?.status).toBe(403);
+    expect((await callStore(scopedRo.storeToken, {
+      op: "gc_register_mount",
+      intent: { op_id: opUncertain, kind: "mount", scope_kind: "branch", scope_id: roBranchId, branch: roBranch, workspace: "02".repeat(32), sandbox: "host", machine: "linux-host", owner_runtime: "pid:101@1", owner_boot: "boot:1" },
+    }))?.status).toBe(403);
+    expect((await callStore(scopedRo.storeToken, {
+      op: "gc_register_mount",
+      intent: { op_id: opLostOwner, kind: "mount", scope_kind: "branch", scope_id: roBranchId, branch: roBranch, workspace: "02".repeat(32), sandbox: "host", machine: "linux-host", owner_runtime: "pid:101@1", owner_boot: "boot:1" },
+    }))?.status).toBe(403);
+    expect((await callStore(scopedRo.storeToken, { op: "gc_release", op_id: opReowned }))?.status).toBe(200);
+
+    const now = Date.now();
+    const reserve = async (n: number) => {
+      const branch = "sn-quota-" + n;
+      const creds = await mintLayerfsCredentials({ signingKey: env.LAYERFS_SIGNING_KEY!, storeKey,
+        origin: "https://joule.example", nowMs: now, ttlMs: 60_000,
+        scope: { role: "ro", stackId, branch, branchId: deriveLayerfsBranchId(stackId, branch), scopeId: inodeScope } });
+      return (await callStore(creds.storeToken, { op: "reserve_inodes", scope: inodeScope, count: 1 }))?.status;
+    };
+    for (let start = 0; start < 1023; start += 32) {
+      const results = await Promise.all(Array.from({ length: Math.min(32, 1023 - start) }, (_, i) => reserve(start + i)));
+      expect(results.every(status => status === 200)).toBe(true);
+    }
+    expect(await reserve(1023)).toBe(429);
+    expect((await callStore(scopedRo.storeToken, { op: "reserve_inodes", scope: inodeScope, count: 1 }))?.status).toBe(403);
+    const clock = vi.spyOn(Date, "now").mockReturnValue(now + 61_000);
+    try {
+      const fresh = await mintLayerfsCredentials({ signingKey: env.LAYERFS_SIGNING_KEY!, storeKey, origin: "https://joule.example",
+        scope: { role: "ro", stackId, branch: roBranch, branchId: roBranchId, scopeId: inodeScope } });
+      expect((await callStore(fresh.storeToken, { op: "reserve_inodes", scope: inodeScope, count: 1 }))?.status).toBe(200);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it("fails closed on truncated snapshot without footer, incarnation mismatch, seq gaps, and snapshot integer uncertain=1", async () => {
+    const { bucket } = createMockBucket();
+    const storeKey = layerfsStoreKey("workspace:stream-fail-closed");
+    const stackId = "31" + "44".repeat(16);
+    const branch = subagentBranchName("44444444-4444-4444-4444-444444444444");
+    const branchId = deriveLayerfsBranchId(stackId, branch);
+    const opSnapUncertain = "71".repeat(16);
+    let scenario: string = "missing_footer";
+
+    const env = {
+      ASSETS: bucket,
+      LAYERFS_QUOTA: createNodeQuotaNamespace(bucket).namespace,
+      LAYERFS_STORE_TOKEN: "store-tok",
+      LAYERFS_SIGNING_KEY: "signing-secret-key",
+      LAYERFS_STORE: {
+        async fetch(input: RequestInfo | URL) {
+          const u = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+          if (u.pathname.endsWith("/v1/open")) {
+            return Response.json({
+              ok: true,
+              incarnation: 1,
+              head_seq: scenario === "reset" ? 500 : scenario === "seq_gap" ? 3 : 2,
+              compacted_seq: ["seq_gap", "reset"].includes(scenario) ? 0 : 2,
+              snapshot_seq: scenario === "seq_gap" ? null : 2,
+            });
+          }
+          if (u.pathname.endsWith("/v1/snapshot")) {
+            const rows = [
+              JSON.stringify({ type: "header", incarnation: scenario === "missing_incarnation" ? undefined : 1, snapshot_seq: 2 }),
+              JSON.stringify({ type: "row", table: "layer_stack", row: { layer_stack_id: stackId, name: "workspace", scope_id: "99".repeat(32) } }),
+              JSON.stringify({
+                type: "row",
+                table: "gc_intent",
+                row: {
+                  op_id: opSnapUncertain,
+                  kind: "mount",
+                  scope_kind: "branch",
+                  scope_id: branchId,
+                  branch, evidence: scenario === "bad_place" ? "place:v1;gen=a;gen=b" : null,
+                  state: "live",
+                  uncertain: scenario === "uncertain_int" ? 1 : 0,
+                },
+              }),
+              ...(scenario === "missing_footer" ? [] : [JSON.stringify({ type: "footer", row_count: scenario === "missing_count" ? undefined : scenario === "wrong_count" ? 1 : 2, snapshot_seq: scenario === "missing_seq" ? undefined : 2 })]),
+            ];
+            return new Response(rows.join("\n") + "\n", { headers: { "Content-Type": "application/x-ndjson" } });
+          }
+          if (u.pathname.endsWith("/v1/sync")) {
+            const afterSeq = Number(u.searchParams.get("after_seq") ?? "0");
+            if (scenario === "missing_state") return Response.json({
+              reset_required: false, incarnation: 1, head_seq: 3, has_more: false,
+              entries: [{ seq: 3, kind: "gc_register", payload: { kind: "mount", op_id: opSnapUncertain, scope_kind: "branch", scope_id: branchId, branch } }],
+            });
+            if (scenario === "overflow") return new Response(" ".repeat(8 * 1024 * 1024 + 1) + JSON.stringify({ incarnation: 1, head_seq: 2, entries: [], has_more: false }));
+            if (scenario === "seq_gap") {
+              return Response.json({
+                reset_required: false,
+                incarnation: 1,
+                head_seq: 3,
+                entries: [
+                  { seq: 1, kind: "noop", payload: {} },
+                  { seq: 3, kind: "noop", payload: {} },
+                ],
+                has_more: false,
+              });
+            }
+            if (afterSeq < 2) {
+              return Response.json({ reset_required: true, incarnation: 1, compacted_seq: 2, head_seq: 2, entries: [], has_more: false });
+            }
+            return Response.json({
+              reset_required: false,
+              incarnation: scenario === "incarnation_flip" ? 2 : scenario === "missing_sync_incarnation" ? undefined : 1,
+              head_seq: scenario === "missing_head" ? undefined : 2,
+              entries: [],
+              has_more: false,
+            });
+          }
+          return Response.json({ ok: true });
+        },
+      } as unknown as Fetcher,
+    } as unknown as Env;
+
+    const rw = await mintLayerfsCredentials({
+      signingKey: env.LAYERFS_SIGNING_KEY!,
+      storeKey,
+      origin: "https://joule.example",
+      scope: { role: "branch_rw", stackId, branch, branchId },
+    });
+    const tryRelease = () => handleLayerfsGateway(
+      new Request(`https://joule.example/_internal/layerfs/stores/${storeKey}/v1/history/op`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${rw.storeToken}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ op: "gc_release", op_id: opSnapUncertain }),
+      }),
+      env,
+    );
+
+    scenario = "reset";
+    expect(await inspectLayerfsStoreGcIntents(env, storeKey)).toMatchObject({ headSeq: 2, incarnation: 1 });
+    for (scenario of ["missing_state", "missing_count", "missing_incarnation", "missing_seq", "wrong_count", "bad_place", "overflow", "missing_sync_incarnation", "missing_head"]) {
+      expect(await inspectLayerfsStoreGcIntents(env, storeKey), scenario).toBeNull();
+    }
+    scenario = "missing_footer";
+    expect(await inspectLayerfsStoreGcIntents(env, storeKey)).toBeNull();
+    expect((await tryRelease())?.status).toBe(403);
+
+    scenario = "incarnation_flip";
+    expect(await inspectLayerfsStoreGcIntents(env, storeKey)).toBeNull();
+    expect((await tryRelease())?.status).toBe(403);
+
+    scenario = "seq_gap";
+    expect(await inspectLayerfsStoreGcIntents(env, storeKey)).toBeNull();
+    expect((await tryRelease())?.status).toBe(403);
+
+    scenario = "uncertain_int";
+    const summary = await inspectLayerfsStoreGcIntents(env, storeKey);
+    expect(summary?.activeIntents.find(i => i.opId === opSnapUncertain)?.status).toBe("uncertain");
+    expect((await tryRelease())?.status).toBe(403);
   });
 });
