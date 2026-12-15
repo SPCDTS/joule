@@ -1,7 +1,7 @@
 // 原生 Container.exec 调用的固定本地助手；不监听端口，也不接收宿主命令。
 import { createHash, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
-import { existsSync, lstatSync, openSync, readSync, closeSync, readdirSync, readFileSync, unlinkSync, promises as fs } from "node:fs";
+import { constants, existsSync, fstatSync, lstatSync, openSync, readSync, closeSync, readdirSync, readFileSync, unlinkSync, promises as fs } from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { pathToFileURL } from "node:url";
@@ -589,12 +589,14 @@ export function parseLayerfsTraceSteps(raw, cliMs) {
   return Object.keys(out).length ? out : undefined;
 }
 
-function readTextBoundedSync(filePath, maxBytes = 65_536) {
+function readTextBoundedSync(filePath, maxBytes = 65_536, fromEnd = false) {
   let fd;
   try {
-    fd = openSync(filePath, "r");
+    fd = openSync(filePath, fromEnd ? constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK : "r");
+    const stat = fromEnd ? fstatSync(fd) : null;
+    if (stat && !stat.isFile()) return null;
     const buf = Buffer.allocUnsafe(maxBytes);
-    const bytes = readSync(fd, buf, 0, maxBytes, 0);
+    const bytes = readSync(fd, buf, 0, maxBytes, stat ? Math.max(0, stat.size - maxBytes) : 0);
     return buf.toString("utf8", 0, bytes);
   } catch {
     return null;
@@ -1914,6 +1916,12 @@ export function createSandboxRuntime({
       return { unmounted: true, stillMounted: false, alreadyMissing: true };
     }
     const issues = cliFailureIssues(res, "workspace unmount", { stillMounted });
+    const genericFailure = !issues.detail || issues.cliCode === "Failed" || /teardown custody retained/i.test(issues.detail);
+    if (genericFailure && !/fusermount/i.test(issues.detail ?? "")) {
+      const log = path.join(daemonRoot ?? resolveLayerfsDaemonRoot(layerfsRoot), mountName, "daemon.log");
+      const line = readTextBoundedSync(log, 8192, true)?.split("\n").findLast(row => row.includes("LAYERFS_FUSERMOUNT_UNMOUNT"));
+      if (line) issues.detail = sanitizeCliDetailText([issues.detail, line].filter(Boolean).join("; "));
+    }
     return {
       unmounted: false,
       stillMounted,

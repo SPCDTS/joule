@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parse } from "jsonc-parser";
+import { inSandbox } from "../../e2e/staging-smoke.mjs";
 import { ensureCloudflareClient } from "../scripts/cloudflare-client.mjs";
 import { deploymentConfig, stagingLayerfsSecrets } from "../scripts/deploy.mjs";
 import { bundleModule } from "./browser-harness.mjs";
@@ -101,6 +102,9 @@ test("线上测试档案独占域名、Worker 和 R2，沿用基础迁移与沙�
   assert.throws(() => deploymentConfig({ ...base, containers: [] }, staging), /LayerFS/);
 
   const dockerfile = await readFile(new URL("../sandbox/Dockerfile.layerfs", import.meta.url), "utf8");
+  const entrypoint = await readFile(new URL("../sandbox/layerfs-entrypoint.sh", import.meta.url), "utf8");
+  assert.ok(dockerfile.replace(/\\\r?\n\s*/g, "").includes("chmod u+s /usr/bin/fusermount3 && ln -snf /proc/mounts /etc/mtab"));
+  assert.ok(entrypoint.replace(/\s+/g, " ").includes("if [ -r /proc/mounts ]; then if [ ! -L /etc/mtab ] || [ ! -r /etc/mtab ]; then ln -snf /proc/mounts /etc/mtab || true"));
   const declaredArgs = new Set([...dockerfile.matchAll(/^ARG\s+([A-Z0-9_]+)/gm)].map(m => m[1]));
   for (const key of Object.keys(layerfs.build_vars)) {
     assert.ok(declaredArgs.has(key), `Dockerfile.layerfs 缺少 ARG ${key}`);
@@ -109,6 +113,24 @@ test("线上测试档案独占域名、Worker 和 R2，沿用基础迁移与沙�
   const commitBuild = dockerfile.match(/if \[ -n "\$\{LAYERFS_BUILD_COMMIT:-\}" \]; then([\s\S]*?)\n\s*else\b/)?.[1] ?? "";
   const cargoStatement = commitBuild.replace(/\\\r?\n/g, " ").split(";").find(stmt => /\bcargo\s+build\b/.test(stmt)) ?? "";
   assert.match(cargoStatement, /\bLAYERFS_BUILD_DIRTY=false\b/);
+});
+
+test("staging 沙箱保留验收和清理错误", async () => {
+  const primary = new Error("POST reset-runtime 500"), cleanup = new Error("DELETE 500");
+  const exercise = (failRun, failCleanup) => inSandbox(async (_, method, body) => {
+    if (method === "POST") return { ...body, id: "sbx:" + "a".repeat(36), isDefault: false };
+    assert.equal(method, "DELETE");
+    if (failCleanup) throw cleanup;
+    return { deleted: true };
+  }, "layerfs", async () => { if (failRun) throw primary; });
+  await assert.rejects(exercise(true, true), error => {
+    assert.equal(error.cause, primary);
+    assert.deepEqual(error.errors, [primary, cleanup]);
+    assert.match(error.message, /POST reset-runtime 500.*DELETE 500/);
+    return true;
+  });
+  await assert.rejects(exercise(true, false), error => error === primary);
+  await assert.rejects(exercise(false, true), error => error === cleanup);
 });
 
 const { runLogin } = await import("data:text/javascript;base64," + Buffer.from(CHATGPT_HELPER).toString("base64"));

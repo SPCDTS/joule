@@ -12,6 +12,7 @@ import { LoginCallback } from "../outlook/auth";
 import type { EventQuery, RequestFilters } from "../requests/types";
 import { layerfsConfigured } from "../sandbox/layerfs-gateway";
 import { layerfsMountProbeEnabled } from "../sandbox/startup";
+import { sandboxIssueDiagDetail } from "../sandbox/workspace";
 import { CreateResourceSchema, defaultSandboxId, ResourceIdSchema, SANDBOX_RESOURCE_LIMIT, WorkspaceStorageSchema } from "../sandbox/resources";
 import { CreateSchema as ScheduleCreateSchema, UpdateSchema as ScheduleUpdateSchema } from "../schedule/model";
 import { ToolPolicyConfigSchema } from "../auth/tool-policy";
@@ -213,7 +214,7 @@ const wsRoute = (method: AdminRoute["method"], suffix: string, fn: (api: ReturnT
         const status = code === "not_found" ? 404 : code === "sandbox_unavailable" ? 503 : code === "too_large" ? 413 : code === "sandbox_in_use" ? 409 : 400;
         return json({ error: code }, status);
       }
-      logDiag(c.env, c.ctx, { subsystem: "admin", thread: c.params.thread, event: "workspace_admin_error", code, error });
+      logDiag(c.env, c.ctx, { subsystem: "admin", thread: c.params.thread, event: "workspace_admin_error", code, error, detail: sandboxIssueDiagDetail(error) });
       return json({ error: "workspace_error" }, 500);
     }
   },
@@ -655,7 +656,7 @@ export async function handleAdmin(request: Request, env: Env, ctx?: ExecutionCon
     try { return await route.handle({ env, ctx, request, url, params }); }
     catch (error) {
       if (error instanceof HttpError) return json({ error: error.code, ...error.extra }, error.status);
-      logDiag(env, ctx, { event: "admin_failed", error, detail: { method: route.method, path: String(route.path) } });
+      logDiag(env, ctx, { event: "admin_failed", error, detail: { method: route.method, path: String(route.path), ...sandboxIssueDiagDetail(error) } });
       return json({ error: "internal" }, 500);
     }
   }

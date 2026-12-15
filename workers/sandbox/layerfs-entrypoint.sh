@@ -7,6 +7,9 @@ fi
 
 workspace_mounted=0
 if [ -r /proc/mounts ]; then
+  if [ ! -L /etc/mtab ] || [ ! -r /etc/mtab ]; then
+    ln -snf /proc/mounts /etc/mtab || true
+  fi
   while read -r _ mount_point fs_type _; do
     case "$mount_point:$fs_type" in
       /workspace:fuse*) workspace_mounted=1; break ;;

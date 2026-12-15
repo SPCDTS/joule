@@ -2,7 +2,7 @@ import { createHash, createHmac } from "node:crypto";
 import { abortAllDurableObjects, env, evictDurableObject, reset, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { normalizeToolPath, parseCommitFailure, parseWorkspaceSetupFailure, SandboxError, sandboxPath } from "../src/sandbox/client";
+import { extractLayerfsCliFailure, normalizeToolPath, parseCommitFailure, parseWorkspaceSetupFailure, SandboxError, sandboxPath } from "../src/sandbox/client";
 import { handleLayerfsGateway, LAYERFS_BUCKET_NAME, layerfsR2Prefix, layerfsStoreKey, mintLayerfsCredentials } from "../src/sandbox/layerfs-gateway";
 import { deriveLayerfsBranchId } from "../src/sandbox/layerfs-identity";
 import type { LayerfsQuotaLedger } from "../src/sandbox/layerfs-quota-ledger";
@@ -4059,7 +4059,8 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
       const reg = env.REGISTRY.getByName("main");
       const baseOps = await reg.opsSettings();
       let running = false;
-      let unmountCalls = 0;
+      const onDiag = vi.fn();
+      const unmount = vi.fn(async () => ({ unmounted: true, stillMounted: false }));
       const destroyReasons: Array<string | undefined> = [];
       const timeouts: number[] = [];
       let resolveMonitor: ((code?: unknown) => void) | null = null;
@@ -4096,7 +4097,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
             return { mounted: true as const, path: "/workspace" };
           },
           layerfsCommit: async () => ({ committed: true, commit: "c-1" }),
-          layerfsUnmount: async () => { unmountCalls++; return { unmounted: true, stillMounted: false }; },
+          layerfsUnmount: unmount,
           layerfsBranchStatus: async () => ({ dirty: false, changesCount: 0, headCommit: "c-1" }),
           exec: async (cmd: string) => {
             await (inst as unknown as { startRuntime(): Promise<unknown> }).startRuntime();
@@ -4114,6 +4115,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
         Object.assign((inst as unknown as { client: Record<string, unknown> }).client, runtimeMock);
         const wsDeps = (inst as unknown as { workspace: { deps: Record<string, unknown> } }).workspace.deps;
         Object.assign(wsDeps, {
+          onDiag,
           storageMode: () => "layerfs",
           layerfsConfig: async (opts?: { ttlMs?: number; existingOnly?: boolean }) => ({
             storeBaseUrl: "https://joule.test/_internal/layerfs", storeKey: "0".repeat(32), r2Endpoint: "https://r2.test", r2Bucket: "b", r2Prefix: "p",
@@ -4143,7 +4145,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
       now = startBase + 180_000;
       expect(await runDurableObjectAlarm(sbx)).toBe(true);
       expect(running).toBe(false);
-      expect(unmountCalls).toBe(1);
+      expect(unmount).toHaveBeenCalledTimes(1);
       expect(destroyReasons.at(-1)).toBe("idle timeout reached");
       expect(await getAlarm()).toBeNull();
       expect((await sbx.lifecycleStatus()).phase).toBe("stopped");
@@ -4237,6 +4239,52 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
       await sbx.branchHead({ branch: "work" });
       expect(await getAlarm()).toBe(now + 180_000);
       await sbx.resetRuntime();
+      expect(await getAlarm()).toBeNull();
+
+      expect((await sbx.run({ operationId: "alarm-retry", operation: { kind: "exec", command: "ls" } })).status).toBe("committed");
+      const failure = {
+        errorClass: "cli_other", cliCode: "Failed", cliDetailCode: "Detach", cliPhase: "kernel_teardown",
+        exitCode: 1, stillMounted: true, detail: "teardown custody retained at Detach",
+      };
+      unmount.mockClear().mockResolvedValue({ unmounted: false, ...failure });
+      onDiag.mockClear();
+      for (const delay of [30_000, 60_000, 120_000, 240_000, 300_000, 300_000]) {
+        now = (await getAlarm())!;
+        const calls = unmount.mock.calls.length;
+        expect(await runDurableObjectAlarm(sbx)).toBe(true);
+        expect(await getAlarm()).toBe(now + delay);
+        expect(await sbx.status()).toBe("running");
+        expect(unmount).toHaveBeenCalledTimes(calls + 1);
+        expect(onDiag).toHaveBeenCalledTimes(calls + 1);
+      }
+      expect(onDiag).toHaveBeenCalledWith(expect.objectContaining({
+        event: "workspace_unmount_failed", level: "error", stage: "unmount", code: "workspace_conflict",
+        detail: { command: "workspace unmount", ...failure },
+      }));
+      now += 1_000;
+      await sbx.branchHead({ branch: "work" });
+      expect(await getAlarm()).toBe(now + 180_000);
+      now += 180_000;
+      await runDurableObjectAlarm(sbx);
+      expect(await getAlarm()).toBe(now + 30_000);
+      now += 30_000;
+      await runInDurableObject(sbx, inst => {
+        const { workspace } = inst as unknown as { workspace: WorkspaceManager };
+        vi.spyOn(workspace, "stopIfIdle").mockRejectedValueOnce(new Error("idle sweep failed"));
+      });
+      await runDurableObjectAlarm(sbx);
+      expect(await getAlarm()).toBe(now + 60_000);
+      now += 60_000;
+      unmount.mockResolvedValue({ unmounted: true, stillMounted: false });
+      vi.spyOn(fakeContainer, "destroy").mockRejectedValueOnce(new Error("destroy failed"));
+      await runDurableObjectAlarm(sbx);
+      expect(await getAlarm()).toBe(now + 120_000);
+      now += 120_000;
+      await runDurableObjectAlarm(sbx);
+      expect(running).toBe(false);
+      await runInDurableObject(sbx, inst => {
+        expect(inst).toMatchObject({ idleStopFailures: 0, idleStopBackoffUntil: null });
+      });
       expect(await getAlarm()).toBeNull();
 
       // 5. DO constructor recovery with a still-running container re-arms setInactivityTimeout, alarm, and monitor
@@ -4503,7 +4551,8 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     let holderLiveness: string = "uncertain";
     let holderStatus: string = "live";
     let holderUncertain = false;
-    let previewHasScope = false;
+    let previewScopeKind: string | null = null;
+    let previewScopeId: string | null = null;
     let previewPage: string | null = null;
     let previewSize = 1;
     let ownerStopped = true;
@@ -4641,8 +4690,8 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
             holders: branchRemoved ? [] : Array.from({ length: previewSize }, () => ({
               operation: activeOp,
               kind: holderKind,
-              scopeKind: previewHasScope ? "branch" : null,
-              scopeId: previewHasScope ? childBranchId : null,
+              scopeKind: previewScopeKind,
+              scopeId: previewScopeId,
               project: "workspace",
               branch: branchName,
               workspace: "cc".repeat(32),
@@ -4754,17 +4803,32 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     holderUncertain = true;
     holderStatus = "uncertain";
     holderLiveness = "dead";
-    await expect(reclaim()).rejects.toThrow("workspace_conflict");
-    previewHasScope = true;
-    await expect(reclaim()).rejects.toThrow("workspace_conflict");
-    const liveIntent = { ...storeIntents[1]!.payload, op_id: opLive, owner_runtime: "pid:102@1", owner_boot: "boot:prev", evidence: "place:v1;inc=inc:prev" };
+    await expect(reclaim()).rejects.toThrow("unexpected holder status");
+    const liveIntent = { ...storeIntents[1]!.payload, op_id: opLive, project_id: stackId, owner_runtime: "pid:102@1", owner_boot: "boot:prev", evidence: "place:v1;inc=inc:prev" };
     storeIntents.splice(1, 2, { seq: 2, kind: "gc_register", payload: liveIntent });
     holderUncertain = false;
     holderStatus = "live";
-    await expect(reclaim()).rejects.toThrow("workspace_conflict");
+    await expect(reclaim()).rejects.toThrow("original container death not proven");
     ownerStopped = true;
-    for (holderLiveness of ["live", "uncertain"]) await expect(reclaim()).rejects.toThrow("workspace_conflict");
+    for (holderLiveness of ["live", "uncertain"]) {
+      const refusal = await reclaim().catch(error => extractLayerfsCliFailure(error));
+      expect(refusal).toMatchObject({
+        detail: "owner death not proven",
+        holders: [{ operation: opLive, scopeKind: "branch", scopeId: childBranchId, projectId: stackId, liveness: holderLiveness }],
+      });
+    }
     holderLiveness = "dead";
+    previewScopeKind = "project";
+    await expect(reclaim()).rejects.toThrow("missing or mismatched mount scope");
+    previewScopeKind = null;
+    previewScopeId = "11" + "ff".repeat(32);
+    await expect(reclaim()).rejects.toThrow("missing or mismatched mount scope");
+    previewScopeId = null;
+    for (const invalid of [{ scope_kind: undefined }, { scope_kind: "store" }, { scope_id: undefined }, { scope_id: "11" + "ff".repeat(32) }]) {
+      storeIntents[1]!.payload = { ...liveIntent, ...invalid };
+      await expect(reclaim()).rejects.toThrow("missing or mismatched mount scope");
+    }
+    storeIntents[1]!.payload = liveIntent;
     holderKind = "removal";
     await expect(reclaim()).rejects.toThrow("workspace_conflict");
     holderKind = "mount";
