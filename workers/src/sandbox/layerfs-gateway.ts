@@ -39,6 +39,7 @@ export const LAYERFS_MAX_STORE_BODY_BYTES = 32 * 1024 * 1024;
 export const LAYERFS_MAX_SYNC_RESPONSE_BYTES = 8 * 1024 * 1024;
 export const LAYERFS_UPSTREAM_TIMEOUT_MS = 30_000;
 export const LAYERFS_CREDENTIAL_TTL_MS = 2 * 3600_000;
+const LAYERFS_TEARDOWN_GRACE_MS = 30 * 60_000;
 
 const EMPTY_SHA256_HEX = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
@@ -1567,6 +1568,38 @@ async function replayStoreGcIntentMap(
   return replayed.ok ? intents : null;
 }
 
+async function handleExpiredStoreRequest(request: Request, url: URL, env: Env, claims: LayerfsTokenClaims, v1Path: string): Promise<Response> {
+  const expired = () => storeJsonError(401, "token_expired", "Expired LayerFS store token");
+  const graceEnd = claims.expSec * 1000 + LAYERFS_TEARDOWN_GRACE_MS;
+  if (Date.now() >= graceEnd || request.method !== "POST" || v1Path !== "/v1/history/op" || url.search !== "") return expired();
+  const body = await readBoundedJson(request, { maxBytes: LAYERFS_MAX_STORE_BODY_BYTES, checkContentLength: "strict", fatal: true }).catch(() => null);
+  if (!isPlainRecord(body) || (body.op !== "gc_release" && body.op !== "gc_mark_uncertain")
+    || typeof body.op_id !== "string" || !GC_OP_ID_RE.test(body.op_id)) return expired();
+  const opId = body.op_id.toLowerCase();
+  const { storeKey } = claims;
+  return withProxyKeyLock(`gc:${storeKey}:${opId}`, async () => {
+    if (Date.now() >= graceEnd) return expired();
+    const intents = await replayStoreGcIntentMap(env, storeKey).catch(() => null);
+    if (!intents) return storeJsonError(503, "store_unavailable", "Unable to verify active mount intents before teardown");
+    const rec = intents.get(opId);
+    const allowed = claims.role === "admin"
+      ? rec?.status === "live" && rec.kind === "mount" && rec.scopeKind === "branch"
+      : isOwnedLiveMountIntent(rec, claims);
+    if (!allowed || Date.now() >= graceEnd) return expired();
+    const upstreamRes = await layerfsStoreFetch(env, storeKey, v1Path, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+    });
+    if (!upstreamRes.ok || !upstreamRes.body) return upstreamRes;
+    const reply = await readBoundedJson(upstreamRes, { maxBytes: LAYERFS_MAX_SYNC_RESPONSE_BYTES }).catch(() => undefined);
+    if (reply === undefined) return storeJsonError(502, "store_unavailable", "Invalid LayerFS teardown response");
+    if (isPlainRecord(reply)) delete reply.change_entries;
+    const headers = new Headers(upstreamRes.headers);
+    headers.delete("content-length");
+    headers.delete("content-encoding");
+    return Response.json(reply, { status: upstreamRes.status, headers });
+  });
+}
+
 async function handleStoreProxy(request: Request, url: URL, env: Env, storeKey: string, v1Path: string): Promise<Response> {
   if (!layerfsConfigured(env)) {
     return storeJsonError(503, "layerfs_unconfigured", "LayerFS store binding is not configured");
@@ -1575,7 +1608,7 @@ async function handleStoreProxy(request: Request, url: URL, env: Env, storeKey: 
   const claims = await verifyStoreBearerToken(authHeader, env.LAYERFS_SIGNING_KEY!.trim());
   if (!claims) return storeJsonError(401, "token_invalid", "Invalid LayerFS store token");
   if (!(await timingSafeEqualStr(claims.storeKey, storeKey))) return storeJsonError(401, "token_store_mismatch", "LayerFS store token mismatch");
-  if (claims.expSec * 1000 <= Date.now()) return storeJsonError(401, "token_expired", "Expired LayerFS store token");
+  if (claims.expSec * 1000 <= Date.now()) return handleExpiredStoreRequest(request, url, env, claims, v1Path);
   const forwardHeaders = new Headers();
   for (const [k, v] of request.headers.entries()) {
     const lower = k.toLowerCase();

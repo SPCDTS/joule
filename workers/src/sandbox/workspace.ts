@@ -102,15 +102,24 @@ export type RuntimeResetOptions = {
   discardSubMounts?: boolean;
 };
 
-export function isRetainedDetach(error: unknown): boolean {
+function isRetainedTeardown(error: unknown, stage: "Detach" | "Close"): boolean {
   const issues = extractLayerfsCliFailure(error);
   return issues?.cliCode === "Failed"
     && (!issues.command || issues.command === "workspace unmount")
     && !issues.signal && !issues.conflict && !issues.holders?.length
-    && (!issues.cliDetailCode || issues.cliDetailCode === "Detach")
+    && (stage !== "Close" || issues.stillMounted === false)
+    && (!issues.cliDetailCode || issues.cliDetailCode === stage)
     && ["cli_internal", "cli_other", "fuse_error", "nonzero_exit"].includes(issues.errorClass)
-    && /^teardown custody retained at Detach; do not resend(?:; .*LAYERFS_FUSERMOUNT_UNMOUNT\b.*)?$/.test(issues.detail ?? "")
+    && /^teardown custody retained at (Detach|Close); do not resend(?:; .*LAYERFS_FUSERMOUNT_UNMOUNT\b.*)?$/.exec(issues.detail ?? "")?.[1] === stage
     && !/busy|inuse|mountsactive|dirty|conflict|time(?:d? out|out)|aborted|still holds the mount/i.test(issues.detail ?? "");
+}
+
+export function isRetainedDetach(error: unknown): boolean {
+  return isRetainedTeardown(error, "Detach");
+}
+
+export function isRetainedClose(error: unknown): boolean {
+  return isRetainedTeardown(error, "Close");
 }
 
 export class WorkspaceManager {
@@ -519,7 +528,13 @@ export class WorkspaceManager {
       }
     } catch (error) {
       const detail = { command: "workspace unmount", ...sandboxIssueDiagDetail(error) };
-      if (forDestroy && !this.activeOp && (this.deps.canRecoverDetach?.() ?? true) && isRetainedDetach(error)) {
+      const canRecover = forDestroy && !this.activeOp && (this.deps.canRecoverDetach?.() ?? true);
+      if (canRecover && discard === true && isRetainedClose(error)) {
+        this.clearRuntimeState();
+        this.diag({ level: "warn", event: "workspace_close_custody_recovered", stage: "unmount", code: "close_retained", detail: { ...detail, discard: true } });
+        return { unmounted: false, forceDestroy: true };
+      }
+      if (canRecover && isRetainedDetach(error)) {
         this.clearRuntimeState();
         this.diag({ level: "warn", event: "workspace_detach_custody_recovered", stage: "unmount", code: "detach_retained", detail });
         return { unmounted: false, forceDestroy: true };
