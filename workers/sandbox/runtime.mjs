@@ -20,6 +20,7 @@ export const WORKSPACE_SETUP_ERROR_CLASSES = [
 export const WORKSPACE_SETUP_CONNECTION_STEPS = ["store", "transport", "auth", "r2", "bucket", "bootstrap", "metadata", "probe", "other"];
 const LAYERFS_CODE_CLASS_MAP = {
   unavailable: "cli_unavailable", service_unavailable: "cli_unavailable",
+  denied: "cli_auth", token_expired: "cli_auth", token_store_mismatch: "cli_auth", token_invalid: "cli_auth",
   unauthorized: "cli_auth", forbidden: "cli_auth", auth: "cli_auth", auth_failed: "cli_auth", unauthenticated: "cli_auth",
   not_found: "cli_not_found",
   conflict: "cli_conflict", exists: "cli_conflict", branch_exists: "cli_conflict", already_exists: "cli_conflict", unresolved: "cli_conflict", dirty: "cli_conflict",
@@ -36,7 +37,7 @@ const LAYERFS_CODE_CLASS_MAP = {
 };
 const LAYERFS_CONNECT_STEP_SET = new Set(WORKSPACE_SETUP_CONNECTION_STEPS);
 const LAYERFS_CLI_CODES = new Set([
-  "NotFound", "Exists", "InUse", "MountsActive", "Busy", "Unresolved", "Conflict", "Dirty",
+  "Denied", "NotFound", "Exists", "InUse", "MountsActive", "Busy", "Unresolved", "Conflict", "Dirty",
   "Capacity", "InvalidInput", "Unsupported", "Unavailable", "Stopped", "Failed", "Unknown",
 ]);
 const SETUP_CLI_PHASE_MAP = new Map([
@@ -1494,6 +1495,31 @@ export function createSandboxRuntime({
     } catch { return false; }
   }
 
+  function storeConnectUrl(parsedStore, storeKey, r2Endpoint, r2Bucket, r2Prefix) {
+    const cfScheme = parsedStore.protocol === "http:" ? "cloudflare+http:" : "cloudflare+https:";
+    const basePath = parsedStore.pathname.replace(/\/+$/, "");
+    return `${cfScheme}//${parsedStore.host}${basePath}/stores/${encodeURIComponent(storeKey)}?r2=${encodeURIComponent(r2Endpoint)}&bucket=${encodeURIComponent(r2Bucket)}&prefix=${encodeURIComponent(r2Prefix)}`;
+  }
+
+  async function layerfsRefreshStoreCredentials({ storeBaseUrl, storeKey, r2Endpoint, r2Bucket, r2Prefix, storeToken, r2AccessKey, r2SecretKey } = {}) {
+    if (!storeBaseUrl || !storeKey || !r2Endpoint || !r2Bucket || !r2Prefix || !storeToken || !r2AccessKey || !r2SecretKey) fail("invalid_request");
+    try {
+      const url = storeConnectUrl(new URL(storeBaseUrl), storeKey, r2Endpoint, r2Bucket, r2Prefix);
+      const home = await runLayerfs(["home", "init", "--json"], { allowFail: true, timeoutMs: 5_000 });
+      if (!home.ok && home.cliCode !== "Exists") fail("persistence_failed");
+      const connected = await runLayerfs(["store", "connect", "ws", url, "--user", r2AccessKey, "--password-stdin", "--json"], {
+        stdinText: `${storeToken}\n${r2SecretKey}\n`, requireJson: true, timeoutMs: 20_000,
+      });
+      if (connected.data.ok !== true) fail("persistence_failed");
+      if (connected.data.outcome !== "updated") {
+        await runLayerfs(["store", "attach", "ws", "--machine", "linux-host", "--json"], { timeoutMs: 10_000 });
+      }
+      return { refreshed: true };
+    } catch {
+      fail("persistence_failed");
+    }
+  }
+
   async function mountWorkspace({ parsedStore, storeKey, r2Endpoint, r2Bucket, r2Prefix, storeToken, r2AccessKey, r2SecretKey, project, branch, forkFrom = "main", baselineCommit, expectedBranchId, skipFork = false, mountName = defaultMountName, mountPath = workspaceMountRoot, existingOnly = false, invalidMountBranch, timeoutMs = Math.min(layerfsTimeoutMs, 50_000) }, run) {
     const mountStartedAt = Date.now(), mountDeadline = mountStartedAt + timeoutMs, steps = [];
     let lastCompletedStep = "none";
@@ -1560,9 +1586,7 @@ export function createSandboxRuntime({
     let connected;
     let alreadyConnected = false;
     await runStep("connect", async () => {
-      const cfScheme = parsedStore.protocol === "http:" ? "cloudflare+http:" : "cloudflare+https:";
-      const basePath = parsedStore.pathname.replace(/\/+$/, "");
-      const connectUrl = `${cfScheme}//${parsedStore.host}${basePath}/stores/${encodeURIComponent(storeKey)}?r2=${encodeURIComponent(r2Endpoint)}&bucket=${encodeURIComponent(r2Bucket)}&prefix=${encodeURIComponent(r2Prefix)}`;
+      const connectUrl = storeConnectUrl(parsedStore, storeKey, r2Endpoint, r2Bucket, r2Prefix);
       const connRes = await runDetail("connect", ["store", "connect", "ws", connectUrl, "--user", r2AccessKey, "--password-stdin"], { allowFail: true, stdinText: `${storeToken}\n${r2SecretKey}\n`, timeoutMs: stepTimeout() });
       if (connRes.ok) {
         connected = connRes;
@@ -1581,7 +1605,7 @@ export function createSandboxRuntime({
       throw setupExecFailure(connRes);
     });
     await runStep("attach", async () => {
-      if (alreadyConnected) return "skipped";
+      if (alreadyConnected || connected?.data?.outcome === "updated") return "skipped";
       const attachRes = await runDetail("attach", ["store", "attach", "ws", "--machine", "linux-host"], { allowFail: true, timeoutMs: stepTimeout() });
       if (attachRes.ok) return "ok";
       if (attachRes.spawnErrorCode) throw setupExecFailure(attachRes);
@@ -2501,7 +2525,11 @@ export function createSandboxRuntime({
   async function layerfsSnapshotRead({ project = "workspace", branch = "work", path: targetPath = "/", at, mode = "read", line, limit, cursor } = {}) {
     if (!isHistoryNameValid(project) || !isHistoryNameValid(branch) || typeof targetPath !== "string" || !targetPath) fail("invalid_request");
     if (at !== undefined && !isCommitRef(at)) fail("invalid_request");
-    const failSnapshotRead = res => fail(res.errorClass === "cli_not_found" ? "not_found" : res.errorClass === "cli_invalid_input" ? "invalid_request" : "persistence_failed");
+    const failSnapshotRead = res => fail(
+      res.errorClass === "cli_not_found" ? "not_found" : res.errorClass === "cli_invalid_input" ? "invalid_request" : "persistence_failed",
+      res.errorClass === "cli_auth" || /\b(?:401|token_expired|token_store_mismatch|token_invalid|unauthorized)\b/i.test(res.detail ?? "")
+        ? { errorClass: "cli_auth" } : undefined,
+    );
     const rel = targetPath.startsWith("/") ? targetPath : `/${targetPath}`;
     if (mode === "list") {
       const args = [
@@ -2550,7 +2578,7 @@ export function createSandboxRuntime({
   return {
     resolve: async (raw, scope = "sandbox") => scope === "skill-state" ? resolveInside(stateRoot, raw) : scope === "skill-out" ? resolveInside(skillOutRoot, raw) : (await ensureSandboxDirs(), resolveInsideAny(sandboxRoots, raw, scratchRoot)),
     exec, abortExec, scratchFingerprint, clearOut: () => resetOwnedDir(exportOutRoot), readSkillDir, materializeSkill, execSkillBash,
-    layerfsMount, layerfsCommit, layerfsUnmount,
+    layerfsMount, layerfsRefreshStoreCredentials, layerfsCommit, layerfsUnmount,
     layerfsBranchStatus, layerfsBranchInspect, layerfsCommitInBranch, layerfsBranchFork, layerfsBranchDiff, layerfsBranchMerge, layerfsBranchPublish, layerfsBranchRemove, layerfsRepairMountHolders, layerfsRemount, layerfsSnapshotRead,
     skillStateSnapshot: async () => { await fs.mkdir(stateRoot, { recursive: true }); await own(stateRoot); return stateWorkspace.scan(); },
     skillStateRestore: async ({ stage, snapshot }) => {
@@ -2582,6 +2610,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       execSkillBash: () => runtime.execSkillBash(input), skillStateSnapshot: () => runtime.skillStateSnapshot(),
       skillStateRestore: () => runtime.skillStateRestore(input), clearSkillOut: () => runtime.clearSkillOut(),
       layerfsMount: () => runtime.layerfsMount(timedInput), layerfsCommit: () => runtime.layerfsCommit(timedInput), layerfsUnmount: () => runtime.layerfsUnmount(input),
+      layerfsRefreshStoreCredentials: () => runtime.layerfsRefreshStoreCredentials(input),
       layerfsBranchStatus: () => runtime.layerfsBranchStatus(input),
       layerfsBranchInspect: () => runtime.layerfsBranchInspect(input),
       layerfsCommitInBranch: () => runtime.layerfsCommitInBranch(input),

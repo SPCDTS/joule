@@ -276,6 +276,7 @@ test("layerfsMount reports sanitized sub-stage failures without leaking secrets 
       'const key = process.argv.slice(2, 4).join(" ");',
       'if (key === "workspace mount" && process.argv.includes("invalid!probe")) { process.stderr.write("invalid branch invalid!probe"); process.exit(125); }',
       'const rule = scenario[key] || { code: 0, stdout: { ok: true } };',
+      'if (rule.stdin && fs.readFileSync(0, "utf8") !== rule.stdin) process.exit(2);',
       'if (rule.rejectDetail && process.argv.includes("--detail")) { process.stderr.write("unknown option: --detail"); process.exit(2); }',
       'if (rule.sleepMs) await new Promise(r => setTimeout(r, rule.sleepMs));',
       'if (rule.stdout !== undefined) process.stdout.write(typeof rule.stdout === "string" ? rule.stdout : JSON.stringify(rule.stdout));',
@@ -329,6 +330,26 @@ test("layerfsMount reports sanitized sub-stage failures without leaking secrets 
       }
       return true;
     });
+
+    await assert.rejects(rt.layerfsRefreshStoreCredentials(mountCfg), err => {
+      assert.equal(err.message, "persistence_failed");
+      assert.equal(err.issues, undefined);
+      return true;
+    });
+    for (const outcome of ["updated", "connected"]) {
+      writeScenario({
+        "home init": { code: 1, stderr: { code: "Exists" } },
+        "store connect": { stdin: mountCfg.storeToken + "\n" + mountCfg.r2SecretKey + "\n", stdout: { ok: true, outcome } },
+      });
+      assert.deepEqual(await rt.layerfsRefreshStoreCredentials(mountCfg), { refreshed: true });
+      assert.deepEqual(readCalls(), [
+        ["home", "init", "--json"],
+        ["store", "connect", "ws", "cloudflare+https://store.secret.example/_internal/layerfs/stores/store-key-secret-0123?r2=https%3A%2F%2Fr2.secret.example&bucket=private-bucket-name&prefix=tenants%2Fsecret-prefix", "--user", mountCfg.r2AccessKey, "--password-stdin", "--json"],
+        ...(outcome === "updated" ? [] : [["store", "attach", "ws", "--machine", "linux-host", "--json"]]),
+      ]);
+    }
+    writeScenario({ "branch get": { code: 1, stderr: { code: "Denied", message: "HTTP 401 token_expired" } } });
+    await assert.rejects(rt.layerfsBranchInspect({ branch: "work" }), err => err.issues.errorClass === "cli_auth" && err.issues.cliCode === "Denied");
 
     // 2. Branch failure (non-Exists) records project skipped when workspace already in store, and lastCompletedStep=attach
     writeScenario({
@@ -548,6 +569,7 @@ test("layerfsMount reports sanitized sub-stage failures without leaking secrets 
     }).layerfsMount({ ...mountCfg, existingOnly: true, skipFork: true });
     assert.deepEqual(updatedRes, { mounted: true, path: workspaceMountRoot });
     const updatedCalls = readCalls();
+    assert.equal(updatedCalls.some(c => c[0] === "store" && c[1] === "attach"), false);
     assert.equal(updatedCalls.some(c => c[0] === "project" && c[1] === "get"), true);
     assert.equal(updatedCalls.some(c => c[0] === "project" && c[1] === "init"), false);
     assert.equal(updatedCalls.some(c => c[0] === "branch" && c[1] === "fork"), false);
@@ -2019,7 +2041,7 @@ test("runtime fail-closed unmount, remount safety, strict JSON, mount identity c
       }
       if (cmd === "workspace unmount") {
         if (st.unmountFailed) {
-          process.stderr.write(JSON.stringify({ code: "Failed", message: "teardown custody retained at Detach; do not resend" }));
+          process.stderr.write(JSON.stringify({ code: "Failed", message: "teardown custody retained at Detach; do not resend", detail: { stage: "Detach", detached: false } }));
           process.exit(1);
         }
         if (st.unmountBusy) {
@@ -2229,6 +2251,8 @@ test("runtime fail-closed unmount, remount safety, strict JSON, mount identity c
     writeFileSync(statePath, JSON.stringify({ unmountFailed: true }));
     writeFileSync(log, `${marker} stale\n${"x".repeat(8192)}`);
     const retained = await rt.layerfsUnmount();
+    assert.equal(retained.unmounted, false);
+    assert.equal(retained.errorClass, "cli_internal");
     assert.equal(retained.detail, "teardown custody retained at Detach; do not resend");
     writeFileSync(log, `\n${marker} older\n${marker} /etc/mtab: No such file or directory token=hidden https://private.test ${"y".repeat(1000)}\nother\n`, { flag: "a" });
     const failed = await rt.layerfsUnmount();

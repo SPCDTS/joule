@@ -39,7 +39,7 @@ import { nativeSandboxClient } from "./native";
 import { ObjectFiles, persistentFileKey, temporaryFileRef } from "./object-files";
 import { layerfsMountProbeEnabled, layerfsTimingEnabled, type ColdStart, type LayerfsWarmSummary } from "./startup";
 import { isWorkspaceRunContended, type WorkspaceRunTiming, type WorkspaceTimingSummary } from "./timing";
-import { sandboxIssueDiagDetail, WorkspaceManager, type ScratchStatus, type WorkspaceCancelInput, type WorkspaceOperation, type WorkspaceOperationResult, type WorkspacePrewarmOutcome, type WorkspaceRunResult } from "./workspace";
+import { isRetainedDetach, sandboxIssueDiagDetail, WorkspaceManager, type RuntimeResetOptions, type ScratchStatus, type WorkspaceCancelInput, type WorkspaceOperation, type WorkspaceOperationResult, type WorkspacePrewarmOutcome, type WorkspaceRunResult } from "./workspace";
 
 export type SandboxRunWithTimingResult =
   | { outcome: { status: "committed"; result: WorkspaceOperationResult }; timing: WorkspaceRunTiming }
@@ -254,6 +254,9 @@ export class SandboxDO extends DurableObject<Env> {
   private currentStorage: WorkspaceStorageKind = "scratch";
   private layerfsInitializedFlag = false;
   private storeEpoch = 0;
+  private storeCredsExpiresAt: number | null = null;
+  private daemonCredsExpiresAt: number | null = null;
+  private mountActivitySeq = 0;
   private storeBinding: StoreBinding | null = null;
   private startInFlight: Promise<Container> | null = null;
   private stopInFlight: Promise<boolean> | null = null;
@@ -462,10 +465,17 @@ export class SandboxDO extends DurableObject<Env> {
       this.withMountLock(() => {
         this.assertAccessible(config.project ?? "workspace", config.branch ?? "work", config.storeKey);
         if (this.stopping) throw new Error("operation_conflict");
+        ++this.mountActivitySeq;
         return run();
       });
+    const read = <T, R>(fn: (input: T) => Promise<R>) => (input: T) => this.readStore(() => fn.call(raw, input));
     return {
       ...raw,
+      layerfsBranchStatus: raw.layerfsBranchStatus && read(raw.layerfsBranchStatus),
+      layerfsBranchInspect: raw.layerfsBranchInspect && read(raw.layerfsBranchInspect),
+      layerfsCommitInBranch: raw.layerfsCommitInBranch && read(raw.layerfsCommitInBranch),
+      layerfsBranchDiff: raw.layerfsBranchDiff && read(raw.layerfsBranchDiff),
+      layerfsSnapshotRead: raw.layerfsSnapshotRead && read(raw.layerfsSnapshotRead),
       ...(origMount ? { layerfsMount: (config, options) => mount(config, () => origMount(config, options)) } : {}),
       ...(origRemount ? { layerfsRemount: config => mount(config, () => origRemount(config)) } : {}),
       ...(origUnmount ? { layerfsUnmount: options => this.withMountLock(() => {
@@ -482,7 +492,7 @@ export class SandboxDO extends DurableObject<Env> {
     dirCache: async () => { const prefix = `${ASSET_PREFIX}/dir-cache/`; return { bucket: this.env.ASSETS, prefix, backup: async () => new DirectoryBackup(await this.startRuntime(), this.ctx.exports.DirectoryBackupGateway, { binding: "ASSETS", prefix }) }; },
   }));
   private isContainerReady(): boolean {
-    return this.ready && Boolean(this.ctx.container?.running);
+    return !this.stopping && this.ready && Boolean(this.ctx.container?.running);
   }
   private createSubClient(record: SubMountRecord): SandboxClient {
     return this.wrapClientMountLock(nativeSandboxClient({
@@ -532,16 +542,35 @@ export class SandboxDO extends DurableObject<Env> {
           readOnly: record.readOnly,
         };
       },
+      onStoreConnected: (expiresAt, info) => {
+        if (!this.storeBinding) this.storeCredsExpiresAt = expiresAt;
+        if (info.freshDaemon) this.daemonCredsExpiresAt = expiresAt;
+        return this.daemonCredsExpiresAt;
+      },
+      daemonCredsExpiringSoon: now => this.isDaemonCredsExpiring(now),
       warmContainerOnly: async () => { await this.startRuntime(this.nextIdleTimeoutMs ?? undefined); },
       runtimeReady: () => this.isContainerReady(),
       runtimeRunning: () => this.isContainerReady() || Boolean(this.ctx.container?.running),
       resetRuntime: async options => {
         const running = this.isContainerReady() || Boolean(this.ctx.container?.running);
+        if (running && options?.duringSetup && this.isDaemonCredsExpiring()) {
+          if (this.activeOps > 1) throw new Error("operation_conflict");
+          return this.destroyRuntime("explicit_stop", "refresh expired layerfs daemon", { duringSetup: true });
+        }
         if (running && !options?.defaultAlreadyUnmounted) {
           const res = await subClient.layerfsUnmount?.({ mountName: record.mountName, mountPath: record.mountPath, discard: record.readOnly });
-          if (!res?.unmounted || res.stillMounted) throw new SandboxError("workspace_conflict", {
-            command: "workspace unmount", errorClass: res?.errorClass ?? "cli_busy", cliCode: res?.cliCode, cliDetailCode: res?.cliDetailCode,
-          });
+          if (!res?.unmounted || res.stillMounted) {
+            const error = new SandboxError("workspace_conflict", {
+              command: "workspace unmount", errorClass: res?.errorClass ?? "cli_other", cliCode: res?.cliCode,
+              cliDetailCode: res?.cliDetailCode, detail: res?.detail, stillMounted: res?.stillMounted,
+            });
+            if (!options?.duringSetup || this.activeOps > 1 || !isRetainedDetach(error)) throw error;
+            logDiag(this.env, this.ctx, {
+              level: "warn", subsystem: "sandbox", actor: this.alertScope(), event: "workspace_detach_custody_recovered", code: "detach_retained",
+              detail: { label: record.mountName, ...sandboxIssueDiagDetail(error) },
+            });
+            return this.destroyRuntime("explicit_stop", "reset sandbox container", { duringSetup: true, retainedSubMount: record.mountName });
+          }
         }
         return running;
       },
@@ -636,6 +665,12 @@ export class SandboxDO extends DurableObject<Env> {
     },
     layerfsInitialized: () => this.layerfsInitializedFlag || Boolean(this.storeBinding),
     onLayerfsInitialized: () => this.markLayerfsInitialized(),
+    onStoreConnected: (expiresAt, info) => {
+      this.storeCredsExpiresAt = expiresAt;
+      if (info.freshDaemon) this.daemonCredsExpiresAt = expiresAt;
+      return this.daemonCredsExpiresAt;
+    },
+    daemonCredsExpiringSoon: now => this.isDaemonCredsExpiring(now),
     warmContainerOnly: async () => { await this.startRuntime(this.nextIdleTimeoutMs ?? undefined); },
     purgeLayerfs: async () => {
       if (this.storeBinding) return; // 子工作区借用父 Store，严禁清空共享对象与状态。
@@ -678,7 +713,9 @@ export class SandboxDO extends DurableObject<Env> {
         }
       : undefined,
     runtimeRunning: () => this.isContainerReady() || Boolean(this.ctx.container?.running),
-    runtimeReady: () => this.ready && Boolean(this.ctx.container?.running), resetRuntime: opts => this.destroyRuntime("explicit_stop", "reset sandbox container", opts),
+    canRecoverDetach: () => this.activeOps === 0,
+    beforeDestroy: opts => this.prepareSubMountsBeforeDestroy(opts),
+    runtimeReady: () => this.isContainerReady(), resetRuntime: opts => this.destroyRuntime("explicit_stop", "reset sandbox container", opts),
     exportOutput: async (rel, bytes): Promise<ExportedOutput> => {
       const ref = temporaryFileRef(`out/${crypto.randomUUID()}-${cleanFileName(rel.split("/").at(-1) ?? rel)}`);
       return { path: ref, name: rel, bytes: (await this.objects.write(ref, bytes)).bytes };
@@ -749,7 +786,7 @@ export class SandboxDO extends DurableObject<Env> {
   });
   private readonly skillState = new SkillStateManager({
     workspaceId: this.ctx.id.toString(), bucket: this.env.ASSETS, storage: this.ctx.storage, vault: new TokenVault(this.env.OAUTH_STORE_KEY),
-    runtime: this.client, runtimeReady: () => this.ready && Boolean(this.ctx.container?.running), resetRuntime: () => this.destroyRuntime(),
+    runtime: this.client, runtimeReady: () => this.isContainerReady(), resetRuntime: () => this.destroyRuntime(),
     onDiag: input => { logDiag(this.env, this.ctx, { subsystem: "skill", actor: this.alertScope(), ...input }); },
   });
   private container(): Container { const c = this.ctx.container; if (!c) throw new Error("sandbox_unavailable"); return c; }
@@ -764,22 +801,9 @@ export class SandboxDO extends DurableObject<Env> {
     this.prewarmAbort = null;
     this.prewarmLease = null;
   }
-  private async clearSubMounts(options: { discard?: boolean; strict?: boolean } = {}): Promise<void> {
-    const discard = options.discard ?? true;
-    const strict = Boolean(options.strict);
-    for (const [mountKey, sub] of [...this.subMounts.entries()]) {
-      if (strict) {
-        await sub.workspace.unmountOnly(discard);
-      } else {
-        await sub.workspace.unmountOnly(discard).catch(() => {});
-      }
-      this.subMounts.delete(mountKey);
-      this.ctx.storage.sql.exec("DELETE FROM workspace_submounts WHERE mount_key=?", mountKey);
-    }
-    if (!strict) {
-      this.subMounts.clear();
-      this.ctx.storage.sql.exec("DELETE FROM workspace_submounts");
-    }
+  private clearSubMounts(): void {
+    this.subMounts.clear();
+    this.ctx.storage.sql.exec("DELETE FROM workspace_submounts");
     this.stackInfoCache.clear();
     this.mountProbeUntil = 0;
   }
@@ -1007,6 +1031,8 @@ export class SandboxDO extends DurableObject<Env> {
       this.resetIdleStopBackoff();
       this.ready = false;
       this.bootedInstance = null;
+      this.storeCredsExpiresAt = null;
+      this.daemonCredsExpiresAt = null;
       this.prewarmLease = null;
       this.lastRealActivityAt = 0;
       let settled = false;
@@ -1102,6 +1128,7 @@ export class SandboxDO extends DurableObject<Env> {
   }
   private async trackActivity<T>(work: () => Promise<T>, options?: { touchContainerIdle?: boolean }): Promise<T> {
     this.activeOps++;
+    ++this.mountActivitySeq;
     const startedAt = Date.now();
     this.lastActivityAt = startedAt;
     if (options?.touchContainerIdle) {
@@ -1252,6 +1279,8 @@ export class SandboxDO extends DurableObject<Env> {
       if (this.runtimeGeneration === generation) {
         this.ready = false;
         this.bootedInstance = null;
+        this.storeCredsExpiresAt = null;
+        this.daemonCredsExpiresAt = null;
         this.prewarmLease = null;
         this.lastRealActivityAt = 0;
         this.resetIdleStopBackoff();
@@ -1267,6 +1296,8 @@ export class SandboxDO extends DurableObject<Env> {
   private async startRuntimeImpl(idleTimeoutMsOverride?: number): Promise<Container> {
     const container = this.container(), booting = !container.running, bootStarted = booting ? Date.now() : 0, scope = this.alertScope();
     if (booting) {
+      this.storeCredsExpiresAt = null;
+      this.daemonCredsExpiresAt = null;
       const policy = await this.loadSandboxPolicy(true);
       const instance: SandboxScratchInstance = this.currentStorage === "layerfs" ? "basic" : effectiveSandboxScratchInstance(policy, this.env);
       this.bootedInstance = instance;
@@ -1578,8 +1609,8 @@ export class SandboxDO extends DurableObject<Env> {
       this.fenceBranch(input.project, input.branch, input.storeKey);
       this.abortPendingPrewarm("reclaim");
       if (binding) {
-        const { unmounted } = await this.destroyUnmountContext.run(true, () => this.workspace.unmountOnly(input.discard));
-        await this.destroyRuntime("explicit_stop", "detach isolated branch", unmounted ? { defaultAlreadyUnmounted: true } : undefined);
+        const options = await this.destroyUnmountContext.run(true, () => this.workspace.unmountForDestroy(input.discard));
+        await this.destroyRuntime("explicit_stop", "detach isolated branch", options);
       }
       if (await this.isContainerRunning()) throw new Error("operation_conflict");
     }));
@@ -1712,7 +1743,7 @@ export class SandboxDO extends DurableObject<Env> {
       throw new Error("invalid_request");
     }
     this.assertLayerfsCapable("layerfsBranchDiff");
-    return this.trackActivity(() => this.workspace.serialReady(async () => {
+    return this.trackActivity(() => this.serialHistory(async () => {
       return this.client.layerfsBranchDiff!({ ...input, project });
     }), { touchContainerIdle: true });
   }
@@ -1749,6 +1780,37 @@ export class SandboxDO extends DurableObject<Env> {
       ...(scope ? { scope } : {}),
     });
   }
+  private isDaemonCredsExpiring(now = Date.now()): boolean {
+    return this.daemonCredsExpiresAt === null || now >= this.daemonCredsExpiresAt - 60_000;
+  }
+  private async refreshStoreCredentials(): Promise<void> {
+    const needed = () => !this.storeCredsExpiresAt || this.storeCredsExpiresAt <= Date.now() + 60_000;
+    if (!this.ctx.container?.running || !needed()) return;
+    await this.withMountLock(async () => {
+      if (!needed()) return;
+      if (this.stopping || !this.ctx.container?.running) throw new Error("operation_conflict");
+      const creds = await this.mintRuntimeCredentialsForBinding();
+      if (this.stopping || !this.ctx.container?.running) throw new Error("operation_conflict");
+      if (!this.client.layerfsRefreshStoreCredentials) throw new Error("layerfs_unconfigured");
+      await this.destroyUnmountContext.run(true, () => this.client.layerfsRefreshStoreCredentials!(creds));
+      this.storeCredsExpiresAt = this.ctx.container?.running ? creds.expiresAt : null;
+    });
+  }
+  private async readStore<T>(read: () => Promise<T>): Promise<T> {
+    await this.refreshStoreCredentials();
+    try {
+      return await read();
+    } catch (error) {
+      if (!this.ctx.container?.running) throw error;
+      const { errorClass, cliCode, cliDetailCode, detail } = sandboxIssueDiagDetail(error);
+      const message = error instanceof Error ? error.message : "";
+      if (![errorClass, cliCode, cliDetailCode, detail, message].some(value =>
+        typeof value === "string" && /^Denied$|\b(?:401|cli_auth|token_expired|token_store_mismatch|token_invalid|unauthorized)\b/i.test(value))) throw error;
+      this.storeCredsExpiresAt = null;
+      await this.refreshStoreCredentials();
+      return read();
+    }
+  }
   private async refreshBranchMountsUnsafe(project: string, branch: string): Promise<{
     status: "remounted" | "skipped_not_mounted" | "failed";
     branch: string;
@@ -1777,6 +1839,7 @@ export class SandboxDO extends DurableObject<Env> {
       }
       if (mounted && !this.client.layerfsRemount) errors.push("layerfs_remount_unavailable");
       if (mounted && this.client.layerfsRemount) {
+        const prevExpiry = this.workspace.mountedCredsExpiry();
         this.workspace.clearHydrated();
         try {
           const creds = await this.mintRuntimeCredentialsForBinding();
@@ -1791,7 +1854,11 @@ export class SandboxDO extends DurableObject<Env> {
             skipFork: true,
             readOnly: Boolean(this.storeBinding?.readOnly),
           });
-          this.workspace.markHydrated(creds.expiresAt);
+          this.storeCredsExpiresAt = creds.expiresAt;
+          if (prevExpiry !== null && !this.isDaemonCredsExpiring()) {
+            const effectiveExpiry = Math.min(prevExpiry, this.daemonCredsExpiresAt!);
+            if (effectiveExpiry > Date.now() + 60_000) this.workspace.markHydrated(effectiveExpiry);
+          }
           remountedCount += 1;
         } catch (error) {
           this.workspace.clearHydrated();
@@ -1834,6 +1901,7 @@ export class SandboxDO extends DurableObject<Env> {
         }
         if (mounted && !sub.client.layerfsRemount) errors.push("layerfs_remount_unavailable");
         if (mounted && sub.client.layerfsRemount) {
+          const prevSubExpiry = sub.workspace.mountedCredsExpiry();
           sub.workspace.clearHydrated();
           try {
             const origin = publicOrigin(this.env.PUBLIC_ORIGIN);
@@ -1857,7 +1925,11 @@ export class SandboxDO extends DurableObject<Env> {
               skipFork: true,
               readOnly: sub.readOnly,
             });
-            sub.workspace.markHydrated(creds.expiresAt);
+            if (!this.storeBinding) this.storeCredsExpiresAt = creds.expiresAt;
+            if (prevSubExpiry !== null && !this.isDaemonCredsExpiring()) {
+              const effectiveSubExpiry = Math.min(prevSubExpiry, this.daemonCredsExpiresAt!);
+              if (effectiveSubExpiry > Date.now() + 60_000) sub.workspace.markHydrated(effectiveSubExpiry);
+            }
             remountedCount += 1;
           } catch (error) {
             sub.workspace.clearHydrated();
@@ -1988,7 +2060,7 @@ export class SandboxDO extends DurableObject<Env> {
       throw new Error("invalid_request");
     }
     this.assertLayerfsCapable("layerfsSnapshotRead");
-    return this.trackActivity(() => this.workspace.serialReady(async () => {
+    return this.trackActivity(() => this.serialHistory(async () => {
       return this.client.layerfsSnapshotRead!({ ...input, project });
     }), { touchContainerIdle: true });
   }
@@ -2036,7 +2108,10 @@ export class SandboxDO extends DurableObject<Env> {
   }
   private serialHistory<T>(work: () => Promise<T>): Promise<T> {
     const hasRunningContainer = Boolean(this.ctx.container?.running);
-    return hasRunningContainer ? this.workspace.serial(work) : this.workspace.serialReady(work);
+    return hasRunningContainer ? this.workspace.serial(async () => {
+      await this.refreshStoreCredentials();
+      return work();
+    }) : this.workspace.serialReady(work);
   }
   async verifyBranchMergedInto(input: {
     fromBranch: string;
@@ -2681,88 +2756,137 @@ export class SandboxDO extends DurableObject<Env> {
     await this.reconcileAlarm().catch(() => {});
     return { cancelled, reset };
   }
-  private async unmountAllBeforeDestroy(defaultAlreadyUnmounted = false, forceDestroy = false): Promise<void> {
-    if (this.currentStorage !== "layerfs" || !this.ctx.container?.running) return;
-    await this.destroyUnmountContext.run(true, async () => {
-      const deadline = Date.now() + 18_000;
-      const unmountOne = async (
-        label: string,
-        client: SandboxClient,
-        opts: { mountName: string; mountPath: string; discard: boolean },
-        onSuccess: () => void,
-      ) => {
-        const rem = deadline - Date.now();
-        if (rem <= 250 || !client.layerfsUnmount) {
-          if (forceDestroy) return;
-          throw new SandboxError("persistence_failed", { command: "workspace unmount", errorClass: "timeout", detail: label });
-        }
-        const stepBudget = Math.min(5_000, rem);
-        const controller = new AbortController();
-        let timerId: ReturnType<typeof setTimeout> | undefined;
-        try {
-          const res = await Promise.race([
-            client.layerfsUnmount({ ...opts, timeoutMs: stepBudget, signal: controller.signal }),
-            new Promise<never>((_, reject) => {
-              timerId = setTimeout(() => {
-                const err = new Error(`unmount_timeout:${label}`);
-                controller.abort(err);
-                reject(err);
-              }, stepBudget);
-            }),
-          ]);
-          if (!res) throw new SandboxError("persistence_failed");
-          if (res.unmounted !== true || res.stillMounted) {
-            throw new SandboxError("workspace_conflict", {
-              command: "workspace unmount",
-              errorClass: res.errorClass ?? "cli_busy",
-              ...(res.cliCode ? { cliCode: res.cliCode } : {}),
-              ...(res.cliDetailCode ? { cliDetailCode: res.cliDetailCode } : {}),
-              ...(res.cliPhase ? { cliPhase: res.cliPhase } : {}),
-              ...(res.exitCode !== undefined ? { exitCode: res.exitCode } : {}),
-              ...(res.stillMounted !== undefined ? { stillMounted: res.stillMounted } : {}),
-              ...(res.detail ? { detail: res.detail } : {}),
-            });
-          }
-          onSuccess();
-        } catch (error) {
-          logDiag(this.env, this.ctx, {
-            level: "warn",
-            subsystem: "sandbox",
-            actor: this.alertScope(),
-            event: "sandbox_destroy_unmount_failed",
-            error,
-            detail: { label, ...sandboxIssueDiagDetail(error) },
-          });
-          if (!forceDestroy) throw error;
-        } finally {
-          if (timerId !== undefined) clearTimeout(timerId);
-        }
-      };
-
-      for (const sub of this.subMounts.values()) {
-        if (!sub.detached) {
-          await unmountOne(
+  private async unmountTargetBeforeDestroy(
+    label: string,
+    client: SandboxClient,
+    opts: { mountName: string; mountPath: string; discard: boolean },
+    deadline: number,
+    canRecover: () => boolean,
+    onSuccess: () => void,
+  ): Promise<boolean> {
+    const rem = deadline - Date.now();
+    if (rem <= 250 || !client.layerfsUnmount) {
+      throw new SandboxError("persistence_failed", { command: "workspace unmount", errorClass: "timeout", detail: label });
+    }
+    const stepBudget = Math.min(5_000, rem);
+    const controller = new AbortController();
+    let timerId: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const res = await Promise.race([
+        client.layerfsUnmount({ ...opts, timeoutMs: stepBudget, signal: controller.signal }),
+        new Promise<never>((_, reject) => {
+          timerId = setTimeout(() => {
+            const err = new Error(`unmount_timeout:${label}`);
+            controller.abort(err);
+            reject(err);
+          }, stepBudget);
+        }),
+      ]);
+      if (!res) throw new SandboxError("persistence_failed");
+      if (res.unmounted !== true || res.stillMounted) {
+        throw new SandboxError("workspace_conflict", {
+          command: "workspace unmount",
+          errorClass: res.errorClass ?? "cli_other",
+          ...(res.cliCode ? { cliCode: res.cliCode } : {}),
+          ...(res.cliDetailCode ? { cliDetailCode: res.cliDetailCode } : {}),
+          ...(res.cliPhase ? { cliPhase: res.cliPhase } : {}),
+          ...(res.exitCode !== undefined ? { exitCode: res.exitCode } : {}),
+          ...(res.stillMounted !== undefined ? { stillMounted: res.stillMounted } : {}),
+          ...(res.detail ? { detail: res.detail } : {}),
+        });
+      }
+      onSuccess();
+      return false;
+    } catch (error) {
+      const retained = canRecover() && isRetainedDetach(error);
+      logDiag(this.env, this.ctx, {
+        level: "warn",
+        subsystem: "sandbox",
+        actor: this.alertScope(),
+        event: retained ? "workspace_detach_custody_recovered" : "sandbox_destroy_unmount_failed",
+        ...(retained ? { code: "detach_retained" } : { error }),
+        detail: { label, ...sandboxIssueDiagDetail(error) },
+      });
+      if (!retained) throw error;
+      return true;
+    } finally {
+      if (timerId !== undefined) clearTimeout(timerId);
+    }
+  }
+  private async prepareSubMountsBeforeDestroy(options: { discardSubMounts?: boolean } = {}): Promise<RuntimeResetOptions> {
+    if (this.activeOps > 0) throw new Error("operation_conflict");
+    if (!this.ctx.container?.running) return {};
+    if (this.currentStorage !== "layerfs") return {};
+    let recoveredSubMounts = false;
+    const deadline = Date.now() + 18_000;
+    for (const sub of this.subMounts.values()) {
+      if (this.activeOps > 0) throw new Error("operation_conflict");
+      if (!sub.detached) {
+        const retained = await sub.workspace.serial(async () => {
+          if (this.activeOps > 0) throw new Error("operation_conflict");
+          return this.destroyUnmountContext.run(true, () => this.unmountTargetBeforeDestroy(
             sub.mountName,
             sub.client,
-            { mountName: sub.mountName, mountPath: sub.mountPath, discard: sub.readOnly },
+            { mountName: sub.mountName, mountPath: sub.mountPath, discard: options.discardSubMounts ?? sub.readOnly },
+            deadline,
+            () => this.activeOps === 0,
             () => sub.workspace.clearHydrated(),
-          );
+          ));
+        });
+        if (retained) recoveredSubMounts = true;
+      }
+    }
+    if (this.activeOps > 0) throw new Error("operation_conflict");
+    return {
+      subMountsAlreadyUnmounted: true,
+      subMountActivitySeq: this.mountActivitySeq,
+      ...(recoveredSubMounts ? { recoveredSubMounts: true } : {}),
+    };
+  }
+  private async unmountAllBeforeDestroy(options: RuntimeResetOptions = {}): Promise<void> {
+    if (this.currentStorage !== "layerfs" || !this.ctx.container?.running) return;
+    const canRecover = () => this.activeOps <= (options.duringSetup ? 1 : 0);
+    let recovered = Boolean(options.forceDestroy || options.retainedSubMount || options.recoveredSubMounts);
+    const guardActiveOps = Boolean(recovered || options.discardSubMounts !== undefined || options.subMountsAlreadyUnmounted);
+    if (guardActiveOps && !canRecover()) throw new Error("operation_conflict");
+    const skipSubMounts = Boolean(options.subMountsAlreadyUnmounted && options.subMountActivitySeq === this.mountActivitySeq);
+    await this.destroyUnmountContext.run(true, async () => {
+      const deadline = Date.now() + 18_000;
+      if (!skipSubMounts) {
+        for (const sub of this.subMounts.values()) {
+          if (!sub.detached && sub.mountName !== options.retainedSubMount) {
+            const retained = await this.unmountTargetBeforeDestroy(
+              sub.mountName,
+              sub.client,
+              { mountName: sub.mountName, mountPath: sub.mountPath, discard: options.discardSubMounts ?? sub.readOnly },
+              deadline,
+              canRecover,
+              () => sub.workspace.clearHydrated(),
+            );
+            if (retained) recovered = true;
+          }
         }
       }
-      if (!defaultAlreadyUnmounted) {
-        await unmountOne(
+      if (!options.defaultAlreadyUnmounted && !options.forceDestroy) {
+        const retained = await this.unmountTargetBeforeDestroy(
           "ws",
           this.client,
           { mountName: "ws", mountPath: WORKSPACE_ROOT, discard: Boolean(this.storeBinding?.readOnly) },
+          deadline,
+          canRecover,
           () => this.workspace.clearHydrated(),
         );
+        if (retained) recovered = true;
       }
     });
+    if ((recovered || options.discardSubMounts !== undefined || options.subMountsAlreadyUnmounted) && !canRecover()) {
+      throw new Error("operation_conflict");
+    }
   }
   private async destroyRuntime(
     reason: "explicit_stop" | "observed_stopped" = "explicit_stop",
     destroyReason = "reset sandbox container",
-    options?: { defaultAlreadyUnmounted?: boolean; forceDestroy?: boolean },
+    options?: RuntimeResetOptions,
   ): Promise<boolean> {
     if (this.stopInFlight) return this.stopInFlight;
     let run!: Promise<boolean>;
@@ -2771,9 +2895,11 @@ export class SandboxDO extends DurableObject<Env> {
       try {
         await this.startInFlight?.catch(() => {});
         const c = this.ctx.container;
-        await this.unmountAllBeforeDestroy(options?.defaultAlreadyUnmounted, options?.forceDestroy);
+        await this.unmountAllBeforeDestroy(options);
         this.ready = false;
         this.bootedInstance = null;
+        this.storeCredsExpiresAt = null;
+        this.daemonCredsExpiresAt = null;
         this.prewarmLease = null;
         ++this.runtimeGeneration;
         const running = Boolean(c?.running);
@@ -2813,11 +2939,10 @@ export class SandboxDO extends DurableObject<Env> {
       if (this.storeBinding) throw new Error("cannot_reset_borrowed_store");
       if (this.currentStorage !== "layerfs") throw new Error("invalid_request");
       this.abortPendingPrewarm("reset_layerfs");
-      await this.clearSubMounts({ discard: true, strict: true });
       return this.workspace.resetLayerfs(async () => {
         if (this.storeBinding) throw new Error("cannot_reset_borrowed_store");
         if (this.currentStorage !== "layerfs") throw new Error("invalid_request");
-        await this.clearSubMounts({ discard: true, strict: true });
+        this.clearSubMounts();
         const previousStoreKey = this.layerfsKey();
         const deletedObjects = await this.purgeLayerfsStore(previousStoreKey, { runGc: false });
         const nextEpoch = this.storeEpoch + 1;
@@ -2836,9 +2961,9 @@ export class SandboxDO extends DurableObject<Env> {
     return this.wrapTaggedRpc(async () => {
       const discard = options.discard ?? true;
       this.abortPendingPrewarm("purge");
-      await this.clearSubMounts({ discard, strict: true });
       const hadStoreBinding = Boolean(this.storeBinding);
       const ws = await this.workspace.purge({ discard });
+      this.clearSubMounts();
       this.ctx.storage.sql.exec("DELETE FROM workspace_store_binding");
       this.storeBinding = null;
       this.stackInfoCache.clear();

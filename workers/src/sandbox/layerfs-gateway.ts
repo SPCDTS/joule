@@ -277,23 +277,20 @@ function s3XmlError(status: number, code: string, message: string): Response {
 
 async function verifyStoreBearerToken(
   authHeader: string | null,
-  expectedStoreKey: string,
   signingKey: string,
-  nowMs: number,
 ): Promise<LayerfsTokenClaims | null> {
-  if (!authHeader || !LAYERFS_STORE_KEY_PATTERN.test(expectedStoreKey)) return null;
+  if (!authHeader) return null;
   const match = /^Bearer\s+(.+)$/i.exec(authHeader.trim());
   if (!match) return null;
   const parts = match[1]!.split(".");
   if (parts.length === 4 && parts[0] === STORE_TOKEN_PREFIX) {
     const [, tokenStoreKey, expRaw, sigHex] = parts as [string, string, string, string];
     if (!LAYERFS_STORE_KEY_PATTERN.test(tokenStoreKey) || !/^\d+$/.test(expRaw) || !/^[0-9a-f]{64}$/i.test(sigHex)) return null;
-    if (!(await timingSafeEqualStr(tokenStoreKey, expectedStoreKey))) return null;
     const expSec = Number.parseInt(expRaw, 10);
-    if (!Number.isSafeInteger(expSec) || expSec * 1000 <= nowMs) return null;
-    const expectedSig = await deriveStoreTokenSig(signingKey, expectedStoreKey, expSec);
+    if (!Number.isSafeInteger(expSec) || String(expSec) !== expRaw) return null;
+    const expectedSig = await deriveStoreTokenSig(signingKey, tokenStoreKey, expSec);
     return (await timingSafeEqualStr(sigHex.toLowerCase(), expectedSig))
-      ? { storeKey: expectedStoreKey, expSec, role: "admin" }
+      ? { storeKey: tokenStoreKey, expSec, role: "admin" }
       : null;
   }
   if (parts.length === 3 && parts[0] === SCOPED_TOKEN_PREFIX) {
@@ -302,31 +299,31 @@ async function verifyStoreBearerToken(
     const expectedSig = await deriveScopedStoreTokenSig(signingKey, payloadB64);
     if (!(await timingSafeEqualStr(sigHex.toLowerCase(), expectedSig))) return null;
     const rawBytes = fromBase64Url(payloadB64);
-    if (!rawBytes) return null;
+    if (!rawBytes || toBase64Url(rawBytes) !== payloadB64) return null;
     let parsed: unknown;
     try { parsed = JSON.parse(TEXT_DECODER.decode(rawBytes)); } catch { return null; }
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
     const rec = parsed as Record<string, unknown>;
     const tokenStoreKey = rec.k, expSec = rec.e, role = rec.r, branchId = rec.b, stackId = rec.s, branch = rec.n, scopeId = rec.c;
-    if (typeof tokenStoreKey !== "string" || !(await timingSafeEqualStr(tokenStoreKey, expectedStoreKey))) return null;
-    if (typeof expSec !== "number" || !Number.isSafeInteger(expSec) || expSec * 1000 <= nowMs) return null;
+    if (typeof tokenStoreKey !== "string" || !LAYERFS_STORE_KEY_PATTERN.test(tokenStoreKey)) return null;
+    if (typeof expSec !== "number" || !Number.isSafeInteger(expSec) || expSec < 0) return null;
     if (stackId !== undefined && (typeof stackId !== "string" || !LAYERFS_STACK_ID_RE.test(stackId))) return null;
     if (branch !== undefined && (typeof branch !== "string" || !LAYERFS_BRANCH_NAME_RE.test(branch))) return null;
     if (scopeId !== undefined && (typeof scopeId !== "string" || !LAYERFS_INODE_SCOPE_RE.test(scopeId))) return null;
-    if (role === "admin") return { storeKey: expectedStoreKey, expSec, role: "admin" };
+    if (branchId !== undefined && (typeof branchId !== "string" || !LAYERFS_BRANCH_ID_RE.test(branchId))) return null;
+    if (role === "admin") return { storeKey: tokenStoreKey, expSec, role: "admin" };
     if (role === "ro") {
-      if (branchId !== undefined && (typeof branchId !== "string" || !LAYERFS_BRANCH_ID_RE.test(branchId))) return null;
       return {
-        storeKey: expectedStoreKey, expSec, role: "ro",
+        storeKey: tokenStoreKey, expSec, role: "ro",
         ...(typeof stackId === "string" ? { stackId: stackId.toLowerCase() } : {}),
         ...(typeof branchId === "string" ? { branchId: branchId.toLowerCase() } : {}),
         ...(typeof branch === "string" ? { branch } : {}),
         ...(typeof scopeId === "string" ? { scopeId: scopeId.toLowerCase() } : {}),
       };
     }
-    if (role === "branch_rw" && typeof branchId === "string" && LAYERFS_BRANCH_ID_RE.test(branchId)) {
+    if (role === "branch_rw" && typeof branchId === "string") {
       return {
-        storeKey: expectedStoreKey, expSec, role: "branch_rw", branchId: branchId.toLowerCase(),
+        storeKey: tokenStoreKey, expSec, role: "branch_rw", branchId: branchId.toLowerCase(),
         ...(typeof stackId === "string" ? { stackId: stackId.toLowerCase() } : {}),
         ...(typeof branch === "string" ? { branch } : {}),
         ...(typeof scopeId === "string" ? { scopeId: scopeId.toLowerCase() } : {}),
@@ -580,7 +577,7 @@ function authorizeRoLeaseHeartbeat(
     return { error: storeJsonError(400, "invalid_input", "lease/heartbeat requires a valid lease_id") };
   }
   if (!tokenDigestKey) {
-    return { error: storeJsonError(401, "unauthorized", "missing bearer digest for read-only lease tracking") };
+    return { error: storeJsonError(401, "token_invalid", "Invalid LayerFS store token") };
   }
   const nowSec = Math.floor(Date.now() / 1000);
   pruneExpiredRoTracking(nowSec);
@@ -1575,10 +1572,10 @@ async function handleStoreProxy(request: Request, url: URL, env: Env, storeKey: 
     return storeJsonError(503, "layerfs_unconfigured", "LayerFS store binding is not configured");
   }
   const authHeader = request.headers.get("Authorization");
-  const claims = await verifyStoreBearerToken(authHeader, storeKey, env.LAYERFS_SIGNING_KEY!.trim(), Date.now());
-  if (!claims) {
-    return storeJsonError(401, "unauthorized", "invalid, expired, or mismatched LayerFS store token");
-  }
+  const claims = await verifyStoreBearerToken(authHeader, env.LAYERFS_SIGNING_KEY!.trim());
+  if (!claims) return storeJsonError(401, "token_invalid", "Invalid LayerFS store token");
+  if (!(await timingSafeEqualStr(claims.storeKey, storeKey))) return storeJsonError(401, "token_store_mismatch", "LayerFS store token mismatch");
+  if (claims.expSec * 1000 <= Date.now()) return storeJsonError(401, "token_expired", "Expired LayerFS store token");
   const forwardHeaders = new Headers();
   for (const [k, v] of request.headers.entries()) {
     const lower = k.toLowerCase();

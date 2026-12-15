@@ -4322,7 +4322,11 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
       await runDurableObjectAlarm(sbx);
       expect(await getAlarm()).toBe(now + 120_000);
       now += 120_000;
+      onDiag.mockClear();
+      const retained = { ...failure, detail: "teardown custody retained at Detach; do not resend; LAYERFS_FUSERMOUNT_UNMOUNT /etc/mtab: No such file" };
+      unmount.mockResolvedValueOnce({ unmounted: false, ...retained });
       await runDurableObjectAlarm(sbx);
+      expect(onDiag).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ level: "warn", event: "workspace_detach_custody_recovered" }));
       expect(running).toBe(false);
       await runInDurableObject(sbx, inst => {
         expect(inst).toMatchObject({ idleStopFailures: 0, idleStopBackoffUntil: null });
@@ -4391,6 +4395,317 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     } finally {
       nowSpy.mockRestore();
     }
+  });
+
+  it("refreshes scoped Store credentials in place for a surviving container and retries only auth failures once", async () => {
+    await runInDurableObject(env.SANDBOX.getByName("surviving-layerfs"), async (inst, state) => {
+      const host = inst as unknown as { env: object; storeCredsExpiresAt: number | null };
+      Object.assign(host.env, { PUBLIC_ORIGIN: "https://joule.test", LAYERFS_STORE: {}, LAYERFS_STORE_TOKEN: "tok", LAYERFS_SIGNING_KEY: "key" });
+      const branch = "sn-read", storeKey = layerfsStoreKey("parent"), stackId = "31" + "ab".repeat(16);
+      await inst.configureLayerfsBinding({ storeKey, stackId, scopeId: "99".repeat(32), branch, branchId: deriveLayerfsBranchId(stackId, branch), readOnly: true });
+      const calls: string[] = [];
+      const errors: object[] = [];
+      let legacy = true, password = "";
+      const container = {
+        running: true,
+        async setInactivityTimeout() {},
+        async exec(cmd, opts) {
+          const cli = cmd[0] === "/usr/local/bin/layerfs";
+          const action = cli ? cmd.slice(1, 3).join(" ") : cmd.at(-1)!;
+          calls.push(action);
+          const input = await new Response(opts?.stdin as ReadableStream).text();
+          let payload: object;
+          if (action === "layerfsRefreshStoreCredentials") {
+            const creds = JSON.parse(input);
+            expect(creds.storeKey).toBe(storeKey);
+            expect(creds.r2AccessKey).toMatch(/^lfs2_ro_/);
+            password = creds.storeToken + "\n" + creds.r2SecretKey + "\n";
+            payload = legacy ? { error: "invalid_request" } : { refreshed: true };
+          } else if (cli) {
+            expect(opts?.user).toBe("1000:1000");
+            if (action === "store connect") {
+              expect(input).toBe(password);
+              expect(cmd).toContain("--password-stdin");
+            }
+            payload = { ok: true, outcome: "updated" };
+          } else if (errors.length) {
+            payload = { error: "persistence_failed", issues: errors.shift() };
+          } else if (action === "layerfsBranchStatus") {
+            payload = { project: "workspace", branch, mounted: false, dirty: false, changesCount: 0, headCommit: null, branchMoved: false, mountName: "ws" };
+          } else {
+            payload = { project: "workspace", branch, exists: true };
+          }
+          return { stdin: null, stdout: null, stderr: null, pid: 1, isPty: false, exitCode: Promise.resolve(0), kill() {}, resize() {},
+            async output() { return { stdout: await new Blob([JSON.stringify(payload)]).arrayBuffer(), stderr: new ArrayBuffer(0), exitCode: 0 }; } };
+        },
+      } satisfies NativeContainer & { running: boolean; setInactivityTimeout(): Promise<void> };
+      Object.defineProperty(state, "container", { configurable: true, value: container });
+      await inst.branchHead({ branch });
+      expect(calls.splice(0)).toEqual(["layerfsRefreshStoreCredentials", "home init", "store connect", "layerfsBranchStatus"]);
+      expect(host.storeCredsExpiresAt).toBeGreaterThan(Date.now() + 60_000);
+      legacy = false;
+      await inst.inspectBranch({ branch });
+      expect(calls.splice(0)).toEqual(["layerfsBranchInspect"]);
+      host.storeCredsExpiresAt = Date.now() + 60_000;
+      await inst.refreshBranchMount({ branch });
+      expect(calls.splice(0)).toEqual(["layerfsRefreshStoreCredentials", "layerfsBranchStatus"]);
+      errors.push({ errorClass: "cli_other", detail: "HTTP 401 token_expired" });
+      await inst.branchHead({ branch });
+      expect(calls.splice(0)).toEqual(["layerfsBranchStatus", "layerfsRefreshStoreCredentials", "layerfsBranchStatus"]);
+      errors.push({ errorClass: "cli_other", cliCode: "Denied" }, { errorClass: "cli_auth" });
+      await expect(inst.inspectBranch({ branch })).rejects.toThrow("persistence_failed");
+      expect(calls.splice(0)).toEqual(["layerfsBranchInspect", "layerfsRefreshStoreCredentials", "layerfsBranchInspect"]);
+      errors.push({ errorClass: "cli_busy", cliCode: "Busy" });
+      await expect(inst.inspectBranch({ branch })).rejects.toThrow("persistence_failed");
+      expect(calls).toEqual(["layerfsBranchInspect"]);
+      const remount = vi.fn(async () => ({ mounted: true, path: "/workspace" }));
+      const statusMounted = vi.fn(async () => ({ project: "workspace", branch, mounted: true, dirty: false, changesCount: 0, headCommit: null, branchMoved: false, mountName: "ws" }));
+      const wsHost = inst as unknown as {
+        client: object; workspace: WorkspaceManager; ready: boolean; daemonCredsExpiresAt: number | null;
+      };
+      const destroyMock = vi.fn(async () => { (container as { running: boolean }).running = false; });
+      Object.assign(container, { destroy: destroyMock });
+      Object.assign(wsHost.client, {
+        layerfsRemount: remount,
+        layerfsBranchStatus: statusMounted,
+        layerfsUnmount: vi.fn(async () => ({ unmounted: true, stillMounted: false })),
+      });
+      wsHost.ready = true;
+      wsHost.daemonCredsExpiresAt = Date.now() + 30_000;
+      wsHost.workspace.markHydrated(wsHost.daemonCredsExpiresAt);
+      const expiringRes = await inst.refreshBranchMount({ branch });
+      expect(expiringRes).toMatchObject({ status: "remounted", remountedCount: 1 });
+      expect(wsHost.workspace.isHydratedReady()).toBe(false);
+      expect(wsHost.workspace.mountedCredsExpiry()).toBeNull();
+      const freshExpiry = Date.now() + 600_000;
+      wsHost.daemonCredsExpiresAt = freshExpiry;
+      wsHost.workspace.markHydrated(freshExpiry);
+      const freshRes = await inst.refreshBranchMount({ branch });
+      expect(freshRes).toMatchObject({ status: "remounted", remountedCount: 1 });
+      expect(wsHost.workspace.isHydratedReady()).toBe(true);
+      expect(wsHost.workspace.mountedCredsExpiry()).toBe(freshExpiry);
+      const subHost = inst as unknown as { getOrCreateSubMountEntry(record: object): { client: object; workspace: WorkspaceManager } };
+      const subEntry = subHost.getOrCreateSubMountEntry({
+        mountKey: "sub-remount", mountName: "ws_sub_rm", mountPath: "/workspaces/m/subrm", project: "workspace", branch: "sa-sub-rm",
+        forkFrom: "work", readOnly: false, createdAt: Date.now(),
+      });
+      const subMountMock = vi.fn(async () => { (container as { running: boolean }).running = true; return { mounted: true, path: "/workspaces/m/subrm" }; });
+      const subUnmountMock = vi.fn(async () => ({ unmounted: true, stillMounted: false }));
+      Object.assign(subEntry.client, {
+        layerfsBranchStatus: async () => ({ project: "workspace", branch: "sa-sub-rm", mounted: true, dirty: false, changesCount: 0, headCommit: null, branchMoved: false, mountName: "ws_sub_rm" }),
+        layerfsRemount: async () => ({ mounted: true, path: "/workspaces/m/subrm" }),
+        layerfsUnmount: subUnmountMock,
+        layerfsMount: subMountMock,
+        readFile: async () => ({ text: "rebuilt", startLine: 1, endLine: 1, totalLines: 1 }),
+        writeFile: async () => {
+          wsHost.daemonCredsExpiresAt = null;
+          throw new SandboxError("persistence_failed");
+        },
+      });
+      const subFreshExpiry = Date.now() + 500_000;
+      subEntry.workspace.markHydrated(subFreshExpiry);
+      const scopedSentinel = Date.now() + 999_000;
+      host.storeCredsExpiresAt = scopedSentinel;
+      await inst.refreshBranchMount({ branch: "sa-sub-rm" });
+      expect(subEntry.workspace.mountedCredsExpiry()).toBe(subFreshExpiry);
+      expect(host.storeCredsExpiresAt).toBe(scopedSentinel);
+      wsHost.daemonCredsExpiresAt = null;
+      subEntry.workspace.clearHydrated();
+      await inst.refreshBranchMount({ branch: "sa-sub-rm" });
+      expect(subEntry.workspace.mountedCredsExpiry()).toBeNull();
+      expect(subEntry.workspace.isHydratedReady()).toBe(false);
+      expect(host.storeCredsExpiresAt).toBe(scopedSentinel);
+      await expect(inst.readFile("f.txt", { mountKey: "sub-remount" })).resolves.toMatchObject({ text: "rebuilt" });
+      expect(destroyMock).toHaveBeenCalledBefore(subMountMock);
+      expect(wsHost.daemonCredsExpiresAt).toBeGreaterThan(Date.now() + 60_000);
+      expect(subEntry.workspace.mountedCredsExpiry()).toBe(wsHost.daemonCredsExpiresAt);
+      expect(host.storeCredsExpiresAt).toBeNull();
+      wsHost.ready = true;
+      subUnmountMock.mockClear();
+      destroyMock.mockClear();
+      await expect(inst.writeFile("f.txt", "boom", "op-sub-fail", { mountKey: "sub-remount" })).rejects.toThrow("persistence_failed");
+      expect(subUnmountMock).toHaveBeenCalledTimes(1);
+      expect(destroyMock).not.toHaveBeenCalled();
+    });
+  });
+
+  it("recovers only irreversible Detach during destruction and keeps other mounts fail-closed", async () => {
+    await runInDurableObject(env.SANDBOX.getByName("retained-layerfs"), async (inst, state) => {
+      const host = inst as unknown as {
+        env: object; client: object; workspace: WorkspaceManager; activeOps: number; storeCredsExpiresAt: number | null;
+        daemonCredsExpiresAt: number | null; ready: boolean; subMounts: Map<string, object>;
+        getOrCreateSubMountEntry(record: object): { client: object; workspace: WorkspaceManager };
+      };
+      Object.assign(host.env, { PUBLIC_ORIGIN: "https://joule.test", LAYERFS_STORE: { fetch: async () => Response.json({}) }, LAYERFS_STORE_TOKEN: "tok", LAYERFS_SIGNING_KEY: "key" });
+      await inst.setStorageMode("layerfs");
+      const retained = { unmounted: false, stillMounted: true, cliCode: "Failed", errorClass: "cli_internal", detail: "teardown custody retained at Detach; do not resend" };
+      const unmount = vi.fn<() => Promise<{ unmounted: boolean; stillMounted?: boolean; cliCode?: string; errorClass?: string; detail?: string }>>(async () => retained);
+      const destroy = vi.fn(async () => { container.running = false; });
+      const container = { running: true, destroy, async setInactivityTimeout() {} };
+      Object.defineProperty(state, "container", { configurable: true, value: container });
+      Object.assign(host.client, { layerfsUnmount: unmount });
+      const onDiag = vi.fn();
+      Object.assign((host.workspace as unknown as { deps: object }).deps, { onDiag });
+      await expect(host.workspace.unmountOnly()).rejects.toThrow("workspace_conflict");
+      host.ready = true;
+      host.daemonCredsExpiresAt = Date.now() + 600_000;
+      host.workspace.markHydrated(host.daemonCredsExpiresAt);
+      unmount.mockClear();
+      host.activeOps = 1;
+      await expect(inst.resetRuntime()).rejects.toThrow("operation_conflict");
+      await expect(inst.resetLayerfs()).rejects.toThrow("operation_conflict");
+      await expect(inst.purge()).rejects.toThrow("operation_conflict");
+      container.running = false;
+      await expect(inst.resetRuntime()).rejects.toThrow("operation_conflict");
+      container.running = true;
+      expect(unmount).not.toHaveBeenCalled();
+      expect(host.workspace.isHydratedReady()).toBe(true);
+      host.activeOps = 0;
+      unmount.mockImplementationOnce(async () => {
+        host.activeOps = 1;
+        return { unmounted: true, stillMounted: false };
+      });
+      await expect(inst.resetRuntime()).rejects.toThrow("operation_conflict");
+      expect(destroy).not.toHaveBeenCalled();
+      host.activeOps = 0;
+      for (const issue of [
+        ...["Busy", "InUse", "MountsActive", "Dirty", "Conflict"].map(cliCode => ({ cliCode })),
+        { errorClass: "timeout" }, { cliDetailCode: "Busy" },
+        { detail: "aborted; a process still holds the mount" },
+        { detail: "teardown custody retained at Detach" },
+      ]) {
+        unmount.mockResolvedValueOnce({ ...retained, ...issue });
+        await expect(inst.resetRuntime()).rejects.toThrow("workspace_conflict");
+      }
+      expect(destroy).not.toHaveBeenCalled();
+      const subUnmount = vi.fn<() => Promise<{ unmounted: boolean; stillMounted?: boolean; cliCode?: string; errorClass?: string; detail?: string }>>(async () => retained);
+      const sub = host.getOrCreateSubMountEntry({
+        mountKey: "sub", mountName: "ws_sub", mountPath: "/workspaces/m/sub", project: "workspace", branch: "sa-sub",
+        forkFrom: "work", readOnly: false, createdAt: Date.now(),
+      });
+      const mount = vi.fn(async () => { container.running = true; return { mounted: true, path: "/workspaces/m/sub" }; });
+      const wsDeps = (host.workspace as unknown as { deps: { resetRuntime(opts?: unknown): Promise<unknown> } }).deps;
+      const origWsReset = wsDeps.resetRuntime;
+      let wsUnmountHeld = false;
+      let resolveWsEnteredReset!: () => void;
+      let rejectWsEnteredReset!: (err: Error) => void;
+      const wsEnteredResetP = new Promise<void>((res, rej) => { resolveWsEnteredReset = res; rejectWsEnteredReset = rej; });
+      const wsMount = vi.fn(async () => { container.running = true; return { mounted: true, path: "/workspace" }; });
+      const wsReadFile = vi.fn(async () => {
+        if (wsUnmountHeld) rejectWsEnteredReset(new Error("bypassed_stopping_guard"));
+        return { text: "ws-mounted", startLine: 1, endLine: 1, totalLines: 1 };
+      });
+      Object.assign(host.client, { layerfsMount: wsMount, readFile: wsReadFile });
+      const subReadFile = vi.fn(async () => ({ text: "restarted", startLine: 1, endLine: 1, totalLines: 1 }));
+      Object.assign(sub.client, {
+        layerfsUnmount: subUnmount, layerfsMount: mount,
+        readFile: subReadFile,
+      });
+      host.ready = true;
+      host.daemonCredsExpiresAt = Date.now() + 600_000;
+      host.workspace.markHydrated(host.daemonCredsExpiresAt);
+      sub.workspace.clearHydrated();
+      let releaseWsUnmount!: () => void;
+      let wsUnmountStarted!: () => void;
+      const wsUnmountStartedP = new Promise<void>(r => { wsUnmountStarted = r; });
+      unmount.mockImplementationOnce(async () => {
+        wsUnmountHeld = true;
+        wsUnmountStarted();
+        await new Promise<void>(r => { releaseWsUnmount = r; });
+        wsUnmountHeld = false;
+        return { unmounted: true, stillMounted: false };
+      });
+      wsDeps.resetRuntime = opts => {
+        resolveWsEnteredReset();
+        return origWsReset(opts);
+      };
+      let subDestroyRace: Promise<unknown>;
+      let wsConcurrentRead: Promise<unknown>;
+      try {
+        subDestroyRace = inst.readFile("app.ts", { mountKey: "sub" });
+        await wsUnmountStartedP;
+        wsConcurrentRead = inst.readFile("ws.txt");
+        await wsEnteredResetP;
+        expect(wsReadFile).not.toHaveBeenCalled();
+        releaseWsUnmount();
+        await expect(subDestroyRace).rejects.toThrow("operation_conflict");
+        await expect(wsConcurrentRead).rejects.toThrow("operation_conflict");
+        expect(wsReadFile).not.toHaveBeenCalled();
+        expect(destroy).not.toHaveBeenCalled();
+      } finally {
+        wsDeps.resetRuntime = origWsReset;
+      }
+      unmount.mockResolvedValueOnce({ unmounted: true, stillMounted: false });
+      subUnmount.mockResolvedValueOnce({ unmounted: true, stillMounted: false });
+      await expect(inst.readFile("ws.txt")).resolves.toMatchObject({ text: "ws-mounted" });
+      expect(wsMount).toHaveBeenCalledBefore(wsReadFile);
+      expect(destroy).toHaveBeenCalledTimes(1);
+      destroy.mockClear();
+      mount.mockClear();
+      subReadFile.mockClear();
+      container.running = true;
+      host.ready = true;
+      host.daemonCredsExpiresAt = Date.now() + 600_000;
+      host.workspace.markHydrated(host.daemonCredsExpiresAt);
+      sub.workspace.markHydrated(host.daemonCredsExpiresAt);
+      let releaseSubUnmount!: () => void;
+      let subUnmountStarted!: () => void;
+      const subUnmountStartedP = new Promise<void>(r => { subUnmountStarted = r; });
+      subUnmount.mockImplementationOnce(async () => {
+        subUnmountStarted();
+        await new Promise<void>(r => { releaseSubUnmount = r; });
+        return { unmounted: true, stillMounted: false };
+      });
+      subUnmount.mockResolvedValueOnce({ unmounted: true, stillMounted: false });
+      const resetRace = inst.resetRuntime();
+      await subUnmountStartedP;
+      const subConcurrentRead = inst.readFile("sub.txt", { mountKey: "sub" });
+      await Promise.resolve();
+      expect(subReadFile).not.toHaveBeenCalled();
+      releaseSubUnmount();
+      await expect(resetRace).rejects.toThrow("operation_conflict");
+      await expect(subConcurrentRead).resolves.toMatchObject({ text: "restarted" });
+      expect(mount).toHaveBeenCalledBefore(subReadFile);
+      expect(destroy).not.toHaveBeenCalled();
+      host.ready = true;
+      host.daemonCredsExpiresAt = Date.now() + 600_000;
+      host.workspace.markHydrated(host.daemonCredsExpiresAt);
+      sub.workspace.clearHydrated();
+      unmount.mockClear();
+      mount.mockClear();
+      subUnmount.mockResolvedValueOnce({ ...retained, cliCode: "Dirty" });
+      await expect(inst.resetLayerfs()).rejects.toThrow("workspace_conflict");
+      expect(unmount).not.toHaveBeenCalled();
+      expect(host.workspace.isHydratedReady()).toBe(true);
+      expect(destroy).not.toHaveBeenCalled();
+      expect(host.subMounts.size).toBe(1);
+      subUnmount.mockResolvedValueOnce({ ...retained, cliCode: "Dirty" });
+      await expect(inst.purge({ discard: false })).rejects.toThrow("workspace_conflict");
+      expect(unmount).not.toHaveBeenCalled();
+      expect(host.workspace.isHydratedReady()).toBe(true);
+      expect(destroy).not.toHaveBeenCalled();
+      subUnmount.mockClear();
+      await expect(inst.readFile("app.ts", { mountKey: "sub" })).resolves.toMatchObject({ text: "restarted" });
+      expect(subUnmount).toHaveBeenCalledTimes(1);
+      expect(destroy).toHaveBeenCalledBefore(mount);
+      expect(host.storeCredsExpiresAt).toBeGreaterThan(Date.now());
+      destroy.mockClear();
+      onDiag.mockClear();
+      await inst.resetLayerfs();
+      expect(host.subMounts.size).toBe(0);
+      expect(host.storeCredsExpiresAt).toBeNull();
+      expect(destroy).toHaveBeenCalledTimes(1);
+      expect(onDiag).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ level: "warn", event: "workspace_detach_custody_recovered" }));
+      container.running = true;
+      await inst.purge();
+      expect(destroy).toHaveBeenCalledTimes(2);
+      const binding = { storeKey: layerfsStoreKey("parent"), project: "workspace", branch: "sa-child" };
+      const stackId = "31" + "aa".repeat(16);
+      await inst.configureLayerfsBinding({ ...binding, stackId, branchId: deriveLayerfsBranchId(stackId, binding.branch), scopeId: "99".repeat(32) });
+      container.running = true;
+      await inst.detachIsolatedBranch({ ...binding, discard: false });
+      expect(destroy).toHaveBeenCalledTimes(3);
+    });
   });
 
   it("resolves stackId/branchId for ro bindings and avoids cold child submounts in branchHead after container restart", async () => {
@@ -4659,6 +4974,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     const makeClient = (opts: { mountName: string }) => ({
       ...sandboxRuntimeFixture().client,
       async layerfsMount() { return { mounted: true as const, path: "/workspace" }; },
+      async layerfsRefreshStoreCredentials() {},
       async layerfsUnmount(uOpts?: { mountName?: string; timeoutMs?: number }) {
         if (uOpts?.mountName) expect(uOpts.timeoutMs).toBeLessThanOrEqual(5000);
         if (uOpts?.mountName) destroyedUnmounts.push(uOpts.mountName);
