@@ -39,7 +39,7 @@ import { nativeSandboxClient } from "./native";
 import { ObjectFiles, persistentFileKey, temporaryFileRef } from "./object-files";
 import { layerfsMountProbeEnabled, layerfsTimingEnabled, type ColdStart, type LayerfsWarmSummary } from "./startup";
 import { isWorkspaceRunContended, type WorkspaceRunTiming, type WorkspaceTimingSummary } from "./timing";
-import { WorkspaceManager, type ScratchStatus, type WorkspaceCancelInput, type WorkspaceOperation, type WorkspaceOperationResult, type WorkspacePrewarmOutcome, type WorkspaceRunResult } from "./workspace";
+import { sandboxIssueDiagDetail, WorkspaceManager, type ScratchStatus, type WorkspaceCancelInput, type WorkspaceOperation, type WorkspaceOperationResult, type WorkspacePrewarmOutcome, type WorkspaceRunResult } from "./workspace";
 
 export type SandboxRunWithTimingResult =
   | { outcome: { status: "committed"; result: WorkspaceOperationResult }; timing: WorkspaceRunTiming }
@@ -48,6 +48,7 @@ export type SandboxRunWithTimingResult =
   | { outcome: { status: "failed"; error: string; issuesJson?: string }; timing: WorkspaceRunTiming };
 
 export type SandboxStatus = "running" | "stopped" | "unavailable";
+type IdleSweep = { expired: boolean; settled: boolean; failed?: boolean };
 export type { SandboxLifecycleSnapshot };
 export type LayerfsSummary = {
   lastColdStart?: ColdStart;
@@ -264,7 +265,9 @@ export class SandboxDO extends DurableObject<Env> {
   private activeOps = 0;
   private lastActivityAt = 0;
   private lastRealActivityAt = 0;
-  private idleSweepInFlight: Promise<{ expired: boolean; settled: boolean }> | null = null;
+  private idleSweepInFlight: Promise<IdleSweep> | null = null;
+  private idleStopFailures = 0;
+  private idleStopBackoffUntil: number | null = null;
   private alarmEarlySuppressedTarget: number | null = null;
   private lastEarlyAlarm: { target: number; observedAt: number } | null = null;
   private lifecycleCache: SandboxLifecycleState | null = null;
@@ -703,7 +706,7 @@ export class SandboxDO extends DurableObject<Env> {
       ready: async (prep, boot) => {
         const { keepalive } = prep as { keepalive: KeepaliveDecision };
         const now = Date.now();
-        this.lastRealActivityAt = Math.max(this.lastRealActivityAt, now);
+        this.touchContainerIdle(now);
         if (!boot.coldBoot && this.ctx.container?.running) {
           await this.ctx.container.setInactivityTimeout(keepalive.idleMs).catch(() => {});
         }
@@ -722,8 +725,7 @@ export class SandboxDO extends DurableObject<Env> {
         this.nextIdleTimeoutMs = null;
         const { transition } = handle as { transition: WorkspaceOpTransition };
         const finishedAt = Date.now();
-        if (this.ctx.container?.running) this.lastRealActivityAt = Math.max(this.lastRealActivityAt, finishedAt);
-        else this.lastRealActivityAt = 0;
+        this.touchContainerIdle(finishedAt);
         let appliedIdleMs = SANDBOX_BASE_IDLE_MS;
         await this.mutateLifecycleState(s => {
           recordWorkspaceOpEnd(s, {
@@ -804,20 +806,22 @@ export class SandboxDO extends DurableObject<Env> {
     return del.deleted;
   }
   async storageMode(): Promise<WorkspaceStorageKind> { return this.currentStorage; }
-  async setStorageMode(next: WorkspaceStorageKind, probe = false): Promise<{ storage: WorkspaceStorageKind; reset: boolean }> {
-    if (next !== "scratch" && next !== "layerfs") throw new Error("invalid_request");
-    if (this.storeBinding && next !== "layerfs") throw new Error("invalid_request");
-    if (probe && (next !== "layerfs" || !layerfsMountProbeEnabled(this.env))) throw new Error("invalid_request");
-    if (next === "layerfs" && !layerfsConfigured(this.env)) throw new Error("layerfs_unconfigured");
-    if (next === this.currentStorage) return { storage: next, reset: false };
-    this.abortPendingPrewarm("storage_mode_changed");
-    const { reset } = await this.workspace.switchStorage(async () => {
-      this.ctx.storage.sql.exec("INSERT INTO workspace_config(id, storage) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET storage=excluded.storage", next);
-      this.currentStorage = next;
-      this.mountProbeUntil = probe ? Date.now() + 120_000 : 0;
+  setStorageMode(next: WorkspaceStorageKind, probe = false): Promise<{ storage: WorkspaceStorageKind; reset: boolean }> {
+    return this.wrapTaggedRpc(async () => {
+      if (next !== "scratch" && next !== "layerfs") throw new Error("invalid_request");
+      if (this.storeBinding && next !== "layerfs") throw new Error("invalid_request");
+      if (probe && (next !== "layerfs" || !layerfsMountProbeEnabled(this.env))) throw new Error("invalid_request");
+      if (next === "layerfs" && !layerfsConfigured(this.env)) throw new Error("layerfs_unconfigured");
+      if (next === this.currentStorage) return { storage: next, reset: false };
+      this.abortPendingPrewarm("storage_mode_changed");
+      const { reset } = await this.workspace.switchStorage(async () => {
+        this.ctx.storage.sql.exec("INSERT INTO workspace_config(id, storage) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET storage=excluded.storage", next);
+        this.currentStorage = next;
+        this.mountProbeUntil = probe ? Date.now() + 120_000 : 0;
+      });
+      await this.reconcileAlarm();
+      return { storage: next, reset };
     });
-    await this.reconcileAlarm();
-    return { storage: next, reset };
   }
   async configureLayerfsBinding(input: {
     storeKey: string;
@@ -931,13 +935,30 @@ export class SandboxDO extends DurableObject<Env> {
   private clampIdleTimeoutMs(ms: number): number {
     return Math.min(SandboxDO.MAX_IDLE_TIMEOUT_MS, Math.max(SandboxDO.MIN_IDLE_TIMEOUT_MS, Math.round(ms)));
   }
+  private resetIdleStopBackoff(): void {
+    this.idleStopFailures = 0;
+    this.idleStopBackoffUntil = null;
+  }
+  private async deferIdleStop(): Promise<IdleSweep> {
+    const state = await this.readLifecycleState();
+    const deadline = this.effectiveIdleDeadline(state, Boolean(this.ctx.container?.running));
+    const now = Date.now();
+    if (deadline !== null && deadline <= now) {
+      this.idleStopFailures++;
+      this.idleStopBackoffUntil = now + Math.min(300_000, 30_000 * 2 ** (this.idleStopFailures - 1));
+      await this.reconcileAlarm().catch(() => {});
+    }
+    return { expired: false, settled: false, failed: true };
+  }
+  private touchContainerIdle(at: number): void {
+    this.resetIdleStopBackoff();
+    this.lastRealActivityAt = this.ctx.container?.running ? Math.max(this.lastRealActivityAt, at) : 0;
+  }
   private effectiveIdleDeadline(state: SandboxLifecycleState, containerRunning: boolean): number | null {
     if (!containerRunning) return null;
     const epDeadline = episodeIdleDeadline(state.episode);
     const touchDeadline = this.lastRealActivityAt > 0 ? this.lastRealActivityAt + SandboxDO.IDLE_MS : null;
-    if (epDeadline === null) return touchDeadline;
-    if (touchDeadline === null) return epDeadline;
-    return Math.max(epDeadline, touchDeadline);
+    return Math.max(epDeadline ?? 0, touchDeadline ?? 0, this.idleStopBackoffUntil ?? 0) || null;
   }
   private computeNextAlarmAt(state: SandboxLifecycleState, containerRunning: boolean, floor?: number | null): number | null {
     const scratchExpiry = this.workspace.nextScratchExpiry();
@@ -965,9 +986,12 @@ export class SandboxDO extends DurableObject<Env> {
       await this.ctx.storage.deleteAlarm();
       return;
     }
-    if (await this.ctx.storage.getAlarm() !== next) await this.ctx.storage.setAlarm(next);
+    const current = await this.ctx.storage.getAlarm();
+    const now = Date.now();
+    const target = next > now ? next : now + SandboxDO.MIN_IDLE_TIMEOUT_MS;
+    if (current !== target) await this.ctx.storage.setAlarm(target);
   }
-  private reconcileIdleIfExpired(): Promise<{ expired: boolean; settled: boolean }> {
+  private reconcileIdleIfExpired(): Promise<IdleSweep> {
     if (this.idleSweepInFlight) return this.idleSweepInFlight;
     const run = this.reconcileIdleIfExpiredImpl().finally(() => {
       if (this.idleSweepInFlight === run) this.idleSweepInFlight = null;
@@ -975,11 +999,12 @@ export class SandboxDO extends DurableObject<Env> {
     this.idleSweepInFlight = run;
     return run;
   }
-  private async reconcileIdleIfExpiredImpl(): Promise<{ expired: boolean; settled: boolean }> {
+  private async reconcileIdleIfExpiredImpl(): Promise<IdleSweep> {
     const c = this.ctx.container;
     if (!c) return { expired: false, settled: false };
     const now = Date.now();
     if (!c.running) {
+      this.resetIdleStopBackoff();
       this.ready = false;
       this.bootedInstance = null;
       this.prewarmLease = null;
@@ -1000,7 +1025,7 @@ export class SandboxDO extends DurableObject<Env> {
     if (deadline === null || now < deadline) {
       return { expired: false, settled: false };
     }
-    const { stopped } = await this.workspace.stopIfIdle(
+    const { stopped, failed } = await this.workspace.stopIfIdle(
       async () => {
         if (this.activeOps > 0 || this.prewarmInFlightPromise || this.workspace.isPrewarmInFlight()) return false;
         if (!this.ctx.container?.running) return false;
@@ -1009,12 +1034,14 @@ export class SandboxDO extends DurableObject<Env> {
         return latestDeadline !== null && Date.now() >= latestDeadline;
       },
       opts => this.destroyRuntime("observed_stopped", "idle timeout reached", opts),
-    );
+    ).catch(() => ({ stopped: false, failed: true }));
+    if (stopped || !this.ctx.container?.running) this.resetIdleStopBackoff();
     if (stopped) {
       this.prewarmLease = null;
       await this.reconcileAlarm().catch(() => {});
       return { expired: true, settled: true };
     }
+    if (failed && this.ctx.container?.running) return this.deferIdleStop();
     const after = await this.readLifecycleState();
     if (!this.ctx.container?.running && after.episode) {
       this.prewarmLease = null;
@@ -1044,7 +1071,7 @@ export class SandboxDO extends DurableObject<Env> {
       }
     }
 
-    const sweep = await this.reconcileIdleIfExpired().catch(() => ({ expired: false, settled: false }));
+    const sweep = await this.reconcileIdleIfExpired().catch(() => this.deferIdleStop());
     if (sweep.expired || sweep.settled) madeProgress = true;
 
     const busyFloor = isBusy() ? Date.now() + SandboxDO.BUSY_ALARM_DEFER_MS : null;
@@ -1053,7 +1080,7 @@ export class SandboxDO extends DurableObject<Env> {
     const state = await this.readLifecycleState();
     const next = this.computeNextAlarmAt(state, Boolean(this.ctx.container?.running), floor);
 
-    if (!madeProgress && next !== null && now < next) {
+    if (!madeProgress && !sweep.failed && next !== null && now < next) {
       if (this.lastEarlyAlarm && this.lastEarlyAlarm.target === next && now <= this.lastEarlyAlarm.observedAt) {
         this.alarmEarlySuppressedTarget = next;
         await this.ctx.storage.deleteAlarm();
@@ -1078,7 +1105,7 @@ export class SandboxDO extends DurableObject<Env> {
     const startedAt = Date.now();
     this.lastActivityAt = startedAt;
     if (options?.touchContainerIdle) {
-      this.lastRealActivityAt = Math.max(this.lastRealActivityAt, startedAt);
+      this.touchContainerIdle(startedAt);
       this.alarmEarlySuppressedTarget = null;
       this.lastEarlyAlarm = null;
     }
@@ -1088,8 +1115,7 @@ export class SandboxDO extends DurableObject<Env> {
       const finishedAt = Date.now();
       this.lastActivityAt = finishedAt;
       if (options?.touchContainerIdle) {
-        if (this.ctx.container?.running) this.lastRealActivityAt = Math.max(this.lastRealActivityAt, finishedAt);
-        else this.lastRealActivityAt = 0;
+        this.touchContainerIdle(finishedAt);
         await this.reconcileAlarm().catch(() => {});
       }
     }
@@ -1228,6 +1254,7 @@ export class SandboxDO extends DurableObject<Env> {
         this.bootedInstance = null;
         this.prewarmLease = null;
         this.lastRealActivityAt = 0;
+        this.resetIdleStopBackoff();
         for (const sub of this.subMounts.values()) sub.workspace.clearHydrated();
         this.ctx.waitUntil(
           this.mutateLifecycleState(s => { settleEpisodeOnStop(s, Date.now(), "observed_stopped"); })
@@ -2209,10 +2236,11 @@ export class SandboxDO extends DurableObject<Env> {
     holder: LayerfsMountHolderRecord, intent: LayerfsStoreGcIntentRecord | undefined,
     proof: Retirement, status: "live" | "uncertain",
   ): string | null {
-    if (!intent || !/^[0-9a-f]{32}$/.test(holder.operation) || holder.operation !== intent.opId) return "operation mismatch";
-    if (holder.kind !== "mount" || intent.kind !== "mount"
-      || holder.scopeKind !== "branch" || intent.scopeKind !== "branch"
-      || holder.scopeId !== proof.branchId || intent.scopeId !== proof.branchId
+    if (!/^[0-9a-f]{32}$/.test(holder.operation) || (intent && holder.operation !== intent.opId)) return "operation mismatch";
+    if (!intent || holder.kind !== "mount" || intent.kind !== "mount"
+      || intent.scopeKind !== "branch" || intent.scopeId !== proof.branchId
+      || (holder.scopeKind != null && holder.scopeKind !== "branch")
+      || (holder.scopeId != null && holder.scopeId !== proof.branchId)
       || holder.project !== proof.project || intent.project !== proof.project
       || holder.branch !== proof.branch || intent.branch !== proof.branch) return "missing or mismatched mount scope";
     for (const key of ["workspace", "sandbox", "machine", "ownerRuntime", "ownerBoot"] as const) {
@@ -2266,6 +2294,15 @@ export class SandboxDO extends DurableObject<Env> {
         throw refused("Store replay or incarnation mismatch");
       }
       const byOp = new Map(state.activeIntents.map(i => [i.opId, i]));
+      diagnostics = page.holders.map(holder => {
+        const intent = byOp.get(holder.operation);
+        return intent ? {
+          ...holder,
+          scopeKind: holder.scopeKind ?? intent.scopeKind,
+          scopeId: holder.scopeId ?? intent.scopeId,
+          projectId: holder.projectId ?? intent.projectId,
+        } : holder;
+      });
       const result = new Map<string, string>();
       for (const holder of page.holders) {
         const op = holder.operation;
@@ -2680,6 +2717,8 @@ export class SandboxDO extends DurableObject<Env> {
               errorClass: res.errorClass ?? "cli_busy",
               ...(res.cliCode ? { cliCode: res.cliCode } : {}),
               ...(res.cliDetailCode ? { cliDetailCode: res.cliDetailCode } : {}),
+              ...(res.cliPhase ? { cliPhase: res.cliPhase } : {}),
+              ...(res.exitCode !== undefined ? { exitCode: res.exitCode } : {}),
               ...(res.stillMounted !== undefined ? { stillMounted: res.stillMounted } : {}),
               ...(res.detail ? { detail: res.detail } : {}),
             });
@@ -2692,7 +2731,7 @@ export class SandboxDO extends DurableObject<Env> {
             actor: this.alertScope(),
             event: "sandbox_destroy_unmount_failed",
             error,
-            detail: { label },
+            detail: { label, ...sandboxIssueDiagDetail(error) },
           });
           if (!forceDestroy) throw error;
         } finally {
@@ -2736,10 +2775,11 @@ export class SandboxDO extends DurableObject<Env> {
         this.ready = false;
         this.bootedInstance = null;
         this.prewarmLease = null;
-        this.lastRealActivityAt = 0;
         ++this.runtimeGeneration;
         const running = Boolean(c?.running);
         if (running) await c!.destroy(destroyReason);
+        this.lastRealActivityAt = 0;
+        this.resetIdleStopBackoff();
         this.workspace.clearHydrated();
         for (const sub of this.subMounts.values()) sub.workspace.clearHydrated();
         await this.mutateLifecycleState(s => { settleEpisodeOnStop(s, Date.now(), reason); }).catch(() => {});
@@ -2756,60 +2796,64 @@ export class SandboxDO extends DurableObject<Env> {
   gc(options?: Parameters<WorkspaceManager["gc"]>[0]) { return this.workspace.gc(options); }
   resetRuntime() {
     this.abortPendingPrewarm("runtime_reset");
-    return this.workspace.resetRuntime();
+    return this.wrapTaggedRpc(() => this.workspace.resetRuntime());
   }
   clearScratch() {
     this.abortPendingPrewarm("clear_scratch");
     return this.workspace.clearScratch();
   }
-  async resetLayerfs(): Promise<{
+  resetLayerfs(): Promise<{
     reset: true;
     previousStoreKey: string;
     storeKey: string;
     storeEpoch: number;
     deletedObjects: number;
   }> {
-    if (this.storeBinding) throw new Error("cannot_reset_borrowed_store");
-    if (this.currentStorage !== "layerfs") throw new Error("invalid_request");
-    this.abortPendingPrewarm("reset_layerfs");
-    await this.clearSubMounts({ discard: true, strict: true });
-    return this.workspace.resetLayerfs(async () => {
+    return this.wrapTaggedRpc(async () => {
       if (this.storeBinding) throw new Error("cannot_reset_borrowed_store");
       if (this.currentStorage !== "layerfs") throw new Error("invalid_request");
+      this.abortPendingPrewarm("reset_layerfs");
       await this.clearSubMounts({ discard: true, strict: true });
-      const previousStoreKey = this.layerfsKey();
-      const deletedObjects = await this.purgeLayerfsStore(previousStoreKey, { runGc: false });
-      const nextEpoch = this.storeEpoch + 1;
-      this.ctx.storage.sql.exec(
-        "INSERT INTO workspace_config(id, storage, layerfs_initialized, store_epoch) VALUES (1, 'layerfs', 0, ?) ON CONFLICT(id) DO UPDATE SET storage='layerfs', layerfs_initialized=0, store_epoch=excluded.store_epoch",
-        nextEpoch,
-      );
-      this.storeEpoch = nextEpoch;
-      this.layerfsInitializedFlag = false;
-      const storeKey = this.layerfsKey();
-      return { reset: true as const, previousStoreKey, storeKey, storeEpoch: nextEpoch, deletedObjects };
+      return this.workspace.resetLayerfs(async () => {
+        if (this.storeBinding) throw new Error("cannot_reset_borrowed_store");
+        if (this.currentStorage !== "layerfs") throw new Error("invalid_request");
+        await this.clearSubMounts({ discard: true, strict: true });
+        const previousStoreKey = this.layerfsKey();
+        const deletedObjects = await this.purgeLayerfsStore(previousStoreKey, { runGc: false });
+        const nextEpoch = this.storeEpoch + 1;
+        this.ctx.storage.sql.exec(
+          "INSERT INTO workspace_config(id, storage, layerfs_initialized, store_epoch) VALUES (1, 'layerfs', 0, ?) ON CONFLICT(id) DO UPDATE SET storage='layerfs', layerfs_initialized=0, store_epoch=excluded.store_epoch",
+          nextEpoch,
+        );
+        this.storeEpoch = nextEpoch;
+        this.layerfsInitializedFlag = false;
+        const storeKey = this.layerfsKey();
+        return { reset: true as const, previousStoreKey, storeKey, storeEpoch: nextEpoch, deletedObjects };
+      });
     });
   }
-  async purge(options: { discard?: boolean } = {}): Promise<{ clearedScratch: boolean; reset: boolean; deletedObjects: number }> {
-    const discard = options.discard ?? true;
-    this.abortPendingPrewarm("purge");
-    await this.clearSubMounts({ discard, strict: true });
-    const hadStoreBinding = Boolean(this.storeBinding);
-    const ws = await this.workspace.purge({ discard });
-    this.ctx.storage.sql.exec("DELETE FROM workspace_store_binding");
-    this.storeBinding = null;
-    this.stackInfoCache.clear();
-    this.mountProbeUntil = 0;
-    const nextEpoch = hadStoreBinding ? this.storeEpoch : this.storeEpoch + 1;
-    this.ctx.storage.sql.exec(
-      "INSERT INTO workspace_config(id, storage, layerfs_initialized, store_epoch) VALUES (1, ?, 0, ?) ON CONFLICT(id) DO UPDATE SET layerfs_initialized=0, store_epoch=excluded.store_epoch",
-      this.currentStorage,
-      nextEpoch,
-    );
-    this.layerfsInitializedFlag = false;
-    this.storeEpoch = nextEpoch;
-    const obj = await this.objects.deleteAll();
-    return { ...ws, deletedObjects: obj.deleted };
+  purge(options: { discard?: boolean } = {}): Promise<{ clearedScratch: boolean; reset: boolean; deletedObjects: number }> {
+    return this.wrapTaggedRpc(async () => {
+      const discard = options.discard ?? true;
+      this.abortPendingPrewarm("purge");
+      await this.clearSubMounts({ discard, strict: true });
+      const hadStoreBinding = Boolean(this.storeBinding);
+      const ws = await this.workspace.purge({ discard });
+      this.ctx.storage.sql.exec("DELETE FROM workspace_store_binding");
+      this.storeBinding = null;
+      this.stackInfoCache.clear();
+      this.mountProbeUntil = 0;
+      const nextEpoch = hadStoreBinding ? this.storeEpoch : this.storeEpoch + 1;
+      this.ctx.storage.sql.exec(
+        "INSERT INTO workspace_config(id, storage, layerfs_initialized, store_epoch) VALUES (1, ?, 0, ?) ON CONFLICT(id) DO UPDATE SET layerfs_initialized=0, store_epoch=excluded.store_epoch",
+        this.currentStorage,
+        nextEpoch,
+      );
+      this.layerfsInitializedFlag = false;
+      this.storeEpoch = nextEpoch;
+      const obj = await this.objects.deleteAll();
+      return { ...ws, deletedObjects: obj.deleted };
+    });
   }
   skillBash(input: SkillBashInput): Promise<SkillRunOutcome> { return this.trackActivity(() => this.skillState.runBash(input), { touchContainerIdle: true }); }
   skillStateList(skill: string): Promise<SkillStateSummary> { return this.trackActivity(() => this.skillState.list(skill), { touchContainerIdle: true }); }

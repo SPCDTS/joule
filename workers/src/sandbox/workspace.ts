@@ -1,9 +1,10 @@
 import type { DirectoryBackupRecord } from "@cloudflare/sandbox";
 import { FILE_MAX_BYTES } from "../media/model";
 import { scopePrefix } from "../media/repository";
-import { classifyError } from "../shared/diagnostics";
+import { classifyError, type DiagDetailValue } from "../shared/diagnostics";
 import { sha256Hex } from "../shared/hash";
-import { commitFailureDiagDetail, extractCommitFailure, extractWorkspaceSetupFailure, isLoggableSandboxFailure, isUnexpectedSandboxFailure, OUT_ROOT, relativeSandboxPath, SandboxError, sandboxFailure, sandboxPath, SCRATCH_ROOT, WORKSPACE_ROOT, workspaceRootFor, workspaceSetupDiagDetail, type AbortExecResult, type CancelConfirmation, type CommitFailure, type ExecResult, type ExportedOutput, type FileEdit, type InlineLayerfsCommit, type LayerfsMountConfig, type ReadResult, type SandboxClient, type SandboxFailure, type SandboxResourceSnapshot, type ScratchStamp, type SkillDirPackage, type WorkspaceCancelStage, type WorkspaceCancelStatus, type WorkspaceCancelSummary, type WorkspaceOperationCancellation, type WorkspaceStorageKind } from "./client";
+import { safeClip } from "../shared/redact";
+import { commitFailureDiagDetail, extractCommitFailure, extractLayerfsCliFailure, extractWorkspaceSetupFailure, isLoggableSandboxFailure, isUnexpectedSandboxFailure, OUT_ROOT, relativeSandboxPath, SandboxError, sandboxFailure, sandboxPath, SCRATCH_ROOT, WORKSPACE_ROOT, workspaceRootFor, workspaceSetupDiagDetail, type AbortExecResult, type CancelConfirmation, type CommitFailure, type ExecResult, type ExportedOutput, type FileEdit, type InlineLayerfsCommit, type LayerfsMountConfig, type ReadResult, type SandboxClient, type SandboxFailure, type SandboxResourceSnapshot, type ScratchStamp, type SkillDirPackage, type WorkspaceCancelStage, type WorkspaceCancelStatus, type WorkspaceCancelSummary, type WorkspaceOperationCancellation, type WorkspaceStorageKind } from "./client";
 import { LayerfsOpTimer, parseLayerfsTimingState, recordColdSample, recordWarmSample, summarizeWarmTiming, type ColdStart, type LayerfsTimingState, type LayerfsWarmSummary, type WarmOperationSample } from "./startup";
 import { workspaceQueueWaitMs, WorkspaceTimingTracker, type WorkspaceRunTiming, type WorkspaceTimingSummary } from "./timing";
 
@@ -66,6 +67,29 @@ type ScratchSyncPlan = { kind: "noop" } | { kind: "delete"; oldRecordJson: strin
 
 const isScratchPath = (p: string) => p === SCRATCH_ROOT || p.startsWith(SCRATCH_ROOT + "/");
 const isUnderRoot = (p: string, root: string) => p === root || p.startsWith(root + "/");
+
+export function sandboxIssueDiagDetail(error: unknown): Record<string, DiagDetailValue> {
+  const raw = error && typeof error === "object" && "issues" in error ? error.issues : undefined;
+  let issues: unknown = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : extractLayerfsCliFailure(error);
+  if ((!issues || typeof issues !== "object" || Array.isArray(issues)) && error instanceof Error && sandboxFailure(error) !== "sandbox_error") {
+    const idx = error.message.indexOf(":");
+    const body = idx > 0 ? error.message.slice(idx + 1).trim() : "";
+    if (body.startsWith("{")) {
+      try { issues = JSON.parse(body); } catch {}
+    }
+  }
+  if (!issues || typeof issues !== "object" || Array.isArray(issues)) return {};
+  const fields = issues as Record<string, unknown>;
+  const detail: Record<string, DiagDetailValue> = {};
+  for (const key of ["command", "errorClass", "cliCode", "cliDetailCode", "cliPhase", "detail"]) {
+    const value = fields[key];
+    if (typeof value === "string") detail[key] = safeClip(value, key === "detail" ? 900 : 64).text;
+  }
+  const { exitCode, stillMounted } = fields;
+  if (typeof exitCode === "number" && Number.isInteger(exitCode) && exitCode >= 0 && exitCode <= 255) detail.exitCode = exitCode;
+  if (typeof stillMounted === "boolean") detail.stillMounted = stillMounted;
+  return detail;
+}
 
 export class WorkspaceManager {
   private queue: Promise<unknown> = Promise.resolve();
@@ -406,10 +430,13 @@ export class WorkspaceManager {
     });
   }
   private async runUnmountStrict(discard?: boolean, timeoutMs?: number): Promise<{ unmounted: boolean }> {
-    const running = this.deps.runtimeReady() || this.deps.runtimeRunning?.() === true;
-    const attempted = this.mode() === "layerfs" && running;
-    if (attempted) {
-      if (!this.deps.runtime.layerfsUnmount) throw new SandboxError("persistence_failed");
+    try {
+      const running = this.deps.runtimeReady() || this.deps.runtimeRunning?.() === true;
+      if (this.mode() !== "layerfs" || !running) {
+        this.clearRuntimeState();
+        return { unmounted: false };
+      }
+      if (!this.deps.runtime.layerfsUnmount) throw new SandboxError("persistence_failed", { command: "workspace unmount", errorClass: "cli_unavailable" });
       const controller = timeoutMs !== undefined && timeoutMs > 0 ? new AbortController() : undefined;
       const invoke = this.deps.runtime.layerfsUnmount({ discard, ...(timeoutMs ? { timeoutMs, ...(controller ? { signal: controller.signal } : {}) } : {}) });
       const res = timeoutMs !== undefined && timeoutMs > 0
@@ -436,7 +463,7 @@ export class WorkspaceManager {
             }
           })()
         : await invoke;
-      if (!res) throw new SandboxError("persistence_failed");
+      if (!res) throw new SandboxError("persistence_failed", { command: "workspace unmount", errorClass: "invalid_json", detail: "missing unmount result" });
       if (res.unmounted !== true || res.stillMounted) {
         const conflictOrBusy = Boolean(
           res.stillMounted
@@ -459,9 +486,13 @@ export class WorkspaceManager {
           ...(res.detail ? { detail: res.detail } : {}),
         });
       }
+    } catch (error) {
+      const detail = { command: "workspace unmount", ...sandboxIssueDiagDetail(error) };
+      this.diag({ level: "error", event: "workspace_unmount_failed", stage: "unmount", code: sandboxFailure(error), error, detail });
+      throw error;
     }
     this.clearRuntimeState();
-    return { unmounted: attempted };
+    return { unmounted: true };
   }
   unmountOnly(discard = false): Promise<{ unmounted: boolean }> {
     return this.serial(() => this.runUnmountStrict(discard));
@@ -613,9 +644,10 @@ export class WorkspaceManager {
   cancelUnusedPrewarm(shouldReset: () => boolean | Promise<boolean>): Promise<{ reset: boolean }> {
     return this.serial(async () => {
       if (!(await shouldReset())) return { reset: false };
+      const result = await this.runUnmountStrict().catch(() => null);
+      if (!result) return { reset: false };
       try {
-        const { unmounted } = await this.runUnmountStrict();
-        return { reset: Boolean(await this.deps.resetRuntime(unmounted ? { defaultAlreadyUnmounted: true } : undefined)) };
+        return { reset: Boolean(await this.deps.resetRuntime(result.unmounted ? { defaultAlreadyUnmounted: true } : undefined)) };
       } catch (error) {
         this.diag({ level: "warn", event: "workspace_unmount_failed", error });
         return { reset: false };
@@ -625,15 +657,16 @@ export class WorkspaceManager {
   stopIfIdle(
     shouldStop: () => boolean | Promise<boolean>,
     stopRuntime: (options?: { defaultAlreadyUnmounted?: boolean }) => Promise<boolean>,
-  ): Promise<{ stopped: boolean }> {
+  ): Promise<{ stopped: boolean; failed?: boolean }> {
     return this.serial(async () => {
       if (!(await shouldStop())) return { stopped: false };
+      const result = await this.runUnmountStrict(Boolean(this.deps.readOnly?.()), 12_000).catch(() => null);
+      if (!result) return { stopped: false, failed: true };
       try {
-        const { unmounted } = await this.runUnmountStrict(Boolean(this.deps.readOnly?.()), 12_000);
-        return { stopped: await stopRuntime(unmounted ? { defaultAlreadyUnmounted: true } : undefined) };
+        return { stopped: await stopRuntime(result.unmounted ? { defaultAlreadyUnmounted: true } : undefined) };
       } catch (error) {
         this.diag({ level: "warn", event: "workspace_unmount_failed", error });
-        return { stopped: false };
+        return { stopped: false, failed: true };
       }
     });
   }

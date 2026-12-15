@@ -2018,6 +2018,10 @@ test("runtime fail-closed unmount, remount safety, strict JSON, mount identity c
         process.exit(125);
       }
       if (cmd === "workspace unmount") {
+        if (st.unmountFailed) {
+          process.stderr.write(JSON.stringify({ code: "Failed", message: "teardown custody retained at Detach; do not resend" }));
+          process.exit(1);
+        }
         if (st.unmountBusy) {
           process.stderr.write(JSON.stringify({ code: "Busy", detail: { phase: "kernel_teardown" }, message: "device busy" }));
           process.exit(125);
@@ -2217,6 +2221,26 @@ test("runtime fail-closed unmount, remount safety, strict JSON, mount identity c
       shell,
       env: process.platform === "win32" ? { PATH: "/usr/bin:/bin" } : {},
     });
+
+    const daemonDir = path.join(fBase, "lfs", "home", "sandbox", "host", "daemon", "ws");
+    mkdirSync(daemonDir, { recursive: true });
+    const log = path.join(daemonDir, "daemon.log");
+    const marker = "LAYERFS_FUSERMOUNT_UNMOUNT";
+    writeFileSync(statePath, JSON.stringify({ unmountFailed: true }));
+    writeFileSync(log, `${marker} stale\n${"x".repeat(8192)}`);
+    const retained = await rt.layerfsUnmount();
+    assert.equal(retained.detail, "teardown custody retained at Detach; do not resend");
+    writeFileSync(log, `\n${marker} older\n${marker} /etc/mtab: No such file or directory token=hidden https://private.test ${"y".repeat(1000)}\nother\n`, { flag: "a" });
+    const failed = await rt.layerfsUnmount();
+    assert.equal(failed.cliCode, "Failed");
+    assert.equal(failed.stillMounted, true);
+    assert.ok(failed.detail.startsWith(`${retained.detail}; ${marker} /etc/mtab: No such file or directory token=[redacted] [url]`));
+    assert.equal(failed.detail.length, 900);
+    const subFailed = await rt.layerfsUnmount({ mountName: "ws_1234567890ab", mountPath: wsDir });
+    assert.equal(subFailed.cliCode, "Failed");
+    assert.equal(subFailed.stillMounted, true);
+    assert.ok(subFailed.detail.startsWith(`${retained.detail}; ${marker} /etc/mtab: No such file or directory token=[redacted] [url]`));
+    assert.equal(subFailed.detail.length, 900);
 
     writeFileSync(statePath, JSON.stringify({ unmountBusy: true }));
     const busyRes = await rt.layerfsUnmount({ mountName: "ws", mountPath: wsDir });

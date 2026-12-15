@@ -12,12 +12,22 @@ export async function inSandbox(api, storage, run) {
   const item = await api(resources, 'POST', { label, storage });
   assert.match(item.id, /^sbx:[a-f0-9-]{36,64}$/);
   assert.ok(item.label === label && item.storage === storage && item.isDefault === false);
-  try {
-    await run(item.id);
-  } finally {
+  const cleanup = async () => {
     const result = await api(resources + '/' + item.id, 'DELETE');
     assert.equal(result.deleted, true);
+  };
+  try {
+    await run(item.id);
+  } catch (primaryError) {
+    try {
+      await cleanup();
+    } catch (cleanupError) {
+      throw new AggregateError([primaryError, cleanupError],
+        `验收失败（${primaryError?.message ?? primaryError}），清理失败（${cleanupError?.message ?? cleanupError}）`, { cause: primaryError });
+    }
+    throw primaryError;
   }
+  await cleanup();
 }
 
 async function delegate(api, id, command, wait) {

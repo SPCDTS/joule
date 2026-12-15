@@ -41,6 +41,7 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl git python3 fonts-wqy-microhei fuse3 util-linux \
  && rm -rf /var/lib/apt/lists/* \
  && chmod u+s /usr/bin/fusermount3 \
+ && ln -snf /proc/mounts /etc/mtab \
  && uv pip install --system --break-system-packages --no-cache httpx beautifulsoup4 lxml pypdf openpyxl pillow pyyaml \
  && usermod --login sandbox --home /home/sandbox --move-home --shell /bin/bash node \
  && groupmod --new-name sandbox node \

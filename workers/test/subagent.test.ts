@@ -2616,7 +2616,7 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
     }
   });
 
-  it("persists a merge across remount failure and retains nine blocked workspaces until external holder release", async () => {
+  it("persists a merge across remount failure and protects nine workspaces until holder release or proven owner death", async () => {
     const { deriveLayerfsBranchId } = await import("../src/sandbox/layerfs-identity");
     const hold = gate();
     fakeRemote();
@@ -2942,7 +2942,7 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
           head,
           ancestors: { work: new Set([head]) },
           diffs: [{ path: `f${i}.txt`, change: "added" }],
-          holder: { op: `${10 + i}`.repeat(16), kind: "mount", status: "live", uncertain: false, safe: true },
+          holder: { op: `${10 + i}`.repeat(16), kind: "mount", status: "live", liveness: "live", uncertain: false, safe: true },
         });
         const id = `ret-merged-${i}`;
         nineIds.push(id);
@@ -2964,7 +2964,7 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
           head: C_BASE,
           ancestors: {},
           diffs: [],
-          holder: { op: `${20 + i}`.repeat(16), kind: "mount", status: "live", uncertain: false, safe: true },
+          holder: { op: `${20 + i}`.repeat(16), kind: "mount", status: "live", liveness: "live", uncertain: false, safe: true },
         });
         const id = `ret-snap-${i}`;
         nineIds.push(id);
@@ -2986,7 +2986,7 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
           head: C_BASE,
           ancestors: {},
           diffs: [],
-          holder: { op: `${30 + i}`.repeat(16), kind: "mount", status: "live", uncertain: false, safe: true },
+          holder: { op: `${30 + i}`.repeat(16), kind: "mount", status: "live", liveness: "live", uncertain: false, safe: true },
         });
         const id = `ret-empty-${i}`;
         nineIds.push(id);
@@ -3015,12 +3015,17 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
         expect(refusal.error).toBe(true);
         expect(refusal.text).toContain("MountsActive");
         expect(refusal.text).toContain(branches.get(branch)!.holder!.op);
+        expect(refusal.text).toContain("owner death not proven");
+        expect(refusal.text).toContain('"scopeKind":"branch"');
+        expect(refusal.text).toContain(`"scopeId":"${deriveLayerfsBranchId(stackId, branch)}"`);
         expect(branches.get(branch)?.exists).toBe(true);
         expect((await host.subagents.workspaceRecoveryOf(sid)).branchRemoved).not.toBe(true);
-        expect(repairOps.every(c => c.action === "preview")).toBe(true);
-        externalRelease(branch);
+        expect(repairOps.filter(c => c.branch === branch).every(c => c.action === "preview")).toBe(true);
+        if (sid === "ret-empty-2") branches.get(branch)!.holder!.liveness = "dead";
+        else externalRelease(branch);
         const r = await host.subagentHost.reclaimSubagentWorkspace(sid);
         expect(r.error).not.toBe(true);
+        if (sid === "ret-empty-2") expect(repairOps.filter(c => c.branch === branch).map(c => c.action)).toEqual(["preview", "preview", "settle", "preview", "release"]);
         expect((await host.subagents.workspaceOf(sid))?.reclaimStatus).toBe("reclaimed");
       }
       for (let i = 0; i < 4; i++) {
