@@ -4584,8 +4584,17 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
         forkFrom: "work", readOnly: false, createdAt: Date.now(),
       });
       const mount = vi.fn(async () => { container.running = true; return { mounted: true, path: "/workspaces/m/sub" }; });
+      const wsDeps = (host.workspace as unknown as { deps: { resetRuntime(opts?: unknown): Promise<unknown> } }).deps;
+      const origWsReset = wsDeps.resetRuntime;
+      let wsUnmountHeld = false;
+      let resolveWsEnteredReset!: () => void;
+      let rejectWsEnteredReset!: (err: Error) => void;
+      const wsEnteredResetP = new Promise<void>((res, rej) => { resolveWsEnteredReset = res; rejectWsEnteredReset = rej; });
       const wsMount = vi.fn(async () => { container.running = true; return { mounted: true, path: "/workspace" }; });
-      const wsReadFile = vi.fn(async () => ({ text: "ws-mounted", startLine: 1, endLine: 1, totalLines: 1 }));
+      const wsReadFile = vi.fn(async () => {
+        if (wsUnmountHeld) rejectWsEnteredReset(new Error("bypassed_stopping_guard"));
+        return { text: "ws-mounted", startLine: 1, endLine: 1, totalLines: 1 };
+      });
       Object.assign(host.client, { layerfsMount: wsMount, readFile: wsReadFile });
       const subReadFile = vi.fn(async () => ({ text: "restarted", startLine: 1, endLine: 1, totalLines: 1 }));
       Object.assign(sub.client, {
@@ -4600,18 +4609,35 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
       let wsUnmountStarted!: () => void;
       const wsUnmountStartedP = new Promise<void>(r => { wsUnmountStarted = r; });
       unmount.mockImplementationOnce(async () => {
+        wsUnmountHeld = true;
         wsUnmountStarted();
         await new Promise<void>(r => { releaseWsUnmount = r; });
+        wsUnmountHeld = false;
         return { unmounted: true, stillMounted: false };
       });
-      const subDestroyRace = inst.readFile("app.ts", { mountKey: "sub" });
-      await wsUnmountStartedP;
-      const wsConcurrentRead = inst.readFile("ws.txt");
-      await Promise.resolve();
-      expect(wsReadFile).not.toHaveBeenCalled();
-      releaseWsUnmount();
-      await expect(subDestroyRace).rejects.toThrow("operation_conflict");
-      await expect(wsConcurrentRead).resolves.toMatchObject({ text: "ws-mounted" });
+      wsDeps.resetRuntime = opts => {
+        resolveWsEnteredReset();
+        return origWsReset(opts);
+      };
+      let subDestroyRace: Promise<unknown>;
+      let wsConcurrentRead: Promise<unknown>;
+      try {
+        subDestroyRace = inst.readFile("app.ts", { mountKey: "sub" });
+        await wsUnmountStartedP;
+        wsConcurrentRead = inst.readFile("ws.txt");
+        await wsEnteredResetP;
+        expect(wsReadFile).not.toHaveBeenCalled();
+        releaseWsUnmount();
+        await expect(subDestroyRace).rejects.toThrow("operation_conflict");
+        await expect(wsConcurrentRead).rejects.toThrow("operation_conflict");
+        expect(wsReadFile).not.toHaveBeenCalled();
+        expect(destroy).not.toHaveBeenCalled();
+      } finally {
+        wsDeps.resetRuntime = origWsReset;
+      }
+      unmount.mockResolvedValueOnce({ unmounted: true, stillMounted: false });
+      subUnmount.mockResolvedValueOnce({ unmounted: true, stillMounted: false });
+      await expect(inst.readFile("ws.txt")).resolves.toMatchObject({ text: "ws-mounted" });
       expect(wsMount).toHaveBeenCalledBefore(wsReadFile);
       expect(destroy).toHaveBeenCalledTimes(1);
       destroy.mockClear();
