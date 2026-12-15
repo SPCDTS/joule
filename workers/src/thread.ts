@@ -30,6 +30,7 @@ import { wakeBy as wakeAlarmBy } from "./shared/alarm";
 import { classifyError, logDiag } from "./shared/diagnostics";
 import { safeClip } from "./shared/redact";
 import { defaultSandboxLifecyclePolicy, resolvePrewarmIntent } from "./sandbox/lifecycle";
+import { retirementGroup, type StagingRetirement } from "./sandbox/staging-retirement";
 import { SkillCatalog } from "./skills";
 import { RETENTION_MS, subagentName } from "./subagent/model";
 import { ParentSubagents, SUBAGENT_SCHEMA } from "./subagent/parent";
@@ -171,6 +172,33 @@ export class ThreadDO extends DurableObject<Env> {
   async sessionHistory(thread: string, cursor?: string) {
     await this.initialize(); await this.bindNamespace(thread);
     return { ...await modelHistory(this.database, cursor), busy: !!await this.database.get("SELECT 1 FROM inbound WHERE status='queued' AND revoked=0 LIMIT 1"), compacting: await this.hasActiveCompactionTask() };
+  }
+  async retireStagingResource(input: StagingRetirement) {
+    const group = retirementGroup(this.env.PUBLIC_ORIGIN, input);
+    if (!group || !this.ctx.id.equals(this.env.THREAD.idFromName("owner"))) return { ok: false, reason: "scope" };
+    await this.initialize();
+    return this.ctx.blockConcurrencyWhile(async () => {
+      const registry = this.env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner");
+      const { resources, assignedSandboxId } = await registry.list("owner");
+      const target = resources.find(r => r.id === input.target);
+      if (!target || target.name !== group.name || target.storage !== "layerfs" || group.targets.includes(assignedSandboxId)
+          || target.parentSandboxId !== (group.rootTarget ? undefined : group.root)) return { ok: false, reason: "resource" };
+      if (await this.database.get("SELECT 1 FROM subagents WHERE status='running' LIMIT 1")) return { ok: false, reason: "busy" };
+      const rows = await this.database.all<{ id: string; sandbox: string; branch: string; store: string; status: string }>(
+        "SELECT w.subagent_id AS id, w.sandbox_id AS sandbox, w.branch, w.store_key AS store, s.status FROM subagent_workspaces w JOIN subagents s ON s.id=w.subagent_id WHERE w.parent_sandbox_id=?",
+        group.root);
+      if (rows.length !== group.refs.length || rows.some(r => r.status !== "done" || r.store !== group.store
+          || !group.refs.some(ref => ref.id === r.id && ref.sandbox === r.sandbox && ref.branch === r.branch))) return { ok: false, reason: "references" };
+      const children = resources.filter(r => r.parentSandboxId === group.root);
+      if (children.some(r => !group.targets.includes(r.id)) || (input.execute && group.rootTarget && children.length)) return { ok: false, reason: "children" };
+      const result = await this.env.SANDBOX.getByName(target.name).retireStagingPool(input);
+      if (!result.ok || !input.execute) return result;
+      if (group.rootTarget) {
+        for (const ref of group.refs) await this.subagents.updateWorkspace(ref.id, { reclaimStatus: "reclaimed", reclaimPhase: "reclaimed" });
+      }
+      if (!(await registry.delete("owner", input.target)).deleted) return { ok: false, reason: "registry" };
+      return { ok: true, deleted: true, reclaimed: group.rootTarget ? rows.length : 0 };
+    });
   }
   async hasActiveSandboxRef(sandboxId: string) {
     await this.initialize();

@@ -89,3 +89,7 @@ ScheduleDO 管理定时规则、下次触发和运行状态；EventsDO 管理外
 5. Wrangler 默认开发配置（`wrangler.jsonc`）与 `tail-consumer` 的 dry-run 打包检查，不发布容器。
 
 `vitest.config.ts` 通过 `@cloudflare/vitest-plugin`（`wrangler.test.jsonc`）运行 `workers` 池以匹配部署兼容日期。锁文件中的运行时版本保持原样；更换测试工具版本需要单独验证。CI 使用 Ubuntu 与 Node.js 24。
+
+## staging 一次性清理实验
+
+仅本实验分支提供管理台鉴权接口 `POST /admin/maintenance/staging-239`。它只接受固定清单的原文 `plan`、清单内的单个资源编号 `target` 和布尔值 `execute`。预检时设为 `false`。执行时设为 `true`，会永久丢弃指定测试资源的数据。先清理独立子池，最后清理父池并核销对应工作区记录。默认池、清单外资源和运行中任务均受保护。恢复常规版本后移除此入口。此分支仅用于 staging，禁止合并到主干。

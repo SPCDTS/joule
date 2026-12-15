@@ -35,6 +35,7 @@ import {
   type SandboxScratchInstance,
   type WorkspaceOpTransition,
 } from "./lifecycle";
+import { retirementGroup, type StagingRetirement } from "./staging-retirement";
 import { nativeSandboxClient } from "./native";
 import { ObjectFiles, persistentFileKey, temporaryFileRef } from "./object-files";
 import { layerfsMountProbeEnabled, layerfsTimingEnabled, type ColdStart, type LayerfsWarmSummary } from "./startup";
@@ -2830,6 +2831,28 @@ export class SandboxDO extends DurableObject<Env> {
         const storeKey = this.layerfsKey();
         return { reset: true as const, previousStoreKey, storeKey, storeEpoch: nextEpoch, deletedObjects };
       });
+    });
+  }
+  async retireStagingPool(input: StagingRetirement) {
+    const group = retirementGroup(this.env.PUBLIC_ORIGIN, input);
+    if (!group || !this.ctx.id.equals(this.env.SANDBOX.idFromName(group.name))) return { ok: false, reason: "scope" };
+    return this.ctx.blockConcurrencyWhile(async () => {
+      if (this.activeOps || this.startInFlight || this.stopInFlight || this.prewarmInFlightPromise || this.workspace.isPrewarmInFlight()) return { ok: false, reason: "busy" };
+      const finished = await this.ctx.storage.get<boolean>("staging-239-retired");
+      if (finished && !this.ctx.container?.running) return { ok: true, stopped: true };
+      if (this.currentStorage !== "layerfs" || this.layerfsKey() !== group.store || group.rootTarget === Boolean(this.storeBinding)) return { ok: false, reason: "identity" };
+      if (!input.execute) return { ok: true, running: Boolean(this.ctx.container?.running) };
+      this.abortPendingPrewarm("purge");
+      await this.destroyRuntime("explicit_stop", "staging test retirement", { forceDestroy: true });
+      if (this.ctx.container?.running) return { ok: false, reason: "running" };
+      await this.purge({ discard: true });
+      if (group.rootTarget) {
+        const usage = await computeLayerfsUsage(this.env.ASSETS, group.store);
+        if (usage.truncated || usage.objects) return { ok: false, reason: "objects" };
+      }
+      await this.ctx.storage.deleteAlarm();
+      await this.ctx.storage.put("staging-239-retired", true);
+      return { ok: true, stopped: true };
     });
   }
   purge(options: { discard?: boolean } = {}): Promise<{ clearedScratch: boolean; reset: boolean; deletedObjects: number }> {

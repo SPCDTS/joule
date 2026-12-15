@@ -10,6 +10,7 @@ import { PROVIDER_SECRET_NAMES } from "../models";
 import { catalogFailure, modelLoginErrorCode, refreshFailure, TokenResponseSchema } from "../models/providers/codex";
 import { LoginCallback } from "../outlook/auth";
 import type { EventQuery, RequestFilters } from "../requests/types";
+import { retirementGroup } from "../sandbox/staging-retirement";
 import { sandboxFailure } from "../sandbox/client";
 import { layerfsConfigured } from "../sandbox/layerfs-gateway";
 import { layerfsMountProbeEnabled } from "../sandbox/startup";
@@ -645,6 +646,12 @@ const ADMIN_ROUTES: AdminRoute[] = [
     if (!row) throw new HttpError(404, "not_found");
     return json(row);
   }) },
+  { method: "POST", path: "/admin/maintenance/staging-239", handle: async ({ env, request }) => {
+    const input = await body(request, Type.Object({ plan: Type.String({ maxLength: 8192 }), target: ResourceIdSchema, execute: Type.Boolean() }, strict), 12288);
+    if (!retirementGroup(env.PUBLIC_ORIGIN, input)) throw new HttpError(404, "not_found");
+    const result = await env.THREAD.getByName("owner").retireStagingResource(input);
+    return json(result, result.ok ? 200 : 409);
+  } },
   { method: "POST", path: "/admin/mind/consolidate", handle: mindGuarded(async ({ env }) => json(await env.THREAD.getByName("owner").consolidateMind())) },
   { method: "POST", path: "/admin/send-rules/release", handle: async ({ env, request }) => json(await env.BRIDGE.getByName("napcat").releaseSendRule((await body(request, Type.Object({ scope: Type.String({ pattern: `^(global|group:${QQ_ID}|private:${QQ_ID})$` }) }, strict))).scope)) },
 ];

@@ -8,6 +8,7 @@ import { deriveLayerfsBranchId } from "../src/sandbox/layerfs-identity";
 import type { LayerfsQuotaLedger } from "../src/sandbox/layerfs-quota-ledger";
 import { nativeSandboxClient, type NativeContainer, type NativeFiles } from "../src/sandbox/native";
 import { ObjectFiles, cleanupTemporaryObjects, persistentFileKey, temporaryFileRef } from "../src/sandbox/object-files";
+import * as retirement from "../src/sandbox/staging-retirement";
 import { SandboxDO, createWorkspaceAdminApi } from "../src/sandbox/do";
 import { WorkspaceManager } from "../src/sandbox/workspace";
 import { resetDiagRateLimiterForTest } from "../src/shared/diagnostics";
@@ -33,6 +34,43 @@ const adminFetch = (method: string, path: string, body?: unknown) => worker.fetc
 }), { ...env, ADMIN_TOKEN: TOKEN });
 
 describe("sandbox native client, workspace persistence, r2:// and admin API", () => {
+  it("limits staging retirement to the approved manifest and preserves the assigned pool", async () => {
+    const path = "/admin/maintenance/staging-239";
+    const origin = "https://joule-staging.spcdts.dev";
+    const def = defaultSandboxId("owner");
+    const plan = JSON.stringify([{ root: def, targets: [def] }]);
+    const input = { plan, target: def, execute: true };
+    const req = (auth: boolean) => new Request(origin + path, {
+      method: "POST", headers: { "Content-Type": "application/json", ...(auth ? { Authorization: "Bearer " + TOKEN } : {}) }, body: JSON.stringify(input),
+    });
+    const config = { ...env, ADMIN_TOKEN: TOKEN, PUBLIC_ORIGIN: origin };
+    expect((await worker.fetch(req(false), config)).status).toBe(401);
+    expect((await worker.fetch(req(true), config)).status).toBe(404);
+    expect(retirement.retirementGroup("https://example.org", input)).toBeNull();
+    const registry = env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner");
+    const res = await registry.create("owner", "test-retire", { storage: "layerfs" });
+    const stub = env.SANDBOX.getByName(res.name);
+    await runInDurableObject(stub, (_, state) => {
+      state.storage.sql.exec("INSERT INTO workspace_config(id, storage, layerfs_initialized) VALUES(1, 'layerfs', 1) ON CONFLICT(id) DO UPDATE SET storage='layerfs', layerfs_initialized=1");
+    });
+    await evictDurableObject(stub);
+    const store = (await stub.layerfsStoreIdentity()).storeKey;
+    const key = layerfsR2Prefix(store) + "test";
+    await env.ASSETS.put(key, "sample");
+    const group = { root: res.id, targets: [res.id], name: res.name, rootTarget: true, store, refs: [] };
+    vi.spyOn(retirement, "retirementGroup").mockReturnValue(group);
+    const thread = env.THREAD.getByName("owner");
+    const command = { plan, target: res.id, execute: false };
+    expect(await thread.retireStagingResource(command)).toMatchObject({ ok: true });
+    expect(await registry.get("owner", res.id)).toBeTruthy();
+    expect(await env.ASSETS.head(key)).toBeTruthy();
+    expect(await thread.retireStagingResource({ ...command, execute: true })).toMatchObject({ ok: true, deleted: true });
+    expect(await registry.get("owner", res.id)).toBeNull();
+    expect(await env.ASSETS.head(key)).toBeNull();
+    expect(await registry.get("owner", def)).toBeTruthy();
+    expect(await thread.retireStagingResource({ ...command, execute: true })).toMatchObject({ ok: false });
+  });
+
   it("validates sandboxPath boundaries and native Container/Files UTF-8 + editFile BOM/CRLF semantics", async () => {
     expect(sandboxPath("a/b.py")).toBe("/scratch/a/b.py");
     expect(sandboxPath("/scratch/../out/a.py")).toBe("/out/a.py");
