@@ -390,6 +390,39 @@ export function nativeSandboxClient(deps: Dependencies): SandboxClient {
     scratchFingerprint: () => helper("scratchFingerprint", {}, ScratchFingerprint),
     readOutBlob: path => boundary(() => { const n = sandboxPath(path.startsWith("/") ? path : `${OUT_ROOT}/${path}`, OUT_ROOT, [OUT_ROOT]); return bytes(n); }),
     clearOut: async () => { await helper("clearOut", {}, Cleared); },
+    layerfsRefreshStoreCredentials: async config => {
+      try {
+        await helper("layerfsRefreshStoreCredentials", config, Type.Object({ refreshed: Type.Literal(true) }, strict), 35_000);
+        return;
+      } catch (error) {
+        if (sandboxFailure(error) !== "invalid_request") throw new SandboxError(sandboxFailure(error));
+      }
+      try {
+        const container = await deps.container();
+        const signal = AbortSignal.timeout(35_000);
+        const run = async (args: string[], stdin?: string) => {
+          const proc = await container.exec(["/usr/local/bin/layerfs", ...args, "--json"], {
+            user, cwd: "/var/lib/layerfs", signal,
+            env: { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: "/home/sandbox", USER: "sandbox", LAYERFS_ROOT: "/var/lib/layerfs", LAYERFS_CALLER: "agent", LAYERFS_AUTHOR: "agent" },
+            ...(stdin ? { stdin: new Blob([stdin]).stream() } : {}), stdout: "pipe", stderr: "pipe",
+          });
+          const { exitCode, stdout, stderr } = await proc.output();
+          if (exitCode !== 0) {
+            if (args[0] === "home" && JSON.parse(decoder.decode(stderr) || decoder.decode(stdout)).code === "Exists") return;
+            throw new SandboxError("persistence_failed");
+          }
+          if (args[1] === "connect") return JSON.parse(decoder.decode(stdout));
+        };
+        const { storeBaseUrl, storeKey, r2Endpoint, r2Bucket, r2Prefix, storeToken, r2AccessKey, r2SecretKey } = config;
+        const url = `cloudflare+${storeBaseUrl}/stores/${storeKey}?r2=${encodeURIComponent(r2Endpoint)}&bucket=${encodeURIComponent(r2Bucket)}&prefix=${encodeURIComponent(r2Prefix)}`;
+        await run(["home", "init"]);
+        const connected = await run(["store", "connect", "ws", url, "--user", r2AccessKey, "--password-stdin"], `${storeToken}\n${r2SecretKey}\n`);
+        if (connected?.ok !== true) throw new SandboxError("persistence_failed");
+        if (connected.outcome !== "updated") await run(["store", "attach", "ws", "--machine", "linux-host"]);
+      } catch {
+        throw new SandboxError("persistence_failed");
+      }
+    },
     layerfsMount: async (config: LayerfsMountConfig, options?: { signal?: AbortSignal }) => {
       const mountConfig: LayerfsMountConfig = {
         mountName: config.mountName ?? resolveMountName(),

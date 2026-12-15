@@ -12,7 +12,7 @@ export const LAYERFS_SUBMOUNT_ROOT_RE = /^\/workspaces\/m\/[a-z0-9][a-z0-9._-]{0
 export const LAYERFS_SUBMOUNT_PATH_RE = /^\/workspaces\/m\/[a-z0-9][a-z0-9._-]{0,63}(?:\/|$)/;
 export const isLayerfsWorkspaceRoot = (root: string): boolean => root === WORKSPACE_ROOT || LAYERFS_SUBMOUNT_ROOT_RE.test(root);
 export type WorkspaceStorageKind = "scratch" | "layerfs";
-export type LayerfsMountConfig = {
+export type LayerfsMountConfig = LayerfsStoreConfig & {
   timing?: boolean;
   invalidMountBranch?: boolean;
   existingOnly?: boolean;
@@ -23,6 +23,10 @@ export type LayerfsMountConfig = {
   mountPath?: string;
   readOnly?: boolean;
   discard?: boolean;
+  project?: string;
+  branch?: string;
+};
+export type LayerfsStoreConfig = {
   storeBaseUrl: string;
   storeKey: string;
   r2Endpoint: string;
@@ -31,8 +35,6 @@ export type LayerfsMountConfig = {
   storeToken: string;
   r2AccessKey: string;
   r2SecretKey: string;
-  project?: string;
-  branch?: string;
 };
 export const LAYERFS_COMMIT_STATUSES = ["committed", "unchanged", "skipped", "failed", "unknown"] as const;
 export type LayerfsCommitStatus = typeof LAYERFS_COMMIT_STATUSES[number];
@@ -255,6 +257,7 @@ export const WORKSPACE_SETUP_ERROR_CLASSES = [
 ] as const;
 export const WORKSPACE_SETUP_CONNECTION_STEPS = ["store", "transport", "auth", "r2", "bucket", "bootstrap", "metadata", "probe", "other"] as const;
 export const LAYERFS_CLI_CODES = [
+  "Denied",
   "NotFound",
   "Exists",
   "InUse",
@@ -767,6 +770,7 @@ export interface SandboxClient {
   skillStateRestore?(snapshot: RuntimeSnapshot, readBlob: (file: RuntimeFile) => Promise<Uint8Array>): Promise<void>;
   readSkillOutBlob?(path: string): Promise<Uint8Array>;
   clearSkillOut?(): Promise<void>;
+  layerfsRefreshStoreCredentials?(config: LayerfsStoreConfig): Promise<void>;
   layerfsMount?(config: LayerfsMountConfig, options?: { signal?: AbortSignal }): Promise<{ mounted: boolean; path: string; timing?: MountTiming }>;
   layerfsCommit?(message: string, options?: { timing?: boolean; mountName?: string; readOnly?: boolean }): Promise<LayerfsCommitResult>;
   layerfsUnmount?(options?: { mountName?: string; mountPath?: string; discard?: boolean; timeoutMs?: number; signal?: AbortSignal }): Promise<LayerfsUnmountResult>;

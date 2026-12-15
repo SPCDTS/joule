@@ -4322,7 +4322,11 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
       await runDurableObjectAlarm(sbx);
       expect(await getAlarm()).toBe(now + 120_000);
       now += 120_000;
+      onDiag.mockClear();
+      const retained = { ...failure, detail: "teardown custody retained at Detach; do not resend; LAYERFS_FUSERMOUNT_UNMOUNT /etc/mtab: No such file" };
+      unmount.mockResolvedValueOnce({ unmounted: false, ...retained });
       await runDurableObjectAlarm(sbx);
+      expect(onDiag).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ level: "warn", event: "workspace_detach_custody_recovered" }));
       expect(running).toBe(false);
       await runInDurableObject(sbx, inst => {
         expect(inst).toMatchObject({ idleStopFailures: 0, idleStopBackoffUntil: null });
@@ -4391,6 +4395,139 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     } finally {
       nowSpy.mockRestore();
     }
+  });
+
+  it("refreshes scoped Store credentials in place for a surviving container and retries only auth failures once", async () => {
+    await runInDurableObject(env.SANDBOX.getByName("surviving-layerfs"), async (inst, state) => {
+      const host = inst as unknown as { env: object; storeCredsExpiresAt: number | null };
+      Object.assign(host.env, { PUBLIC_ORIGIN: "https://joule.test", LAYERFS_STORE: {}, LAYERFS_STORE_TOKEN: "tok", LAYERFS_SIGNING_KEY: "key" });
+      const branch = "sn-read", storeKey = layerfsStoreKey("parent"), stackId = "31" + "ab".repeat(16);
+      await inst.configureLayerfsBinding({ storeKey, stackId, scopeId: "99".repeat(32), branch, branchId: deriveLayerfsBranchId(stackId, branch), readOnly: true });
+      const calls: string[] = [];
+      const errors: object[] = [];
+      let legacy = true, password = "";
+      const container = {
+        running: true,
+        async setInactivityTimeout() {},
+        async exec(cmd, opts) {
+          const cli = cmd[0] === "/usr/local/bin/layerfs";
+          const action = cli ? cmd.slice(1, 3).join(" ") : cmd.at(-1)!;
+          calls.push(action);
+          const input = await new Response(opts?.stdin as ReadableStream).text();
+          let payload: object;
+          if (action === "layerfsRefreshStoreCredentials") {
+            const creds = JSON.parse(input);
+            expect(creds.storeKey).toBe(storeKey);
+            expect(creds.r2AccessKey).toMatch(/^lfs2_ro_/);
+            password = creds.storeToken + "\n" + creds.r2SecretKey + "\n";
+            payload = legacy ? { error: "invalid_request" } : { refreshed: true };
+          } else if (cli) {
+            expect(opts?.user).toBe("1000:1000");
+            if (action === "store connect") {
+              expect(input).toBe(password);
+              expect(cmd).toContain("--password-stdin");
+            }
+            payload = { ok: true, outcome: "updated" };
+          } else if (errors.length) {
+            payload = { error: "persistence_failed", issues: errors.shift() };
+          } else if (action === "layerfsBranchStatus") {
+            payload = { project: "workspace", branch, mounted: false, dirty: false, changesCount: 0, headCommit: null, branchMoved: false, mountName: "ws" };
+          } else {
+            payload = { project: "workspace", branch, exists: true };
+          }
+          return { stdin: null, stdout: null, stderr: null, pid: 1, isPty: false, exitCode: Promise.resolve(0), kill() {}, resize() {},
+            async output() { return { stdout: await new Blob([JSON.stringify(payload)]).arrayBuffer(), stderr: new ArrayBuffer(0), exitCode: 0 }; } };
+        },
+      } satisfies NativeContainer & { running: boolean; setInactivityTimeout(): Promise<void> };
+      Object.defineProperty(state, "container", { configurable: true, value: container });
+      await inst.branchHead({ branch });
+      expect(calls.splice(0)).toEqual(["layerfsRefreshStoreCredentials", "home init", "store connect", "layerfsBranchStatus"]);
+      expect(host.storeCredsExpiresAt).toBeGreaterThan(Date.now() + 60_000);
+      legacy = false;
+      await inst.inspectBranch({ branch });
+      expect(calls.splice(0)).toEqual(["layerfsBranchInspect"]);
+      host.storeCredsExpiresAt = Date.now() + 60_000;
+      await inst.refreshBranchMount({ branch });
+      expect(calls.splice(0)).toEqual(["layerfsRefreshStoreCredentials", "layerfsBranchStatus"]);
+      errors.push({ errorClass: "cli_other", detail: "HTTP 401 token_expired" });
+      await inst.branchHead({ branch });
+      expect(calls.splice(0)).toEqual(["layerfsBranchStatus", "layerfsRefreshStoreCredentials", "layerfsBranchStatus"]);
+      errors.push({ errorClass: "cli_other", cliCode: "Denied" }, { errorClass: "cli_auth" });
+      await expect(inst.inspectBranch({ branch })).rejects.toThrow("persistence_failed");
+      expect(calls.splice(0)).toEqual(["layerfsBranchInspect", "layerfsRefreshStoreCredentials", "layerfsBranchInspect"]);
+      errors.push({ errorClass: "cli_busy", cliCode: "Busy" });
+      await expect(inst.inspectBranch({ branch })).rejects.toThrow("persistence_failed");
+      expect(calls).toEqual(["layerfsBranchInspect"]);
+    });
+  });
+
+  it("recovers only irreversible Detach during destruction and keeps other mounts fail-closed", async () => {
+    await runInDurableObject(env.SANDBOX.getByName("retained-layerfs"), async (inst, state) => {
+      const host = inst as unknown as {
+        env: object; client: object; workspace: WorkspaceManager; activeOps: number; storeCredsExpiresAt: number | null;
+        subMounts: Map<string, object>;
+        getOrCreateSubMountEntry(record: object): { client: object };
+      };
+      Object.assign(host.env, { PUBLIC_ORIGIN: "https://joule.test", LAYERFS_STORE: { fetch: async () => Response.json({}) }, LAYERFS_STORE_TOKEN: "tok", LAYERFS_SIGNING_KEY: "key" });
+      await inst.setStorageMode("layerfs");
+      const retained = { unmounted: false, stillMounted: true, cliCode: "Failed", errorClass: "cli_internal", detail: "teardown custody retained at Detach; do not resend" };
+      const unmount = vi.fn(async () => retained);
+      const destroy = vi.fn(async () => { container.running = false; });
+      const container = { running: true, destroy, async setInactivityTimeout() {} };
+      Object.defineProperty(state, "container", { configurable: true, value: container });
+      Object.assign(host.client, { layerfsUnmount: unmount });
+      const onDiag = vi.fn();
+      Object.assign((host.workspace as unknown as { deps: object }).deps, { onDiag });
+      await expect(host.workspace.unmountOnly()).rejects.toThrow("workspace_conflict");
+      host.activeOps = 1;
+      await expect(inst.resetRuntime()).rejects.toThrow("workspace_conflict");
+      host.activeOps = 0;
+      for (const issue of [
+        ...["Busy", "InUse", "MountsActive", "Dirty", "Conflict"].map(cliCode => ({ cliCode })),
+        { errorClass: "timeout" }, { cliDetailCode: "Busy" },
+        { detail: "aborted; a process still holds the mount" },
+        { detail: "teardown custody retained at Detach" },
+      ]) {
+        unmount.mockResolvedValueOnce({ ...retained, ...issue });
+        await expect(inst.resetRuntime()).rejects.toThrow("workspace_conflict");
+      }
+      expect(destroy).not.toHaveBeenCalled();
+      const subUnmount = vi.fn(async () => retained);
+      const sub = host.getOrCreateSubMountEntry({
+        mountKey: "sub", mountName: "ws_sub", mountPath: "/workspaces/m/sub", project: "workspace", branch: "sa-sub",
+        forkFrom: "work", readOnly: false, createdAt: Date.now(),
+      });
+      const mount = vi.fn(async () => { container.running = true; return { mounted: true, path: "/workspaces/m/sub" }; });
+      Object.assign(sub.client, {
+        layerfsUnmount: subUnmount, layerfsMount: mount,
+        readFile: async () => ({ text: "restarted", startLine: 1, endLine: 1, totalLines: 1 }),
+      });
+      subUnmount.mockResolvedValueOnce({ ...retained, cliCode: "Dirty" });
+      await expect(inst.resetLayerfs()).rejects.toThrow("workspace_conflict");
+      expect(destroy).not.toHaveBeenCalled();
+      expect(host.subMounts.size).toBe(1);
+      subUnmount.mockClear();
+      await expect(inst.readFile("app.ts", { mountKey: "sub" })).resolves.toMatchObject({ text: "restarted" });
+      expect(subUnmount).toHaveBeenCalledTimes(1);
+      expect(destroy).toHaveBeenCalledBefore(mount);
+      expect(host.storeCredsExpiresAt).toBeGreaterThan(Date.now());
+      destroy.mockClear();
+      onDiag.mockClear();
+      await inst.resetLayerfs();
+      expect(host.subMounts.size).toBe(0);
+      expect(host.storeCredsExpiresAt).toBeNull();
+      expect(destroy).toHaveBeenCalledTimes(1);
+      expect(onDiag).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ level: "warn", event: "workspace_detach_custody_recovered" }));
+      container.running = true;
+      await inst.purge();
+      expect(destroy).toHaveBeenCalledTimes(2);
+      const binding = { storeKey: layerfsStoreKey("parent"), project: "workspace", branch: "sa-child" };
+      const stackId = "31" + "aa".repeat(16);
+      await inst.configureLayerfsBinding({ ...binding, stackId, branchId: deriveLayerfsBranchId(stackId, binding.branch), scopeId: "99".repeat(32) });
+      container.running = true;
+      await inst.detachIsolatedBranch({ ...binding, discard: false });
+      expect(destroy).toHaveBeenCalledTimes(3);
+    });
   });
 
   it("resolves stackId/branchId for ro bindings and avoids cold child submounts in branchHead after container restart", async () => {
@@ -4659,6 +4796,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     const makeClient = (opts: { mountName: string }) => ({
       ...sandboxRuntimeFixture().client,
       async layerfsMount() { return { mounted: true as const, path: "/workspace" }; },
+      async layerfsRefreshStoreCredentials() {},
       async layerfsUnmount(uOpts?: { mountName?: string; timeoutMs?: number }) {
         if (uOpts?.mountName) expect(uOpts.timeoutMs).toBeLessThanOrEqual(5000);
         if (uOpts?.mountName) destroyedUnmounts.push(uOpts.mountName);

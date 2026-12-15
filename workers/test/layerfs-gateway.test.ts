@@ -309,28 +309,27 @@ describe("layerfs-gateway", () => {
       },
     ]);
 
-    const crossStore = await handleLayerfsGateway(
-      new Request(`${credsA.storeBaseUrl}/stores/${storeKeyB}/v1/health`, {
-        headers: { Authorization: `Bearer ${credsA.storeToken}` },
-      }),
-      env,
-    );
-    expect(crossStore?.status).toBe(401);
-
-    const expired = await mintLayerfsCredentials({
-      signingKey: env.LAYERFS_SIGNING_KEY!,
-      storeKey: storeKeyA,
-      origin: "https://joule.example",
-      nowMs: 1_000_000,
-      ttlMs: 60_000,
-    });
-    const expiredRes = await handleLayerfsGateway(
-      new Request(`${expired.storeBaseUrl}/stores/${storeKeyA}/v1/health`, {
-        headers: { Authorization: `Bearer ${expired.storeToken}` },
-      }),
-      env,
-    );
-    expect(expiredRes?.status).toBe(401);
+    const reject = async (token: string, storeKey: string, code: string) => {
+      const res = await handleLayerfsGateway(new Request(`${credsA.storeBaseUrl}/stores/${storeKey}/v1/health`, {
+        headers: { Authorization: `Bearer ${token}` },
+      }), env);
+      expect(res?.status).toBe(401);
+      expect(await res?.json()).toMatchObject({ error: { code } });
+    };
+    const forge = (token: string) => token.slice(0, -1) + (token.endsWith("0") ? "1" : "0");
+    for (const role of ["admin", "ro"] as const) {
+      const config = { signingKey: env.LAYERFS_SIGNING_KEY!, storeKey: storeKeyA, origin: "https://joule.example", scope: { role } };
+      const valid = await mintLayerfsCredentials(config);
+      const expired = await mintLayerfsCredentials({ ...config, nowMs: 1_000_000 });
+      await reject(valid.storeToken, storeKeyB, "token_store_mismatch");
+      await reject(expired.storeToken, storeKeyA, "token_expired");
+      await reject(forge(valid.storeToken), storeKeyA, "token_invalid");
+      await reject(forge(valid.storeToken), storeKeyB, "token_invalid");
+      await reject(forge(expired.storeToken), storeKeyA, "token_invalid");
+      await reject(valid.storeToken + ".extra", storeKeyA, "token_invalid");
+    }
+    await reject(credsA.storeToken.replace(`.${storeKeyA}.`, `.${storeKeyA}.0`), storeKeyA, "token_invalid");
+    expect(storeCalls).toHaveLength(1);
 
     const unconfiguredRes = await handleLayerfsGateway(
       new Request(`${credsA.storeBaseUrl}/stores/${storeKeyA}/v1/health`),
