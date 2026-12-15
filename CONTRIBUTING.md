@@ -29,7 +29,7 @@ npm run check
 
 `npm run test:ci` 自动执行测试卫生门禁，包括：禁止过程命名文件、禁止超过 12 秒超时、纯逻辑分流至 `NODE_TESTS`、`workers` 池 36 文件上限，以及 `afterEach` 清理顺序校验；CI 还会输出 Vitest 耗时摘要并校验耗时预算。仅修改 `docs/` 或根目录 5 个说明文档（`README.md`、`AGENTS.md`、`CLAUDE.md`、`CONTRIBUTING.md`、`SECURITY.md`）时跳过 `workers` 检查与 `deploy-workers`，也不会触发 VPS 发布。修改 `workers/README.md` 会触发完整检查。主干代码合并进入 [10 分钟发布窗口](docs/DEPLOY.md#发布)，候选提交通过完整 CI 和真实 staging 验收后自动发布生产。
 
-PR 的「staging e2e」在本地 workerd 验证 Chromium 操作与合成渠道场景。运行入口为 `npm run e2e:local`，依赖安装见[浏览器端到端验证](docs/EVAL.md#浏览器端到端验证)。
+PR 的「staging e2e」并行验证本地 workerd 的无头浏览器操作和合成渠道场景。改动该工作流、部署脚本或 LayerFS 镜像构建文件时，还会从预构建产物组装测试镜像并检查客户端版本，全程不部署。运行入口为 `npm run e2e:local`，依赖安装见[浏览器端到端验证](docs/EVAL.md#浏览器端到端验证)。
 
 ## 测试取舍
 

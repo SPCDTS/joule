@@ -1,4 +1,7 @@
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { layerfsDigest, stagingBuild, verifyLayerfs } from "../scripts/staging-layerfs.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parse } from "jsonc-parser";
@@ -91,6 +94,14 @@ test("线上测试档案独占域名、Worker 和 R2，沿用基础迁移与沙�
   assert.deepEqual(config.migrations, base.migrations);
   assert.deepEqual(config.durable_objects, base.durable_objects);
   const layerfs = config.containers.find(c => c.class_name === "SandboxDO").images.sandbox_layerfs;
+  const env = { STAGING_LAYERFS_DIGEST: "a".repeat(64) };
+  const cached = deploymentConfig(base, staging, env).containers.find(c => c.class_name === "SandboxDO").images.sandbox_layerfs;
+  assert.deepEqual(cached.build_vars, { ...layerfs.build_vars, LAYERFS_BINARIES: "prebuilt" });
+  assert.equal(layerfs.build_vars.LAYERFS_BINARIES, undefined);
+  assert.deepEqual(deploymentConfig(base, await read("../deployments/production.json"), env).containers, base.containers);
+  for (const digest of ["", "a".repeat(63), "z".repeat(64)]) {
+    assert.throws(() => deploymentConfig(base, staging, { STAGING_LAYERFS_DIGEST: digest }), /摘要/);
+  }
   assert.equal(layerfs.build_vars.LAYERFS_BUILDER, "rust:1.85.1-bookworm");
   assert.match(layerfs.build_vars.LAYERFS_BUILD_COMMIT, /^[0-9a-f]{40}$/);
   assert.equal(layerfs.build_vars.LAYERFS_BUILD_DIRTY, "false");
@@ -106,13 +117,41 @@ test("线上测试档案独占域名、Worker 和 R2，沿用基础迁移与沙�
   assert.ok(dockerfile.replace(/\\\r?\n\s*/g, "").includes("chmod u+s /usr/bin/fusermount3 && ln -snf /proc/mounts /etc/mtab"));
   assert.ok(entrypoint.replace(/\s+/g, " ").includes("if [ -r /proc/mounts ]; then if [ ! -L /etc/mtab ] || [ ! -r /etc/mtab ]; then ln -snf /proc/mounts /etc/mtab || true"));
   const declaredArgs = new Set([...dockerfile.matchAll(/^ARG\s+([A-Z0-9_]+)/gm)].map(m => m[1]));
-  for (const key of Object.keys(layerfs.build_vars)) {
+  for (const key of Object.keys(cached.build_vars)) {
     assert.ok(declaredArgs.has(key), `Dockerfile.layerfs 缺少 ARG ${key}`);
   }
   assert.match(dockerfile, /^ARG\s+LAYERFS_BUILD_DIRTY=false\b/m);
   const commitBuild = dockerfile.match(/if \[ -n "\$\{LAYERFS_BUILD_COMMIT:-\}" \]; then([\s\S]*?)\n\s*else\b/)?.[1] ?? "";
   const cargoStatement = commitBuild.replace(/\\\r?\n/g, " ").split(";").find(stmt => /\bcargo\s+build\b/.test(stmt)) ?? "";
   assert.match(cargoStatement, /\bLAYERFS_BUILD_DIRTY=false\b/);
+});
+
+test("预构建校验绑定提交、两份 amd64 二进制和跨任务摘要", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "staging-layerfs-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const cli = join(dir, "layerfs"), daemon = join(dir, "layerfs-daemon"), commit = join(dir, "layerfs.commit");
+  const elf = Buffer.alloc(64);
+  elf.set([0x7f, 0x45, 0x4c, 0x46, 2, 1]);
+  elf.writeUInt16LE(62, 18);
+  await writeFile(commit, stagingBuild.LAYERFS_BUILD_COMMIT + "\n");
+  await writeFile(cli, elf);
+  await assert.rejects(layerfsDigest(dir), { code: "ENOENT" });
+  await writeFile(daemon, elf);
+  const digest = await layerfsDigest(dir);
+  await verifyLayerfs(dir, digest);
+  for (const path of [cli, daemon]) {
+    await writeFile(path, Buffer.concat([elf, Buffer.of(1)]));
+    await assert.rejects(verifyLayerfs(dir, digest), /摘要/);
+    await writeFile(path, elf);
+  }
+  await writeFile(commit, "0".repeat(40) + "\n");
+  await assert.rejects(layerfsDigest(dir), /提交号/);
+  elf.writeUInt16LE(183, 18);
+  await writeFile(daemon, elf);
+  await assert.rejects(layerfsDigest(dir), /amd64/);
+  await rm(daemon);
+  await symlink(cli, daemon);
+  await assert.rejects(layerfsDigest(dir), /普通文件/);
 });
 
 test("staging 沙箱保留验收和清理错误", async () => {

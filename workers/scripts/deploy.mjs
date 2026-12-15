@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { ensureCloudflareClient } from './cloudflare-client.mjs';
 import { parse } from 'jsonc-parser';
+import { stagingBuild, verifyLayerfs } from './staging-layerfs.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -39,11 +40,11 @@ export function deploymentConfig(base, profile, env = {}) {
     config.containers = structuredClone(base.containers);
     const image = config.containers?.find(c => c.class_name === 'SandboxDO')?.images?.sandbox_layerfs;
     if (!image?.dockerfile) throw Error('测试环境缺少 LayerFS 构建入口');
-    image.build_vars = {
-      LAYERFS_BUILDER: 'rust:1.85.1-bookworm',
-      LAYERFS_BUILD_COMMIT: 'a6c6499591f57085d6ba4274e0d1d6b13ec7b4b8',
-      LAYERFS_BUILD_DIRTY: 'false',
-    };
+    image.build_vars = { ...stagingBuild };
+    if (env.STAGING_LAYERFS_DIGEST !== undefined) {
+      if (!/^[0-9a-f]{64}$/.test(env.STAGING_LAYERFS_DIGEST)) throw Error('缺少有效的 LayerFS 预构建摘要');
+      image.build_vars.LAYERFS_BINARIES = 'prebuilt';
+    }
   }
   return config;
 }
@@ -67,6 +68,9 @@ export async function prepareDeployment(profilePath, registerClient = false, env
   if (errors.length) throw new Error('wrangler.jsonc 无效');
   const profile = JSON.parse(await readFile(resolve(root, profilePath), 'utf8'));
   const config = deploymentConfig(base, profile, env);
+  if (config.name === 'joule-staging' && env.STAGING_LAYERFS_DIGEST !== undefined) {
+    await verifyLayerfs(resolve(root, 'sandbox/layerfs-prebuilt'), env.STAGING_LAYERFS_DIGEST);
+  }
   if (registerClient) config.vars.DEVICE_CLOUDFLARE_OAUTH_CLIENT_ID = await ensureCloudflareClient(config.vars, env);
   const path = resolve(root, 'wrangler.deploy.json');
   await writeFile(path, JSON.stringify(config, null, 2) + '\n', 'utf8');

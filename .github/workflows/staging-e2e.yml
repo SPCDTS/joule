@@ -44,10 +44,8 @@ jobs:
       - run: npm --prefix workers ci
       - run: npm --prefix e2e ci --no-audit --no-fund
       - working-directory: e2e
-        run: npx --no-install playwright install --with-deps chromium
+        run: npx --no-install playwright install --with-deps --only-shell chromium
       - run: npm run e2e:local
-      - name: Run synthetic channel and delegation scenarios
-        run: npm run eval -- run --out .scratch/e2e-agent-evals
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -55,16 +53,106 @@ jobs:
           path: |
             e2e/.e2e/junit.xml
             e2e/.e2e/summary.md
-            .scratch/e2e-agent-evals/report.html
           include-hidden-files: true
           retention-days: 7
+
+  evaluations:
+    name: Synthetic channel and delegation scenarios
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm --prefix workers ci
+      - run: npm run eval -- run --out .scratch/e2e-agent-evals
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: agent-evals
+          path: .scratch/e2e-agent-evals/report.html
+          include-hidden-files: true
+          retention-days: 7
+
+  layerfs:
+    name: Prepare staging LayerFS
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      digest: ${{ steps.binaries.outputs.digest }}
+      artifact: staging-layerfs-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - id: plan
+        shell: bash
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            git diff --quiet HEAD^1 HEAD -- .github/workflows/staging-e2e.yml workers/scripts/{deploy,deploy-staging,staging-layerfs}.mjs workers/sandbox/Dockerfile.layerfs && exit 0
+          fi
+          echo "prepare=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@v4
+        if: steps.plan.outputs.prepare == 'true'
+        with:
+          node-version: 24
+      - uses: actions/cache@v4
+        id: cache
+        if: steps.plan.outputs.prepare == 'true'
+        with:
+          path: .scratch/staging-layerfs
+          key: staging-layerfs-linux-amd64-${{ hashFiles('workers/scripts/staging-layerfs.mjs', 'workers/sandbox/Dockerfile.layerfs') }}
+      - id: binaries
+        if: steps.plan.outputs.prepare == 'true'
+        run: node workers/scripts/staging-layerfs.mjs ${{ steps.cache.outputs.cache-hit == 'true' && 'verify' || 'build' }}
+      - uses: actions/upload-artifact@v4
+        if: steps.plan.outputs.prepare == 'true'
+        with:
+          name: staging-layerfs-${{ github.run_attempt }}
+          path: .scratch/staging-layerfs/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 7
+
+  layerfs-image:
+    name: Check the staging image without deploying
+    if: github.event_name == 'pull_request' && needs.layerfs.outputs.digest != ''
+    needs: layerfs
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm --prefix workers ci
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.layerfs.outputs.artifact }}
+          path: workers/sandbox/layerfs-prebuilt
+      - name: Build and run LayerFS from the staging configuration
+        shell: bash
+        env:
+          STAGING_LAYERFS_DIGEST: ${{ needs.layerfs.outputs.digest }}
+        run: |
+          node workers/scripts/deploy.mjs deployments/staging.json --prepare-only
+          mapfile -t args < <(jq -r '.containers[] | select(.class_name=="SandboxDO") | .images.sandbox_layerfs.build_vars | to_entries[] | "--build-arg", "\(.key)=\(.value)"' workers/wrangler.deploy.json)
+          [[ " ${args[*]} " == *" LAYERFS_BINARIES=prebuilt "* ]]
+          docker build --platform linux/amd64 "${args[@]}" -f workers/sandbox/Dockerfile.layerfs -t staging-layerfs-check workers/sandbox
+          docker run --rm --network none --entrypoint layerfs staging-layerfs-check --version
 
   staging:
     name: Deploy and verify staging
     if: github.event_name == 'workflow_dispatch' && github.ref_type == 'branch'
     outputs:
       verified: ${{ steps.verify.outputs.commit }}
-    needs: browser
+    needs: [browser, evaluations, layerfs]
     runs-on: ubuntu-latest
     timeout-minutes: 35
     environment:
@@ -83,7 +171,7 @@ jobs:
       - run: npm --prefix workers ci
       - run: npm --prefix e2e ci --no-audit --no-fund
       - working-directory: e2e
-        run: npx --no-install playwright install --with-deps chromium
+        run: npx --no-install playwright install --with-deps --only-shell chromium
       - name: Respect the staging experiment lock
         env:
           PAUSED: ${{ vars.STAGING_PAUSED }}
@@ -97,6 +185,10 @@ jobs:
             echo "::error::手动部署实验分支前请先将 joule-staging 的 STAGING_PAUSED 设为 true。"
             exit 1
           fi
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.layerfs.outputs.artifact }}
+          path: workers/sandbox/layerfs-prebuilt
       - name: Prepare browser login for this deployment
         env:
           PROMOTION: ${{ inputs.promotion }}
@@ -117,6 +209,7 @@ jobs:
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          STAGING_LAYERFS_DIGEST: ${{ needs.layerfs.outputs.digest }}
           STAGING_LAYERFS_STORE_TOKEN: ${{ secrets.STAGING_LAYERFS_STORE_TOKEN }}
           STAGING_LAYERFS_SIGNING_KEY: ${{ secrets.STAGING_LAYERFS_SIGNING_KEY }}
           STAGING_DEEPSEEK_API_KEY: ${{ secrets.STAGING_DEEPSEEK_API_KEY }}
