@@ -93,6 +93,8 @@ export function sandboxIssueDiagDetail(error: unknown): Record<string, DiagDetai
 
 export type RuntimeResetOptions = {
   defaultAlreadyUnmounted?: boolean;
+  subMountsAlreadyUnmounted?: boolean;
+  recoveredSubMounts?: boolean;
   forceDestroy?: boolean;
   retainedSubMount?: string;
   duringSetup?: boolean;
@@ -144,6 +146,7 @@ export class WorkspaceManager {
     gcLayerfs?(options: { dryRun: boolean; graceMs: number }): Promise<{ scanned: number; candidates: number; deleted: number }>;
     layerfsQuotaSummary?(): Promise<{ metrics: { putRejectedQuota: number } } | null>;
     canRecoverDetach?(): boolean;
+    beforeDestroy?(options?: { discardSubMounts?: boolean }): Promise<RuntimeResetOptions | void>;
     resetRuntime(options?: RuntimeResetOptions): Promise<unknown>; runtimeReady(): boolean; runtimeRunning?(): boolean;
     exportOutput?(relativePath: string, bytes: Uint8Array): Promise<ExportedOutput>; discardOutput?(ref: string): Promise<void>;
     onScratchChanged?(): Promise<void>; onDiag?(input: { level?: "warn" | "error"; event: string; stage?: string; error?: unknown; code?: string; detail?: Record<string, string | number | boolean | null> }): void;
@@ -436,6 +439,9 @@ export class WorkspaceManager {
     this.ensureTables();
     return Boolean(this.deps.storage.sql.exec("SELECT 1 FROM workspace_ops WHERE state='committed' LIMIT 1").toArray()[0]);
   }
+  mountedCredsExpiry(): number | null {
+    return this.mountedCredsExpiresAt;
+  }
   clearHydrated(): void {
     this.clearRuntimeState();
   }
@@ -443,7 +449,6 @@ export class WorkspaceManager {
     this.hydrated = true;
     this.cleanContainerOnly = false;
     if (expiresAt !== undefined) this.mountedCredsExpiresAt = expiresAt;
-    if (typeof expiresAt === "number") this.deps.onStoreConnected?.(expiresAt);
   }
   serialReady<T>(work: () => Promise<T>): Promise<T> {
     return this.serial(async () => {
@@ -521,10 +526,12 @@ export class WorkspaceManager {
     this.clearRuntimeState();
     return { unmounted: true };
   }
-  private async prepareDestroy(discard: boolean, timeoutMs: number): Promise<RuntimeResetOptions> {
+  private async prepareDestroy(discard: boolean, timeoutMs: number, discardSubMounts?: boolean): Promise<RuntimeResetOptions> {
+    const pre = await this.deps.beforeDestroy?.({ discardSubMounts });
     const result = await this.runUnmountStrict(discard, timeoutMs, true);
-    if (result.forceDestroy) return { forceDestroy: true };
-    return result.unmounted ? { defaultAlreadyUnmounted: true } : {};
+    const base = pre ? { ...pre } : {};
+    if (result.forceDestroy) return { ...base, forceDestroy: true };
+    return result.unmounted ? { ...base, defaultAlreadyUnmounted: true } : base;
   }
   unmountForDestroy(discard: boolean): Promise<RuntimeResetOptions> {
     return this.serial(() => this.prepareDestroy(discard, 18_000));
@@ -639,6 +646,7 @@ export class WorkspaceManager {
             return { status: "cancelled" };
           }
           this.markHydrated(expiresAt ?? null);
+          if (typeof expiresAt === "number") this.deps.onStoreConnected?.(expiresAt);
           return await finishOutcome({ status: "warmed", mode: "mounted", ...(this.mountedCredsExpiresAt !== null ? { expiresAt: this.mountedCredsExpiresAt } : {}) });
         }
         this.clearRuntimeState();
@@ -1452,7 +1460,7 @@ export class WorkspaceManager {
   }
   resetLayerfs<T>(onReset: () => Promise<T>): Promise<T> {
     return this.serial(async () => {
-      const options = await this.prepareDestroy(true, 15_000);
+      const options = await this.prepareDestroy(true, 15_000, true);
       this.ensureTables();
       await this.deps.resetRuntime({ ...options, discardSubMounts: true });
       const result = await onReset();
@@ -1463,7 +1471,7 @@ export class WorkspaceManager {
   purge(options: { discard?: boolean } = {}): Promise<{ clearedScratch: boolean; reset: boolean }> {
     return this.serial(async () => {
       const discard = options.discard ?? true;
-      const teardown = await this.prepareDestroy(discard, 18_000);
+      const teardown = await this.prepareDestroy(discard, 18_000, discard);
       const reset = this.mode() === "layerfs" ? Boolean(await this.deps.resetRuntime({ ...teardown, discardSubMounts: discard })) : undefined;
       this.ensureTables();
       const row = this.deps.storage.sql.exec<ScratchRow>("SELECT record_json, expires_at FROM workspace_scratch WHERE id=1").toArray()[0];

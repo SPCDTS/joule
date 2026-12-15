@@ -4458,6 +4458,43 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
       errors.push({ errorClass: "cli_busy", cliCode: "Busy" });
       await expect(inst.inspectBranch({ branch })).rejects.toThrow("persistence_failed");
       expect(calls).toEqual(["layerfsBranchInspect"]);
+      const remount = vi.fn(async () => ({ mounted: true, path: "/workspace" }));
+      const statusMounted = vi.fn(async () => ({ project: "workspace", branch, mounted: true, dirty: false, changesCount: 0, headCommit: null, branchMoved: false, mountName: "ws" }));
+      const wsHost = inst as unknown as { client: object; workspace: WorkspaceManager; ready: boolean };
+      Object.assign(wsHost.client, { layerfsRemount: remount, layerfsBranchStatus: statusMounted });
+      wsHost.ready = true;
+      wsHost.workspace.markHydrated(Date.now() + 30_000);
+      const expiringRes = await inst.refreshBranchMount({ branch });
+      expect(expiringRes).toMatchObject({ status: "remounted", remountedCount: 1 });
+      expect(wsHost.workspace.isHydratedReady()).toBe(false);
+      expect(wsHost.workspace.mountedCredsExpiry()).toBeNull();
+      const freshExpiry = Date.now() + 600_000;
+      wsHost.workspace.markHydrated(freshExpiry);
+      const freshRes = await inst.refreshBranchMount({ branch });
+      expect(freshRes).toMatchObject({ status: "remounted", remountedCount: 1 });
+      expect(wsHost.workspace.isHydratedReady()).toBe(true);
+      expect(wsHost.workspace.mountedCredsExpiry()).toBe(freshExpiry);
+      const subHost = inst as unknown as { getOrCreateSubMountEntry(record: object): { client: object; workspace: WorkspaceManager } };
+      const subEntry = subHost.getOrCreateSubMountEntry({
+        mountKey: "sub-remount", mountName: "ws_sub_rm", mountPath: "/workspaces/m/subrm", project: "workspace", branch: "sa-sub-rm",
+        forkFrom: "work", readOnly: false, createdAt: Date.now(),
+      });
+      Object.assign(subEntry.client, {
+        layerfsBranchStatus: async () => ({ project: "workspace", branch: "sa-sub-rm", mounted: true, dirty: false, changesCount: 0, headCommit: null, branchMoved: false, mountName: "ws_sub_rm" }),
+        layerfsRemount: async () => ({ mounted: true, path: "/workspaces/m/subrm" }),
+      });
+      const subFreshExpiry = Date.now() + 500_000;
+      subEntry.workspace.markHydrated(subFreshExpiry);
+      const scopedSentinel = Date.now() + 999_000;
+      host.storeCredsExpiresAt = scopedSentinel;
+      await inst.refreshBranchMount({ branch: "sa-sub-rm" });
+      expect(subEntry.workspace.mountedCredsExpiry()).toBe(subFreshExpiry);
+      expect(host.storeCredsExpiresAt).toBe(scopedSentinel);
+      subEntry.workspace.clearHydrated();
+      await inst.refreshBranchMount({ branch: "sa-sub-rm" });
+      expect(subEntry.workspace.mountedCredsExpiry()).toBeNull();
+      expect(subEntry.workspace.isHydratedReady()).toBe(false);
+      expect(host.storeCredsExpiresAt).toBe(scopedSentinel);
     });
   });
 
@@ -4465,8 +4502,8 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     await runInDurableObject(env.SANDBOX.getByName("retained-layerfs"), async (inst, state) => {
       const host = inst as unknown as {
         env: object; client: object; workspace: WorkspaceManager; activeOps: number; storeCredsExpiresAt: number | null;
-        subMounts: Map<string, object>;
-        getOrCreateSubMountEntry(record: object): { client: object };
+        ready: boolean; subMounts: Map<string, object>;
+        getOrCreateSubMountEntry(record: object): { client: object; workspace: WorkspaceManager };
       };
       Object.assign(host.env, { PUBLIC_ORIGIN: "https://joule.test", LAYERFS_STORE: { fetch: async () => Response.json({}) }, LAYERFS_STORE_TOKEN: "tok", LAYERFS_SIGNING_KEY: "key" });
       await inst.setStorageMode("layerfs");
@@ -4479,8 +4516,15 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
       const onDiag = vi.fn();
       Object.assign((host.workspace as unknown as { deps: object }).deps, { onDiag });
       await expect(host.workspace.unmountOnly()).rejects.toThrow("workspace_conflict");
+      host.ready = true;
+      host.workspace.markHydrated(Date.now() + 600_000);
+      unmount.mockClear();
       host.activeOps = 1;
-      await expect(inst.resetRuntime()).rejects.toThrow("workspace_conflict");
+      await expect(inst.resetRuntime()).rejects.toThrow("operation_conflict");
+      await expect(inst.resetLayerfs()).rejects.toThrow("operation_conflict");
+      await expect(inst.purge()).rejects.toThrow("operation_conflict");
+      expect(unmount).not.toHaveBeenCalled();
+      expect(host.workspace.isHydratedReady()).toBe(true);
       host.activeOps = 0;
       for (const issue of [
         ...["Busy", "InUse", "MountsActive", "Dirty", "Conflict"].map(cliCode => ({ cliCode })),
@@ -4502,10 +4546,20 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
         layerfsUnmount: subUnmount, layerfsMount: mount,
         readFile: async () => ({ text: "restarted", startLine: 1, endLine: 1, totalLines: 1 }),
       });
+      host.ready = true;
+      host.workspace.markHydrated(Date.now() + 600_000);
+      unmount.mockClear();
       subUnmount.mockResolvedValueOnce({ ...retained, cliCode: "Dirty" });
       await expect(inst.resetLayerfs()).rejects.toThrow("workspace_conflict");
+      expect(unmount).not.toHaveBeenCalled();
+      expect(host.workspace.isHydratedReady()).toBe(true);
       expect(destroy).not.toHaveBeenCalled();
       expect(host.subMounts.size).toBe(1);
+      subUnmount.mockResolvedValueOnce({ ...retained, cliCode: "Dirty" });
+      await expect(inst.purge({ discard: false })).rejects.toThrow("workspace_conflict");
+      expect(unmount).not.toHaveBeenCalled();
+      expect(host.workspace.isHydratedReady()).toBe(true);
+      expect(destroy).not.toHaveBeenCalled();
       subUnmount.mockClear();
       await expect(inst.readFile("app.ts", { mountKey: "sub" })).resolves.toMatchObject({ text: "restarted" });
       expect(subUnmount).toHaveBeenCalledTimes(1);
