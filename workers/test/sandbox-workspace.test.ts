@@ -3,13 +3,13 @@ import { abortAllDurableObjects, createExecutionContext, env, evictDurableObject
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { extractLayerfsCliFailure, normalizeToolPath, parseCommitFailure, parseWorkspaceSetupFailure, SandboxError, sandboxPath } from "../src/sandbox/client";
-import { handleLayerfsGateway, LAYERFS_BUCKET_NAME, layerfsR2Prefix, layerfsStoreKey, mintLayerfsCredentials } from "../src/sandbox/layerfs-gateway";
+import { handleLayerfsGateway, inspectLayerfsStoreGcIntents, LAYERFS_BUCKET_NAME, layerfsR2Prefix, layerfsStoreKey, mintLayerfsCredentials } from "../src/sandbox/layerfs-gateway";
 import { deriveLayerfsBranchId } from "../src/sandbox/layerfs-identity";
 import type { LayerfsQuotaLedger } from "../src/sandbox/layerfs-quota-ledger";
 import { nativeSandboxClient, type NativeContainer, type NativeFiles } from "../src/sandbox/native";
 import { ObjectFiles, cleanupTemporaryObjects, persistentFileKey, temporaryFileRef } from "../src/sandbox/object-files";
 import { SandboxDO, createWorkspaceAdminApi } from "../src/sandbox/do";
-import { WorkspaceManager } from "../src/sandbox/workspace";
+import { isRetainedClose, WorkspaceManager } from "../src/sandbox/workspace";
 import { resetDiagRateLimiterForTest } from "../src/shared/diagnostics";
 import { sha256Hex } from "../src/shared/hash";
 import { defaultSandboxId, SANDBOX_RESOURCE_LIMIT } from "../src/sandbox/resources";
@@ -4225,6 +4225,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
       const pwPolicy = defaultSandboxLifecyclePolicy();
       pwPolicy.prewarm.enabled = true;
       pwPolicy.prewarm.cooldownMs = 5_000;
+      pwPolicy.prewarm.credentialTtlMs = 180_000;
       await reg.putOpsSettings({ ...pwSnap.value, sandbox: pwPolicy }, pwSnap.revision);
       await sbx.invalidateLifecyclePolicy();
 
@@ -4255,6 +4256,29 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
       expect(afterPw2Alarm.phase).toBe("stopped");
       expect(afterPw2Alarm.prewarmWasted).toBe(2);
       expect(afterPw2Alarm.prewarmExtraSec).toBe(240);
+
+      for (const retry of [false, true]) {
+        now += 10_000;
+        const boot = now;
+        expect(await sbx.prewarm({ threadId: "owner" })).toMatchObject({ status: "warmed", mode: "mounted", expiresAt: boot + 180_000 });
+        now = boot + 97_000;
+        await sbx.readFile("active.txt");
+        expect((await sbx.lifecycleStatus()).idleExpiresAt).toBe(boot + 277_000);
+        expect(await getAlarm()).toBe(boot + 120_000);
+        const beforeRecycle = unmount.mock.calls.length;
+        now = boot + 120_000;
+        if (retry) vi.spyOn(fakeContainer, "destroy").mockRejectedValueOnce(new Error("destroy failed"));
+        expect(await runDurableObjectAlarm(sbx)).toBe(true);
+        expect(unmount).toHaveBeenCalledTimes(beforeRecycle + 1);
+        if (retry) {
+          expect(await getAlarm()).toBe(now + 30_000);
+          now += 30_000;
+          await runDurableObjectAlarm(sbx);
+        }
+        expect(destroyReasons.at(-1)).toBe("daemon credentials expiring");
+        expect(running).toBe(false);
+        expect(await getAlarm()).toBeNull();
+      }
 
       // 4. Busy deferral (activeOps > 0) does not stop in-flight op and reschedules +5s; branch ops refresh deadline
       now += 10_000;
@@ -4397,6 +4421,109 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     }
   });
 
+  it("closes an expired prewarm after diff and reclaim without daemon sync, then persists across a cold restart and DELETE", async () => {
+    const boot = Math.ceil(Date.now() / 1000) * 1000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(boot);
+    const resources = env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner");
+    const resource = await resources.create("owner", "ttl-close", { storage: "layerfs" });
+    const sbx = env.SANDBOX.getByName(resource.name);
+    const storeKey = layerfsStoreKey(`workspace:${sbx.id}`);
+    const stackId = "31" + "ab".repeat(16), branch = "sa-reclaim";
+    const entries: Array<{ seq: number; kind: string; payload: object }> = [];
+    const append = (kind: string, payload: object) => entries.push({ seq: entries.length + 1, kind, payload });
+    append("initialize_layerstack", { layer_stack: { id: stackId, name: "workspace" } });
+    const bindings = {
+      PUBLIC_ORIGIN: "https://joule.test", LAYERFS_SIGNING_KEY: "key", LAYERFS_STORE_TOKEN: "store-token",
+      LAYERFS_STORE: { async fetch(input: RequestInfo | URL, init?: RequestInit) {
+        const req = new Request(input, init);
+        const path = new URL(req.url).pathname;
+        if (path.endsWith("/v1/open")) return Response.json({ incarnation: 1, head_seq: entries.length });
+        if (path.endsWith("/v1/sync")) return Response.json({ incarnation: 1, head_seq: entries.length, entries, has_more: false, reset_required: false });
+        if (path.endsWith("/v1/gc/run")) return Response.json({});
+        const { op, op_id } = await req.json() as { op: string; op_id: string };
+        append(op, { op_id });
+        return Response.json({ op, result: { released: true }, head_seq: entries.length, change_entries: entries.slice(-1) });
+      } } as unknown as Fetcher,
+    };
+    const gateway = async (token: string, body?: object) => (await handleLayerfsGateway(new Request(
+      `${bindings.PUBLIC_ORIGIN}/_internal/layerfs/stores/${storeKey}/v1/${body ? "history/op" : "sync"}`, {
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        ...(body ? { method: "POST", body: JSON.stringify(body) } : {}),
+      }), { ...env, ...bindings }))!;
+    let daemonToken = "", cliToken = "", mountSeq = 0, daemonSyncs = 0, removed = false;
+    let committed = "seed", local = "";
+    const destroy = vi.fn(async () => { container.running = false; local = ""; });
+    const container = { running: false, destroy, async setInactivityTimeout() {} };
+    const policy = defaultSandboxLifecyclePolicy();
+    Object.assign(policy.prewarm, { enabled: true, credentialTtlMs: 180_000 });
+    await runInDurableObject(sbx, async (inst, state) => {
+      const host = inst as unknown as { env: object; client: object; ready: boolean };
+      Object.assign(host.env, bindings);
+      await inst.setStorageMode("layerfs");
+      Object.defineProperty(state, "container", { configurable: true, value: container });
+      Object.assign(host, { layerfsInitializedFlag: true, loadSandboxPolicy: async () => policy });
+      Object.assign(host.client, {
+        async layerfsMount(cfg: { storeToken: string }) {
+          container.running = host.ready = true;
+          daemonToken = cliToken = cfg.storeToken;
+          local = committed;
+          mountSeq = append("gc_register", {
+            op_id: (entries.length + 1).toString(16).padStart(32, "0"), state: "live", kind: "mount",
+            scope_kind: "branch", scope_id: deriveLayerfsBranchId(stackId, "work"), branch: "work",
+          });
+          return { mounted: true, path: "/workspace" };
+        },
+        async layerfsRefreshStoreCredentials(cfg: { storeToken: string }) { cliToken = cfg.storeToken; },
+        async layerfsBranchDiff() {
+          expect((await gateway(cliToken)).status).toBe(200);
+          return { items: [] };
+        },
+        async layerfsBranchInspect() { return { project: "workspace", branch, branchId: deriveLayerfsBranchId(stackId, branch), exists: !removed }; },
+        async layerfsBranchRemove() {
+          append("remove_branch", { branch });
+          removed = true;
+          return { branch, removed };
+        },
+        async layerfsUnmount() {
+          const res = await gateway(daemonToken, { op: "gc_release", op_id: mountSeq.toString(16).padStart(32, "0") });
+          const reply = await res.json() as { head_seq: number; change_entries?: unknown; result?: { released: boolean } };
+          if (reply.head_seq > mountSeq + 1 && "change_entries" in reply) {
+            daemonSyncs++;
+            expect((await gateway(daemonToken)).status).toBe(200);
+          }
+          return { unmounted: res.ok && reply.result?.released === true, stillMounted: false };
+        },
+        async readFile() { return { text: local, startLine: 1, endLine: 1, totalLines: 1 }; },
+        async writeFile(_path: string, text: string) { local = text; return { bytes: text.length }; },
+        async layerfsCommit() { committed = local; return { committed: true }; },
+      });
+    });
+    expect(await sbx.prewarm({ threadId: "owner" })).toMatchObject({ status: "warmed", mode: "mounted", expiresAt: boot + 180_000 });
+    const original = daemonToken;
+    clock.mockReturnValue(boot + 97_000);
+    expect(await sbx.readFile("note")).toMatchObject({ text: "seed" });
+    clock.mockReturnValue(boot + 181_000);
+    await sbx.diffBranch({ ref: branch });
+    expect(cliToken).not.toBe(original);
+    expect(daemonToken).toBe(original);
+    await sbx.recoverDeadMountHoldersAndRemoveBranch({
+      branch, expectedStoreKey: storeKey, verifyPreRemove: { mode: "force" }, ownerKind: "shared",
+      ownerDeadProof: { taskNotRunning: true, noSiblingRefs: true },
+    });
+    expect(entries.length).toBeGreaterThan(mountSeq);
+    expect(destroy).not.toHaveBeenCalled();
+    await sbx.writeFile("note", "persisted");
+    expect(daemonSyncs).toBe(0);
+    expect(destroy).toHaveBeenCalledTimes(1);
+    expect(daemonToken).not.toBe(original);
+    expect(entries.slice(-2).map(e => e.kind)).toEqual(["gc_release", "gc_register"]);
+    await sbx.resetRuntime();
+    expect(await sbx.readFile("note")).toMatchObject({ text: "persisted" });
+    expect((await adminFetch("DELETE", `/admin/threads/owner/workspace/resources/${encodeURIComponent(resource.id)}`)).status).toBe(200);
+    expect(container.running).toBe(false);
+    expect(await inspectLayerfsStoreGcIntents(bindings, storeKey)).toMatchObject({ activeIntents: [] });
+  });
+
   it("refreshes scoped Store credentials in place for a surviving container and retries only auth failures once", async () => {
     await runInDurableObject(env.SANDBOX.getByName("surviving-layerfs"), async (inst, state) => {
       const host = inst as unknown as { env: object; storeCredsExpiresAt: number | null };
@@ -4526,6 +4653,68 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
       await expect(inst.writeFile("f.txt", "boom", "op-sub-fail", { mountKey: "sub-remount" })).rejects.toThrow("persistence_failed");
       expect(subUnmountMock).toHaveBeenCalledTimes(1);
       expect(destroyMock).not.toHaveBeenCalled();
+    });
+  });
+
+  it("recovers retained Close only for explicit discard during idle destruction", async () => {
+    const failure = {
+      command: "workspace unmount", cliCode: "Failed", cliDetailCode: "Close", errorClass: "cli_internal", stillMounted: false,
+      cliPhase: "kernel_teardown", exitCode: 1, detail: "teardown custody retained at Close; do not resend",
+    };
+    const matches = (patch: object) => isRetainedClose(new SandboxError("persistence_failed", { ...failure, ...patch }));
+    expect(matches({})).toBe(true);
+    expect(matches({ detail: failure.detail + "; LAYERFS_FUSERMOUNT_UNMOUNT done" })).toBe(true);
+    for (const patch of [
+      { stillMounted: undefined }, { stillMounted: true }, { cliDetailCode: "Detach" }, { cliCode: "Busy" },
+      { signal: "SIGTERM" }, { conflict: {} }, { holders: [{ machine: "host" }] }, { command: "workspace mount" },
+      { errorClass: "timeout" }, { detail: "teardown custody retained at Close" },
+      { detail: failure.detail + "; LAYERFS_FUSERMOUNT_UNMOUNT busy" },
+    ]) expect(matches(patch)).toBe(false);
+    await runInDurableObject(env.SANDBOX.getByName("close-retained"), async (inst, state) => {
+      const host = inst as unknown as {
+        env: object; client: object; workspace: WorkspaceManager; activeOps: number;
+        destroyRuntime(reason: string, label: string, options: object): Promise<boolean>;
+        getOrCreateSubMountEntry(record: object): { client: object; workspace: WorkspaceManager };
+      };
+      Object.assign(host.env, { LAYERFS_STORE: { fetch: async () => Response.json({}) }, LAYERFS_STORE_TOKEN: "tok", LAYERFS_SIGNING_KEY: "key" });
+      await inst.setStorageMode("layerfs");
+      const container = { running: true, destroy: vi.fn(async () => { container.running = false; }) };
+      Object.defineProperty(state, "container", { configurable: true, value: container });
+      const retained = { unmounted: false, ...failure };
+      const unmount = vi.fn(async () => retained);
+      const onDiag = vi.fn();
+      Object.assign(host.client, { layerfsUnmount: unmount });
+      Object.assign((host.workspace as unknown as { deps: object }).deps, { onDiag });
+      await expect(host.workspace.unmountOnly(true)).rejects.toThrow("persistence_failed");
+      await expect(inst.purge({ discard: false })).rejects.toThrow("persistence_failed");
+      unmount.mockResolvedValueOnce({ ...retained, stillMounted: true });
+      await expect(inst.purge()).rejects.toThrow("workspace_conflict");
+      unmount.mockImplementationOnce(async () => { host.activeOps = 1; return retained; });
+      await expect(inst.purge()).rejects.toThrow("persistence_failed");
+      host.activeOps = 0;
+      expect(container.destroy).not.toHaveBeenCalled();
+      expect(onDiag).not.toHaveBeenCalledWith(expect.objectContaining({ event: "workspace_close_custody_recovered" }));
+      const sub = host.getOrCreateSubMountEntry({
+        mountKey: "sub", mountName: "ws_sub", mountPath: "/workspaces/m/sub", project: "workspace", branch: "sa-sub",
+        forkFrom: "work", readOnly: true, createdAt: Date.now(),
+      });
+      Object.assign(sub.client, { layerfsUnmount: unmount });
+      await expect(host.destroyRuntime("explicit_stop", "setup", { duringSetup: true })).rejects.toThrow("workspace_conflict");
+      await expect(inst.purge({ discard: false })).rejects.toThrow("workspace_conflict");
+      expect(container.running).toBe(true);
+      host.workspace.markHydrated(Date.now() + 600_000);
+      sub.workspace.markHydrated(Date.now() + 600_000);
+      onDiag.mockClear();
+      unmount.mockClear();
+      expect(await inst.purge({ discard: true })).toMatchObject({ reset: true });
+      expect(unmount).toHaveBeenCalledTimes(2);
+      expect(container.destroy).toHaveBeenCalledTimes(1);
+      expect(container.running).toBe(false);
+      expect(host.workspace.mountedCredsExpiry()).toBeNull();
+      expect(sub.workspace.mountedCredsExpiry()).toBeNull();
+      expect(onDiag).toHaveBeenCalledExactlyOnceWith({
+        level: "warn", stage: "unmount", event: "workspace_close_custody_recovered", code: "close_retained", detail: { ...failure, discard: true },
+      });
     });
   });
 

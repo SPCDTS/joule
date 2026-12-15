@@ -39,7 +39,7 @@ import { nativeSandboxClient } from "./native";
 import { ObjectFiles, persistentFileKey, temporaryFileRef } from "./object-files";
 import { layerfsMountProbeEnabled, layerfsTimingEnabled, type ColdStart, type LayerfsWarmSummary } from "./startup";
 import { isWorkspaceRunContended, type WorkspaceRunTiming, type WorkspaceTimingSummary } from "./timing";
-import { isRetainedDetach, sandboxIssueDiagDetail, WorkspaceManager, type RuntimeResetOptions, type ScratchStatus, type WorkspaceCancelInput, type WorkspaceOperation, type WorkspaceOperationResult, type WorkspacePrewarmOutcome, type WorkspaceRunResult } from "./workspace";
+import { isRetainedClose, isRetainedDetach, sandboxIssueDiagDetail, WorkspaceManager, type RuntimeResetOptions, type ScratchStatus, type WorkspaceCancelInput, type WorkspaceOperation, type WorkspaceOperationResult, type WorkspacePrewarmOutcome, type WorkspaceRunResult } from "./workspace";
 
 export type SandboxRunWithTimingResult =
   | { outcome: { status: "committed"; result: WorkspaceOperationResult }; timing: WorkspaceRunTiming }
@@ -978,11 +978,17 @@ export class SandboxDO extends DurableObject<Env> {
     this.resetIdleStopBackoff();
     this.lastRealActivityAt = this.ctx.container?.running ? Math.max(this.lastRealActivityAt, at) : 0;
   }
+  private daemonRecycleDeadline(): number | null {
+    return this.daemonCredsExpiresAt === null ? null : this.daemonCredsExpiresAt - 60_000;
+  }
   private effectiveIdleDeadline(state: SandboxLifecycleState, containerRunning: boolean): number | null {
     if (!containerRunning) return null;
     const epDeadline = episodeIdleDeadline(state.episode);
     const touchDeadline = this.lastRealActivityAt > 0 ? this.lastRealActivityAt + SandboxDO.IDLE_MS : null;
-    return Math.max(epDeadline ?? 0, touchDeadline ?? 0, this.idleStopBackoffUntil ?? 0) || null;
+    const idle = Math.max(epDeadline ?? 0, touchDeadline ?? 0) || null;
+    const recycle = this.currentStorage === "layerfs" ? this.daemonRecycleDeadline() : null;
+    const deadline = recycle === null ? idle : Math.min(idle ?? recycle, recycle);
+    return Math.max(deadline ?? 0, this.idleStopBackoffUntil ?? 0) || null;
   }
   private computeNextAlarmAt(state: SandboxLifecycleState, containerRunning: boolean, floor?: number | null): number | null {
     const scratchExpiry = this.workspace.nextScratchExpiry();
@@ -1051,6 +1057,8 @@ export class SandboxDO extends DurableObject<Env> {
     if (deadline === null || now < deadline) {
       return { expired: false, settled: false };
     }
+    const recycle = this.currentStorage === "layerfs" ? this.daemonRecycleDeadline() : null;
+    const destroyReason = recycle !== null && deadline >= recycle ? "daemon credentials expiring" : "idle timeout reached";
     const { stopped, failed } = await this.workspace.stopIfIdle(
       async () => {
         if (this.activeOps > 0 || this.prewarmInFlightPromise || this.workspace.isPrewarmInFlight()) return false;
@@ -1059,7 +1067,7 @@ export class SandboxDO extends DurableObject<Env> {
         const latestDeadline = this.effectiveIdleDeadline(latest, true);
         return latestDeadline !== null && Date.now() >= latestDeadline;
       },
-      opts => this.destroyRuntime("observed_stopped", "idle timeout reached", opts),
+      opts => this.destroyRuntime("observed_stopped", destroyReason, opts),
     ).catch(() => ({ stopped: false, failed: true }));
     if (stopped || !this.ctx.container?.running) this.resetIdleStopBackoff();
     if (stopped) {
@@ -1781,7 +1789,8 @@ export class SandboxDO extends DurableObject<Env> {
     });
   }
   private isDaemonCredsExpiring(now = Date.now()): boolean {
-    return this.daemonCredsExpiresAt === null || now >= this.daemonCredsExpiresAt - 60_000;
+    const deadline = this.daemonRecycleDeadline();
+    return deadline === null || now >= deadline;
   }
   private async refreshStoreCredentials(): Promise<void> {
     const needed = () => !this.storeCredsExpiresAt || this.storeCredsExpiresAt <= Date.now() + 60_000;
@@ -2761,8 +2770,8 @@ export class SandboxDO extends DurableObject<Env> {
     client: SandboxClient,
     opts: { mountName: string; mountPath: string; discard: boolean },
     deadline: number,
-    canRecover: () => boolean,
     onSuccess: () => void,
+    duringSetup = false,
   ): Promise<boolean> {
     const rem = deadline - Date.now();
     if (rem <= 250 || !client.layerfsUnmount) {
@@ -2798,7 +2807,15 @@ export class SandboxDO extends DurableObject<Env> {
       onSuccess();
       return false;
     } catch (error) {
-      const retained = canRecover() && isRetainedDetach(error);
+      if (!duringSetup && this.activeOps === 0 && opts.discard === true && isRetainedClose(error)) {
+        onSuccess();
+        logDiag(this.env, this.ctx, {
+          level: "warn", subsystem: "sandbox", actor: this.alertScope(), event: "workspace_close_custody_recovered", code: "close_retained",
+          detail: { label, command: "workspace unmount", ...sandboxIssueDiagDetail(error), discard: true },
+        });
+        return true;
+      }
+      const retained = this.activeOps <= (duringSetup ? 1 : 0) && isRetainedDetach(error);
       logDiag(this.env, this.ctx, {
         level: "warn",
         subsystem: "sandbox",
@@ -2829,7 +2846,6 @@ export class SandboxDO extends DurableObject<Env> {
             sub.client,
             { mountName: sub.mountName, mountPath: sub.mountPath, discard: options.discardSubMounts ?? sub.readOnly },
             deadline,
-            () => this.activeOps === 0,
             () => sub.workspace.clearHydrated(),
           ));
         });
@@ -2860,8 +2876,8 @@ export class SandboxDO extends DurableObject<Env> {
               sub.client,
               { mountName: sub.mountName, mountPath: sub.mountPath, discard: options.discardSubMounts ?? sub.readOnly },
               deadline,
-              canRecover,
               () => sub.workspace.clearHydrated(),
+              options.duringSetup,
             );
             if (retained) recovered = true;
           }
@@ -2873,8 +2889,8 @@ export class SandboxDO extends DurableObject<Env> {
           this.client,
           { mountName: "ws", mountPath: WORKSPACE_ROOT, discard: Boolean(this.storeBinding?.readOnly) },
           deadline,
-          canRecover,
           () => this.workspace.clearHydrated(),
+          options.duringSetup,
         );
         if (retained) recovered = true;
       }
@@ -2899,11 +2915,11 @@ export class SandboxDO extends DurableObject<Env> {
         this.ready = false;
         this.bootedInstance = null;
         this.storeCredsExpiresAt = null;
-        this.daemonCredsExpiresAt = null;
         this.prewarmLease = null;
         ++this.runtimeGeneration;
         const running = Boolean(c?.running);
         if (running) await c!.destroy(destroyReason);
+        this.daemonCredsExpiresAt = null;
         this.lastRealActivityAt = 0;
         this.resetIdleStopBackoff();
         this.workspace.clearHydrated();

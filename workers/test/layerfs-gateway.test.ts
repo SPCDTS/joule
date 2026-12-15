@@ -338,6 +338,75 @@ describe("layerfs-gateway", () => {
     expect(unconfiguredRes?.status).toBe(503);
   });
 
+  it("limits expired Store tokens to owned live mount teardown for 30 minutes and omits piggybacked changes", async () => {
+    const storeKey = layerfsStoreKey("teardown");
+    const stackId = "31" + "ab".repeat(16), branch = "sa-test", branchId = deriveLayerfsBranchId(stackId, branch);
+    const config = { storeKey, origin: "https://joule.example", signingKey: "signing-key", ttlMs: 180_000 };
+    const live = "aa".repeat(16), foreign = "bb".repeat(16), removal = "cc".repeat(16), project = "dd".repeat(16);
+    const entries = [live, foreign, removal, project].map((op_id, i) => ({
+      seq: i + 1, kind: "gc_register", payload: {
+        op_id, state: "live", kind: op_id === removal ? "removal" : "mount", scope_kind: op_id === project ? "project" : "branch",
+        scope_id: op_id === foreign ? deriveLayerfsBranchId(stackId, "work") : branchId, branch, project_id: stackId,
+      },
+    }));
+    const history = vi.fn(async (req: Request) => {
+      const { op } = await req.json() as { op: string };
+      const text = JSON.stringify({ op, result: { change_entries: [] }, change_entries: entries });
+      return new Response(text, { headers: { "content-type": "application/json", "content-length": String(text.length) } });
+    });
+    let unavailable = false;
+    const env = {
+      LAYERFS_SIGNING_KEY: config.signingKey, LAYERFS_STORE_TOKEN: "store-token",
+      LAYERFS_STORE: { async fetch(input: RequestInfo | URL, init?: RequestInit) {
+        const req = new Request(input, init);
+        expect(req.headers.get("authorization")).toBe("Bearer store-token");
+        const path = new URL(req.url).pathname;
+        if (unavailable) return new Response(null, { status: 503 });
+        if (path.endsWith("/v1/open")) return Response.json({ head_seq: entries.length, incarnation: 1 });
+        if (path.endsWith("/v1/sync")) return Response.json({ head_seq: entries.length, incarnation: 1, entries, has_more: false, reset_required: false });
+        return history(req);
+      } },
+    } as unknown as Env;
+    const call = async (token: string, op = "gc_release", op_id = live, path = "history/op", method = "POST") =>
+      (await handleLayerfsGateway(new Request(`${config.origin}/_internal/layerfs/stores/${storeKey}/v1/${path}`, {
+        method, headers: { Authorization: `Bearer ${token}` }, body: method === "GET" ? undefined : JSON.stringify({ op, op_id }),
+      }), env))!;
+    const reject = async (...args: Parameters<typeof call>) => {
+      const res = await call(...args);
+      expect(res.status).toBe(401);
+      expect(await res.json()).toMatchObject({ error: { code: "token_expired" } });
+    };
+    const fresh = await mintLayerfsCredentials(config);
+    expect(await (await call(fresh.storeToken)).json()).toHaveProperty("change_entries", entries);
+    for (const role of ["admin", "branch_rw", "ro"] as const) {
+      const scope = { role, stackId, branch, branchId };
+      const mint = (age: number) => mintLayerfsCredentials({ ...config, scope, nowMs: Date.now() - config.ttlMs - age });
+      const { storeToken } = await mint(29 * 60_000);
+      await reject((await mint(30 * 60_000)).storeToken);
+      for (const path of ["sync", "snapshot", "history/op"]) await reject(storeToken, "gc_release", live, path, "GET");
+      for (const path of ["open", "commit/fused", "lease/heartbeat", "history/op?extra=1"]) await reject(storeToken, "gc_release", live, path);
+      for (const op of ["gc_register_mount", "gc_register", "commit_branch", "merge_into_branch", "fork", "reserve_inodes"]) await reject(storeToken, op);
+      for (const op of ["gc_release", "gc_mark_uncertain"]) {
+        for (const id of ["invalid", "ff".repeat(16), removal, project]) await reject(storeToken, op, id);
+        if (role !== "admin") await reject(storeToken, op, foreign);
+        const res = await call(storeToken, op);
+        expect(res.status).toBe(200);
+        const text = await res.text();
+        expect(JSON.parse(text)).toEqual({ op, result: { change_entries: [] } });
+        expect(res.headers.get("content-length") ?? String(text.length)).toBe(String(text.length));
+      }
+      entries[0]!.payload.state = "uncertain";
+      await reject(storeToken);
+      entries[0]!.payload.state = "live";
+      unavailable = true;
+      const failed = await call(storeToken);
+      expect(failed.status).toBe(503);
+      expect(await failed.json()).toMatchObject({ error: { code: "store_unavailable" } });
+      unavailable = false;
+    }
+    expect(history).toHaveBeenCalledTimes(7);
+  });
+
   it("enforces SigV4, prefix confinement, Range GET, max object cap, and store quota on R2 proxy", async () => {
     const { bucket } = createMockBucket();
     const env = {
