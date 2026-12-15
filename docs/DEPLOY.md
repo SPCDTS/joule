@@ -76,7 +76,7 @@ NapCat 独立运行，在其反向 WebSocket 客户端中配置 `wss://<Worker �
 - 代码变更时，PR 和 main 的 CI 拆分为并行 `workers checks`（含 `typecheck`、`deploy/cua/ci` Python 单测、`test:ci`、Vitest `node` 池、`eval` 冒烟、`test:node`、Chrome 管理台 UI 校验及 `build`）与 2-shard `workers tests`（含耗时预算汇总）；runner 或 CI 改动还会在 Windows 上运行 WSB runner 测试；纯文档改动（`docs/` 与根目录 5 个说明文件）跳过 `workers` 检查。合并必需的 `workers check` 汇总相关检查结果。
 - 合并涉及代码的 PR 到 `main` 会启动 [release window](../.github/workflows/release-window.yml)。首个推送从工作流创建时起计时 10 分钟，期间的合并不延长窗口。纯文档推送不开窗，也不单独发布 VPS。窗口任务只在 `main` 运行，通过临时 `GITHUB_TOKEN` 的 `actions: write` 权限派发 [ci](../.github/workflows/ci.yml)，无需额外令牌。
 - 到期由 GitHub 在派发时固定当时的 `main` SHA。队列延迟可能推迟实际派发。已包含在此前候选中的推送直接跳过，包括候选检查失败的情况。新推送进入下一批。同一时间只运行一条主干发布流程，繁忙时保留最新待发布批次。
-- 每批运行完整 CI，包括 Windows 检查。`workers check` 通过后调用 [staging e2e](../.github/workflows/staging-e2e.yml)，先跑本地浏览器与合成评测，再部署至独立的测试环境。远端验收成功且回传的提交号与候选一致，才会先发布 Tail Consumer、再发布生产 Worker 和沙箱，最后核对 [Cua VPS](../deploy/cua/README.md#通过-github-actions-发布反向桥)。两个环境按同一 Joule 提交分别构建，资源和 LayerFS 版本按各自档案选择。
+- 每批运行完整 CI，包括 Windows 检查。`workers check` 通过后调用 [staging e2e](../.github/workflows/staging-e2e.yml)，并行运行本地浏览器、合成评测和 LayerFS 预构建。三项均成功后才部署至独立的测试环境。远端验收成功且回传的提交号与候选一致，才会先发布 Tail Consumer、再发布生产 Worker 和沙箱，最后核对 [Cua VPS](../deploy/cua/README.md#通过-github-actions-发布反向桥)。两个环境按同一 Joule 提交分别构建，资源和 LayerFS 版本按各自档案选择。
 - **紧急发布或失败重试**。在「Actions」选择「ci」和 `main`，点击「Run workflow」。只跳过等待，保留所有检查。自动窗口会识别已经派发的提交。失败时查看「ci」里的失败步骤和验收报告，修复后合并新 PR 或在 `main` 重新派发。禁止直推主干，合并 PR 仍需发布授权。
 - 手动发布在 `workers/` 运行 `npm run deploy -- deployments/my.local.json --var JOULE_COMMIT:<已批准的提交号>`；检查待发布差异和目标账号，不上传私有本机目录。
 
@@ -111,7 +111,7 @@ Windows Sandbox 沿用原 Windows MCP 服务与任务账本。[WSB 配置](WINDO
 
 ## 线上测试环境
 
-常规发布只使用 `main`。PR 只运行本地验证。测试环境支持手动部署受信任的实验分支，实验不会触发生产发布。
+常规发布只使用 `main`。PR 在 GitHub 运行器上验证，不部署。测试环境支持手动部署受信任的实验分支，实验不会触发生产发布。
 
 1. 压测前在「Settings」→「Environments」→「joule-staging」的「Environment variables」将 `STAGING_PAUSED` 设为 `true`。等待在途部署结束。后续发布会在写入测试环境前停止，生产保持原版本。
 2. 在「Actions」→「staging e2e」选择包含本工作流的受信分支，点击「Run workflow」。手动和自动部署共用同一把并发锁。不要再推送到保留旧工作流的历史 `staging` 分支。
@@ -136,9 +136,13 @@ Windows Sandbox 沿用原 Windows MCP 服务与任务账本。[WSB 配置](WINDO
 | `STAGING_ADMIN_TOKEN` | 主干发布必需。缺失时停止发布并保留原口令。仅单独运行「staging e2e」时允许缺省，此时随机生成的临时口令会替换原值，仅供本次浏览器验收 |
 | `STAGING_DEEPSEEK_API_KEY` | 使用 DeepSeek 时提供的测试专用密钥。通过 ChatGPT 订阅验收时可以留空 |
 
-Joule 工作流只构建沙箱客户端。升级测试环境时，先从 [测试档案指定的提交](../workers/scripts/deploy.mjs) 单独发布 `cloudflare/worker` 到 `joule-staging-layerfs-store`，保留原有的 `LAYERFS_AUTH_TOKEN` 和 `LayerfsStoreDO`，将 `PACKS_BUCKET` 绑定到 `joule-staging-assets`。再运行「staging e2e」验证部署。
+Joule 工作流只构建沙箱客户端。升级测试环境时，先从[构建脚本指定的提交](../workers/scripts/staging-layerfs.mjs) 单独发布 `cloudflare/worker` 到 `joule-staging-layerfs-store`，保留原有的 `LAYERFS_AUTH_TOKEN` 和 `LayerfsStoreDO`，将 `PACKS_BUCKET` 绑定到 `joule-staging-assets`。再运行「staging e2e」验证部署。
 
 从 `b948a70e` 升级到 `a6c64995` 时，新服务同时写入 NDJSON 和二进制快照。客户端请求二进制快照时，服务仍能从已有的 NDJSON 快照恢复。这条升级路径无需重置存储，不适用于生产的 `v2.0.0-cf.1`。
+
+测试环境使用固定提交的 Linux amd64 客户端和守护进程。工作流按[预构建脚本](../workers/scripts/staging-layerfs.mjs)和[镜像构建文件](../workers/sandbox/Dockerfile.layerfs)的内容缓存这两个文件、提交号和摘要。首次运行、构建输入变化或缓存失效时，按指定 Rust 工具链和锁文件从源码编译。普通 Joule 提交可复用已校验的缓存。更新 fork 时同时核对测试存储服务的提交。生产继续校验并下载发布包。
+
+预构建任务没有部署密钥。它检查架构、提交号和 SHA-256 摘要，将产物上传为 `staging-layerfs-<运行尝试号>`，保留七天。部署任务只读取本次工作流指定的产物，用任务输出 `STAGING_LAYERFS_DIGEST` 重新校验，校验失败即停止。该值无需手工配置。缓存损坏时，删除对应的 `staging-layerfs-linux-amd64-` 缓存条目后重新运行。产物已过期时须连同预构建任务一起重跑。直接从本机部署且未传入该变量时，测试镜像仍从固定提交编译。
 
 账户须已启用 R2、Containers，并托管测试域名所在的 zone。部署入口为 `node workers/scripts/deploy-staging.mjs`，使用仓库中的测试档案，构建并发布沙箱镜像。该入口下发管理口令，有测试模型密钥时一并设置。
 

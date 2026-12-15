@@ -1,6 +1,7 @@
 # 带 LayerFS FUSE 客户端的持久化工作区容器镜像（默认 scratch 镜像仍使用 Dockerfile）。
 ARG LAYERFS_BUILDER=buildpack-deps:bookworm-curl
-FROM ${LAYERFS_BUILDER} AS binaries
+ARG LAYERFS_BINARIES=source
+FROM ${LAYERFS_BUILDER} AS source
 ARG LAYERFS_BUILD_COMMIT
 ARG LAYERFS_BUILD_DIRTY=false
 ARG LAYERFS_VERSION=v2.0.0-cf.1
@@ -32,6 +33,14 @@ RUN set -eu; mkdir /out; \
       chmod 0755 /out/layerfs /out/layerfs-daemon; \
     fi
 
+FROM scratch AS layerfs-export
+COPY --from=source /out/ /
+
+FROM scratch AS prebuilt
+COPY layerfs-prebuilt/layerfs layerfs-prebuilt/layerfs-daemon layerfs-prebuilt/layerfs.commit /out/
+
+FROM ${LAYERFS_BINARIES} AS binaries
+
 FROM node:24-trixie-slim
 
 COPY --from=docker.io/cloudflare/sandbox:1.0.3 /usr/local/bin/sandbox-shim /usr/local/bin/sandbox-shim
@@ -50,8 +59,11 @@ RUN apt-get update \
  && chown -R sandbox:sandbox /var/lib/layerfs /workspace /scratch /out /opt/skill-state /opt/skill-out
 
 COPY --from=binaries /out/ /usr/local/bin/
-RUN if [ -f /usr/local/bin/layerfs.commit ]; then \
-      mkdir -p /usr/local/bundle/linux-x86_64 \
+ARG LAYERFS_BUILD_COMMIT
+RUN if [ -n "${LAYERFS_BUILD_COMMIT:-}" ]; then \
+      test "$(cat /usr/local/bin/layerfs.commit)" = "$LAYERFS_BUILD_COMMIT" \
+      && chmod 0755 /usr/local/bin/layerfs /usr/local/bin/layerfs-daemon \
+      && mkdir -p /usr/local/bundle/linux-x86_64 \
       && ln -s /usr/local/bin/layerfs-daemon /usr/local/bundle/linux-x86_64/layerfs-daemon \
       && layerfs --version; \
     fi

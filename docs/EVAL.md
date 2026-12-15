@@ -53,12 +53,12 @@ npm run eval -- report --run .scratch/evals/smoke
 
 ## 浏览器端到端验证
 
-浏览器套件使用 `e2e` 与 `@e2e-dev/web`。本地和 GitHub Actions 均通过 `npm ci` 安装 `e2e/package-lock.json` 锁定的版本。本地运行需要 Node.js 24.8 或以上版本、Chromium 和可用回环端口。首次安装后可从根目录重复执行最后一条命令。
+浏览器套件使用 `e2e` 与 `@e2e-dev/web`。本地和 GitHub Actions 均通过 `npm ci` 安装 `e2e/package-lock.json` 锁定的版本。本地运行需要 Node.js 24.8 或以上版本、Chromium Headless Shell 和可用回环端口。工作流使用 `--with-deps --only-shell` 安装无头浏览器及 Linux 系统依赖。首次安装后可从根目录重复执行最后一条命令。
 
 ```sh
 npm run install:workers
 npm --prefix e2e ci
-(cd e2e && npx --no-install playwright install chromium)
+(cd e2e && npx --no-install playwright install --only-shell chromium)
 npm run e2e:local
 ```
 
@@ -76,4 +76,4 @@ npm run e2e:local
 
 本地运行器创建一次性口令和本地存储，使用现有脚本模型驱动真实的会话和工具执行。线上套件在已部署的 Worker 上使用测试环境当前选用的真实模型，可使用已授权的 ChatGPT 订阅或配置了密钥的 DeepSeek。线上还会委派子任务在临时 LayerFS 工作区写随机字节，只返回摘要。重启容器后由新子任务读回原文，核对摘要和网页回报。验收后回收本轮新建的工作区。每轮完整验收提交四条合成网页消息，附件重复使用同一个内容寻址对象，已完成的合成承诺和聊天记录保存在测试环境供复核。
 
-「staging e2e」另行运行完整的合成评测，覆盖 QQ 跨渠道续聊、委派、重放、撤权与文件错误恢复。浏览器套件复用已配置的模型凭据，不执行首次 OAuth 授权。真实 QQ、设备和 Windows Sandbox 需要相应账户或设备。工作流的 Chromium 报告和 JUnit 结果按本地与线上分开，保留七天；启动失败时查看对应步骤日志。部署及手动复验见[线上测试环境](DEPLOY.md#线上测试环境)。
+「staging e2e」并行运行本地浏览器用例和完整的合成评测，覆盖 QQ 跨渠道续聊、委派、重放、撤权与文件错误恢复。浏览器套件复用已配置的模型凭据，不执行首次 OAuth 授权。真实 QQ、设备和 Windows Sandbox 需要相应账户或设备。本地和线上浏览器报告及 JUnit 结果分别保存在 `local-e2e` 和 `staging-e2e` 中。合成评测报告独立保存为 `agent-evals`。三份报告均保留七天。部署及手动复验见[线上测试环境](DEPLOY.md#线上测试环境)。

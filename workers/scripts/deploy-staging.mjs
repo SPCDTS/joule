@@ -14,7 +14,8 @@ if (!/^[a-f0-9]{32}$/.test(account ?? '') || !token || !admin || !/^[a-f0-9]{40}
   throw Error('请配置测试环境 Cloudflare 账户、API 令牌、管理口令和完整提交号');
 }
 
-const configPath = await prepareDeployment('deployments/staging.json', false, {});
+const { STAGING_LAYERFS_DIGEST } = process.env;
+const configPath = await prepareDeployment('deployments/staging.json', false, { STAGING_LAYERFS_DIGEST });
 const config = JSON.parse(await readFile(configPath, 'utf8'));
 const bucket = config.r2_buckets[0].bucket_name;
 if (config.r2_buckets.length !== 1 || config.name !== 'joule-staging' || bucket !== 'joule-staging-assets'
