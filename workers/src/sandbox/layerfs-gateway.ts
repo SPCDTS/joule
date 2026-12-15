@@ -764,8 +764,9 @@ function authorizeScopedMountGcOp(
     const machine = asOptionalString(intent.machine);
     const ownerRuntime = asOptionalString(intent.owner_runtime);
     const ownerBoot = asOptionalString(intent.owner_boot);
-    const tokens = [intent.machine_incarnation, intent.sandbox_generation];
-    if (intent.evidence != null || tokens.some(v => v != null && (typeof v !== "string" || !v.trim() || v.includes(";")))) {
+    const derivedEvidenceTokens = [intent.machine_incarnation, intent.sandbox_generation];
+    const hasCallerSuppliedEvidence = intent.evidence != null;
+    if (hasCallerSuppliedEvidence || derivedEvidenceTokens.some(v => v != null && (typeof v !== "string" || !v.trim() || v.includes(";")))) {
       return { error: storeJsonError(400, "invalid_input", "invalid gc_register_mount intent.evidence") };
     }
     if (

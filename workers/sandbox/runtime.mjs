@@ -8,6 +8,8 @@ import { pathToFileURL } from "node:url";
 import { CACHE_DIR_NAMES, FILE_LIMIT, isBareGitDir, relativePath, setTreeOwner, workspaceControl } from "./workspace.mjs";
 
 export const OUTPUT_CAP = 64 * 1024;
+const INVALID_PROBE_MOUNT_BRANCH = "invalid!probe";
+const WORKSPACE_LIST_MAX_PAGES = 10;
 export const WORKSPACE_SETUP_STEPS = ["prepare", "home", "machine", "connect", "attach", "project", "branch", "mount", "verify"];
 export const WORKSPACE_SETUP_ERROR_CLASSES = [
   "timeout", "signaled", "binary_missing", "fs_permission", "fs_not_found", "fs_io",
@@ -1618,7 +1620,8 @@ export function createSandboxRuntime({
     });
     try {
       await runStep("mount", async () => {
-        await runDetail("mount", ["workspace", "mount", `ws/${project}`, invalidMountBranch ? "invalid!probe" : branch, "--host", "--name", mountName, "--path", mountPath], { timeoutMs: stepTimeout() });
+        const mountTargetBranch = invalidMountBranch ? INVALID_PROBE_MOUNT_BRANCH : branch;
+        await runDetail("mount", ["workspace", "mount", `ws/${project}`, mountTargetBranch, "--host", "--name", mountName, "--path", mountPath], { timeoutMs: stepTimeout() });
       });
       await runStep("verify", async () => {
         const attempts = Math.max(1, Number(layerfsVerifyAttempts) || 1);
@@ -1654,7 +1657,7 @@ export function createSandboxRuntime({
   }
 
   async function verifyMountedWorkspaceIdentity({ parsedStore, storeKey, project, branch, mountName, mountPath }) {
-    const [wsRes, storeRes, listRes] = await Promise.all([
+    const [wsRes, storeRes, firstListRes] = await Promise.all([
       runWithOptionalDetail(["workspace", "status", `host:${mountName}`], {
         allowFail: true,
         requireJson: true,
@@ -1665,7 +1668,7 @@ export function createSandboxRuntime({
         requireJson: true,
         timeoutMs: 8_000,
       }),
-      runWithOptionalDetail(["workspace", "list", "--sandbox", "host", "--project", `ws/${project}`, "--limit", "100"], {
+      runWithOptionalDetail(["workspace", "list", "--sandbox", "host", "--limit", "100"], {
         allowFail: true, requireJson: true, timeoutMs: 10_000,
       }),
     ]);
@@ -1698,11 +1701,31 @@ export function createSandboxRuntime({
         conflict: { kind: "branch_mismatch", target: branch, reason: `mounted:${wsData.branch}` },
       });
     }
-    if (!storeRes.ok || !listRes.ok) {
-      fail("workspace_conflict", cliFailureIssues(!storeRes.ok ? storeRes : listRes, !storeRes.ok ? "store get" : "workspace list", { stillMounted: true }));
+    if (!storeRes.ok || !firstListRes.ok) {
+      fail("workspace_conflict", cliFailureIssues(!storeRes.ok ? storeRes : firstListRes, !storeRes.ok ? "store get" : "workspace list", { stillMounted: true }));
     }
-    const rows = listRes.data?.items;
-    const matches = Array.isArray(rows) ? rows.filter(r => r?.workspace === `host:${mountName}` || r?.path === mountPath) : [];
+    const rows = Array.isArray(firstListRes.data?.items) ? [...firstListRes.data.items] : null;
+    if (!rows) {
+      fail("workspace_conflict", { command: "workspace list", errorClass: "invalid_json", stillMounted: true, detail: "missing workspace list items" });
+    }
+    let cursor = typeof firstListRes.data?.next_cursor === "string" && firstListRes.data.next_cursor ? firstListRes.data.next_cursor : null;
+    for (let page = 1; cursor && page < WORKSPACE_LIST_MAX_PAGES; page += 1) {
+      const nextListRes = await runWithOptionalDetail(["workspace", "list", "--sandbox", "host", "--limit", "100", "--cursor", cursor], {
+        allowFail: true, requireJson: true, timeoutMs: 10_000,
+      });
+      if (!nextListRes.ok) {
+        fail("workspace_conflict", cliFailureIssues(nextListRes, "workspace list", { stillMounted: true }));
+      }
+      if (!Array.isArray(nextListRes.data?.items)) {
+        fail("workspace_conflict", { command: "workspace list", errorClass: "invalid_json", stillMounted: true, detail: "missing workspace list items" });
+      }
+      rows.push(...nextListRes.data.items);
+      cursor = typeof nextListRes.data?.next_cursor === "string" && nextListRes.data.next_cursor ? nextListRes.data.next_cursor : null;
+    }
+    if (cursor) {
+      fail("workspace_conflict", { command: "workspace list", errorClass: "cli_conflict", stillMounted: true, detail: "workspace list pagination truncated" });
+    }
+    const matches = rows.filter(r => r?.workspace === `host:${mountName}` || r?.path === mountPath);
     const row = matches[0];
     if (!matchesStoreConnection(storeRes.data, parsedStore, storeKey) || matches.length !== 1
         || row.workspace !== `host:${mountName}` || row.path !== mountPath || row.branch !== branch

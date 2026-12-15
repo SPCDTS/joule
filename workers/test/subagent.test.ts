@@ -2635,6 +2635,7 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
     type BranchState = {
       exists: boolean;
       head: string;
+      dirty?: boolean;
       ancestors: Record<string, Set<string>>;
       diffs: Array<{ path: string; change: string }>;
       holder?: { op: string; kind: string; status: string; uncertain: boolean; safe: boolean; liveness?: string };
@@ -2717,14 +2718,15 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
       async layerfsBranchStatus(sOpts: { branch: string; mountName?: string; skipWorkspaceStatus?: boolean }) {
         const st = branches.get(sOpts.branch);
         const mounted = parentRunning && !sOpts.skipWorkspaceStatus && sOpts.branch === "work";
+        const dirty = Boolean(st?.dirty);
         return {
           project: "workspace",
           branch: sOpts.branch,
           headCommit: st?.head ?? (sOpts.branch === "work" ? C_WORK_CUR : C_BASE),
           baseLayer: LAYER_0,
           mounted,
-          dirty: false,
-          changesCount: 0,
+          dirty,
+          changesCount: dirty ? 1 : 0,
           branchMoved: false,
           mountName: sOpts.mountName ?? "ws",
         };
@@ -3107,6 +3109,33 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
       const fencedMerge = await host.subagentHost.mergeSubagentWorkspace("red-no-base", {});
       expect(fencedMerge.error).toBe(true);
       await host.subagents.updateWorkspace("red-no-base", { reclaimPhase: "none" });
+
+      const C_DIRTY = "12" + "71".repeat(32);
+      setBranch("sa-dirty-rollback", {
+        exists: true,
+        head: C_DIRTY,
+        dirty: true,
+        ancestors: {},
+        diffs: [{ path: "dirty.txt", change: "added" }],
+      });
+      await seedTask({ id: "red-dirty-rollback", mode: "branch", placement: "shared", branch: "sa-dirty-rollback", mergeStatus: "pending" });
+      const rDirty = await host.subagentHost.reclaimSubagentWorkspace("red-dirty-rollback");
+      expect(rDirty.error).toBe(true);
+      expect(rDirty.text).toContain("未提交修改");
+      expect((await host.subagents.workspaceOf("red-dirty-rollback"))?.reclaimPhase ?? "none").toBe("none");
+      const afterDirtyMerge = await host.subagentHost.mergeSubagentWorkspace("red-dirty-rollback", {});
+      expect(afterDirtyMerge.error).not.toBe(true);
+      branches.get("sa-dirty-rollback")!.dirty = false;
+      const sibSpy = vi.spyOn(host.subagents, "hasSiblingWorkspaceReference")
+        .mockResolvedValueOnce(false)
+        .mockResolvedValueOnce(true);
+      const rRace = await host.subagentHost.reclaimSubagentWorkspace("red-dirty-rollback");
+      sibSpy.mockRestore();
+      expect(rRace.error).toBe(true);
+      expect((await host.subagents.workspaceOf("red-dirty-rollback"))?.reclaimPhase ?? "none").toBe("none");
+      const rAfterDirty = await host.subagentHost.reclaimSubagentWorkspace("red-dirty-rollback");
+      expect(rAfterDirty.error).not.toBe(true);
+      expect((await host.subagents.workspaceOf("red-dirty-rollback"))?.reclaimStatus).toBe("reclaimed");
     });
     expect(await resourcesDo.get("owner", isoBlockedRes.id)).not.toBeNull();
 

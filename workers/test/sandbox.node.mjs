@@ -2025,6 +2025,39 @@ test("runtime fail-closed unmount, remount safety, strict JSON, mount identity c
         process.stdout.write(JSON.stringify({ ok: true }));
         process.exit(0);
       }
+      if (cmd === "store get") {
+        process.stdout.write(JSON.stringify({
+          store: "ws",
+          url: "cloudflare+https://joule.test/_internal/layerfs/stores/" + "a".repeat(32),
+        }));
+        process.exit(0);
+      }
+      if (cmd === "workspace list") {
+        if (argv.includes("--project")) {
+          process.stderr.write("error: unexpected argument '--project' found");
+          process.exit(2);
+        }
+        const cursorIdx = argv.indexOf("--cursor");
+        const cursor = cursorIdx >= 0 ? argv[cursorIdx + 1] : null;
+        if (st.listPaginated && !cursor) {
+          process.stdout.write(JSON.stringify({
+            items: [{ workspace: "host:other", sandbox: "host", project: "ws/other", branch: "work", path: "/tmp/other" }],
+            next_cursor: "page-2",
+          }));
+          process.exit(0);
+        }
+        process.stdout.write(JSON.stringify({
+          items: [{
+            workspace: "host:ws",
+            sandbox: "host",
+            project: st.listProject ?? "ws/workspace",
+            branch: st.mountedBranch ?? "work",
+            path: ${JSON.stringify(wsDir)},
+          }],
+          next_cursor: null,
+        }));
+        process.exit(0);
+      }
       if (cmd === "workspace status") {
         if (st.statusFail) {
           process.stderr.write(JSON.stringify({ code: "Unavailable", message: "daemon offline" }));
@@ -2250,8 +2283,7 @@ test("runtime fail-closed unmount, remount safety, strict JSON, mount identity c
     await assert.rejects(() => rt.layerfsBranchStatus({ project: "workspace", branch: "work", skipWorkspaceStatus: true }), /persistence_failed/);
 
     mountedFlag = true;
-    writeFileSync(statePath, JSON.stringify({ mountedBranch: "wrong-branch" }));
-    await assert.rejects(() => rt.layerfsMount({
+    const baseMountCfg = {
       storeBaseUrl: "https://joule.test/_internal/layerfs",
       storeKey: "a".repeat(32),
       storeToken: "tok",
@@ -2264,7 +2296,17 @@ test("runtime fail-closed unmount, remount safety, strict JSON, mount identity c
       branch: "work",
       mountName: "ws",
       mountPath: wsDir,
-    }), err => {
+    };
+    writeFileSync(statePath, JSON.stringify({ listPaginated: true }));
+    assert.deepEqual(await rt.layerfsMount(baseMountCfg), { mounted: true, path: wsDir });
+    writeFileSync(statePath, JSON.stringify({ listProject: "ws/foreign" }));
+    await assert.rejects(() => rt.layerfsMount(baseMountCfg), err => {
+      assert.equal(err.message, "workspace_conflict");
+      assert.equal(err.issues?.conflict?.kind, "identity_mismatch");
+      return true;
+    });
+    writeFileSync(statePath, JSON.stringify({ mountedBranch: "wrong-branch" }));
+    await assert.rejects(() => rt.layerfsMount(baseMountCfg), err => {
       assert.equal(err.message, "workspace_conflict");
       assert.equal(err.issues?.conflict?.kind, "branch_mismatch");
       return true;

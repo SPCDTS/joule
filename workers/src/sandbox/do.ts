@@ -2008,7 +2008,8 @@ export class SandboxDO extends DurableObject<Env> {
     }), { touchContainerIdle: true });
   }
   private serialHistory<T>(work: () => Promise<T>): Promise<T> {
-    return this.ctx.container?.running ? this.workspace.serial(work) : this.workspace.serialReady(work);
+    const hasRunningContainer = Boolean(this.ctx.container?.running);
+    return hasRunningContainer ? this.workspace.serial(work) : this.workspace.serialReady(work);
   }
   async verifyBranchMergedInto(input: {
     fromBranch: string;
