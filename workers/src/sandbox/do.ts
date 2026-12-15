@@ -553,8 +553,8 @@ export class SandboxDO extends DurableObject<Env> {
       runtimeRunning: () => this.isContainerReady() || Boolean(this.ctx.container?.running),
       resetRuntime: async options => {
         const running = this.isContainerReady() || Boolean(this.ctx.container?.running);
-        if (running && this.isDaemonCredsExpiring()) {
-          if (!options?.duringSetup || this.activeOps > 1) throw new Error("operation_conflict");
+        if (running && options?.duringSetup && this.isDaemonCredsExpiring()) {
+          if (this.activeOps > 1) throw new Error("operation_conflict");
           return this.destroyRuntime("explicit_stop", "refresh expired layerfs daemon", { duringSetup: true });
         }
         if (running && !options?.defaultAlreadyUnmounted) {

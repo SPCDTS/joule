@@ -4490,12 +4490,17 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
         forkFrom: "work", readOnly: false, createdAt: Date.now(),
       });
       const subMountMock = vi.fn(async () => { (container as { running: boolean }).running = true; return { mounted: true, path: "/workspaces/m/subrm" }; });
+      const subUnmountMock = vi.fn(async () => ({ unmounted: true, stillMounted: false }));
       Object.assign(subEntry.client, {
         layerfsBranchStatus: async () => ({ project: "workspace", branch: "sa-sub-rm", mounted: true, dirty: false, changesCount: 0, headCommit: null, branchMoved: false, mountName: "ws_sub_rm" }),
         layerfsRemount: async () => ({ mounted: true, path: "/workspaces/m/subrm" }),
-        layerfsUnmount: async () => ({ unmounted: true, stillMounted: false }),
+        layerfsUnmount: subUnmountMock,
         layerfsMount: subMountMock,
         readFile: async () => ({ text: "rebuilt", startLine: 1, endLine: 1, totalLines: 1 }),
+        writeFile: async () => {
+          wsHost.daemonCredsExpiresAt = null;
+          throw new SandboxError("persistence_failed");
+        },
       });
       const subFreshExpiry = Date.now() + 500_000;
       subEntry.workspace.markHydrated(subFreshExpiry);
@@ -4515,6 +4520,12 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
       expect(wsHost.daemonCredsExpiresAt).toBeGreaterThan(Date.now() + 60_000);
       expect(subEntry.workspace.mountedCredsExpiry()).toBe(wsHost.daemonCredsExpiresAt);
       expect(host.storeCredsExpiresAt).toBeNull();
+      wsHost.ready = true;
+      subUnmountMock.mockClear();
+      destroyMock.mockClear();
+      await expect(inst.writeFile("f.txt", "boom", "op-sub-fail", { mountKey: "sub-remount" })).rejects.toThrow("persistence_failed");
+      expect(subUnmountMock).toHaveBeenCalledTimes(1);
+      expect(destroyMock).not.toHaveBeenCalled();
     });
   });
 
