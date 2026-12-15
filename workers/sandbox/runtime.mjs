@@ -630,10 +630,9 @@ function resolveLayerfsDaemonRoot(layerfsRoot = "/var/lib/layerfs") {
   return path.join(resolveLayerfsHome(layerfsRoot), "sandbox", "host", "daemon");
 }
 
-export function collectDaemonProcStats({ procDir = "/proc", daemonRoot, layerfsRoot = "/var/lib/layerfs", mountName } = {}) {
-  const resolvedDaemonRoot = daemonRoot ?? resolveLayerfsDaemonRoot(layerfsRoot);
+function listLayerfsDaemonCandidates(resolvedDaemonRoot, mountName) {
   let dirs;
-  try { dirs = readdirSync(resolvedDaemonRoot, { withFileTypes: true }); } catch { return undefined; }
+  try { dirs = readdirSync(resolvedDaemonRoot, { withFileTypes: true }); } catch { return []; }
   const seen = new Set();
   const candidates = [];
   if (isMountNameValid(mountName) && !mountName.startsWith(".")) {
@@ -650,6 +649,13 @@ export function collectDaemonProcStats({ procDir = "/proc", daemonRoot, layerfsR
     candidates.push(entry.name);
     if (candidates.length >= 10) break;
   }
+  return candidates;
+}
+
+export function collectDaemonProcStats({ procDir = "/proc", daemonRoot, layerfsRoot = "/var/lib/layerfs", mountName } = {}) {
+  const resolvedDaemonRoot = daemonRoot ?? resolveLayerfsDaemonRoot(layerfsRoot);
+  const candidates = listLayerfsDaemonCandidates(resolvedDaemonRoot, mountName);
+  if (!candidates.length) return undefined;
   for (const dirName of candidates) {
     const rawRec = readTextBoundedSync(path.join(resolvedDaemonRoot, dirName, "record.json"), 8192);
     if (!rawRec) continue;
@@ -1918,8 +1924,13 @@ export function createSandboxRuntime({
     const issues = cliFailureIssues(res, "workspace unmount", { stillMounted });
     const genericFailure = !issues.detail || issues.cliCode === "Failed" || /teardown custody retained/i.test(issues.detail);
     if (genericFailure && !/fusermount/i.test(issues.detail ?? "")) {
-      const log = path.join(daemonRoot ?? resolveLayerfsDaemonRoot(layerfsRoot), mountName, "daemon.log");
-      const line = readTextBoundedSync(log, 8192, true)?.split("\n").findLast(row => row.includes("LAYERFS_FUSERMOUNT_UNMOUNT"));
+      const resolvedDaemonRoot = daemonRoot ?? resolveLayerfsDaemonRoot(layerfsRoot);
+      let line;
+      for (const dirName of listLayerfsDaemonCandidates(resolvedDaemonRoot, mountName)) {
+        const log = path.join(resolvedDaemonRoot, dirName, "daemon.log");
+        line = readTextBoundedSync(log, 8192, true)?.split("\n").findLast(row => row.includes("LAYERFS_FUSERMOUNT_UNMOUNT"));
+        if (line) break;
+      }
       if (line) issues.detail = sanitizeCliDetailText([issues.detail, line].filter(Boolean).join("; "));
     }
     return {

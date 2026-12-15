@@ -10,6 +10,7 @@ import { PROVIDER_SECRET_NAMES } from "../models";
 import { catalogFailure, modelLoginErrorCode, refreshFailure, TokenResponseSchema } from "../models/providers/codex";
 import { LoginCallback } from "../outlook/auth";
 import type { EventQuery, RequestFilters } from "../requests/types";
+import { sandboxFailure } from "../sandbox/client";
 import { layerfsConfigured } from "../sandbox/layerfs-gateway";
 import { layerfsMountProbeEnabled } from "../sandbox/startup";
 import { sandboxIssueDiagDetail } from "../sandbox/workspace";
@@ -194,6 +195,11 @@ const MindMemoryUpdateSchema = Type.Object({
   kind: Type.Optional(Type.String({ minLength: 1, maxLength: 40 })),
   subjectPersonId: Type.Optional(Type.Union([Type.String({ maxLength: 64 }), Type.Null()])),
 }, strict);
+const adminWorkspaceErrorCode = (error: unknown): string => {
+  const parsed = sandboxFailure(error);
+  if (parsed !== "sandbox_error") return parsed;
+  return error instanceof Error && /^[a-z_]{1,80}$/.test(error.message) ? error.message : "workspace_error";
+};
 const wsRoute = (method: AdminRoute["method"], suffix: string, fn: (api: ReturnType<typeof workspaceView>, ctx: AdminContext) => Promise<Response>): AdminRoute => ({
   method, path: new RegExp(`^/admin/threads/(?<thread>${THREAD_KEY})/workspace${suffix}$`),
   handle: async c => {
@@ -209,7 +215,7 @@ const wsRoute = (method: AdminRoute["method"], suffix: string, fn: (api: ReturnT
       return await fn(workspaceView(c.env, target), c);
     }
     catch (error) {
-      const code = error instanceof Error && /^[a-z_]{1,80}$/.test(error.message) ? error.message : "workspace_error";
+      const code = adminWorkspaceErrorCode(error);
       if (code === "not_found" || code === "sandbox_unavailable" || code === "invalid_request" || code === "too_large" || code === "sandbox_in_use" || code === "cannot_delete_default_sandbox" || code === "cannot_reset_borrowed_store" || code === "sandbox_limit" || code === "layerfs_unconfigured") {
         const status = code === "not_found" ? 404 : code === "sandbox_unavailable" ? 503 : code === "too_large" ? 413 : code === "sandbox_in_use" ? 409 : 400;
         return json({ error: code }, status);
@@ -309,7 +315,7 @@ const ADMIN_ROUTES: AdminRoute[] = [
       if (r.storage === "layerfs") await env.SANDBOX.getByName(r.name).setStorageMode("layerfs", probe === "invalid-branch");
       return json({ ...r, isDefault: false, runningSubagents: 0 }, 201);
     } catch (error) {
-      const code = error instanceof Error && /^[a-z_]{1,80}$/.test(error.message) ? error.message : "workspace_error";
+      const code = adminWorkspaceErrorCode(error);
       if (code === "invalid_request" || code === "sandbox_limit" || code === "operation_conflict" || code === "layerfs_unconfigured") {
         return json({ error: code }, code === "operation_conflict" ? 409 : 400);
       }

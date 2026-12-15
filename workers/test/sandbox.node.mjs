@@ -2236,6 +2236,11 @@ test("runtime fail-closed unmount, remount safety, strict JSON, mount identity c
     assert.equal(failed.stillMounted, true);
     assert.ok(failed.detail.startsWith(`${retained.detail}; ${marker} /etc/mtab: No such file or directory token=[redacted] [url]`));
     assert.equal(failed.detail.length, 900);
+    const subFailed = await rt.layerfsUnmount({ mountName: "ws_1234567890ab", mountPath: wsDir });
+    assert.equal(subFailed.cliCode, "Failed");
+    assert.equal(subFailed.stillMounted, true);
+    assert.ok(subFailed.detail.startsWith(`${retained.detail}; ${marker} /etc/mtab: No such file or directory token=[redacted] [url]`));
+    assert.equal(subFailed.detail.length, 900);
 
     writeFileSync(statePath, JSON.stringify({ unmountBusy: true }));
     const busyRes = await rt.layerfsUnmount({ mountName: "ws", mountPath: wsDir });

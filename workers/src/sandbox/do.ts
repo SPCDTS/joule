@@ -39,7 +39,7 @@ import { nativeSandboxClient } from "./native";
 import { ObjectFiles, persistentFileKey, temporaryFileRef } from "./object-files";
 import { layerfsMountProbeEnabled, layerfsTimingEnabled, type ColdStart, type LayerfsWarmSummary } from "./startup";
 import { isWorkspaceRunContended, type WorkspaceRunTiming, type WorkspaceTimingSummary } from "./timing";
-import { WorkspaceManager, type ScratchStatus, type WorkspaceCancelInput, type WorkspaceOperation, type WorkspaceOperationResult, type WorkspacePrewarmOutcome, type WorkspaceRunResult } from "./workspace";
+import { sandboxIssueDiagDetail, WorkspaceManager, type ScratchStatus, type WorkspaceCancelInput, type WorkspaceOperation, type WorkspaceOperationResult, type WorkspacePrewarmOutcome, type WorkspaceRunResult } from "./workspace";
 
 export type SandboxRunWithTimingResult =
   | { outcome: { status: "committed"; result: WorkspaceOperationResult }; timing: WorkspaceRunTiming }
@@ -806,20 +806,22 @@ export class SandboxDO extends DurableObject<Env> {
     return del.deleted;
   }
   async storageMode(): Promise<WorkspaceStorageKind> { return this.currentStorage; }
-  async setStorageMode(next: WorkspaceStorageKind, probe = false): Promise<{ storage: WorkspaceStorageKind; reset: boolean }> {
-    if (next !== "scratch" && next !== "layerfs") throw new Error("invalid_request");
-    if (this.storeBinding && next !== "layerfs") throw new Error("invalid_request");
-    if (probe && (next !== "layerfs" || !layerfsMountProbeEnabled(this.env))) throw new Error("invalid_request");
-    if (next === "layerfs" && !layerfsConfigured(this.env)) throw new Error("layerfs_unconfigured");
-    if (next === this.currentStorage) return { storage: next, reset: false };
-    this.abortPendingPrewarm("storage_mode_changed");
-    const { reset } = await this.workspace.switchStorage(async () => {
-      this.ctx.storage.sql.exec("INSERT INTO workspace_config(id, storage) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET storage=excluded.storage", next);
-      this.currentStorage = next;
-      this.mountProbeUntil = probe ? Date.now() + 120_000 : 0;
+  setStorageMode(next: WorkspaceStorageKind, probe = false): Promise<{ storage: WorkspaceStorageKind; reset: boolean }> {
+    return this.wrapTaggedRpc(async () => {
+      if (next !== "scratch" && next !== "layerfs") throw new Error("invalid_request");
+      if (this.storeBinding && next !== "layerfs") throw new Error("invalid_request");
+      if (probe && (next !== "layerfs" || !layerfsMountProbeEnabled(this.env))) throw new Error("invalid_request");
+      if (next === "layerfs" && !layerfsConfigured(this.env)) throw new Error("layerfs_unconfigured");
+      if (next === this.currentStorage) return { storage: next, reset: false };
+      this.abortPendingPrewarm("storage_mode_changed");
+      const { reset } = await this.workspace.switchStorage(async () => {
+        this.ctx.storage.sql.exec("INSERT INTO workspace_config(id, storage) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET storage=excluded.storage", next);
+        this.currentStorage = next;
+        this.mountProbeUntil = probe ? Date.now() + 120_000 : 0;
+      });
+      await this.reconcileAlarm();
+      return { storage: next, reset };
     });
-    await this.reconcileAlarm();
-    return { storage: next, reset };
   }
   async configureLayerfsBinding(input: {
     storeKey: string;
@@ -2715,6 +2717,8 @@ export class SandboxDO extends DurableObject<Env> {
               errorClass: res.errorClass ?? "cli_busy",
               ...(res.cliCode ? { cliCode: res.cliCode } : {}),
               ...(res.cliDetailCode ? { cliDetailCode: res.cliDetailCode } : {}),
+              ...(res.cliPhase ? { cliPhase: res.cliPhase } : {}),
+              ...(res.exitCode !== undefined ? { exitCode: res.exitCode } : {}),
               ...(res.stillMounted !== undefined ? { stillMounted: res.stillMounted } : {}),
               ...(res.detail ? { detail: res.detail } : {}),
             });
@@ -2727,7 +2731,7 @@ export class SandboxDO extends DurableObject<Env> {
             actor: this.alertScope(),
             event: "sandbox_destroy_unmount_failed",
             error,
-            detail: { label },
+            detail: { label, ...sandboxIssueDiagDetail(error) },
           });
           if (!forceDestroy) throw error;
         } finally {
@@ -2792,60 +2796,64 @@ export class SandboxDO extends DurableObject<Env> {
   gc(options?: Parameters<WorkspaceManager["gc"]>[0]) { return this.workspace.gc(options); }
   resetRuntime() {
     this.abortPendingPrewarm("runtime_reset");
-    return this.workspace.resetRuntime();
+    return this.wrapTaggedRpc(() => this.workspace.resetRuntime());
   }
   clearScratch() {
     this.abortPendingPrewarm("clear_scratch");
     return this.workspace.clearScratch();
   }
-  async resetLayerfs(): Promise<{
+  resetLayerfs(): Promise<{
     reset: true;
     previousStoreKey: string;
     storeKey: string;
     storeEpoch: number;
     deletedObjects: number;
   }> {
-    if (this.storeBinding) throw new Error("cannot_reset_borrowed_store");
-    if (this.currentStorage !== "layerfs") throw new Error("invalid_request");
-    this.abortPendingPrewarm("reset_layerfs");
-    await this.clearSubMounts({ discard: true, strict: true });
-    return this.workspace.resetLayerfs(async () => {
+    return this.wrapTaggedRpc(async () => {
       if (this.storeBinding) throw new Error("cannot_reset_borrowed_store");
       if (this.currentStorage !== "layerfs") throw new Error("invalid_request");
+      this.abortPendingPrewarm("reset_layerfs");
       await this.clearSubMounts({ discard: true, strict: true });
-      const previousStoreKey = this.layerfsKey();
-      const deletedObjects = await this.purgeLayerfsStore(previousStoreKey, { runGc: false });
-      const nextEpoch = this.storeEpoch + 1;
-      this.ctx.storage.sql.exec(
-        "INSERT INTO workspace_config(id, storage, layerfs_initialized, store_epoch) VALUES (1, 'layerfs', 0, ?) ON CONFLICT(id) DO UPDATE SET storage='layerfs', layerfs_initialized=0, store_epoch=excluded.store_epoch",
-        nextEpoch,
-      );
-      this.storeEpoch = nextEpoch;
-      this.layerfsInitializedFlag = false;
-      const storeKey = this.layerfsKey();
-      return { reset: true as const, previousStoreKey, storeKey, storeEpoch: nextEpoch, deletedObjects };
+      return this.workspace.resetLayerfs(async () => {
+        if (this.storeBinding) throw new Error("cannot_reset_borrowed_store");
+        if (this.currentStorage !== "layerfs") throw new Error("invalid_request");
+        await this.clearSubMounts({ discard: true, strict: true });
+        const previousStoreKey = this.layerfsKey();
+        const deletedObjects = await this.purgeLayerfsStore(previousStoreKey, { runGc: false });
+        const nextEpoch = this.storeEpoch + 1;
+        this.ctx.storage.sql.exec(
+          "INSERT INTO workspace_config(id, storage, layerfs_initialized, store_epoch) VALUES (1, 'layerfs', 0, ?) ON CONFLICT(id) DO UPDATE SET storage='layerfs', layerfs_initialized=0, store_epoch=excluded.store_epoch",
+          nextEpoch,
+        );
+        this.storeEpoch = nextEpoch;
+        this.layerfsInitializedFlag = false;
+        const storeKey = this.layerfsKey();
+        return { reset: true as const, previousStoreKey, storeKey, storeEpoch: nextEpoch, deletedObjects };
+      });
     });
   }
-  async purge(options: { discard?: boolean } = {}): Promise<{ clearedScratch: boolean; reset: boolean; deletedObjects: number }> {
-    const discard = options.discard ?? true;
-    this.abortPendingPrewarm("purge");
-    await this.clearSubMounts({ discard, strict: true });
-    const hadStoreBinding = Boolean(this.storeBinding);
-    const ws = await this.workspace.purge({ discard });
-    this.ctx.storage.sql.exec("DELETE FROM workspace_store_binding");
-    this.storeBinding = null;
-    this.stackInfoCache.clear();
-    this.mountProbeUntil = 0;
-    const nextEpoch = hadStoreBinding ? this.storeEpoch : this.storeEpoch + 1;
-    this.ctx.storage.sql.exec(
-      "INSERT INTO workspace_config(id, storage, layerfs_initialized, store_epoch) VALUES (1, ?, 0, ?) ON CONFLICT(id) DO UPDATE SET layerfs_initialized=0, store_epoch=excluded.store_epoch",
-      this.currentStorage,
-      nextEpoch,
-    );
-    this.layerfsInitializedFlag = false;
-    this.storeEpoch = nextEpoch;
-    const obj = await this.objects.deleteAll();
-    return { ...ws, deletedObjects: obj.deleted };
+  purge(options: { discard?: boolean } = {}): Promise<{ clearedScratch: boolean; reset: boolean; deletedObjects: number }> {
+    return this.wrapTaggedRpc(async () => {
+      const discard = options.discard ?? true;
+      this.abortPendingPrewarm("purge");
+      await this.clearSubMounts({ discard, strict: true });
+      const hadStoreBinding = Boolean(this.storeBinding);
+      const ws = await this.workspace.purge({ discard });
+      this.ctx.storage.sql.exec("DELETE FROM workspace_store_binding");
+      this.storeBinding = null;
+      this.stackInfoCache.clear();
+      this.mountProbeUntil = 0;
+      const nextEpoch = hadStoreBinding ? this.storeEpoch : this.storeEpoch + 1;
+      this.ctx.storage.sql.exec(
+        "INSERT INTO workspace_config(id, storage, layerfs_initialized, store_epoch) VALUES (1, ?, 0, ?) ON CONFLICT(id) DO UPDATE SET layerfs_initialized=0, store_epoch=excluded.store_epoch",
+        this.currentStorage,
+        nextEpoch,
+      );
+      this.layerfsInitializedFlag = false;
+      this.storeEpoch = nextEpoch;
+      const obj = await this.objects.deleteAll();
+      return { ...ws, deletedObjects: obj.deleted };
+    });
   }
   skillBash(input: SkillBashInput): Promise<SkillRunOutcome> { return this.trackActivity(() => this.skillState.runBash(input), { touchContainerIdle: true }); }
   skillStateList(skill: string): Promise<SkillStateSummary> { return this.trackActivity(() => this.skillState.list(skill), { touchContainerIdle: true }); }

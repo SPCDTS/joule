@@ -1,5 +1,5 @@
 import { createHash, createHmac } from "node:crypto";
-import { abortAllDurableObjects, env, evictDurableObject, reset, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
+import { abortAllDurableObjects, createExecutionContext, env, evictDurableObject, reset, runDurableObjectAlarm, runInDurableObject, waitOnExecutionContext } from "cloudflare:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { extractLayerfsCliFailure, normalizeToolPath, parseCommitFailure, parseWorkspaceSetupFailure, SandboxError, sandboxPath } from "../src/sandbox/client";
@@ -684,6 +684,48 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     const wsSummaryRes = await adminLfsFetch("GET", `/admin/threads/owner/workspace?sandboxId=${encodeURIComponent(createdLfs.id)}`);
     expect(wsSummaryRes.status).toBe(200);
     expect((await wsSummaryRes.json() as { layerfs?: { configured: boolean } }).layerfs?.configured).toBe(true);
+
+    const createdSbx = env.SANDBOX.getByName(createdLfs.name);
+    const unmountDiagFailure = {
+      errorClass: "cli_other", cliCode: "Failed", cliDetailCode: "Detach", cliPhase: "kernel_teardown",
+      exitCode: 1, stillMounted: true, detail: "teardown custody retained at Detach",
+    };
+    let savedUnmount: unknown;
+    let savedRuntimeReady: unknown;
+    await runInDurableObject(createdSbx, inst => {
+      const wsDeps = (inst as unknown as { workspace: { deps: Record<string, unknown> } }).workspace.deps;
+      const client = (inst as unknown as { client: Record<string, unknown> }).client;
+      savedUnmount = client.layerfsUnmount;
+      savedRuntimeReady = wsDeps.runtimeReady;
+      client.layerfsUnmount = async () => ({ unmounted: false, ...unmountDiagFailure });
+      wsDeps.runtimeReady = () => true;
+    });
+    const fetchWithDiag = async (method: string, path: string) => {
+      const ctx = createExecutionContext();
+      const res = await worker.fetch(new Request(`https://test${path}`, { method, headers: { Authorization: `Bearer ${TOKEN}` } }), lfsEnv, ctx);
+      await waitOnExecutionContext(ctx);
+      return res;
+    };
+    expect((await fetchWithDiag("POST", `/admin/threads/owner/workspace/reset-runtime?sandboxId=${encodeURIComponent(createdLfs.id)}`)).status).toBe(500);
+    expect((await fetchWithDiag("DELETE", `/admin/threads/owner/workspace/resources/${encodeURIComponent(createdLfs.id)}`)).status).toBe(500);
+    await runInDurableObject(createdSbx, inst => {
+      const wsDeps = (inst as unknown as { workspace: { deps: Record<string, unknown> } }).workspace.deps;
+      const client = (inst as unknown as { client: Record<string, unknown> }).client;
+      client.layerfsUnmount = savedUnmount;
+      wsDeps.runtimeReady = savedRuntimeReady;
+    });
+    const { logs: wsAdminLogs } = await env.REQUESTS.getByName("main").queryLogs({ event: "workspace_admin_error", limit: 10 });
+    expect(wsAdminLogs[0]).toMatchObject({
+      event: "workspace_admin_error",
+      code: "workspace_conflict",
+      detail: { command: "workspace unmount", ...unmountDiagFailure },
+    });
+    const { logs: adminFailedLogs } = await env.REQUESTS.getByName("main").queryLogs({ event: "admin_failed", limit: 10 });
+    expect(adminFailedLogs[0]).toMatchObject({
+      event: "admin_failed",
+      code: "workspace_conflict",
+      detail: expect.objectContaining({ method: "DELETE", command: "workspace unmount", ...unmountDiagFailure }),
+    });
 
     const ownerThread = env.THREAD.getByName("owner");
     await ownerThread.subagentList();

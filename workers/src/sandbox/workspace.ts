@@ -4,7 +4,7 @@ import { scopePrefix } from "../media/repository";
 import { classifyError, type DiagDetailValue } from "../shared/diagnostics";
 import { sha256Hex } from "../shared/hash";
 import { safeClip } from "../shared/redact";
-import { commitFailureDiagDetail, extractCommitFailure, extractWorkspaceSetupFailure, isLoggableSandboxFailure, isUnexpectedSandboxFailure, OUT_ROOT, relativeSandboxPath, SandboxError, sandboxFailure, sandboxPath, SCRATCH_ROOT, WORKSPACE_ROOT, workspaceRootFor, workspaceSetupDiagDetail, type AbortExecResult, type CancelConfirmation, type CommitFailure, type ExecResult, type ExportedOutput, type FileEdit, type InlineLayerfsCommit, type LayerfsMountConfig, type ReadResult, type SandboxClient, type SandboxFailure, type SandboxResourceSnapshot, type ScratchStamp, type SkillDirPackage, type WorkspaceCancelStage, type WorkspaceCancelStatus, type WorkspaceCancelSummary, type WorkspaceOperationCancellation, type WorkspaceStorageKind } from "./client";
+import { commitFailureDiagDetail, extractCommitFailure, extractLayerfsCliFailure, extractWorkspaceSetupFailure, isLoggableSandboxFailure, isUnexpectedSandboxFailure, OUT_ROOT, relativeSandboxPath, SandboxError, sandboxFailure, sandboxPath, SCRATCH_ROOT, WORKSPACE_ROOT, workspaceRootFor, workspaceSetupDiagDetail, type AbortExecResult, type CancelConfirmation, type CommitFailure, type ExecResult, type ExportedOutput, type FileEdit, type InlineLayerfsCommit, type LayerfsMountConfig, type ReadResult, type SandboxClient, type SandboxFailure, type SandboxResourceSnapshot, type ScratchStamp, type SkillDirPackage, type WorkspaceCancelStage, type WorkspaceCancelStatus, type WorkspaceCancelSummary, type WorkspaceOperationCancellation, type WorkspaceStorageKind } from "./client";
 import { LayerfsOpTimer, parseLayerfsTimingState, recordColdSample, recordWarmSample, summarizeWarmTiming, type ColdStart, type LayerfsTimingState, type LayerfsWarmSummary, type WarmOperationSample } from "./startup";
 import { workspaceQueueWaitMs, WorkspaceTimingTracker, type WorkspaceRunTiming, type WorkspaceTimingSummary } from "./timing";
 
@@ -69,7 +69,15 @@ const isScratchPath = (p: string) => p === SCRATCH_ROOT || p.startsWith(SCRATCH_
 const isUnderRoot = (p: string, root: string) => p === root || p.startsWith(root + "/");
 
 export function sandboxIssueDiagDetail(error: unknown): Record<string, DiagDetailValue> {
-  const issues = error && typeof error === "object" && "issues" in error ? error.issues : undefined;
+  const raw = error && typeof error === "object" && "issues" in error ? error.issues : undefined;
+  let issues: unknown = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : extractLayerfsCliFailure(error);
+  if ((!issues || typeof issues !== "object" || Array.isArray(issues)) && error instanceof Error && sandboxFailure(error) !== "sandbox_error") {
+    const idx = error.message.indexOf(":");
+    const body = idx > 0 ? error.message.slice(idx + 1).trim() : "";
+    if (body.startsWith("{")) {
+      try { issues = JSON.parse(body); } catch {}
+    }
+  }
   if (!issues || typeof issues !== "object" || Array.isArray(issues)) return {};
   const fields = issues as Record<string, unknown>;
   const detail: Record<string, DiagDetailValue> = {};
