@@ -117,18 +117,30 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 7
-      - uses: actions/download-artifact@v4
-        if: github.event_name == 'pull_request' && steps.plan.outputs.prepare == 'true'
+
+  layerfs-image:
+    name: Check the staging image without deploying
+    if: github.event_name == 'pull_request' && needs.layerfs.outputs.digest != ''
+    needs: layerfs
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
         with:
-          name: staging-layerfs-${{ github.run_attempt }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm --prefix workers ci
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.layerfs.outputs.artifact }}
           path: workers/sandbox/layerfs-prebuilt
-      - name: Check the staging image without deploying
-        if: github.event_name == 'pull_request' && steps.plan.outputs.prepare == 'true'
+      - name: Build and run LayerFS from the staging configuration
         shell: bash
         env:
-          STAGING_LAYERFS_DIGEST: ${{ steps.binaries.outputs.digest }}
+          STAGING_LAYERFS_DIGEST: ${{ needs.layerfs.outputs.digest }}
         run: |
-          npm --prefix workers ci
           node workers/scripts/deploy.mjs deployments/staging.json --prepare-only
           mapfile -t args < <(jq -r '.containers[] | select(.class_name=="SandboxDO") | .images.sandbox_layerfs.build_vars | to_entries[] | "--build-arg", "\(.key)=\(.value)"' workers/wrangler.deploy.json)
           [[ " ${args[*]} " == *" LAYERFS_BINARIES=prebuilt "* ]]
