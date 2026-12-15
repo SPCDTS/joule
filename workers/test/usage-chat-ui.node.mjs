@@ -8,6 +8,7 @@ const d7Bundle = await bundleModule({
     'export * from "./browser/d7-state";',
     'export * from "./browser/d7-sync";',
     'export { renderUsage } from "./browser/modules/usage";',
+    'export { renderMemory } from "./browser/modules/memory";',
     'export { renderChat } from "./browser/modules/chat";',
     'export { setHtml } from "./browser/modules/shared";',
     'export * as apiMod from "./browser/api";',
@@ -43,7 +44,7 @@ function setupStage(document, renderFn, initialMod = "usage") {
     getOpenModule: () => currentMod,
     renderOpenModule: (id) => { if (!id || id === currentMod) ctx.refresh(); },
     syncAuthUI: () => {},
-    syncHudAndTopology: () => {},
+    syncHudAndTopology: () => { document.getElementById("commit").textContent = state.commit; },
     showToast: (msg, isErr) => { toasts.push({ msg, isErr: Boolean(isErr) }); },
     pulseEdge: () => {},
     popEventChip: () => {},
@@ -283,6 +284,176 @@ test("chat 模块渲染对话、IM 徽章、步骤卡、附件下载、执行轨
   }
 });
 
+function sessionStage(t, respond, open = null, render = d7Bundle.renderChat) {
+  const ws = installMockWs();
+  const { document, settle } = mountDom(ADMIN_PAGE_HTML, { token: "synthetic-admin-live" });
+  const calls = [];
+  const ui = setupStage(document, render, open);
+  t.mock.method(globalThis, "fetch", async (path, init) => {
+    const key = (init.method ?? "GET") + " " + path;
+    calls.push({ key, signal: init.signal });
+    const response = respond(key, init);
+    if (response) return response;
+    if (path === "/admin/session") return Response.json({ ok: true, session: "same-id" });
+    if (path === "/admin/live/ticket") return Response.json({ ticket: "a".repeat(64), expiresAt: Date.now() + 30000 });
+    if (path.endsWith("/subagents")) return Response.json([]);
+    throw new Error("unexpected " + key);
+  });
+  t.after(async () => {
+    await ui.sync.performLogout();
+    ws.restore();
+  });
+  return { ...ui, settle, calls, commit: document.getElementById("commit") };
+}
+
+const healthResponse = commit => Response.json({ overall: "ready", sampledAt: 1, commit, components: { worker: "ready", bridge: "ready" } });
+const overviewResponse = (commit, selfId = "new") => Response.json({
+  commit, bridge: { connected: true, selfId }, model: { provider: "faux", id: "test" }, threads: [], sendRules: [], mcp: [], configured: {},
+});
+
+test("登录立即展示完整 SHA，总览只请求会话、实时票据、健康与总览，打开记忆才读取承诺", async t => {
+  const sha = "1234567890abcdef1234567890abcdef12345678";
+  const probe = Promise.withResolvers(), health = Promise.withResolvers(), overview = Promise.withResolvers();
+  const { sync, state, stage, settle, calls, commit, setCurrentMod } = sessionStage(t, key => {
+    if (key === "POST /admin/session") return Response.json({ ok: true, session: "same-id", commit: sha });
+    if (key === "GET /admin/session") return probe.promise;
+    if (key === "GET /admin/health") return health.promise;
+    if (key === "GET /admin/overview") return overview.promise;
+    if (key === "GET /admin/skills") return new Response("down", { status: 503 });
+    if (key === "GET /admin/mind/commitments") return Response.json({ commitments: [{ id: "c1", title: "按时交付", status: "active" }] });
+    if (key.startsWith("GET /admin/mind/memories")) return Response.json({ items: [], page: 1, total: 0, limit: 10 });
+    if (key === "GET /admin/mind/overview") return Response.json({ self: {}, owner: {}, counts: {} });
+    if (key === "GET /admin/mind/people") return Response.json({ people: [] });
+    if (key === "GET /admin/skill-runtime") return Response.json({ skills: [] });
+    if (key === "GET /admin/persona") return Response.json({ text: "", revision: "r1" });
+  }, null, d7Bundle.renderMemory);
+  const login = sync.submitLogin("good-token");
+  await settle();
+  assert.equal(commit.textContent, sha);
+  assert.equal(state.authenticated, true);
+  probe.resolve(Response.json({ ok: true, session: "same-id" }));
+  assert.equal(await login, true);
+  assert.deepEqual(calls.map(c => c.key).sort(), [
+    "GET /admin/health", "GET /admin/overview", "GET /admin/session", "POST /admin/live/ticket", "POST /admin/session",
+  ]);
+  setCurrentMod("memory");
+  state.memory.subtab = "commitments";
+  await sync.loadModuleData("memory");
+  await settle();
+  assert.match(stage.querySelector("#mind-commitments-list").textContent, /按时交付/);
+  assert.equal(calls.length, 12);
+  health.resolve(healthResponse("dev"));
+  overview.resolve(overviewResponse("b".repeat(40)));
+  await settle();
+  assert.equal(commit.textContent, sha);
+  assert.equal(state.qq.selfId, "new");
+});
+
+test("Cookie 探测确认不可用时，首屏并发请求兼容 Bearer", async t => {
+  const probe = Promise.withResolvers();
+  const sha = "e".repeat(40);
+  const { sync, state, settle, calls } = sessionStage(t, (key, init) => {
+    if (key === "POST /admin/session") return Response.json({ ok: true, session: "s1", commit: sha });
+    if (key === "GET /admin/session") return probe.promise;
+    if (key.startsWith("DELETE")) return;
+    if (init.headers.Authorization !== "Bearer good-token") return new Response(null, { status: 401 });
+    if (key === "GET /admin/health") return healthResponse(sha);
+    if (key === "GET /admin/overview") return overviewResponse(sha);
+  });
+  await sync.submitLogin("good-token");
+  await settle();
+  probe.resolve(new Response(null, { status: 401 }));
+  await settle();
+  assert.equal(state.authenticated, true);
+  assert.equal(state.qq.selfId, "new");
+  assert.equal(calls.filter(c => c.key === "GET /admin/health").length, 2);
+});
+
+test("会话、健康或总览先返回完整 SHA 即显示，对话渲染不等待其他请求", async t => {
+  for (const first of ["session", "health", "overview", "probe", "slow-probe"]) {
+    await t.test(first, async t => {
+      const sha = "b".repeat(40);
+      const login = first.endsWith("probe");
+      const probe = Promise.withResolvers(), health = Promise.withResolvers(), overview = Promise.withResolvers();
+      const { sync, state, stage, settle, calls, commit } = sessionStage(t, key => {
+        if (login && key === "GET /admin/session") return probe.promise;
+        if (key === "GET /admin/session") return Response.json({ ok: true, session: "bearer", commit: first === "session" ? sha : undefined });
+        if (key === "GET /admin/health") return health.promise;
+        if (key === "GET /admin/overview") return overview.promise;
+        if (key.startsWith("GET /admin/threads/owner/chat")) return Response.json({
+          active: 0, delta: false, messages: [{ id: "1", source: "web", role: "user", text: "当前会话", at: 1, assets: [] }],
+        });
+      }, "chat");
+      if (login) await sync.submitLogin("good-token");
+      else await sync.bootSession();
+      if (first === "probe") probe.resolve(Response.json({ ok: true, session: "same-id", commit: sha }));
+      if (first === "health" || first === "slow-probe") health.resolve(healthResponse(sha));
+      if (first === "overview") overview.resolve(overviewResponse(sha));
+      await settle();
+      assert.equal(state.authenticated, true);
+      assert.equal(commit.textContent, sha);
+      assert.match(stage.textContent, /当前会话/);
+      assert.equal(calls.length, login ? 7 : 6);
+      probe.resolve(Response.json({ ok: true, session: "same-id", commit: "a".repeat(40) }));
+      health.resolve(new Response(null, { status: 503 }));
+      overview.resolve(new Response(null, { status: 503 }));
+      await settle();
+      assert.equal(commit.textContent, sha);
+    });
+  }
+});
+
+test("登出和 401 清理数据，同一标识重新登录后忽略旧会话的慢响应和 401", async t => {
+  const health = Promise.withResolvers(), overview = Promise.withResolvers(), chat = Promise.withResolvers(), body = Promise.withResolvers();
+  let old = true;
+  const sha = "c".repeat(40);
+  const { sync, state, settle, calls, commit, stage } = sessionStage(t, key => {
+    if (key === "GET /admin/health") return old ? health.promise : healthResponse(sha);
+    if (key === "GET /admin/overview") return old ? overview.promise : overviewResponse(sha);
+    if (key.startsWith("GET /admin/threads/owner/chat")) return old ? chat.promise : Response.json({ active: 0, delta: false, messages: [] });
+    if (key === "GET /admin/expired") return new Response(null, { status: 401 });
+    if (key === "GET /admin/schedules") return new Response(new ReadableStream({
+      async start(controller) {
+        controller.enqueue(new TextEncoder().encode(await body.promise));
+        controller.close();
+      },
+    }));
+  }, "chat");
+  await sync.submitLogin("good-token");
+  await settle();
+  const previous = calls.slice();
+  state.chat.drafts.owner = "私有草稿";
+  await sync.performLogout();
+  assert.ok(previous.every(c => c.signal.aborted));
+  assert.equal(state.chat.drafts.owner, "");
+  assert.equal(commit.textContent, "dev");
+  old = false;
+  await sync.submitLogin("good-token");
+  await settle();
+  assert.equal(commit.textContent, sha);
+  assert.equal(calls.filter(c => c.key === "GET /admin/overview").length, 2);
+  const revision = state.chat.revision;
+  stage.textContent = "新会话";
+  health.resolve(new Response(null, { status: 401 }));
+  overview.resolve(overviewResponse("d".repeat(40), "old"));
+  chat.resolve(Response.json({ active: 1, delta: false, messages: [] }));
+  await settle();
+  assert.equal(state.authenticated, true);
+  assert.equal(state.qq.selfId, "new");
+  assert.equal(state.chat.revision, revision);
+  assert.equal(stage.textContent, "新会话");
+  assert.equal(commit.textContent, sha);
+  const schedules = sync.loadSchedules();
+  await settle();
+  await assert.rejects(d7Bundle.apiMod.api("GET", "/admin/expired"), /api 401/);
+  body.resolve(JSON.stringify([{ id: "old", name: "旧任务", runs: [], rule: { kind: "at", at: 1 } }]));
+  await schedules;
+  assert.deepEqual(state.cron.schedules, []);
+  assert.equal(state.authenticated, false);
+  assert.equal(state.qq.selfId, null);
+  assert.equal(commit.textContent, "dev");
+});
+
 test("d7-sync WebSocket 实时推送刷新对话、非本机跳过 /__dev/sim 及 api.ts 会话与 401 处理", async t => {
   const wsEnv = installMockWs();
   const { document, settle } = mountDom(ADMIN_PAGE_HTML, { token: "synthetic-admin-live" });
@@ -314,34 +485,6 @@ test("d7-sync WebSocket 实时推送刷新对话、非本机跳过 /__dev/sim �
     if (url === "/admin/threads/owner/subagents") return Response.json([]);
     if (url === "/admin/overview") return Response.json({ commit: "a".repeat(40), bridge: { connected: true, selfId: null, ignored: 0 }, model: { provider: "faux", id: "test" }, threads: [{ key: "owner", kind: "owner", stats: {} }], sendRules: [], mcp: [], configured: {}, schedule: { active: 0, paused: 0 }, events: { held: 0 } });
     if (url === "/admin/health") return Response.json({ overall: "ready", sampledAt: 1, commit: "a".repeat(40), components: { worker: "ready", bridge: "unconfigured", model: "ready", requests: "ready", r2: "ready", events: "ready", schedule: "ready", sandbox: "ready", mcp: "ready" }, alerts: null, requests: null, r2: null });
-    if (url === "/admin/usage" || url.startsWith("/admin/usage?")) return Response.json({ summary: { inputTokens: 0, outputTokens: 0, requests: 0, failed: 0, running: 0, measured: 0, cacheRead: 0, cacheInputTokens: 0, cacheMeasured: 0, avgDuration: null }, series: [], models: [], choices: [], bucket: 3600000, retainedSince: null });
-    if (url.startsWith("/admin/requests?")) return Response.json({ requests: [] });
-    if (url === "/admin/settings") return Response.json({ revision: "r1", value: { groupTrigger: "mention_or_reply", allowGroups: [], allowUsers: [], extractNamespaces: [] }, defaults: { groupTrigger: "mention_or_reply", allowGroups: [], allowUsers: [], extractNamespaces: [] } });
-    if (url === "/admin/model") return Response.json({ revision: "r1", current: { provider: "faux", id: "test" }, providers: [], codex: { status: "logged_out", loggedIn: false, needsReauth: false, hasCredential: false, accounts: [] } });
-    if (url === "/admin/deliveries?limit=25") return Response.json({ deliveries: [] });
-    if (url === "/admin/alerts?limit=30") return Response.json({ alerts: [] });
-    if (url.startsWith("/admin/mind/memories")) return Response.json({ items: [], total: 0, page: 1, limit: 25 });
-    if (url === "/admin/mind/overview") return Response.json({ self: { name: "Joule", persona: "", boundaries: "", style: "", updatedAt: 1 }, owner: { summary: "", preferences: "", updatedAt: 1 }, counts: { people: 0, memories: 0, commitmentsActive: 0, inboxUnread: 0, proposalsPending: 0, conversations: 1 } });
-    if (url === "/admin/mind/people") return Response.json({ people: [] });
-    if (url === "/admin/mind/commitments") return Response.json({ commitments: [] });
-    if (url === "/admin/skills") return Response.json({ skills: [] });
-    if (url === "/admin/skill-runtime") return Response.json({ skills: [] });
-    if (url === "/admin/persona") return Response.json({ text: "", revision: "r1" });
-    if (url === "/admin/event-sources") return Response.json({ sources: [], watch: { topic: false }, runs: [], github: { connections: { configured: false, slug: "demo", identities: [], installations: [] }, configured: false, revision: "r1", count: 0, capacity: 0, pendingCapacity: 0, value: { repositoryIds: [], selections: [], paused: false, settings: { intervalS: 60, mergeWindowS: 30, budgetPerHour: 10, filters: { requireLabels: [], excludeLabels: [], excludeSenders: [] } } }, receipts: [] } });
-    if (url === "/admin/mailboxes") return Response.json({ configured: false, domain: "", addresses: [] });
-    if (url.startsWith("/admin/events?")) return Response.json({ events: [] });
-    if (url === "/admin/schedules") return Response.json([]);
-    if (url === "/admin/threads/owner/workspace/resources") return Response.json({ assignedSandboxId: "owner", capacity: 256, resources: [] });
-    if (url === "/admin/threads/owner/workspace") return Response.json({ container: "stopped", scratch: { hasBackup: false, sizeBytes: 0, updatedAt: null, expiresAt: null }, objects: { files: [], totalBytes: 0, truncated: false } });
-    if (url === "/admin/mcp/servers") return Response.json({ servers: [] });
-    if (url === "/admin/cua/devices") return Response.json({ revision: "r1", devices: [] });
-    if (url === "/admin/cloudflare") return Response.json({ available: false, scopes: [] });
-    if (url === "/admin/cloudflare/changes") return Response.json([]);
-    if (url === "/admin/proposals" || url.startsWith("/admin/proposals?")) return Response.json({ proposals: [] });
-    if (url === "/admin/mind/inbox") return Response.json({ items: [] });
-    if (url.startsWith("/admin/logs?")) return Response.json({ logs: [] });
-    if (url === "/admin/tool-policy") return Response.json({ revision: "r1", value: { owner: [], autonomous: [], external: [] }, defaults: { owner: [], autonomous: [], external: [] }, domains: [], categories: [], catalog: [] });
-    if (url === "/admin/ops-settings") return Response.json({ revision: "r1", value: { sendLimits: { perChatMinute: 6, perChatHour: 60, chatBreakerMinutes: 10, globalMinute: 30, globalBreakerMinutes: 5 }, alertOwner: true, alertThrottleMinutes: 10, ownerAlertThrottleMinutes: 10, defaults: { rawDays: 7, rawHardMaxDays: 30, summaryDays: 30, eventsDays: 7, consolidate: true }, threads: {} } });
     if (url === "/admin/secret-check") return new Response("unauthorized", { status: 401 });
     throw new Error("unexpected " + url);
   };
@@ -356,6 +499,7 @@ test("d7-sync WebSocket 实时推送刷新对话、非本机跳过 /__dev/sim �
   const { stage, state, sync } = setupStage(document, d7Bundle.renderChat, "chat");
   t.after(() => sync.performLogout());
   await sync.bootSession();
+  await settle();
   assert.equal(fetched.some(f => f.url === "/__dev/sim"), false);
   assert.equal(state.commit, "a".repeat(40));
 

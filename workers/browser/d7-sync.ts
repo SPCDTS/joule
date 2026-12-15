@@ -3,14 +3,19 @@ import {
   adminFetch,
   api,
   ApiError,
+  isCommit,
   loginSession,
   logoutSession,
   readApi,
   readToken,
+  resetSessionRequests,
   restoreSession,
   seedCookieSessionHint,
+  sessionSignal,
   writeToken,
+  type AdminSession,
 } from "./api";
+import { createInitialState } from "./d7-state";
 import type {
   ArchivedHistoryEntry,
   AuditLogView,
@@ -61,13 +66,12 @@ export interface D7SyncCallbacks {
 }
 
 export interface D7SyncController {
-  bootSession(): Promise<void>;
+  bootSession(session?: AdminSession): Promise<void>;
   submitLogin(token: string): Promise<boolean>;
   performLogout(): Promise<void>;
   reconnectLive(): void;
   disconnectLive(): void;
   triggerDevSim(act: string): Promise<void>;
-  hydrateAll(): Promise<void>;
   loadModuleData(id: string): Promise<void>;
   loadChatThread(threadKey?: string): Promise<void>;
   loadThreadHistory(threadKey?: string, older?: boolean): Promise<void>;
@@ -101,6 +105,7 @@ export interface D7SyncController {
   releaseBreaker(scope: string): Promise<void>;
   reconcileDelivery(id: string): Promise<void>;
   loadMemory(): Promise<void>;
+  loadMemoryThreads(): Promise<void>;
   saveMemoryItem(
     entry: { text: string; domain: string; visibility: string; kind?: string; subjectPersonId?: string | null },
     existingId?: string,
@@ -339,7 +344,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
   let fallbackPollTimer: ReturnType<typeof setTimeout> | null = null;
   let wsBackoff = 1200;
   let fallbackBackoff = 2500;
-  let epoch = 0;
+  let epoch = sessionSignal();
   let mcpRawRows: { server: { id: string; enabled: boolean; transport: { kind?: string; url: string; headers: Record<string, string> }; credential: { kind: string; scope?: string }; resourceAllow: string[] }; revision: string }[] = [];
   let personaRevision = "absent";
   let githubRaw: {
@@ -378,7 +383,8 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
   const inFlightModuleLoad = new Map<string, Promise<void>>();
   const channelRequests = new Map<string, { path: string; controller: AbortController; promise: Promise<unknown> }>();
 
-  const isAbortError = (err: unknown): boolean =>
+  const isCancelled = (err: unknown): boolean =>
+    (err instanceof ApiError && err.status === 401) ||
     (err instanceof Error && err.name === "AbortError") ||
     (typeof DOMException !== "undefined" && err instanceof DOMException && err.name === "AbortError");
 
@@ -404,71 +410,30 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     channelRequests.clear();
   };
 
-  const makeAbortError = () =>
-    typeof DOMException !== "undefined" ? new DOMException("Aborted", "AbortError") : Object.assign(new Error("Aborted"), { name: "AbortError" });
-
-  const readChannel = async <T>(channel: string, guard: Guard<T>, path: string): Promise<T> => {
-    const myEpoch = epoch;
-    const token = readToken();
-    if (!token) {
-      runtimeHooks.showLogin?.("");
-      throw new ApiError(401, null);
-    }
+  const requestChannel = <T>(channel: string, path: string, request: (signal: AbortSignal) => Promise<T>): Promise<T> => {
     const prev = channelRequests.get(channel);
-    if (prev && prev.path === path && !prev.controller.signal.aborted) {
-      return prev.promise as Promise<T>;
-    }
-    if (prev) {
-      prev.controller.abort();
-      channelRequests.delete(channel);
-    }
+    if (prev?.path === path && !prev.controller.signal.aborted) return prev.promise as Promise<T>;
+    abortChannel(channel);
     const controller = new AbortController();
-    const run = (async (): Promise<T> => {
-      try {
-        const res = await adminFetch(path, { method: "GET", signal: controller.signal });
-        if (controller.signal.aborted || myEpoch !== epoch) throw makeAbortError();
-        if (res.status === 401) {
-          if (readToken() === token) {
-            writeToken(null);
-            runtimeHooks.showLogin?.("口令无效或已失效，请重新输入");
-          }
-          throw new ApiError(401, null);
-        }
-        const raw = await res.text();
-        if (controller.signal.aborted || myEpoch !== epoch) throw makeAbortError();
-        let data: unknown;
-        try {
-          data = raw ? JSON.parse(raw) : null;
-        } catch {
-          data = { error: raw.slice(0, 60) };
-        }
-        if (!res.ok) throw new ApiError(res.status, data);
-        if (!guard(data)) throw new Error("invalid_admin_response: " + path.split("?")[0]);
-        return data;
-      } finally {
-        if (channelRequests.get(channel)?.controller === controller) channelRequests.delete(channel);
-      }
-    })();
-    channelRequests.set(channel, { path, controller, promise: run });
-    return run;
+    const signal = AbortSignal.any([epoch, controller.signal]);
+    const promise = request(signal).finally(() => {
+      if (channelRequests.get(channel)?.controller === controller) channelRequests.delete(channel);
+      signal.throwIfAborted();
+    });
+    channelRequests.set(channel, { path, controller, promise });
+    return promise;
   };
 
-  const fetchChannel = async (channel: string, path: string): Promise<Response> => {
-    const prev = channelRequests.get(channel);
-    if (prev) {
-      prev.controller.abort();
-      channelRequests.delete(channel);
-    }
-    const controller = new AbortController();
-    const run = adminFetch(path, { method: "GET", signal: controller.signal }).finally(() => {
-      if (channelRequests.get(channel)?.controller === controller) channelRequests.delete(channel);
-    });
-    channelRequests.set(channel, { path, controller, promise: run });
-    return run;
+  const readChannel = <T>(channel: string, guard: Guard<T>, path: string) =>
+    requestChannel(channel, path, (signal) => readApi(guard, "GET", path, undefined, undefined, signal));
+
+  const fallback = <T>(value: T) => (err: unknown) => {
+    if (isCancelled(err)) throw err;
+    return value;
   };
 
   const notifyError = (err: unknown) => {
-    if (isAbortError(err)) return;
+    if (isCancelled(err)) return;
     cb.showToast(describeError(err), true);
   };
 
@@ -504,14 +469,13 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       if (!wsWanted || !state.authenticated || state.liveConnected || myEpoch !== epoch || !isPageVisible()) return;
       void (async () => {
         try {
-          await Promise.all([loadHealth(), loadOverview()]);
           const openId = cb.getOpenModule?.();
-          if (openId) {
-            markTopicDirty(openId);
-            await loadModuleData(openId);
-          } else {
-            cb.syncHudAndTopology();
-          }
+          if (openId) markTopicDirty(openId);
+          await Promise.allSettled([
+            openId !== "diag" && loadHealth(),
+            openId !== "qq" && loadOverview(),
+            openId && loadModuleData(openId),
+          ]);
         } catch {}
         if (wsWanted && state.authenticated && !state.liveConnected && myEpoch === epoch && isPageVisible()) {
           scheduleFallbackPoll();
@@ -525,12 +489,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     const myEpoch = epoch;
     healthPollTimer = setInterval(() => {
       if (!wsWanted || !state.authenticated || myEpoch !== epoch || !isPageVisible()) return;
-      void loadHealth()
-        .then(() => {
-          cb.syncHudAndTopology();
-          cb.renderOpenModule("diag");
-        })
-        .catch(() => {});
+      void loadHealth().catch(() => {});
     }, 60_000);
   };
 
@@ -541,12 +500,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     }
     if (!wsWanted || !state.authenticated) return;
     startHealthPoll();
-    void loadHealth()
-      .then(() => {
-        cb.syncHudAndTopology();
-        cb.renderOpenModule("diag");
-      })
-      .catch(() => {});
+    void loadHealth().catch(() => {});
     if (!ws || (ws.readyState !== WebSocket.OPEN && ws.readyState !== WebSocket.CONNECTING)) {
       void connectLiveSocket();
       scheduleFallbackPoll();
@@ -567,6 +521,8 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
 
   const stopLive = () => {
     wsWanted = false;
+    for (const timer of liveRefreshTimers.values()) clearTimeout(timer);
+    liveRefreshTimers.clear();
     if (wsPingTimer) {
       clearInterval(wsPingTimer);
       wsPingTimer = null;
@@ -612,10 +568,10 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         abortChannel("chatThread");
         cb.pulseEdge(state.qqHealth === "ready" ? "qq" : "events", { dir: "toCore", color: "#07bbd1" });
         scheduleTopicRefresh("chat", async () => {
-          await loadChat();
-          await loadOverview();
-          cb.syncHudAndTopology();
-          cb.renderOpenModule("chat");
+          void loadOverview().catch(() => {});
+          const open = cb.getOpenModule?.();
+          if (open === "chat") await loadModuleData("chat");
+          if (open === "memory" && state.memory.subtab === "threads") await loadMemoryThreads();
         });
       } else if (topic === "usage") {
         markTopicDirty("usage");
@@ -624,9 +580,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         abortChannel("usageRequests");
         cb.pulseEdge("usage", { dir: "toNode", color: "#07bbd1" });
         scheduleTopicRefresh("usage", async () => {
-          await loadUsage();
-          cb.syncHudAndTopology();
-          cb.renderOpenModule("usage");
+          if (cb.getOpenModule?.() === "usage") await loadModuleData("usage");
         });
       } else if (topic === "alert") {
         markTopicDirty("diag");
@@ -635,10 +589,10 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         cb.pulseEdge("proposals", { dir: "toNode", color: "#fcdf00" });
         cb.popEventChip("diag", "收到新告警", true);
         scheduleTopicRefresh("diag", async () => {
-          await Promise.all([loadHealth(), loadAlerts(), loadLogs(), loadProposals()]);
-          markModuleFresh("diag");
-          cb.syncHudAndTopology();
-          cb.renderOpenModule();
+          void loadHealth().catch(() => {});
+          const open = cb.getOpenModule?.();
+          if (open === "diag") await loadParts("diag", [loadAlerts(), loadLogs()]);
+          if (open === "proposals") await loadModuleData(open);
         });
       } else if (topic === "health") {
         markTopicDirty("diag");
@@ -646,10 +600,9 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         abortChannel("logs");
         cb.pulseEdge("qq", { dir: state.qqHealth === "degraded" ? "toCore" : "toNode", color: state.qqHealth === "degraded" ? "#ff5a36" : "#07bbd1" });
         scheduleTopicRefresh("health", async () => {
-          await Promise.all([loadHealth(), loadOverview(), loadAlerts(), loadLogs()]);
-          markModuleFresh("diag");
-          cb.syncHudAndTopology();
-          cb.renderOpenModule();
+          void loadHealth().catch(() => {});
+          void loadOverview().catch(() => {});
+          if (cb.getOpenModule?.() === "diag") await loadParts("diag", [loadAlerts(), loadLogs()]);
         });
       }
     }
@@ -680,7 +633,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         }, 25_000);
       };
       sock.onmessage = (ev) => {
-        if (typeof ev.data === "string") handleLiveNotice(ev.data);
+        if (sock === ws && myEpoch === epoch && typeof ev.data === "string") handleLiveNotice(ev.data);
       };
       sock.onerror = () => {
         if (sock === ws) {
@@ -690,6 +643,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         }
       };
       sock.onclose = () => {
+        if (sock !== ws || myEpoch !== epoch) return;
         if (wsPingTimer) {
           clearInterval(wsPingTimer);
           wsPingTimer = null;
@@ -708,6 +662,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         }
       };
     } catch {
+      if (myEpoch !== epoch || !wsWanted) return;
       state.liveConnected = false;
       cb.setLiveState(false);
       if (wsWanted && myEpoch === epoch && isPageVisible()) {
@@ -734,9 +689,28 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     }
   };
 
+  const applyCommit = (commit?: string) => {
+    if (state.commit !== "dev" || !isCommit(commit)) return false;
+    state.commit = commit;
+    return true;
+  };
+
+  const loadParts = async (id: string, parts: Promise<void>[]) => {
+    const myEpoch = epoch;
+    await Promise.all(parts.map(async (part) => {
+      await part;
+      myEpoch.throwIfAborted();
+      cb.renderOpenModule(id);
+    }));
+    myEpoch.throwIfAborted();
+    cb.syncHudAndTopology();
+  };
+
   const loadHealth = async () => {
+    const myEpoch = epoch;
     const h = await readApi(G.health, "GET", "/admin/health");
-    state.commit = h.commit;
+    myEpoch.throwIfAborted();
+    applyCommit(h.commit);
     const items: DiagComponentItem[] = COMP_META.map(({ key, name }) => {
       const status = h.components[key];
       let note = status === "ready" ? "正常" : status === "unconfigured" ? "未配置" : status === "degraded" ? "降级" : "不可用";
@@ -768,11 +742,17 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     state.diag.recentErrors1h = h.requests ? h.requests.recentErrors1h : 0;
     state.diag.recentWarns1h = h.requests ? h.requests.recentWarns1h : 0;
     state.qqHealth = h.components.bridge === "ready" ? "ready" : h.components.bridge === "unconfigured" ? "unconfigured" : "degraded";
+    state.usage.detailUtilization = state.diag.detailUtilization;
+    cb.syncHudAndTopology();
+    const open = cb.getOpenModule?.();
+    if (open === "diag" || open === "usage" || open === "qq") cb.renderOpenModule(open);
   };
 
   const loadOverview = async () => {
+    const myEpoch = epoch;
     const o = await readApi(G.overview, "GET", "/admin/overview");
-    state.commit = o.commit;
+    myEpoch.throwIfAborted();
+    applyCommit(o.commit);
     const qqUnconf = !o.bridge.connected && !o.configured.NAPCAT_TOKEN && !o.configured.QQ_OWNER;
     state.qqHealth = o.bridge.connected ? "ready" : qqUnconf ? "unconfigured" : "degraded";
     state.qq.selfId = o.bridge.selfId ?? null;
@@ -781,6 +761,9 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     state.qq.sendRules = o.sendRules.map((r) => ({ scope: r.scope, until: fmtClock(r.until) }));
     state.qq.circuitOpen = o.sendRules.length > 0 || state.qqHealth === "degraded";
     state.model.configuredSecrets = { ...o.configured };
+    if ("id" in o.model && !state.model.revision) {
+      state.model.current = { provider: o.model.provider, id: o.model.id, effort: o.model.reasoningEffort ?? "" };
+    }
     if (o.threads.length) {
       state.chat.threads = o.threads.map((t) => ({
         key: t.key,
@@ -796,6 +779,11 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         lastSent: !t.stats.error && t.stats.lastSentAt ? fmtClock(t.stats.lastSentAt) : "—",
         subagents: state.chat.threads.find((x) => x.key === t.key)?.subagents ?? [],
       }));
+    }
+    cb.syncHudAndTopology();
+    const open = cb.getOpenModule?.();
+    if (open && (["chat", "model", "qq", "usage", "diag"].includes(open) || (open === "memory" && state.memory.subtab === "threads"))) {
+      cb.renderOpenModule(open);
     }
   };
 
@@ -931,18 +919,67 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     } catch {}
   };
 
-  const loadChat = async (threadKey = state.chat.activeThread || "owner") => {
-    const tKey = threadKey || "owner";
-    const [view, subs] = await Promise.all([
-      readChannel("chatThread", G.chatView, `/admin/threads/${encodeURIComponent(tKey)}/chat?limit=40`),
-      readChannel("chatSubagents", G.subagents, `/admin/threads/${encodeURIComponent(tKey)}/subagents`).catch(() => []),
-    ]);
+  const loadChatMessages = async (tKey: string, statusOnly = false) => {
+    const myEpoch = epoch;
+    const view = await readChannel("chatThread", G.chatView, `/admin/threads/${encodeURIComponent(tKey)}/chat?limit=40`);
+    myEpoch.throwIfAborted();
     if (tKey === state.chat.activeThread) {
       state.chat.turnRunning = view.active > 0;
       state.chat.switchCompacting = Boolean(view.switchCompacting);
       state.chat.compacting = Boolean(view.compacting || view.switchCompacting);
       state.memory.activeTurnRunning = view.active > 0;
     }
+    if (statusOnly) return;
+    const messages = view.messages.map((m): ChatMessageItem => ({
+      id: m.id,
+      source: m.source,
+      role: m.role,
+      name: m.name || (m.source === "qq" ? "IM" : m.source === "mail" ? "Mail" : undefined),
+      at: fmtShortClock(m.at),
+      atMs: m.at,
+      turnId: m.turnId,
+      status: m.status,
+      text: m.text,
+      ...(m.assets.length
+        ? {
+            assets: m.assets.map((a) => ({
+              scope: a.scope,
+              id: a.id,
+              name: a.name,
+              bytes: a.bytes,
+            })),
+          }
+        : {}),
+    }));
+    state.chat.messagesByThread[tKey] = messages;
+    state.chat.revision += 1;
+    const turnIds = [...new Set(view.messages.map((m) => m.turnId).filter((x): x is string => Boolean(x)))];
+    if (turnIds.length) {
+      const progressMap = new Map<string, ChatStepItem[]>();
+      cb.renderOpenModule("chat");
+      const tp = new URLSearchParams();
+      for (const tid of turnIds.slice(-8)) tp.append("turn", tid);
+      const prog = await readChannel("chatProgress", G.progress, `/admin/threads/${encodeURIComponent(tKey)}/progress?${tp.toString()}`).catch(fallback([]));
+      myEpoch.throwIfAborted();
+      for (const item of prog) {
+        if (item.turnId && Array.isArray(item.steps)) {
+          progressMap.set(
+            item.turnId,
+            item.steps.map((st) => ({
+              title: st.title,
+              status: st.status,
+            })),
+          );
+        }
+      }
+      for (const message of messages) {
+        if (message.turnId && message.role === "assistant") message.steps = progressMap.get(message.turnId);
+      }
+    }
+  };
+
+  const loadSubagents = async (tKey: string) => {
+    const subs = await readChannel("chatSubagents", G.subagents, `/admin/threads/${encodeURIComponent(tKey)}/subagents`).catch(fallback([]));
     const targetThread = state.chat.threads.find((t) => t.key === tKey);
     if (targetThread) {
       targetThread.subagents = subs.map((s) => ({
@@ -955,49 +992,11 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         ...(s.workspace ? { workspace: s.workspace } : {}),
       }));
     }
-    const turnIds = [...new Set(view.messages.map((m) => m.turnId).filter((x): x is string => Boolean(x)))];
-    const progressMap = new Map<string, ChatStepItem[]>();
-    if (turnIds.length) {
-      const tp = new URLSearchParams();
-      for (const tid of turnIds.slice(-8)) tp.append("turn", tid);
-      const prog = await readChannel("chatProgress", G.progress, `/admin/threads/${encodeURIComponent(tKey)}/progress?${tp.toString()}`).catch(() => []);
-      for (const item of prog) {
-        if (item.turnId && Array.isArray(item.steps)) {
-          progressMap.set(
-            item.turnId,
-            item.steps.map((st) => ({
-              title: st.title,
-              status: st.status,
-            })),
-          );
-        }
-      }
-    }
-    state.chat.messagesByThread[tKey] = view.messages.map((m): ChatMessageItem => ({
-      id: m.id,
-      source: m.source,
-      role: m.role,
-      name: m.name || (m.source === "qq" ? "IM" : m.source === "mail" ? "Mail" : undefined),
-      at: fmtShortClock(m.at),
-      atMs: m.at,
-      turnId: m.turnId,
-      status: m.status,
-      text: m.text,
-      ...(m.turnId && progressMap.has(m.turnId) && m.role === "assistant" ? { steps: progressMap.get(m.turnId) } : {}),
-      ...(m.assets.length
-        ? {
-            assets: m.assets.map((a) => ({
-              scope: a.scope,
-              id: a.id,
-              name: a.name,
-              bytes: a.bytes,
-            })),
-          }
-        : {}),
-    }));
-    state.chat.revision += 1;
-    if (tKey === (state.chat.activeThread || "owner")) markModuleFresh("chat");
   };
+
+  const chatParts = (key = state.chat.activeThread || "owner") => [loadChatMessages(key), loadSubagents(key)];
+  const loadChat = (key: string) => Promise.all(chatParts(key));
+  const loadMemoryThreads = () => loadParts("memory", [loadChatMessages("owner", true), loadSubagents("owner")]).catch(notifyError);
 
   const loadTurnTrace = async (turnId: string, threadKey = state.chat.activeThread || "owner") => {
     const tKey = threadKey || "owner";
@@ -1120,7 +1119,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     target.detailLoaded = true;
   };
 
-  const loadUsage = async () => {
+  const usageParts = () => {
     const hours = state.usage.period === "24h" ? 24 : state.usage.period === "7d" ? 168 : 720;
     const until = Math.floor(Date.now() / 1000) * 1000;
     const since = until - hours * 3600_000;
@@ -1134,10 +1133,15 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
 
     const rp = new URLSearchParams(up);
     rp.set("limit", "40");
-    const [u, rPage] = await Promise.all([
-      readChannel("usageSummary", G.usage, `/admin/usage?${up.toString()}`),
-      readChannel("usageRequests", G.requestsPage, `/admin/requests?${rp.toString()}`),
-    ]);
+    const is24h = state.usage.period === "24h";
+    const bucketKey = (ms: number) => (is24h ? `${fmtShortClock(ms).slice(0, 2)}:00` : fmtClock(ms).slice(0, 5));
+    return [loadUsageSummary(up, until, bucketKey), loadUsageRequests(rp, bucketKey)];
+  };
+
+  const loadUsage = () => Promise.all(usageParts());
+
+  const loadUsageSummary = async (up: URLSearchParams, until: number, bucketKey: (ms: number) => string) => {
+    const u = await readChannel("usageSummary", G.usage, `/admin/usage?${up.toString()}`);
     const totalIn = u.summary.inputTokens ?? 0;
     const totalOut = u.summary.outputTokens ?? 0;
     const cacheRead = u.summary.cacheRead ?? 0;
@@ -1161,7 +1165,6 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     }));
     state.usage.costUsd = typeof u.summary.costUsd === "number" ? `$${u.summary.costUsd.toFixed(2)}` : "$0.00";
     const is24h = state.usage.period === "24h";
-    const bucketKey = (ms: number) => (is24h ? `${fmtShortClock(ms).slice(0, 2)}:00` : fmtClock(ms).slice(0, 5));
     const currentBucket = bucketKey(Date.now());
     const seriesMap = new Map<string, { inTokens: number; outTokens: number }>();
     for (const b of u.series) {
@@ -1199,6 +1202,11 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         outT: v.outTokens,
       };
     });
+  };
+
+  const loadUsageRequests = async (rp: URLSearchParams, bucketKey: (ms: number) => string) => {
+    const rPage = await readChannel("usageRequests", G.requestsPage, `/admin/requests?${rp.toString()}`);
+    const currentBucket = bucketKey(Date.now());
     const oldDetails = new Map(state.usage.requests.map((r) => [r.id, r]));
     state.usage.requests = rPage.requests.map((r): RequestItem => {
       const prev = oldDetails.get(r.id);
@@ -1234,17 +1242,18 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         ? state.usage.requests.find((r) => r.id === state.usage.expandedReqId)
         : state.usage.requests[0]) || null;
     if (autoTarget && !autoTarget.detailLoaded) {
+      cb.renderOpenModule("usage");
       try {
         const d = await readChannel("requestDetail", G.requestDetail, `/admin/requests/${encodeURIComponent(autoTarget.id)}`);
         applyRequestDetail(autoTarget, d);
-      } catch {
-        // Keep lazy button fallback if detail lookup fails
+      } catch (err) {
+        if (isCancelled(err)) throw err;
       }
     }
-    markModuleFresh("usage");
   };
 
-  const loadMemory = async () => {
+  const loadMemoryList = async () => {
+    const myEpoch = epoch;
     const mp = new URLSearchParams({
       status: state.memory.statusFilter || "active",
       page: String(state.memory.page),
@@ -1254,22 +1263,14 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     if (state.memory.domainFilter) mp.set("domain", state.memory.domainFilter);
     if (state.memory.visFilter) mp.set("visibility", state.memory.visFilter);
 
-    const [firstMemList, overview, peopleRes, commitsRes, skillsRes, srRes, personaRes] = await Promise.all([
-      readChannel("memoryList", G.mindMemoryList, `/admin/mind/memories?${mp.toString()}`),
-      readApi(G.mindOverview, "GET", "/admin/mind/overview"),
-      readApi(G.mindPeople, "GET", "/admin/mind/people"),
-      readApi(G.mindCommitments, "GET", "/admin/mind/commitments"),
-      readApi(G.skills, "GET", "/admin/skills"),
-      readApi(G.skillRuntime, "GET", "/admin/skill-runtime").catch(() => ({ skills: [] })),
-      readApi(G.persona, "GET", "/admin/persona").catch(() => ({ text: "", revision: "absent" })),
-    ]);
-
-    let memList = firstMemList;
+    let memList = await readChannel("memoryList", G.mindMemoryList, `/admin/mind/memories?${mp.toString()}`);
+    myEpoch.throwIfAborted();
     const totalPages = Math.max(1, Math.ceil(memList.total / MEMORY_PAGE_SIZE));
     if (memList.total > 0 && memList.items.length === 0 && state.memory.page > totalPages) {
       state.memory.page = totalPages;
       mp.set("page", String(totalPages));
       memList = await readChannel("memoryList", G.mindMemoryList, `/admin/mind/memories?${mp.toString()}`);
+      myEpoch.throwIfAborted();
     }
     state.memory.total = memList.total;
 
@@ -1287,6 +1288,10 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       updatedAt: fmtClock(m.updatedAt),
     });
     const items: MemoryItemView[] = memList.items.map(toMemoryView);
+    state.memory.items = items;
+    if (!state.memory.selectedEntryId || !items.some((x) => x.id === state.memory.selectedEntryId)) {
+      state.memory.selectedEntryId = items[0]?.id ?? null;
+    }
     const unfilteredActive =
       !state.memory.domainFilter &&
       !state.memory.visFilter &&
@@ -1295,9 +1300,9 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     if (unfilteredActive) {
       let domainSourceItems = memList.items;
       if (memList.total > items.length) {
-        const fullSlice = await readChannel("memoryDomains", G.mindMemoryList, "/admin/mind/memories?status=active&page=1&limit=100").catch(
-          () => null,
-        );
+        cb.renderOpenModule("memory");
+        const fullSlice = await readChannel("memoryDomains", G.mindMemoryList, "/admin/mind/memories?status=active&page=1&limit=100").catch(fallback(null));
+        myEpoch.throwIfAborted();
         if (fullSlice) domainSourceItems = fullSlice.items;
       }
       const domainCounts = new Map<string, number>();
@@ -1311,12 +1316,10 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         count: domainCounts.get(d.id) ?? 0,
       }));
     }
-    state.memory.items = items;
-    if (!state.memory.selectedEntryId || !items.some((x) => x.id === state.memory.selectedEntryId)) {
-      state.memory.selectedEntryId = items[0]?.id ?? null;
-    }
+  };
 
-    personaRevision = personaRes.revision || "absent";
+  const loadMind = async () => {
+    const overview = await readApi(G.mindOverview, "GET", "/admin/mind/overview");
     state.memory.overview = {
       selfName: overview.self.name,
       selfPersona: overview.self.persona,
@@ -1325,10 +1328,20 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       ownerSummary: overview.owner.summary,
       ownerPrefs: overview.owner.preferences,
       personaRevision,
-      persona: personaRes.text || "",
+      persona: state.memory.overview.persona,
       counts: { ...overview.counts },
     };
+  };
 
+  const loadPersona = async () => {
+    const persona = await readApi(G.persona, "GET", "/admin/persona").catch(fallback(null));
+    if (!persona) return;
+    personaRevision = state.memory.overview.personaRevision = persona.revision || "absent";
+    state.memory.overview.persona = persona.text || "";
+  };
+
+  const loadPeople = async () => {
+    const peopleRes = await readApi(G.mindPeople, "GET", "/admin/mind/people");
     state.memory.people = peopleRes.people.map((p): PersonItemView => {
       const firstId = p.identities[0];
       return {
@@ -1341,7 +1354,10 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         identities: p.identities.map((id) => ({ channel: id.channel, externalId: id.externalId })),
       };
     });
+  };
 
+  const loadCommitments = async () => {
+    const commitsRes = await readApi(G.mindCommitments, "GET", "/admin/mind/commitments");
     state.memory.commitments = commitsRes.commitments.map((c): CommitmentItemView => ({
       id: c.id,
       title: c.title,
@@ -1349,7 +1365,15 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       dueAt: c.dueAt ? fmtClock(c.dueAt) : "—",
       status: c.status,
     }));
+  };
 
+  const loadSkills = async () => {
+    const myEpoch = epoch;
+    const [skillsRes, srRes] = await Promise.all([
+      readApi(G.skills, "GET", "/admin/skills"),
+      readApi(G.skillRuntime, "GET", "/admin/skill-runtime").catch(fallback({ skills: [] })),
+    ]);
+    myEpoch.throwIfAborted();
     const runtimeMap = new Map<string, { fileCount: number; totalBytes: number; files: { path: string; bytes: number }[] }>();
     for (const item of srRes.skills) {
       if (!("error" in item.state)) {
@@ -1380,14 +1404,17 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     const firstSkill =
       state.memory.skills.find((s) => s.name === state.memory.editingSkillName) || state.memory.skills[0];
     if (firstSkill && !firstSkill.loadedDetail) {
-      const sk = await readChannel("skillDetail", G.skill, `/admin/skills/${encodeURIComponent(firstSkill.name)}`).catch(() => null);
+      cb.renderOpenModule("memory");
+      const sk = await readChannel("skillDetail", G.skill, `/admin/skills/${encodeURIComponent(firstSkill.name)}`).catch(fallback(null));
       if (sk) {
         firstSkill.md = sk.body;
         firstSkill.loadedDetail = true;
       }
     }
-    markModuleFresh("memory");
   };
+
+  const memoryParts = () => [loadMemoryList(), loadMind(), loadPeople(), loadCommitments(), loadSkills(), loadPersona()];
+  const loadMemory = () => Promise.all(memoryParts());
 
   const loadAuditLogs = async () => {
     const p = new URLSearchParams({ limit: "50" });
@@ -1439,7 +1466,8 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     const activeMail =
       state.events.mailMessages.find((m) => m.id === state.events.selectedMailId) || state.events.mailMessages[0];
     if (activeMail && !activeMail.bodyLoaded) {
-      const detail = await readChannel("mailDetail", G.mailDetail, `/admin/mail/messages/${encodeURIComponent(activeMail.id)}`).catch(() => null);
+      cb.renderOpenModule("events");
+      const detail = await readChannel("mailDetail", G.mailDetail, `/admin/mail/messages/${encodeURIComponent(activeMail.id)}`).catch(fallback(null));
       if (detail) {
         activeMail.body = detail.text || "(空正文)";
         activeMail.attachments = detail.attachments;
@@ -1448,11 +1476,8 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     }
   };
 
-  const loadEvents = async () => {
-    const [srcView, mailSettings] = await Promise.all([
-      readApi(G.sources, "GET", "/admin/event-sources"),
-      readApi(G.mailSettings, "GET", "/admin/mailboxes").catch(() => null),
-    ]);
+  const loadSources = async () => {
+    const srcView = await readApi(G.sources, "GET", "/admin/event-sources");
     const list: EventSourceView[] = [];
     for (const s of srcView.sources) {
       if (s.id === "github") continue;
@@ -1552,6 +1577,12 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       event: r.action ? `${r.event}.${r.action}` : r.event,
       state: r.state,
     }));
+  };
+
+  const loadMailboxes = async () => {
+    const myEpoch = epoch;
+    const mailSettings = await readApi(G.mailSettings, "GET", "/admin/mailboxes").catch(fallback(null));
+    myEpoch.throwIfAborted();
     if (mailSettings) {
       state.events.mailDomain = mailSettings.domain || "mail.example.test";
       state.events.mailConfigured = Boolean(mailSettings.configured);
@@ -1561,9 +1592,10 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       }
       await loadMailMessages(state.events.activeMailbox);
     }
-    await loadAuditLogs();
-    markModuleFresh("events");
   };
+
+  const eventParts = () => [loadSources(), loadMailboxes(), loadAuditLogs()];
+  const loadEvents = () => Promise.all(eventParts());
 
   const loadSchedules = async () => {
     const list = await readApi(G.schedules, "GET", "/admin/schedules");
@@ -1602,37 +1634,38 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     if (!state.cron.selectedId || !state.cron.schedules.some((x) => x.id === state.cron.selectedId)) {
       state.cron.selectedId = state.cron.schedules[0]?.id ?? null;
     }
-    markModuleFresh("cron");
   };
 
   const loadWorkspaceFile = async (key: string) => {
     const wsId = state.sandbox.activeId;
     const target = state.sandbox.files.find((f) => f.ws === wsId && f.key === key);
     if (!target) return;
-    if (target.kind === "image") {
+    if (target.kind === "binary") return;
+    const path = wsPath("/file", wsId, { key, inline: "1" });
+    const myEpoch = epoch;
+    const data = await requestChannel("workspaceFile", path, async (signal) => {
+      const res = await adminFetch(path, { signal });
+      if (!res.ok) throw new Error(`读取文件失败 (${res.status})`);
+      return target.kind === "image" ? await res.blob() : await res.text();
+    });
+    myEpoch.throwIfAborted();
+    if (typeof data === "string") {
+      target.content = data;
+      state.sandbox.draftText = data;
+    } else {
       const cacheKey = `${wsId}:${key}`;
       const prevUrl = blobUrls.get(cacheKey);
-      const res = await fetchChannel("workspaceFile", wsPath("/file", wsId, { key, inline: "1" }));
-      if (!res.ok) throw new Error(`加载文件失败 (${res.status})`);
-      const blob = await res.blob();
-      const nextUrl = URL.createObjectURL(blob);
       if (prevUrl) URL.revokeObjectURL(prevUrl);
-      blobUrls.set(cacheKey, nextUrl);
-      target.blobUrl = nextUrl;
-      target.loaded = true;
-      return;
+      target.blobUrl = URL.createObjectURL(data);
+      blobUrls.set(cacheKey, target.blobUrl);
     }
-    if (target.kind === "binary") return;
-    const res = await fetchChannel("workspaceFile", wsPath("/file", wsId, { key, inline: "1" }));
-    if (!res.ok) throw new Error(`读取文件失败 (${res.status})`);
-    const text = await res.text();
-    target.content = text;
     target.loaded = true;
-    state.sandbox.draftText = text;
   };
 
   const loadWorkspace = async (sandboxId = state.sandbox.activeId) => {
-    const resourcesRes = await readApi(G.workspaceResources, "GET", "/admin/threads/owner/workspace/resources").catch(() => null);
+    const myEpoch = epoch;
+    const resourcesRes = await readApi(G.workspaceResources, "GET", "/admin/threads/owner/workspace/resources").catch(fallback(null));
+    myEpoch.throwIfAborted();
     const wsId = resourcesRes
       ? resourcesRes.resources.some((r) => r.id === sandboxId)
         ? sandboxId
@@ -1642,6 +1675,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     const activeRes = resourcesRes?.resources.find((r) => r.id === wsId);
     syncSandboxUrlParam(wsId, Boolean(activeRes?.isDefault || wsId === "owner"));
     const summary = await readChannel("workspace", G.workspace, wsPath("", wsId));
+    myEpoch.throwIfAborted();
     const totalBytes = summary.objects.totalBytes + summary.scratch.sizeBytes + (summary.layerfs?.bytes ?? 0);
     if (resourcesRes) {
       state.sandbox.resources = resourcesRes.resources.map((r): SandboxResourceView => ({
@@ -1708,19 +1742,14 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     if (state.sandbox.selectedKey) {
       const cur = nextForWs.find((f) => f.key === state.sandbox.selectedKey);
       if (cur && !cur.loaded) {
-        await loadWorkspaceFile(cur.key).catch(() => {});
+        cb.renderOpenModule("sandbox");
+        await loadWorkspaceFile(cur.key).catch(fallback(null));
       }
     }
-    markModuleFresh("sandbox");
   };
 
-  const loadMcp = async () => {
-    const [mcpData, cuaData, cfStatus, cfChanges] = await Promise.all([
-      readApi(G.mcpServers, "GET", "/admin/mcp/servers"),
-      readApi(G.cuaDir, "GET", "/admin/cua/devices").catch(() => null),
-      readApi(G.cfStatus, "GET", "/admin/cloudflare").catch(() => null),
-      readApi(G.cfChanges, "GET", "/admin/cloudflare/changes").catch(() => []),
-    ]);
+  const loadServers = async () => {
+    const mcpData = await readApi(G.mcpServers, "GET", "/admin/mcp/servers");
     mcpRawRows = mcpData.servers.map((r) => ({
       server: r.server,
       revision: r.revision,
@@ -1756,6 +1785,10 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     if (!state.mcp.selectedServerId || !state.mcp.servers.some((x) => x.id === state.mcp.selectedServerId)) {
       state.mcp.selectedServerId = state.mcp.servers[0]?.id ?? null;
     }
+  };
+
+  const loadDevices = async () => {
+    const cuaData = await readApi(G.cuaDir, "GET", "/admin/cua/devices").catch(fallback(null));
     if (cuaData) {
       cuaRevision = cuaData.revision;
       state.mcp.cua.revision = cuaData.revision;
@@ -1783,12 +1816,20 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         state.mcp.cua.editingArcId = null;
       }
     }
+  };
+
+  const loadCloudflare = async () => {
+    const cfStatus = await readApi(G.cfStatus, "GET", "/admin/cloudflare").catch(fallback(null));
     if (cfStatus) {
       state.mcp.cloudflare.authorized = Boolean(cfStatus.domain && !cfStatus.reauth);
       state.mcp.cloudflare.domain = cfStatus.domain || "—";
       state.mcp.cloudflare.scopes = [...(cfStatus.scopes ?? [])];
       state.mcp.cloudflare.reauth = Boolean(cfStatus.reauth);
     }
+  };
+
+  const loadChanges = async () => {
+    const cfChanges = await readApi(G.cfChanges, "GET", "/admin/cloudflare/changes").catch(fallback(null));
     if (Array.isArray(cfChanges)) {
       state.mcp.cloudflare.changes = cfChanges.map((c): CloudflareChangeView => ({
         id: c.id,
@@ -1800,15 +1841,14 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         state.mcp.cloudflare.selectedChangeId = state.mcp.cloudflare.changes[0]?.id ?? null;
       }
     }
-    markModuleFresh("mcp");
   };
 
-  const loadProposals = async () => {
+  const mcpParts = () => [loadServers(), loadDevices(), loadCloudflare(), loadChanges()];
+  const loadMcp = () => Promise.all(mcpParts());
+
+  const loadProposalList = async () => {
     const q = state.proposals.statusFilter ? `?status=${encodeURIComponent(state.proposals.statusFilter)}` : "";
-    const [propRes, inboxRes] = await Promise.all([
-      readChannel("proposalsList", G.proposals, `/admin/proposals${q}`),
-      readApi(G.mindInbox, "GET", "/admin/mind/inbox"),
-    ]);
+    const propRes = await readChannel("proposalsList", G.proposals, `/admin/proposals${q}`);
     state.proposals.items = propRes.proposals.map((p): ProposalItemView => ({
       id: p.id,
       title: p.summary || p.action,
@@ -1821,6 +1861,10 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       decidedAt: p.decidedAt ? fmtClock(p.decidedAt) : undefined,
       resultJson: p.resultJson ?? undefined,
     }));
+  };
+
+  const loadInbox = async () => {
+    const inboxRes = await readApi(G.mindInbox, "GET", "/admin/mind/inbox");
     state.proposals.inbox = inboxRes.items.map((item): ExternalInboxView => ({
       id: item.id,
       from: item.senderLabel || item.senderId || item.channel,
@@ -1834,8 +1878,10 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     if (!state.proposals.selectedInboxId || !state.proposals.inbox.some((x) => x.id === state.proposals.selectedInboxId)) {
       state.proposals.selectedInboxId = state.proposals.inbox[0]?.id ?? null;
     }
-    markModuleFresh("proposals");
   };
+
+  const proposalParts = () => [loadProposalList(), loadInbox()];
+  const loadProposals = () => Promise.all(proposalParts());
 
   const loadLogs = async () => {
     const p = new URLSearchParams({ limit: "40" });
@@ -1957,35 +2003,8 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     };
   };
 
-  const hydrateAll = async () => {
-    const res = await Promise.allSettled([
-      loadHealth(),
-      loadOverview(),
-      loadSettings(),
-      loadModel(),
-      loadDeliveries(),
-      loadAlerts(),
-      loadChat(state.chat.activeThread),
-      loadUsage(),
-      loadMemory(),
-      loadEvents(),
-      loadSchedules(),
-      loadWorkspace(state.sandbox.activeId),
-      loadMcp(),
-      loadProposals(),
-      loadLogs(),
-      loadToolPolicy(),
-      loadOpsSettings(),
-    ]);
-    const ok = (i: number) => res[i]?.status === "fulfilled";
-    if (ok(2) && ok(3)) markModuleFresh("model");
-    if (ok(1) && ok(2) && ok(4)) markModuleFresh("qq");
-    if (ok(0) && ok(5) && ok(14) && ok(15) && ok(16)) markModuleFresh("diag");
-    cb.syncHudAndTopology();
-    cb.renderOpenModule();
-  };
-
   const completePendingOAuth = async () => {
+    const myEpoch = epoch;
     if (pendingCfOAuth) {
       const cf = pendingCfOAuth;
       pendingCfOAuth = null;
@@ -2010,6 +2029,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         }
       }
     }
+    myEpoch.throwIfAborted();
     if (pendingOutlookOAuth) {
       const ol = pendingOutlookOAuth;
       pendingOutlookOAuth = null;
@@ -2034,6 +2054,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         }
       }
     }
+    myEpoch.throwIfAborted();
     try {
       const ghRaw = sessionStorage.getItem("github-oauth-result");
       const ghBrowser = sessionStorage.getItem("github-browser") ?? "";
@@ -2061,122 +2082,130 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     }
   };
 
+  const moduleLoaders: Record<string, () => Promise<void>[]> = {
+    chat: chatParts,
+    model: () => [loadModel(), loadSettings()],
+    usage: usageParts,
+    qq: () => [loadOverview(), loadSettings(), loadDeliveries()],
+    memory: memoryParts,
+    events: eventParts,
+    cron: () => [loadSchedules(), loadOpsSettings()],
+    sandbox: () => [loadWorkspace()],
+    mcp: mcpParts,
+    proposals: proposalParts,
+    diag: () => [loadHealth(), loadLogs(), loadToolPolicy(), loadAlerts(), loadOpsSettings()],
+  };
+
   const loadModuleData = async (id: string) => {
+    const load = moduleLoaders[id];
+    if (!Object.hasOwn(moduleLoaders, id) || !load || !readToken()) return;
     const freshAt = topicFreshAt.get(id) ?? 0;
-    if (!dirtyTopics.has(id) && freshAt > 0 && Date.now() - freshAt < MODULE_FRESH_TTL_MS) {
-      return;
-    }
+    if (!dirtyTopics.has(id) && freshAt > 0 && Date.now() - freshAt < MODULE_FRESH_TTL_MS) return;
     const pending = inFlightModuleLoad.get(id);
     if (pending) return pending;
-    let task: Promise<void> | undefined;
-    task = (async () => {
-      try {
-        if (id === "chat") await loadChat(state.chat.activeThread);
-        else if (id === "model") await Promise.all([loadModel(), loadSettings()]);
-        else if (id === "usage") await loadUsage();
-        else if (id === "qq") await Promise.all([loadOverview(), loadSettings(), loadDeliveries()]);
-        else if (id === "memory") await loadMemory();
-        else if (id === "events") await loadEvents();
-        else if (id === "cron") await loadSchedules();
-        else if (id === "sandbox") await loadWorkspace(state.sandbox.activeId);
-        else if (id === "mcp") await loadMcp();
-        else if (id === "proposals") await loadProposals();
-        else if (id === "diag") await Promise.all([loadHealth(), loadLogs(), loadToolPolicy(), loadAlerts(), loadOpsSettings()]);
-        markModuleFresh(id);
-        cb.syncHudAndTopology();
-        cb.renderOpenModule(id);
-      } catch (err) {
-        notifyError(err);
-      } finally {
-        if (task && inFlightModuleLoad.get(id) === task) inFlightModuleLoad.delete(id);
-      }
-    })();
+    const myEpoch = epoch;
+    const task = loadParts(id, load()).then(() => {
+      if (myEpoch === epoch) markModuleFresh(id);
+    }).catch(notifyError).finally(() => {
+      if (inFlightModuleLoad.get(id) === task) inFlightModuleLoad.delete(id);
+    });
     inFlightModuleLoad.set(id, task);
     return task;
   };
 
+  const resetSession = () => {
+    epoch = resetSessionRequests();
+    abortAllChannels();
+    topicFreshAt.clear();
+    dirtyTopics.clear();
+    inFlightModuleLoad.clear();
+    for (const url of blobUrls.values()) URL.revokeObjectURL(url);
+    blobUrls.clear();
+    mcpRawRows = [];
+    personaRevision = cuaRevision = "absent";
+    githubRaw = null;
+    settingsRaw = null;
+    opsRaw = null;
+    mailIdempotency = null;
+    Object.assign(state, createInitialState(), { authenticated: false, devSimAvailable: state.devSimAvailable });
+    stopLive();
+    return epoch;
+  };
+
+  const invalidateSession = (message: string) => {
+    writeToken(null);
+    resetSession();
+    state.loginError = message;
+    cb.syncAuthUI();
+    cb.syncHudAndTopology();
+  };
+
+  const startSession = (session: AdminSession) => {
+    const myEpoch = epoch;
+    state.authenticated = true;
+    state.loginError = "";
+    applyCommit(session.commit);
+    void session.probeCommit?.then(commit => {
+      if (!myEpoch.aborted && applyCommit(commit)) cb.syncHudAndTopology();
+    });
+    cb.syncAuthUI();
+    cb.syncHudAndTopology();
+    startLive();
+    const open = cb.getOpenModule?.();
+    if (open !== "diag") void loadHealth().catch(notifyError);
+    if (open !== "qq") void loadOverview().catch(notifyError);
+    if (open) void loadModuleData(open);
+    void completePendingOAuth().catch(notifyError);
+  };
+
+  const detectDevSim = async (signal: AbortSignal) => {
+    const local = typeof location !== "undefined" && ["127.0.0.1", "localhost"].includes(location.hostname);
+    let available = false;
+    if (local) {
+      try {
+        const res = await fetch("/__dev/sim", { credentials: "same-origin", signal });
+        available = res.ok && Boolean((await res.json()).ok);
+      } catch {}
+    }
+    if (signal.aborted) return;
+    state.devSimAvailable = available;
+    cb.setEnvSimAvailable(available);
+    const open = cb.getOpenModule?.();
+    if (available && (open === "model" || open === "qq")) cb.renderOpenModule(open);
+  };
+
+  runtimeHooks.showLogin = (message) => invalidateSession(message || "请重新验证管理员口令");
+
   return {
-    async bootSession() {
+    async bootSession(session) {
       seedCookieSessionHint();
       captureOAuthCallbacks();
-      runtimeHooks.showLogin = (message: string) => {
-        stopLive();
-        state.authenticated = false;
-        state.loginError = message || "请重新验证管理员口令";
-        cb.syncAuthUI();
-      };
-      const isLocalhost =
-        typeof location !== "undefined" &&
-        (location.hostname === "127.0.0.1" || location.hostname === "localhost");
-      if (isLocalhost) {
-        try {
-          const res = await fetch("/__dev/sim", { credentials: "same-origin" });
-          if (res.ok) {
-            const data = (await res.json().catch(() => null)) as { ok?: boolean } | null;
-            const avail = Boolean(data?.ok);
-            state.devSimAvailable = avail;
-            cb.setEnvSimAvailable(avail);
-          } else {
-            state.devSimAvailable = false;
-            cb.setEnvSimAvailable(false);
-          }
-        } catch {
-          state.devSimAvailable = false;
-          cb.setEnvSimAvailable(false);
-        }
-      } else {
-        state.devSimAvailable = false;
-        cb.setEnvSimAvailable(false);
-      }
-      const ok = await restoreSession(true).catch(() => false);
-      state.authenticated = ok;
-      state.loginError = "";
-      cb.syncAuthUI();
-      if (ok) {
-        startLive();
-        await hydrateAll();
-        await completePendingOAuth();
-      }
+      const signal = session ? epoch : resetSession();
+      void detectDevSim(signal);
+      const restored = session ?? await restoreSession(true, signal).catch(() => null);
+      if (signal.aborted) return;
+      if (restored) startSession(restored);
+      else invalidateSession("");
     },
 
     async submitLogin(token: string) {
       const trimmed = token.trim();
-      if (!trimmed) {
+      const signal = resetSession();
+      writeToken(null);
+      const session = trimmed && await loginSession(trimmed, signal).catch(() => null);
+      if (signal.aborted) return false;
+      if (!session) {
         state.loginError = "口令无效";
         cb.syncAuthUI();
         return false;
       }
-      const ok = await loginSession(trimmed).catch(() => false);
-      if (!ok) {
-        state.loginError = "口令无效";
-        cb.syncAuthUI();
-        return false;
-      }
-      epoch += 1;
-      abortAllChannels();
-      topicFreshAt.clear();
-      dirtyTopics.clear();
-      inFlightModuleLoad.clear();
-      state.authenticated = true;
-      state.loginError = "";
-      cb.syncAuthUI();
-      startLive();
-      await hydrateAll();
-      await completePendingOAuth();
+      startSession(session);
       return true;
     },
 
     async performLogout() {
-      epoch += 1;
-      abortAllChannels();
-      topicFreshAt.clear();
-      dirtyTopics.clear();
-      inFlightModuleLoad.clear();
-      stopLive();
-      await logoutSession().catch(() => {});
-      state.authenticated = false;
-      state.loginError = "";
-      cb.syncAuthUI();
+      invalidateSession("");
+      await logoutSession(epoch);
     },
 
     reconnectLive() {
@@ -2213,8 +2242,8 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       }
     },
 
-    hydrateAll,
     loadModuleData,
+    loadMemoryThreads,
 
     async loadChatThread(threadKey = state.chat.activeThread || "owner") {
       const tKey = threadKey || "owner";
@@ -2240,6 +2269,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       const prev = state.chat.historyByThread[tKey];
       const cursor = older ? prev?.next : undefined;
       if (older && !cursor) return;
+      const myEpoch = epoch;
       state.chat.historyLoading = true;
       cb.renderOpenModule("chat");
       try {
@@ -2264,8 +2294,10 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       } catch (err) {
         notifyError(err);
       } finally {
-        state.chat.historyLoading = false;
-        cb.renderOpenModule("chat");
+        if (myEpoch === epoch) {
+          state.chat.historyLoading = false;
+          cb.renderOpenModule("chat");
+        }
       }
     },
 
@@ -2291,11 +2323,12 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         cb.pulseEdge("qq", { dir: "toCore", color: "#07bbd1" });
         await loadChat("owner");
         cb.renderOpenModule("chat");
+        const myEpoch = epoch;
         setTimeout(() => {
-          void Promise.all([loadChat("owner"), loadUsage(), loadOverview()]).then(() => {
-            cb.syncHudAndTopology();
-            cb.renderOpenModule("chat");
-          });
+          if (myEpoch !== epoch) return;
+          markTopicDirty("usage");
+          void loadOverview().catch(notifyError);
+          if (cb.getOpenModule?.() === "chat") void loadParts("chat", chatParts()).catch(notifyError);
         }, 650);
       } catch (err) {
         notifyError(err);
@@ -2519,7 +2552,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         applyRequestDetail(target, d);
         cb.renderOpenModule("usage");
       } catch (err) {
-        if (isAbortError(err)) return;
+        if (isCancelled(err)) return;
         target.io = `加载详情失败：${describeError(err)}`;
         cb.renderOpenModule("usage");
       }
@@ -2604,6 +2637,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         cb.renderOpenModule("memory");
         cb.showToast(existingId ? "记忆已更新" : "记忆已添加");
       } catch (err) {
+        if (isCancelled(err)) return;
         const msg =
           err instanceof ApiError && err.status === 409
             ? ERROR_TEXT.mind_memory_conflict!
@@ -2640,6 +2674,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         cb.renderOpenModule("memory");
         cb.showToast("记忆已恢复");
       } catch (err) {
+        if (isCancelled(err)) return;
         const msg =
           err instanceof ApiError && err.status === 409
             ? ERROR_TEXT.mind_memory_conflict!
@@ -2784,6 +2819,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
           target.md = sk.body;
           target.loadedDetail = true;
         } catch (err) {
+          if (isCancelled(err)) return;
           notifyError(err);
         }
       }
@@ -3069,8 +3105,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     async selectMailbox(address: string) {
       state.events.activeMailbox = address;
       state.events.selectedMailId = null;
-      await loadMailMessages(address).catch(notifyError);
-      cb.renderOpenModule("events");
+      await loadParts("events", [loadMailMessages(address)]).catch(notifyError);
     },
 
     async openMailDetail(id: string) {
@@ -3084,6 +3119,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
           target.attachments = detail.attachments;
           target.bodyLoaded = true;
         } catch (err) {
+          if (isCancelled(err)) return;
           notifyError(err);
         }
       }
@@ -3118,14 +3154,11 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     },
 
     async loadAuditLogs() {
-      await loadAuditLogs().catch(notifyError);
-      cb.renderOpenModule("events");
+      await loadParts("events", [loadAuditLogs()]).catch(notifyError);
     },
 
     async loadSchedules() {
-      await loadSchedules().catch(notifyError);
-      cb.syncHudAndTopology();
-      cb.renderOpenModule("cron");
+      await loadParts("cron", [loadSchedules()]).catch(notifyError);
     },
 
     async createSchedule(input) {
@@ -3237,6 +3270,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       try {
         await loadWorkspaceFile(key);
       } catch (err) {
+        if (isCancelled(err)) return;
         notifyError(err);
       }
       cb.renderOpenModule("sandbox");
@@ -3337,9 +3371,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     },
 
     async loadMcp() {
-      await loadMcp().catch(notifyError);
-      cb.syncHudAndTopology();
-      cb.renderOpenModule("mcp");
+      await loadParts("mcp", mcpParts()).catch(notifyError);
     },
 
     async mcpManageAction(action, payload) {
@@ -3591,9 +3623,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     },
 
     async loadProposals() {
-      await loadProposals().catch(notifyError);
-      cb.syncHudAndTopology();
-      cb.renderOpenModule("proposals");
+      await loadParts("proposals", proposalParts()).catch(notifyError);
     },
 
     async decideProposal(id: string, decision: "approve" | "reject") {
@@ -3621,14 +3651,11 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     },
 
     async probeHealth() {
-      await loadHealth().catch(notifyError);
-      cb.syncHudAndTopology();
-      cb.renderOpenModule("diag");
+      await loadParts("diag", [loadHealth()]).catch(notifyError);
     },
 
     async loadLogs() {
-      await loadLogs().catch(notifyError);
-      cb.renderOpenModule("diag");
+      await loadParts("diag", [loadLogs()]).catch(notifyError);
     },
 
     async saveToolPolicy() {

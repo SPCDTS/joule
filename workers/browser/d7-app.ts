@@ -1,3 +1,4 @@
+import { isCommit, type AdminSession } from "./api";
 import {
   alignChatStreamAfterResize,
   escapeHtml,
@@ -171,7 +172,7 @@ declare global {
 }
 
 export interface BootD7AppOptions {
-  preauthenticated?: boolean;
+  session?: AdminSession;
   justUnlocked?: boolean;
   pixelPromise?: Promise<JoulePixelHandle | null> | null;
 }
@@ -2284,27 +2285,18 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
     envPop.hidden = true;
     hideSuggestions();
     bubbleHost.replaceChildren();
-    history.replaceState(null, "", location.pathname + location.search);
+    moduleStage.replaceChildren();
+    activeCounters.clear();
+    requestPulses.length = 0;
+    toastEl.classList.remove("show");
+    toastEl.textContent = "";
+    currentModuleMutator = null;
+    for (const id of Object.keys(moduleReplies)) delete moduleReplies[id];
     applyLockState();
     refreshDynamicUI();
-    requestAnimationFrame(() => loginToken.focus({ preventScroll: true }));
-  }
-
-  let warmupScheduled = false;
-  function warmupModulesOnIdle(): void {
-    if (warmupScheduled || !state.authenticated) return;
-    warmupScheduled = true;
-    const ids = PANELS.map((p) => p.id);
-    const run = () => {
-      if (!state.authenticated) return;
-      for (const id of ids) prefetchModule(id);
-    };
-    const w = window as Window & { requestIdleCallback?: (cb: () => void, opts?: { timeout?: number }) => number };
-    if (typeof w.requestIdleCallback === "function") {
-      w.requestIdleCallback(run, { timeout: 1200 });
-    } else {
-      setTimeout(run, 180);
-    }
+    requestAnimationFrame(() => {
+      if (!state.authenticated) loginToken.focus({ preventScroll: true });
+    });
   }
 
   function unlockSessionUI(): void {
@@ -2319,7 +2311,6 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
     }
     const parsed = parseRouteHash();
     if (parsed.module) enterModule(parsed.module, { subtab: parsed.subtab, skipPush: true });
-    warmupModulesOnIdle();
   }
 
   function setModuleSubtab(id: string, subtab: string): void {
@@ -2358,6 +2349,7 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
         state.chat._followBottom = true;
       }
     }
+    if (id === "memory" && state.memory.subtab === "threads") void sync.loadMemoryThreads();
     if (activeModule === id) {
       scheduleActiveRefresh(true);
       syncRouteHash(false);
@@ -2752,6 +2744,7 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
     setSubtab: (id, subtab) => {
       if (!MODULE_SUBTABS[id]?.includes(subtab)) return;
       setModuleSubtab(id, subtab);
+      if (id === "memory" && subtab === "threads") void sync.loadMemoryThreads();
       syncRouteHash(false);
       scheduleActiveRefresh(true);
     },
@@ -3010,12 +3003,7 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
       if (state.authenticated) {
         unlockSessionUI();
       } else {
-        if (activeModule) returnToHub({ skipHash: true });
-        applyLockState();
-        refreshDynamicUI();
-        requestAnimationFrame(() => {
-          if (!state.authenticated && !activeModule) loginToken.focus({ preventScroll: true });
-        });
+        lockSessionUI();
       }
     },
     syncHudAndTopology: () => {
@@ -3144,10 +3132,9 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
   });
   logoutBtn.addEventListener("click", (e) => {
     e.stopPropagation();
-    void sync.performLogout().then(() => {
-      lockSessionUI();
-      showToast("已登出");
-    });
+    void sync.performLogout();
+    history.replaceState(null, "", location.pathname + location.search);
+    showToast("已登出");
   });
   btnPanorama.addEventListener("click", () => resetToPanorama(true));
 
@@ -3553,7 +3540,8 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
   });
 
   /* ---------------- Init ---------------- */
-  if (opts.preauthenticated) state.authenticated = true;
+  if (opts.session) state.authenticated = true;
+  if (isCommit(opts.session?.commit)) state.commit = opts.session.commit;
   applyLockState();
   buildNodes();
   buildEdges();
@@ -3570,7 +3558,7 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
   renderDitherHalo(0, true);
   setFpsIdle();
   if (opts.justUnlocked) showToast("已解锁");
-  void sync.bootSession();
+  void sync.bootSession(opts.session);
   window.addEventListener("beforeunload", () => {
     cancelQueuedRefresh();
     clearFaultBlinkTimer();

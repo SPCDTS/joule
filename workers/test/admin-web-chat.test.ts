@@ -86,12 +86,21 @@ describe("admin routes, session, settings, alerts and web chat", () => {
     expect(await (await worker.fetch(new Request("https://test/admin/", { headers: { Cookie: `__Host-joule_admin=${ticket}`, "Sec-Fetch-Site": "same-origin" } }), { ...env, ADMIN_TOKEN: TOKEN })).text()).toContain('data-session-hint="1"');
     expect(await (await worker.fetch(new Request("https://test/admin/", { headers: { Cookie: `__Host-joule_admin=${ticket}`, "Sec-Fetch-Site": "cross-site" } }), { ...env, ADMIN_TOKEN: TOKEN })).text()).not.toContain("data-session-hint");
 
-    // Session cookie & CSRF checks
-    const aEnv = { ...env, ADMIN_TOKEN: TOKEN, NAPCAT_TOKEN: TOKEN };
+    const commit = "0123456789abcdef0123456789abcdef01234567";
+    const aEnv = { ...env, JOULE_COMMIT: commit as typeof env.JOULE_COMMIT, ADMIN_TOKEN: TOKEN, NAPCAT_TOKEN: TOKEN };
+    const getSession = (headers: Record<string, string>) => worker.fetch(new Request("https://test/admin/session", {
+      headers: { [ADMIN_CSRF_HEADER]: "1", ...headers },
+    }), aEnv);
+    for (const denied of [await getSession({}), await getSession({ Authorization: "Bearer wrong" })]) {
+      expect(denied.status).toBe(401);
+      expect(await denied.text()).toBe("unauthorized");
+    }
+    expect(await (await getSession({ Authorization: `Bearer ${TOKEN}` })).json()).toEqual({ ok: true, session: "bearer", commit });
     expect((await worker.fetch(new Request("https://test/admin/session", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token: TOKEN }) }), aEnv)).status).toBe(403);
     expect((await worker.fetch(new Request("https://test/admin/session", { method: "POST", headers: { "Content-Type": "application/json", [ADMIN_CSRF_HEADER]: "1", Origin: "https://evil.example" }, body: JSON.stringify({ token: TOKEN }) }), aEnv)).status).toBe(403);
     const bad = await worker.fetch(new Request("https://test/admin/session", { method: "POST", headers: { "Content-Type": "application/json", [ADMIN_CSRF_HEADER]: "1" }, body: JSON.stringify({ token: "wrong" }) }), aEnv);
     expect(bad.status).toBe(401);
+    expect(await bad.text()).toBe("unauthorized");
     expect(bad.headers.get("Set-Cookie")).toContain("Max-Age=0");
 
     const loginRes = await worker.fetch(new Request("https://test/admin/session", {
@@ -100,6 +109,13 @@ describe("admin routes, session, settings, alerts and web chat", () => {
     }), aEnv);
     expect(loginRes.status).toBe(200);
     const cookie = (loginRes.headers.get("Set-Cookie") ?? "").split(";")[0]!;
+    const session = await loginRes.json();
+    expect(session).toEqual({ ok: true, session: expect.any(String), commit });
+    expect(await (await getSession({ Cookie: cookie })).json()).toEqual(session);
+    const old = issueAdminSession(TOKEN, Date.now() - 16 * 86400_000);
+    const renewed = await getSession({ Cookie: `__Host-joule_admin=${old.ticket}` });
+    expect(await renewed.json()).toEqual({ ok: true, session: expect.any(String), commit });
+    expect(renewed.headers.has("Set-Cookie")).toBe(true);
     expect(loginRes.headers.get("Set-Cookie")).toContain(`Max-Age=${ADMIN_SESSION_MAX_AGE_S}`);
     expect((await worker.fetch(new Request("https://test/admin/overview", { headers: { Cookie: cookie, [ADMIN_CSRF_HEADER]: "1" } }), aEnv)).status).toBe(200);
     expect((await worker.fetch(new Request("https://test/admin/session", { method: "DELETE", headers: { Cookie: cookie, [ADMIN_CSRF_HEADER]: "1" } }), aEnv)).headers.get("Set-Cookie")).toContain("Max-Age=0");

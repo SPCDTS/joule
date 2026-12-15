@@ -4,6 +4,8 @@
 
 打开 `/admin/` 后，未登录状态在中央像素核心下方显示口令输入表单，使用 `ADMIN_TOKEN` 登录。服务端校验口令后签发 30 天有效期的 `__Host-joule_admin` 会话票据（属性为 `HttpOnly; Secure; SameSite=Strict`），前端不落盘也不留存明文口令。所有管理请求均携带 `X-Joule-Admin: 1` 与同源校验防御 CSRF，遇到 401 时自动退回登录态；脚本调用仍可使用 `Authorization: Bearer`。
 
+登录或恢复会话后，Joule 管理台立即显示会话返回的完整提交哈希。如果会话没有提供完整哈希，管理台采用健康或总览接口最先返回的完整哈希。首屏并行读取健康和总览数据，并申请实时连接票据。通过哈希路由直达模块时，管理台同时加载该模块。其他模块在打开时按需加载。登出或会话失效后，管理台取消未完成的请求，清空会话数据并将版本重置为 `dev`。
+
 登录成功后解锁空间拓扑总览（Hub），界面由中央核心、9 个外围模块节点与顶部悬浮状态栏组成：
 
 - **中央核心与命令栏**：点击中央像素核心打开「对话」（`#v=chat`），点击顶部状态胶囊打开「诊断」（`#v=diag`）。中央命令栏支持直接向 Joule 提问，或输入 `/` 唤起命令面板联想并跳转模块；快捷键 `Ctrl/Cmd + K` 聚焦命令栏，按 `Esc` 退出当前模块并返回总览。
@@ -33,6 +35,7 @@
 
 | 分组 | 接口 | 用途 |
 | --- | --- | --- |
+| 管理台会话 | `POST /admin/session`、`GET /admin/session`、`DELETE /admin/session` | POST 登录和 GET 验证成功时返回 `ok: true`、`session` 和 `commit`。其中 `commit` 为服务端配置的 `JOULE_COMMIT`，部署时为完整的 40 位提交哈希。401 响应不含版本信息。DELETE 清除会话票据。 |
 | 总览与健康 | `GET /admin/health`、`GET /admin/overview`、`GET /admin/logs`、`POST /admin/live/ticket`、`GET /admin/live` | 组件健康（3 秒超时降级，含 `requests`、`r2`、MCP、沙箱遥测及工作区排队与分段耗时摘要、未确认或未关闭告警计数）、全局总览、分级诊断日志（支持按 `subsystem`/`code`/`fingerprint` 筛选）及实时推送 WebSocket |
 | 用量与追踪 | `GET /admin/usage`、`GET /admin/requests`、`GET /admin/requests/:id`、`GET /admin/tools/:id` | 用量汇总、请求分页、单次模型请求详情与工具执行详情 |
 | 会话与续聊 | `GET/POST /admin/threads/:key/chat`、`GET /admin/threads/:key/history`、`GET /admin/threads/:key/progress`、`GET /admin/threads/:key/trace`、`POST /admin/threads/:key/{stop,compact,reset}`、`GET /admin/threads/:key/subagents`、`GET /admin/subagents/:id/history`、`POST /admin/subagents/:id/cancel` | 网页续聊（202 入队）与实时压缩态（`compacting`、`switchCompacting`）、历史分页、聊天步骤进度、回合执行轨迹与子任务控制（取消子任务返回 `cancellation` 分阶段确认结论与副作用提示） |

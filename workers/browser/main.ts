@@ -1,4 +1,4 @@
-import { loginSession, readToken, restoreSession, seedCookieSessionHint } from "./api";
+import { isCommit, loginSession, readToken, restoreSession, seedCookieSessionHint, type AdminSession } from "./api";
 import type { JoulePixelHandle } from "./d7-pixel";
 
 function startPreAuthBoot(): void {
@@ -48,7 +48,17 @@ function startPreAuthBoot(): void {
     });
   };
 
-  // Register submit and input handlers synchronously so fast clicks never trigger native form GET reload.
+  const startApp = async (session: AdminSession, justUnlocked = false) => {
+    booted = true;
+    ac.abort();
+    if (isCommit(session.commit)) {
+      const el = document.getElementById("commit")!;
+      el.textContent = el.title = session.commit;
+    }
+    const { bootD7App } = await (eagerAppPromise ?? import("./d7-app"));
+    bootD7App({ session, justUnlocked, pixelPromise });
+  };
+
   loginForm.addEventListener(
     "submit",
     (e) => {
@@ -61,20 +71,17 @@ function startPreAuthBoot(): void {
       }
       loginInFlight = true;
       void loginSession(raw)
-        .catch(() => false)
-        .then(async (ok) => {
+        .catch(() => null)
+        .then((session) => {
           if (booted) return;
-          if (!ok) {
+          if (!session) {
             showError("口令无效");
             return;
           }
-          booted = true;
           loginToken.value = "";
           loginMessage.textContent = "";
           loginMessage.classList.remove("is-visible");
-          ac.abort();
-          const { bootD7App } = await (eagerAppPromise ?? import("./d7-app"));
-          bootD7App({ preauthenticated: true, justUnlocked: true, pixelPromise });
+          return startApp(session, true);
         })
         .finally(() => {
           loginInFlight = false;
@@ -117,16 +124,10 @@ function startPreAuthBoot(): void {
   );
 
   void restoreSession(true)
-    .catch(() => false)
-    .then(async (restored) => {
-      if (booted) return;
-      if (restored) {
-        booted = true;
-        ac.abort();
-        const { bootD7App } = await (eagerAppPromise ?? import("./d7-app"));
-        bootD7App({ preauthenticated: true, pixelPromise });
-        return;
-      }
+    .catch(() => null)
+    .then((restored) => {
+      if (booted || loginInFlight) return;
+      if (restored) return startApp(restored);
       requestAnimationFrame(() => {
         if (!booted) loginToken.focus({ preventScroll: true });
       });
