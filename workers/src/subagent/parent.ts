@@ -167,7 +167,7 @@ const STATUS_TEXT: Record<ParentSubagentStatus, string> = { running: "运行中"
 const ENDED = "('cancelled', 'timeout')", span = (ms: number) => ms < 60_000 ? `${Math.round(ms / 1000)} 秒` : `${Math.round(ms / 60_000)} 分钟`;
 const reply = (text: string, error = false, dispatch?: Dispatch) => ({ ...(dispatch ? { details: { dispatch } } : {}), ...(error ? { isError: true } : {}), output: [{ type: "text" as const, text }] });
 const reclaimText = ({ text, timing: t }: ReclaimReply) =>
-  `${text} 耗时 ${t.totalMs} ms（预检 ${t.preflightMs}，核验 ${t.verifyMs}，卸载 ${t.detachMs}，移除分支 ${t.removeBranchMs}，清理资源 ${t.cleanupResourceMs}）。`;
+  `${text} 耗时 ${t.totalMs} ms（预检 ${t.preflightMs}，父工作区历史队列等待 ${t.historyQueueWaitMs}，核验 ${t.verifyMs}，卸载 ${t.detachMs}，移除分支 ${t.removeBranchMs}，清理资源 ${t.cleanupResourceMs}）。`;
 const validSpawnTimeout = (timeoutMs: number | undefined, now = Date.now()) =>
   timeoutMs === undefined || (Number.isSafeInteger(timeoutMs) && timeoutMs >= MIN_TIMEOUT_MS && Number.isSafeInteger(now + timeoutMs));
 const stripSandboxCapability = (origin: SubagentOrigin): SubagentOrigin => {

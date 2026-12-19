@@ -40,7 +40,7 @@ import { nativeSandboxClient } from "./native";
 import { ObjectFiles, persistentFileKey, temporaryFileRef } from "./object-files";
 import { layerfsMountProbeEnabled, layerfsTimingEnabled, type ColdStart, type LayerfsWarmSummary } from "./startup";
 import { isWorkspaceRunContended, MountTimingTracker, workspaceQueueWaitMs, type WorkspaceRunTiming, type WorkspaceTimingSummary } from "./timing";
-import { isRetainedClose, isRetainedDetach, sandboxIssueDiagDetail, WorkspaceManager, type RuntimeResetOptions, type ScratchStatus, type WorkspaceCancelInput, type WorkspaceOperation, type WorkspaceOperationResult, type WorkspacePrewarmOutcome, type WorkspaceRunResult } from "./workspace";
+import { isRetainedClose, isRetainedDetach, sandboxIssueDiagDetail, WorkspaceManager, type RuntimeResetOptions, type ScratchStatus, type WorkspaceCancelInput, type WorkspaceOperation, type WorkspaceOperationResult, type WorkspacePrewarmOutcome, type WorkspaceQueueMeta, type WorkspaceRunResult } from "./workspace";
 
 export type SandboxRunWithTimingResult =
   | { outcome: { status: "committed"; result: WorkspaceOperationResult }; timing: WorkspaceRunTiming }
@@ -2149,12 +2149,15 @@ export class SandboxDO extends DurableObject<Env> {
       return this.client.layerfsBranchInspect!({ project, branch: input.branch });
     }), { touchContainerIdle: true });
   }
-  private serialHistory<T>(work: () => Promise<T>): Promise<T> {
+  private serialHistory<T>(work: (meta: WorkspaceQueueMeta) => Promise<T>): Promise<T> {
     const hasRunningContainer = Boolean(this.ctx.container?.running);
-    return hasRunningContainer ? this.workspace.serial(async () => {
+    return hasRunningContainer ? this.workspace.serial(async meta => {
       await this.refreshStoreCredentials();
-      return work();
+      return work(meta);
     }) : this.workspace.serialReady(work);
+  }
+  private timedSerialHistory<T extends object>(work: () => Promise<T>) {
+    return this.serialHistory(async ({ queueMs }) => ({ ...await work(), historyQueueWaitMs: queueMs }));
   }
   async verifyBranchMergedInto(input: {
     fromBranch: string;
@@ -2162,6 +2165,7 @@ export class SandboxDO extends DurableObject<Env> {
     baselineCommit?: string;
     project?: string;
   }): Promise<{
+    historyQueueWaitMs: number;
     merged: boolean;
     probeUnavailable?: boolean;
     branchMissing?: boolean;
@@ -2184,10 +2188,10 @@ export class SandboxDO extends DurableObject<Env> {
       throw new Error("invalid_request");
     }
     if (!this.client.layerfsBranchInspect || !this.client.layerfsCommitInBranch) {
-      return { merged: false, probeUnavailable: true, childHead: null, intoHead: null };
+      return { merged: false, probeUnavailable: true, childHead: null, intoHead: null, historyQueueWaitMs: 0 };
     }
     return this.wrapTaggedRpc(() => this.withBranchesLock(project, [input.fromBranch, intoBranch], () =>
-      this.trackActivity(() => this.serialHistory(async () => {
+      this.trackActivity(() => this.timedSerialHistory(async () => {
         const from1 = await this.client.layerfsBranchInspect!({ project, branch: input.fromBranch });
         const into1 = await this.client.layerfsBranchInspect!({ project, branch: intoBranch });
         if (from1.exists === false) {
@@ -2275,6 +2279,7 @@ export class SandboxDO extends DurableObject<Env> {
     baselineCommit?: string | null;
     project?: string;
   }): Promise<{
+    historyQueueWaitMs: number;
     exists: boolean;
     clean: boolean;
     baselineMissing?: boolean;
@@ -2294,7 +2299,7 @@ export class SandboxDO extends DurableObject<Env> {
     this.assertLayerfsCapable("layerfsBranchDiff");
     this.assertLayerfsCapable("layerfsBranchInspect");
     return this.wrapTaggedRpc(() => this.withBranchLock(project, input.branch, () =>
-      this.trackActivity(() => this.serialHistory(async () => {
+      this.trackActivity(() => this.timedSerialHistory(async () => {
         const inspect = await this.client.layerfsBranchInspect!({ project, branch: input.branch });
         if (inspect.exists === false) {
           return { exists: false, clean: true, headCommit: null, branchId: null, baseLayer: null, forkedFrom: null, diffCount: 0 };
@@ -2530,7 +2535,7 @@ export class SandboxDO extends DurableObject<Env> {
       if (sub && (sub.branch !== branch || sub.project !== project)) throw new Error("workspace_conflict");
       this.fenceBranch(project, branch);
       const stoppedBeforeStart = this.ctx.container?.running === false;
-      return this.trackActivity(() => this.serialHistory(async () => {
+      return this.trackActivity(() => this.timedSerialHistory(async () => {
         const identity = async (): Promise<Retirement> => {
           if (storeKey !== this.layerfsKey()) throw new Error("workspace_conflict");
           const state = await inspectLayerfsStoreState(this.env, storeKey, { project });

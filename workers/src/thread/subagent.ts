@@ -997,6 +997,7 @@ export class ThreadSubagentRuntime {
             intoBranch,
             ...(ws.baselineCommit ? { baselineCommit: ws.baselineCommit } : {}),
           });
+          timer.addHistoryQueueWait(verify.historyQueueWaitMs);
         } catch (error) {
           return rejectPreflight(`无法回收：核验分支 ${ws.branch} 合并历史失败（${describeLayerfsRpcError(error)}）。`);
         }
@@ -1050,6 +1051,7 @@ export class ThreadSubagentRuntime {
               branch: ws.branch,
               baselineCommit: ws.baselineCommit ?? null,
             });
+            timer.addHistoryQueueWait(emptyCheck.historyQueueWaitMs);
           } catch (error) {
             return rejectPreflight(`无法回收：核验分支 ${ws.branch} 基线差异失败（${describeLayerfsRpcError(error)}）。`);
           }
@@ -1078,6 +1080,7 @@ export class ThreadSubagentRuntime {
             branch: ws.branch,
             baselineCommit: ws.baselineCommit,
           });
+          timer.addHistoryQueueWait(snapCheck.historyQueueWaitMs);
         } catch (error) {
           return rejectPreflight(`无法回收：核验只读快照 ${ws.branch} 基线失败（${describeLayerfsRpcError(error)}）。`);
         }
@@ -1106,6 +1109,7 @@ export class ThreadSubagentRuntime {
           verifyPreRemove, retirement: recovery.retirement, discard, ownerKind: ws.placement, childSandboxName,
           ownerDeadProof: { taskNotRunning: true, noSiblingRefs: true },
         });
+        timer.addHistoryQueueWait(rec.historyQueueWaitMs);
         timer.unmountMs = rec.unmountMs ?? 0;
         if (!rec.branchRemoved || !rec.retirement || rec.retirement.storeKey !== ws.storeKey || rec.retirement.project !== ws.project
           || rec.retirement.branch !== ws.branch || !rec.retirement.branchId || !Number.isSafeInteger(rec.retirement.incarnation)

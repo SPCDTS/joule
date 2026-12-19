@@ -25,6 +25,7 @@ export type WorkspaceRunResult =
   | { status: "aborted"; operationId: string; stage: "queued" | "setup" | "executing"; confirmation: CancelConfirmation; mayHaveSideEffects: boolean }
   | { status: "failed"; error: string; issues?: unknown };
 export type WorkspaceCancelInput = { operationId?: string; operationPrefix?: string; confirmTimeoutMs?: number };
+export type WorkspaceQueueMeta = { enqueuedAt: number; dequeuedAt: number; queueMs: number; queuedAhead: number };
 export type WorkspacePrewarmOutcome =
   | { status: "warmed"; mode: "mounted" | "container_only" | "scratch"; expiresAt?: number }
   | { status: "already_warm" | "coalesced" | "cancelled" | "skipped_uninitialized" }
@@ -229,7 +230,7 @@ export class WorkspaceManager {
     }
     return { code: "persistence_failed", error: commitError instanceof Error ? commitError : new Error("persistence_failed") };
   }
-  private serialQueued<T>(work: (meta: { enqueuedAt: number; dequeuedAt: number; queueMs: number; queuedAhead: number }) => Promise<T>): Promise<T> {
+  private serialQueued<T>(work: (meta: WorkspaceQueueMeta) => Promise<T>): Promise<T> {
     const enqueuedAt = Date.now();
     const queuedAhead = this.serialPending;
     this.serialPending += 1;
@@ -246,7 +247,7 @@ export class WorkspaceManager {
     this.queue = p.catch(() => undefined);
     return p;
   }
-  serial<T>(work: () => Promise<T>): Promise<T> { return this.serialQueued(() => work()); }
+  serial<T>(work: (meta: WorkspaceQueueMeta) => Promise<T>): Promise<T> { return this.serialQueued(work); }
   timingSummary(): WorkspaceTimingSummary { return this.timingTracker.summary(); }
   private warnQueueWait(op: WorkspaceOperation["kind"] | "readBlob" | "readSkillDir", mode: WorkspaceStorageKind, detail: { queuedAhead: number; queueMs: number; setupMs?: number; executeMs?: number; commitMs?: number; totalMs?: number }) {
     const warnMs = this.deps.queueWarnMs ?? DEFAULT_QUEUE_WARN_MS;
@@ -463,10 +464,10 @@ export class WorkspaceManager {
     this.cleanContainerOnly = false;
     if (expiresAt !== undefined) this.mountedCredsExpiresAt = expiresAt;
   }
-  serialReady<T>(work: () => Promise<T>): Promise<T> {
-    return this.serial(async () => {
+  serialReady<T>(work: (meta: WorkspaceQueueMeta) => Promise<T>): Promise<T> {
+    return this.serial(async meta => {
       await this.ensureRuntime();
-      return work();
+      return work(meta);
     });
   }
   private async runUnmountStrict(discard?: boolean, timeoutMs?: number, forDestroy = false): Promise<{ unmounted: boolean; forceDestroy?: boolean }> {

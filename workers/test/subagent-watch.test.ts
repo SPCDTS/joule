@@ -25,7 +25,12 @@ describe("subagent reclaim", () => {
     }
   });
 
-  it("累计重复预检并从移除耗时中扣除共享卸载时间", () => {
+  it.each([
+    { waits: [undefined, 0, undefined], verifyMs: 3, removeBranchMs: 10, detachMs: 5, historyQueueWaitMs: 0 },
+    { waits: [1, 1, 4], verifyMs: 1, removeBranchMs: 6, detachMs: 5, historyQueueWaitMs: 6 },
+    { waits: [2, 8, 12], verifyMs: 0, removeBranchMs: 0, detachMs: 3, historyQueueWaitMs: 15 },
+    { waits: [-1, 0, 20], verifyMs: 3, removeBranchMs: 0, detachMs: 0, historyQueueWaitMs: 15 },
+  ])("按阶段扣除历史队列等待 $waits 和共享卸载时间，累计重复预检", ({ waits, ...expected }) => {
     let now = BASE;
     const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
     try {
@@ -33,14 +38,17 @@ describe("subagent reclaim", () => {
       now += 2;
       timer.enter("verifyMs");
       now += 3;
+      timer.addHistoryQueueWait(waits[0]);
+      timer.addHistoryQueueWait(waits[1]);
       timer.enter("preflightMs");
       now += 4;
       timer.enter("removeBranchMs");
       now += 15;
+      timer.addHistoryQueueWait(waits[2]);
       timer.unmountMs = 5;
       timer.enter("cleanupResourceMs");
       now += 7;
-      expect(timer.finish()).toEqual({ preflightMs: 6, verifyMs: 3, detachMs: 5, removeBranchMs: 10, cleanupResourceMs: 7, totalMs: 31 });
+      expect(timer.finish()).toEqual({ ...expected, preflightMs: 6, cleanupResourceMs: 7, totalMs: 31 });
     } finally {
       clock.mockRestore();
     }

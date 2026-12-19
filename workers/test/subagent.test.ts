@@ -34,6 +34,7 @@ import { ModelAlarm } from "../src/models";
 import { toolNames } from "../src/mcp/config";
 import { SandboxError } from "../src/sandbox/client";
 import { SandboxDO } from "../src/sandbox/do";
+import { WorkspaceManager } from "../src/sandbox/workspace";
 import { defaultSandboxLifecyclePolicy } from "../src/sandbox/lifecycle";
 import { CloudflareWorkspaceResourcesDO, defaultSandboxId } from "../src/sandbox/resources";
 import { SubagentDO } from "../src/subagent/do";
@@ -82,7 +83,7 @@ describe("SubagentDO lifecycle, steer, timeout, and read-only views", () => {
       expect(res.details).toMatchObject({ total: 2, failed: 2, items: [{ id, ok: false }, { id: second, ok: false }] });
       expect(JSON.stringify(res)).not.toContain("private_failure");
       const audit = state.storage.sql.exec<{ detail: string }>("SELECT detail FROM events WHERE kind='subagent_reclaim'").one();
-      expect(JSON.parse(audit.detail)).toMatchObject({ id: second, status: "failed", timing: { totalMs: expect.any(Number) } });
+      expect(JSON.parse(audit.detail)).toMatchObject({ id: second, status: "failed", timing: { historyQueueWaitMs: 0, totalMs: expect.any(Number) } });
     });
   });
 
@@ -1988,7 +1989,7 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
       const reclaimBranch = await tool.execute({ action: "reclaim", id: branchId }, mkApi("rec-ok"), ctx);
       expect(reclaimBranch.isError).not.toBe(true);
       const timing = {
-        preflightMs: expect.any(Number), verifyMs: expect.any(Number), detachMs: expect.any(Number),
+        preflightMs: expect.any(Number), historyQueueWaitMs: expect.any(Number), verifyMs: expect.any(Number), detachMs: expect.any(Number),
         removeBranchMs: expect.any(Number), cleanupResourceMs: expect.any(Number), totalMs: expect.any(Number),
       };
       expect(reclaimBranch.details).toMatchObject({ id: branchId, ok: true, status: "reclaimed", timing });
@@ -2630,7 +2631,7 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
     dirtyBranches.add("work");
     const subAttemptsBeforeReclaim = childSubMountAttempts;
 
-    await runInDurableObject(thread("owner"), async inst => {
+    await runInDurableObject(thread("owner"), async (inst, state) => {
       const host = inst as unknown as { subagents: ParentSubagents; subagentHost: ThreadSubagentRuntime };
       const mkApi = (taskId: string) => ({ conversationId: "conv:p0-unblock", taskId } as unknown as Parameters<ReturnType<ParentSubagents["tool"]>["execute"]>[1]);
       const ctx = {} as unknown as Parameters<ReturnType<ParentSubagents["tool"]>["execute"]>[2];
@@ -2638,8 +2639,25 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
       const tool = host.subagents.tool(callerFn, async () => ({ provider: "faux", id: "test" }));
 
       // Regular reclaim (NO force) on pre-execution failed empty shared branch after restart MUST succeed and MUST NOT cold-mount child submount!
-      const reclaimEmpty = await tool.execute({ action: "reclaim", id: sharedEmptyId }, mkApi("rec-empty"), ctx);
+      let now = Date.now();
+      const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+      const serial = WorkspaceManager.prototype.serial;
+      const queue = vi.spyOn(WorkspaceManager.prototype, "serial").mockImplementation(function (this: WorkspaceManager, work) {
+        void serial.call(this, async () => { now += 5; });
+        return serial.call(this, work);
+      });
+      let reclaimEmpty: Awaited<ReturnType<typeof tool.execute>>;
+      try {
+        reclaimEmpty = await tool.execute({ action: "reclaim", id: sharedEmptyId }, mkApi("rec-empty"), ctx);
+      } finally {
+        queue.mockRestore();
+        clock.mockRestore();
+      }
       expect(reclaimEmpty.isError).not.toBe(true);
+      expect(reclaimEmpty.output?.[0]).toMatchObject({ text: expect.stringContaining("父工作区历史队列等待 15") });
+      expect(reclaimEmpty.details).toMatchObject({ timing: { historyQueueWaitMs: 15 } });
+      const audit = state.storage.sql.exec<{ detail: string }>("SELECT detail FROM events WHERE kind='subagent_reclaim' AND json_extract(detail,'$.id')=?", sharedEmptyId).one();
+      expect(JSON.parse(audit.detail).timing).toEqual((reclaimEmpty.details as { timing: unknown }).timing);
       expect(childSubMountAttempts).toBe(subAttemptsBeforeReclaim);
       expect((await host.subagents.workspaceOf(sharedEmptyId))?.mergeStatus).toBe("skipped");
       expect((await host.subagents.workspaceOf(sharedEmptyId))?.reclaimStatus).toBe("reclaimed");

@@ -153,24 +153,33 @@ export type SubagentReclaimStatus = "active" | "reclaimed" | "blocked_unknown" |
 export type SubagentReclaimPhase = "none" | "fencing" | "detached" | "removing_branch" | "cleaning_resource" | "reclaimed";
 export type ReclaimTiming = {
   preflightMs: number;
+  historyQueueWaitMs: number;
   verifyMs: number;
   detachMs: number;
   removeBranchMs: number;
   cleanupResourceMs: number;
   totalMs: number;
 };
-type ReclaimStep = Exclude<keyof ReclaimTiming, "totalMs">;
+type ReclaimStep = Exclude<keyof ReclaimTiming, "totalMs" | "historyQueueWaitMs">;
 
 export class ReclaimTimer {
   unmountMs = 0;
   private phase: ReclaimStep = "preflightMs";
-  private readonly timing: ReclaimTiming = { preflightMs: 0, verifyMs: 0, detachMs: 0, removeBranchMs: 0, cleanupResourceMs: 0, totalMs: 0 };
+  private phaseQueueWaitMs = 0;
+  private readonly timing: ReclaimTiming = { preflightMs: 0, historyQueueWaitMs: 0, verifyMs: 0, detachMs: 0, removeBranchMs: 0, cleanupResourceMs: 0, totalMs: 0 };
   private since = Date.now();
+
+  addHistoryQueueWait(ms = 0): void {
+    if (Number.isFinite(ms) && ms > 0) this.phaseQueueWaitMs += ms;
+  }
 
   enter(next: ReclaimStep): void {
     const now = Date.now();
     const elapsed = Math.max(0, now - this.since);
-    this.timing[this.phase] += elapsed;
+    const wait = Math.min(elapsed, this.phaseQueueWaitMs);
+    this.timing.historyQueueWaitMs += wait;
+    this.phaseQueueWaitMs = 0;
+    this.timing[this.phase] += elapsed - wait;
     this.timing.totalMs += elapsed;
     this.since = now;
     this.phase = next;
@@ -179,7 +188,7 @@ export class ReclaimTimer {
   finish(): ReclaimTiming {
     this.enter(this.phase);
     const { detachMs, removeBranchMs } = this.timing;
-    const unmount = Math.min(removeBranchMs, this.unmountMs);
+    const unmount = Number.isFinite(this.unmountMs) ? Math.max(0, Math.min(removeBranchMs, this.unmountMs)) : 0;
     return { ...this.timing, detachMs: detachMs + unmount, removeBranchMs: removeBranchMs - unmount };
   }
 }
