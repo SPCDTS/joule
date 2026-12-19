@@ -1,6 +1,7 @@
 import type { Api, Model, StreamOptions } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall, type FauxResponseFactory } from "@earendil-works/pi-ai/providers/faux";
+import { normalizeContext } from "@earendil-works/pi-ai/utils/transcript";
 import type { JsonObject } from "@earendil-works/pi-durable";
 import { abortAllDurableObjects, env, evictDurableObject, reset, runInDurableObject } from "cloudflare:test";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
@@ -8,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { isMemoryExtractPrompt } from "../src/memory/extractor";
 import * as models from "../src/models";
 import { ModelAlarm, MODEL_PROVIDERS, remoteCredentials } from "../src/models";
-import { CODEX_BASE_URL, CODEX_CLIENT_ID, CODEX_MODELS_URL, OAuthRefreshError, codexFetch, isChatGPTCredential, isCloudflareEdgeBlock403 } from "../src/models/providers/codex";
+import { CODEX_BASE_URL, CODEX_CLIENT_ID, CODEX_MODELS_URL, CODEX_SPEC, OAuthRefreshError, codexFetch, codexModel, isChatGPTCredential, isCloudflareEdgeBlock403 } from "../src/models/providers/codex";
 import { preserveGooglePrefixCache, withGoogleSearch } from "../src/models/providers/google";
 import { RegistryDO, type ModelView } from "../src/registry";
 import { ThreadDO } from "../src/thread";
@@ -436,5 +437,32 @@ describe("models, OAuth, providers, compaction and model_manage", () => {
     expect(abortedFetches).toBeGreaterThanOrEqual(1);
     const switchEvents = await runInDurableObject(owner, async i => (await i.events({ kind: "session_compact", limit: 10 })).events);
     expect(switchEvents.some(e => (e.detail as { reason?: string }).reason === "model_switch")).toBe(false);
+  });
+
+  it("keeps Astra pricing and sends regular Codex tools alongside hosted search", async () => {
+    const model = codexModel({
+      slug: "gpt-6.3-astra", display_name: "GPT-6.3 Astra", visibility: "list", input_modalities: ["text"],
+      context_window: 400_000, max_output_tokens: 128_000, supported_reasoning_levels: [{ effort: "high" }],
+    });
+    expect(model.cost).toMatchObject({
+      input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10,
+      tiers: [{ inputTokensAbove: 272_000, input: 16, output: 60, cacheRead: 0.8, cacheWrite: 20 }],
+    });
+    const tools = ["subagent", "send_message"].map(name => ({ name, description: name, parameters: { type: "object", properties: {} } }));
+    const context = normalizeContext({ tools, messages: [{ role: "user", content: "并发派发", timestamp: 1 }] });
+    let request!: Request;
+    const codex = CODEX_SPEC.create({ fetch: async (url, init) => {
+      request = new Request(url, init);
+      return new Response('data: {"type":"response.completed","response":{"status":"completed","output":[]}}\n\n', { headers: { "Content-Type": "text/event-stream" } });
+    } });
+    const result = await codex.streamSimple(model, context, { ...models.agentSearchOption, apiKey: accessToken(), transport: "sse" }).result();
+    expect(result.stopReason).toBe("stop");
+    const body = await request.json<{ tools: unknown[]; input: { type?: string }[] }>();
+    expect(body.tools).toEqual([...tools.map(({ name }) => expect.objectContaining({ type: "function", name })), { type: "web_search", external_web_access: true }]);
+    expect(body.input.some(item => item.type === "additional_tools")).toBe(false);
+    expect(model.compat).toMatchObject({
+      supportsMidConvoEffort: false, supportsLongCacheRetention: false, supportsExplicitPromptCacheMode: false, supportsMaxOutputTokens: false,
+      supportsOpenAIGrammarTools: false, supportsAdditionalTools: false, supportsToolSearch: false, supportsMidConvoSystemMessages: false,
+    });
   });
 });
