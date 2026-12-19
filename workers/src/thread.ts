@@ -108,7 +108,7 @@ export class ThreadDO extends DurableObject<Env> {
   private readonly policy: ThreadPolicy = new ThreadPolicy({ env: this.env, database: this.database, namespace: () => this.namespace(), sessionGeneration: () => this.sessionGeneration(), loadToolPolicy: f => this.loadToolPolicy(f), subagentAccess: (id, c) => this.subagentHost.subagentAccess(id, c), subagentReportSource: i => this.subagentHost.subagentReportSource(i) });
   private readonly subagentHost = new ThreadSubagentRuntime({
     env: this.env, ctx: this.ctx, database: this.database, subagents: this.subagents, skills: this.skills, initialize: () => this.initialize(), namespace: () => this.namespace(), sessionGeneration: () => this.sessionGeneration(), loadToolPolicy: f => this.loadToolPolicy(f),
-    serial: w => this.serial(w), armPump: a => this.armPump(a), openMcp: async () => (await this.open()).mcp, audit: (k, d) => this.audit(k, d),
+    serial: w => this.serial(w), armPump: () => this.armPump(), openMcp: async () => (await this.open()).mcp, audit: (k, d) => this.audit(k, d),
     resolvePolicyPrincipal: (i, o) => this.policy.resolvePolicyPrincipal(i, o), codingPrincipalForInput: i => this.policy.codingPrincipalForInput(i), mcpAuthority: i => this.policy.mcpAuthority(i),
   });
   private readonly mcpAdmin = new McpAdmin({ env: this.env, initialize: () => this.initialize(), open: async () => (await this.open()).mcp, publish: async () => {}, audit: (k, d) => this.audit(k, d) });
@@ -242,7 +242,7 @@ export class ThreadDO extends DurableObject<Env> {
     const ns = await this.namespace();
     if (ns) notifyAdmin(this.env, this.ctx, { topics: ["chat"], thread: ns, actor: "thread" });
   }
-  private audit(kind: string, detail: object) { return this.database.run("INSERT INTO events(at,kind,detail) VALUES (?,?,?)", Date.now(), kind, JSON.stringify(detail)); }
+  private audit(kind: string, detail: object, db: Pick<DurableObjectSqliteDatabase, "run"> = this.database) { return db.run("INSERT INTO events(at,kind,detail) VALUES (?,?,?)", Date.now(), kind, JSON.stringify(detail)); }
 
   private async admit({ harness, root, mcp }: Runtime, row: InboundRow, contentOverride?: string): Promise<Submission> {
     const ns = await this.namespace();
@@ -298,24 +298,12 @@ export class ThreadDO extends DurableObject<Env> {
   }
   private async admitSubagentBatch(runtime: Runtime, batch: readonly InboundRow[]): Promise<void> {
     if (!batch.length) return;
-    if (batch.length === 1) {
-      const row = batch[0]!;
-      let sub: Submission | undefined;
-      try { sub = await this.admit(runtime, row); } catch (error) {
-        const ns = await this.namespace();
-        logDiag(this.env, this.ctx, { event: "thread_admit_failed", thread: ns, turnId: row.turn_id ?? undefined, error, detail: { messageId: row.message_id, kind: row.kind } });
-        await this.database.run("UPDATE inbound SET status='failed' WHERE message_id=?", row.message_id);
-        if (ns) notifyAdmin(this.env, this.ctx, { topics: ["chat"], thread: ns, actor: "thread" });
-      }
-      this.track(row.message_id, sub);
-      return;
-    }
     const primary = batch[0]!, followers = batch.slice(1);
     let sub: Submission | undefined;
     try {
       sub = await this.admit(runtime, primary, batch.map(r => r.text).join("\n\n"));
       const now = Date.now();
-      await this.database.transaction(async tx => {
+      if (followers.length) await this.database.transaction(async tx => {
         for (const follower of followers) {
           await tx.run("UPDATE inbound SET when_busy='followUp', coalesced_into=?, admitted_at=COALESCE(admitted_at,?) WHERE message_id=?", primary.message_id, now, follower.message_id);
         }
@@ -331,6 +319,7 @@ export class ThreadDO extends DurableObject<Env> {
       return;
     }
     for (const row of batch) this.track(row.message_id, sub);
+    await this.audit("subagent_wake", { phase: "admit", size: batch.length });
   }
   private async syncModel(runtime: Runtime): Promise<"deferred" | undefined> {
     const selection = await this.loadSettings(true).then(s => s.model, () => runtime.selection);
@@ -348,7 +337,7 @@ export class ThreadDO extends DurableObject<Env> {
     }, { timeoutMs: this.switchCompactTimeoutMs })).catch(async error => { logDiag(this.env, this.ctx, { event: "model_switch_failed", thread: ns || undefined, error }); }).finally(async () => {
       this.switchCompacting = undefined;
       if (ns) notifyAdmin(this.env, this.ctx, { topics: ["chat"], thread: ns, actor: "thread" });
-      await this.requestPump(true).catch(() => {});
+      await this.requestPump().catch(() => {});
     });
     this.switchCompacting = job;
     if (ns) notifyAdmin(this.env, this.ctx, { topics: ["chat"], thread: ns, actor: "thread" });
@@ -365,7 +354,7 @@ export class ThreadDO extends DurableObject<Env> {
     waiter?.(admission);
   }
   private serial<T>(work: () => Promise<T>): Promise<T> { const run = this.admissions.then(work); this.admissions = run.then(() => {}, () => {}); return run; }
-  private pump(afterIdle = false): Promise<void> {
+  private pump(): Promise<void> {
     return this.serial(async () => {
       for (const row of await this.database.all<{ message_id: string }>("UPDATE inbound SET status='failed' WHERE status='queued' AND when_busy IS NULL AND revoked=1 RETURNING message_id")) this.track(row.message_id, undefined);
       let runtime: Runtime;
@@ -383,9 +372,17 @@ export class ThreadDO extends DurableObject<Env> {
       if (!runtime.recovered) { await this.recoverSessionReset(runtime.root); await this.recoverQueuedRows(runtime); runtime.recovered = true; }
       runtime.harness.resume();
       const deferred = new Set<string>(), github = (r: InboundRow) => r.kind === "event" && r.message_id.startsWith("evt_github_");
-      const waitForIdle = () => { if (!afterIdle && !this.idleWait) { this.idleWait = runtime.harness.waitForIdle(context).then(() => { this.idleWait = undefined; return this.requestPump(true); }); this.ctx.waitUntil(this.idleWait); } };
+      const waitForIdle = () => {
+        if (this.switchCompacting || this.idleWait) return;
+        this.idleWait = runtime.harness.waitForIdle(context).finally(() => { this.idleWait = undefined; });
+        this.ctx.waitUntil(this.idleWait.then(async () => {
+          if (await this.idle(runtime)) await this.requestPump();
+        }).catch(() => {}));
+      };
       pumping: for (;;) {
-        let rows = (await this.database.all<InboundRow>("SELECT * FROM inbound WHERE status='queued' AND revoked=0 AND when_busy IS NULL ORDER BY rowid")).filter(r => !deferred.has(r.message_id));
+        const pending = await this.database.all<InboundRow>("SELECT * FROM inbound WHERE status='queued' AND revoked=0 AND when_busy IS NULL ORDER BY rowid");
+        let rows = pending.filter(r => !deferred.has(r.message_id));
+        if (!rows.length && pending.length) return;
         const metas = await loadSubagentBatchMetas(this.database, rows);
         if (rows.length > 0 && rows.every(r => r.kind === "subagent" && !isLifecycleSubagentReport(r.message_id))) {
           const coalesceUntil = await readCoalesceUntil(this.ctx.storage);
@@ -398,13 +395,16 @@ export class ThreadDO extends DurableObject<Env> {
             }
             if (waitingSibling) return;
           }
-          if (coalesceUntil !== undefined) await clearCoalesce(this.ctx.storage);
+          if (coalesceUntil !== undefined) {
+            await clearCoalesce(this.ctx.storage);
+            await this.audit("subagent_wake", { phase: "release", coalesceAt: coalesceUntil });
+          }
         } else {
           await clearCoalesce(this.ctx.storage);
         }
         if (rows.some(github) && !await this.idle(runtime)) { waitForIdle(); for (const r of rows) if (github(r)) deferred.add(r.message_id); rows = rows.filter(r => !deferred.has(r.message_id)); }
         const barrier = rows.findIndex(r => profileOf(r, this.env) !== runtime.profile), admissible = rows.slice(0, barrier < 0 ? rows.length : barrier);
-        if (admissible.length && await this.syncModel(runtime) === "deferred") { if (!this.switchCompacting) waitForIdle(); return; }
+        if (admissible.length && await this.syncModel(runtime) === "deferred") { waitForIdle(); return; }
         for (let idx = 0; idx < admissible.length;) {
           const row = admissible[idx]!;
           if (row.kind === "subagent") {
@@ -507,17 +507,18 @@ export class ThreadDO extends DurableObject<Env> {
         const row = await tx.get<InboundRow>(`INSERT OR IGNORE INTO inbound (message_id,platform_message_id,user_id,self_id,text,received_at,status,chat_kind,chat_id,nickname,scope_name,kind,reply_channel,session_generation) VALUES (?,?,?,?,?,?,'queued',?,?,?,?,?,?,(SELECT generation FROM session_state WHERE id=1)) RETURNING *`,
           key, input.messageId, input.userId, input.selfId, input.text, input.time, input.target.kind, input.target.kind === "group" ? input.target.groupId : input.target.userId, input.nickname, input.scopeName ?? "", kind, input.replyChannel ?? "qq");
         if (row) {
+          let coalesceAt: number | null = null;
           if (kind === "subagent" && !isLifecycleSubagentReport(key)
             && await this.hasRunningSiblingReport(tx, key)
             && !await tx.get("SELECT 1 FROM inbound WHERE status='queued' AND revoked=0 AND kind!='subagent' LIMIT 1")) {
-            const now = Date.now(), existing = await readCoalesceUntil(this.ctx.storage);
-            const until = existing !== undefined && existing > now ? existing : now + this.subagentCoalesceMs;
-            await this.ctx.storage.put(SUBAGENT_COALESCE_KEY, until);
-            await this.wakeBy(until);
+            coalesceAt = await readCoalesceUntil(this.ctx.storage) ?? Date.now() + this.subagentCoalesceMs;
+            await this.ctx.storage.put(SUBAGENT_COALESCE_KEY, coalesceAt);
+            await this.wakeBy(coalesceAt);
           } else {
             await clearCoalesce(this.ctx.storage);
             await this.armPump();
           }
+          if (kind === "subagent") await this.audit("subagent_wake", { phase: "enqueue", coalesceAt, alarmAt: await this.ctx.storage.getAlarm() }, tx);
         }
         return row;
       });
@@ -721,8 +722,8 @@ export class ThreadDO extends DurableObject<Env> {
   subagentListObjects(...args: Parameters<ThreadSubagentRuntime["subagentListObjects"]>) { return this.subagentHost.subagentListObjects(...args); }
 
   private wakeBy(at: number) { return wakeAlarmBy(this.ctx.storage, at); }
-  private async armPump(afterIdle = false) { const prev = await this.ctx.storage.get<boolean>(AGENT_WAKE); await this.ctx.storage.put(AGENT_WAKE, prev === false ? false : afterIdle); await this.wakeBy(Date.now()); }
-  private requestPump(afterIdle = false) { return this.database.transaction(() => this.armPump(afterIdle)); }
+  private async armPump() { await this.ctx.storage.put(AGENT_WAKE, true); await this.wakeBy(Date.now()); }
+  private requestPump() { return this.database.transaction(() => this.armPump()); }
   private async runtimeWake(wake: ReturnType<Harness["wake"]>) {
     await this.database.transaction(async () => { const at = wake.active ? Date.now() + (this.runtimeStarted ? RECOVERY_MS : 0) : wake.at; if (at === undefined) await this.ctx.storage.delete(RUNTIME_WAKE); else { await this.ctx.storage.put(RUNTIME_WAKE, at); await this.wakeBy(at); } });
     if (this.hadCompaction && !await this.hasActiveCompactionTask()) {
@@ -732,21 +733,31 @@ export class ThreadDO extends DurableObject<Env> {
     }
     if (!wake.active && wake.at === undefined) await this.rearmAlarm();
   }
-  private rearmAlarm(): Promise<void> {
+  private async rearmAlarm(): Promise<void> {
+    const runtime = this.runtimeStarted ? await this.runtime : undefined;
+    const idle = !runtime || (!runtime.harness.wake().active && await this.idle(runtime));
     return this.database.transaction(async tx => {
       const [deadline, watchAt] = await Promise.all([this.subagents.nextDeadline(tx), this.subagents.nextWatch(tx)]);
       const now = Date.now(), extraction = await tx.get<{ at: number | null }>("SELECT CASE WHEN EXISTS(SELECT 1 FROM extract_queue) THEN ? END AS at", now + EXTRACT_ALARM_DELAY_MS);
-      const coalesceAt = await readCoalesceUntil(this.ctx.storage);
+      const runtimeAt = await this.ctx.storage.get<number>(RUNTIME_WAKE);
+      const pending = await tx.get<{ kind: string }>("SELECT kind FROM inbound WHERE status='queued' AND revoked=0 AND when_busy IS NULL AND NOT (kind='event' AND message_id GLOB 'evt_github_*') LIMIT 1");
+      let inboundAt = pending && await readCoalesceUntil(this.ctx.storage);
+      if (pending && inboundAt === undefined && runtimeAt === undefined) inboundAt = idle && !this.switchCompacting ? now : now + RECOVERY_MS;
       const due = [
         await this.ctx.storage.get(AGENT_WAKE) !== undefined ? now : undefined,
-        coalesceAt === undefined ? undefined : coalesceAt <= now ? now : coalesceAt,
-        await this.ctx.storage.get<number>(RUNTIME_WAKE),
+        inboundAt,
+        runtimeAt,
         extraction?.at ?? undefined,
         deadline === undefined ? undefined : deadline <= now ? now + 30_000 : deadline,
         watchAt === undefined ? undefined : watchAt <= now ? now + 30_000 : watchAt,
       ].filter(at => at !== undefined);
+      const current = pending ? await this.ctx.storage.getAlarm() : null;
       if (this.modelAlarm.pending) due.push(Date.now());
-      if (due.length) await this.ctx.storage.setAlarm(Math.min(...due)); else await this.ctx.storage.deleteAlarm();
+      if (!due.length) return this.ctx.storage.deleteAlarm();
+      const alarmAt = Math.min(...due);
+      if (current !== null && current <= alarmAt) return;
+      await this.ctx.storage.setAlarm(alarmAt);
+      if (pending?.kind === "subagent" && alarmAt === inboundAt) await this.audit("subagent_wake", { phase: "rearm", alarmAt }, tx);
     });
   }
   private async onAlarm<T>(op: () => Promise<T>): Promise<T> { const res = Promise.withResolvers<T>(); this.alarmCommands.push(async () => { try { res.resolve(await op()); } catch (e) { res.reject(e); } }); await clearCoalesce(this.ctx.storage); await this.requestPump(); return res.promise; }
@@ -825,7 +836,7 @@ export class ThreadDO extends DurableObject<Env> {
       for (const cmd of this.alarmCommands.splice(0)) await cmd();
       await this.subagents.expire(Date.now()).catch(async e => logDiag(this.env, this.ctx, { event: "subagent_expire_failed", thread: await this.namespace().catch(() => undefined), error: e }));
       await this.subagents.checkWatch(Date.now()).catch(async e => logDiag(this.env, this.ctx, { event: "subagent_watch_failed", thread: await this.namespace().catch(() => undefined), error: e }));
-      if (requested !== undefined || await this.ctx.storage.get(RUNTIME_WAKE) !== undefined || await this.database.get("SELECT 1 FROM inbound WHERE status='queued' LIMIT 1")) await this.pump(requested ?? false);
+      if (requested !== undefined || await this.ctx.storage.get(RUNTIME_WAKE) !== undefined || await this.database.get("SELECT 1 FROM inbound WHERE status='queued' LIMIT 1")) await this.pump();
       const runtime = await this.runtime; if (runtime) await this.runtimeWake(runtime.harness.wake());
       const busy = Boolean(await this.database.get("SELECT 1 FROM inbound WHERE status='queued' AND revoked=0 LIMIT 1"));
       this.extracting ??= this.extractor(ns).then(e => e.drain(busy ? EXTRACT_ALARM_DELAY_MS : 0)).finally(async () => { this.extracting = undefined; await this.rearmAlarm(); });
