@@ -552,6 +552,96 @@ describe("layerfs-gateway", () => {
     expect(await computeLayerfsUsage(bucket, storeKeyA)).toEqual({ objects: 0, bytes: 0, truncated: false });
   });
 
+  async function readFixture() {
+    const { bucket } = createMockBucket();
+    const quota = createNodeQuotaNamespace(bucket);
+    const storeKey = layerfsStoreKey("shared");
+    const signingKey = "signing-secret-key";
+    const env = { ASSETS: bucket, LAYERFS_QUOTA: quota.namespace, LAYERFS_SIGNING_KEY: signingKey } as Env;
+    const options = { signingKey, storeKey, origin: "https://joule.example" };
+    const owner = await mintLayerfsCredentials(options);
+    const borrower = await mintLayerfsCredentials({ ...options, scope: { role: "ro" } });
+    const key = `${owner.r2Prefix}packs/data`;
+    await bucket.put(key, "hello-world!");
+    const get = (creds = owner, path = `/${key}`, range?: string) => signS3Request({
+      method: "GET",
+      url: `${creds.r2Endpoint}/${LAYERFS_BUCKET_NAME}${path}`,
+      accessKey: creds.r2AccessKey,
+      secretKey: creds.r2SecretKey,
+      extraHeaders: range ? { Range: range } : {},
+    });
+    const ledger = quota.getLedger(storeKey);
+    const summary = () => ledger.summary({ storeKey, maxBytes: 100 });
+    return { env, owner, borrower, key, get, ledger, summary };
+  }
+
+  it("counts whole and clamped range reads once per request in the shared Store ledger", async () => {
+    const { env, owner, borrower, key, get, summary } = await readFixture();
+    const before = await summary();
+    const whole = await handleLayerfsGateway(get(), env);
+    expect(whole?.status).toBe(200);
+    expect(whole?.headers.get("Content-Length")).toBe("12");
+    expect(await whole?.text()).toBe("hello-world!");
+    const single = await handleLayerfsGateway(get(owner, `/${key}`, "bytes=0-0"), env);
+    expect(single?.status).toBe(206);
+    expect(await single?.text()).toBe("h");
+    const range = await handleLayerfsGateway(get(borrower, `/${key}`, "bytes=6-99"), env);
+    expect(range?.status).toBe(206);
+    expect(range?.headers.get("Content-Range")).toBe("bytes 6-11/12");
+    expect(range?.headers.get("Content-Length")).toBe("6");
+    expect(await range?.text()).toBe("world!");
+    expect(await summary()).toEqual({
+      ...before,
+      metrics: { ...before.metrics, getRequests: 1, getBytes: 12, rangeGetRequests: 2, rangeGetBytes: 7 },
+    });
+  });
+
+  it("excludes LIST, missing objects and invalid ranges from successful reads", async () => {
+    const { env, owner, key, get, summary } = await readFixture();
+    const before = await summary();
+    expect((await handleLayerfsGateway(get(owner, `?prefix=${encodeURIComponent(owner.r2Prefix)}`), env))?.status).toBe(200);
+    expect((await handleLayerfsGateway(get(owner, `/${key}-missing`), env))?.status).toBe(404);
+    expect((await handleLayerfsGateway(get(owner, `/${key}-missing`, "bytes=0-1"), env))?.status).toBe(404);
+    expect((await handleLayerfsGateway(get(owner, `/${key}`, "bytes=12-13"), env))?.status).toBe(416);
+    expect(await summary()).toEqual(before);
+  });
+
+  it("streams reads before background accounting finishes and tolerates telemetry errors", async () => {
+    const { env, get, ledger } = await readFixture();
+    const pending = Promise.withResolvers<void>();
+    const waitUntil = vi.fn<(task: Promise<void>) => void>();
+    vi.spyOn(ledger, "recordRead").mockReturnValueOnce(pending.promise).mockRejectedValueOnce(new Error("unavailable"));
+    const response = await handleLayerfsGateway(get(), env, { waitUntil } as unknown as ExecutionContext);
+    expect(await response?.text()).toBe("hello-world!");
+    expect(waitUntil).toHaveBeenCalledTimes(1);
+    pending.reject(new Error("unavailable"));
+    await expect(waitUntil.mock.calls[0]![0]).resolves.toBeUndefined();
+    expect(await (await handleLayerfsGateway(get(), env))?.text()).toBe("hello-world!");
+  });
+
+  it("upgrades legacy Store metrics once and preserves counters across restarts", async () => {
+    const { bucket } = createMockBucket();
+    const sql = createNodeSqlStorage();
+    const storeKey = layerfsStoreKey("legacy");
+    const input = { storeKey, maxBytes: 100, skipAutoReconcile: true };
+    await new LayerfsQuotaLedger(sql, bucket).summary(input);
+    sql.exec("UPDATE store_metrics SET put_requests = 7");
+    for (const name of ["get_requests", "get_bytes", "range_get_requests", "range_get_bytes"]) {
+      sql.exec(`ALTER TABLE store_metrics DROP COLUMN ${name}`);
+    }
+    const ledger = new LayerfsQuotaLedger(sql, bucket);
+    const before = await ledger.summary(input);
+    expect(before.metrics).toMatchObject({ putRequests: 7, getRequests: 0, getBytes: 0, rangeGetRequests: 0, rangeGetBytes: 0 });
+    await ledger.recordRead({ storeKey, kind: "get", bytes: 4.9 });
+    await ledger.recordRead({ storeKey, kind: "get", bytes: -10 });
+    await ledger.recordRead({ storeKey, kind: "range_get", bytes: 3 });
+    await expect(ledger.recordRead({ storeKey: layerfsStoreKey("other"), kind: "get", bytes: 1 })).rejects.toThrow("store_key_mismatch");
+    expect(await new LayerfsQuotaLedger(sql, bucket).summary(input)).toEqual({
+      ...before,
+      metrics: { ...before.metrics, getRequests: 2, getBytes: 4, rangeGetRequests: 1, rangeGetBytes: 3 },
+    });
+  });
+
   it("eliminates per-PUT full LIST scans after initial bootstrap and isolates per-store budgets", async () => {
     const { bucket, calls } = createMockBucket({ listPageSize: 2 });
     const quota = createNodeQuotaNamespace(bucket, { maxPages: 20, pageLimit: 2 });

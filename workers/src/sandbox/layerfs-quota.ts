@@ -60,6 +60,10 @@ export class LayerfsQuotaDO extends DurableObject<Env> {
     return this.ledger.releaseDelete(input);
   }
 
+  recordRead(input: Parameters<LayerfsQuotaLedger["recordRead"]>[0]): Promise<void> {
+    return this.ledger.recordRead(input);
+  }
+
   reconcile(input: Parameters<LayerfsQuotaLedger["reconcile"]>[0]): Promise<LayerfsQuotaSummary & { reconciled: boolean }> {
     return this.ledger.reconcile(input);
   }

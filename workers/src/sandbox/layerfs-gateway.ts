@@ -1679,7 +1679,7 @@ async function handleStoreProxy(request: Request, url: URL, env: Env, storeKey: 
   return forwardUpstream();
 }
 
-async function handleR2Proxy(request: Request, url: URL, env: Env): Promise<Response> {
+async function handleR2Proxy(request: Request, url: URL, env: Env, ctx?: ExecutionContext): Promise<Response> {
   const signingKey = env.LAYERFS_SIGNING_KEY?.trim();
   if (!signingKey) {
     return s3XmlError(403, "AccessDenied", "LayerFS credentials are not configured");
@@ -1730,6 +1730,15 @@ async function handleR2Proxy(request: Request, url: URL, env: Env): Promise<Resp
     return new Response(null, { status: 200, headers });
   }
   if (request.method === "GET") {
+    const recordRead = async (kind: "get" | "range_get", bytes: number) => {
+      try {
+        const quota = env.LAYERFS_QUOTA?.getByName(verified.storeKey);
+        if (!quota) return;
+        const pending = quota.recordRead({ storeKey: verified.storeKey, kind, bytes });
+        if (ctx) ctx.waitUntil(pending.catch(() => {}));
+        else await pending;
+      } catch {}
+    };
     const rangeHeader = request.headers.get("Range");
     if (rangeHeader) {
       const m = /^bytes=(\d+)-(\d+)$/i.exec(rangeHeader.trim());
@@ -1740,11 +1749,13 @@ async function handleR2Proxy(request: Request, url: URL, env: Env): Promise<Resp
       if (!obj) return s3XmlError(404, "NoSuchKey", "The specified key does not exist.");
       if (start >= obj.size) return s3XmlError(416, "InvalidRange", "Requested range not satisfiable");
       const actualEnd = Math.min(end, obj.size - 1);
+      const bytes = actualEnd - start + 1;
+      await recordRead("range_get", bytes);
       return new Response(obj.body, {
         status: 206,
         headers: {
           "Content-Type": obj.httpMetadata?.contentType ?? "application/octet-stream",
-          "Content-Length": String(actualEnd - start + 1),
+          "Content-Length": String(bytes),
           "Content-Range": `bytes ${start}-${actualEnd}/${obj.size}`,
           ETag: obj.httpEtag,
           "Last-Modified": obj.uploaded.toUTCString(),
@@ -1753,6 +1764,7 @@ async function handleR2Proxy(request: Request, url: URL, env: Env): Promise<Resp
     }
     const obj = await env.ASSETS.get(key);
     if (!obj) return s3XmlError(404, "NoSuchKey", "The specified key does not exist.");
+    await recordRead("get", obj.size);
     return new Response(obj.body, {
       status: 200,
       headers: {
@@ -2022,7 +2034,7 @@ export async function resolveLayerfsProjectStackId(
   return resolved?.stackId ?? null;
 }
 
-export async function handleLayerfsGateway(request: Request, env: Env): Promise<Response | null> {
+export async function handleLayerfsGateway(request: Request, env: Env, ctx?: ExecutionContext): Promise<Response | null> {
   const url = new URL(request.url);
   if (!url.pathname.startsWith("/_internal/layerfs/")) return null;
   const storeMatch = /^\/_internal\/layerfs\/stores\/([^/]+)(\/v1\/.*)$/.exec(url.pathname);
@@ -2032,7 +2044,7 @@ export async function handleLayerfsGateway(request: Request, env: Env): Promise<
     return handleStoreProxy(request, url, env, storeKey, storeMatch[2]!);
   }
   if (url.pathname.startsWith("/_internal/layerfs/r2/")) {
-    return handleR2Proxy(request, url, env);
+    return handleR2Proxy(request, url, env, ctx);
   }
   return storeJsonError(404, "not_found", "unknown LayerFS gateway route");
 }

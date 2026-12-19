@@ -37,6 +37,10 @@ export interface LayerfsStorageOpMetrics {
   listMs: number;
   headRequests: number;
   headMs: number;
+  getRequests: number;
+  getBytes: number;
+  rangeGetRequests: number;
+  rangeGetBytes: number;
   putRequests: number;
   putMs: number;
   deleteRequests: number;
@@ -148,6 +152,10 @@ type MetricsRow = {
   list_ms: number;
   head_requests: number;
   head_ms: number;
+  get_requests: number;
+  get_bytes: number;
+  range_get_requests: number;
+  range_get_bytes: number;
   put_requests: number;
   put_ms: number;
   delete_requests: number;
@@ -195,6 +203,10 @@ const DDL_STATEMENTS = [
     list_ms INTEGER NOT NULL DEFAULT 0,
     head_requests INTEGER NOT NULL DEFAULT 0,
     head_ms INTEGER NOT NULL DEFAULT 0,
+    get_requests INTEGER NOT NULL DEFAULT 0,
+    get_bytes INTEGER NOT NULL DEFAULT 0,
+    range_get_requests INTEGER NOT NULL DEFAULT 0,
+    range_get_bytes INTEGER NOT NULL DEFAULT 0,
     put_requests INTEGER NOT NULL DEFAULT 0,
     put_ms INTEGER NOT NULL DEFAULT 0,
     delete_requests INTEGER NOT NULL DEFAULT 0,
@@ -215,7 +227,11 @@ export const layerfsStoreKey = (workspace: string): string => sha256Hex(`layerfs
 export const layerfsR2Prefix = (storeKey: string): string => `layerfs/${storeKey}/`;
 
 export function emptyStorageOpMetrics(): LayerfsStorageOpMetrics {
-  return { listRequests: 0, listPages: 0, listMs: 0, headRequests: 0, headMs: 0, putRequests: 0, putMs: 0, deleteRequests: 0, deleteMs: 0 };
+  return {
+    listRequests: 0, listPages: 0, listMs: 0, headRequests: 0, headMs: 0,
+    getRequests: 0, getBytes: 0, rangeGetRequests: 0, rangeGetBytes: 0,
+    putRequests: 0, putMs: 0, deleteRequests: 0, deleteMs: 0,
+  };
 }
 
 async function paginateLayerfsPrefix(
@@ -368,6 +384,10 @@ export class LayerfsQuotaLedger {
   private ensureTables(): void {
     if (this.tablesReady) return;
     for (const stmt of DDL_STATEMENTS) this.sql.exec(stmt);
+    const columns = this.sql.exec<{ name: string }>("PRAGMA table_info(store_metrics)").toArray().map(row => row.name);
+    for (const name of ["get_requests", "get_bytes", "range_get_requests", "range_get_bytes"]) {
+      if (!columns.includes(name)) this.sql.exec(`ALTER TABLE store_metrics ADD COLUMN ${name} INTEGER NOT NULL DEFAULT 0`);
+    }
     this.tablesReady = true;
   }
 
@@ -394,7 +414,8 @@ export class LayerfsQuotaLedger {
   private loadMetricsSync(): LayerfsStoreMetrics {
     this.ensureTables();
     const row = this.sql.exec<MetricsRow>(
-      "SELECT list_requests, list_pages, list_ms, head_requests, head_ms, put_requests, put_ms, delete_requests, delete_ms, put_allowed, put_rejected_quota, put_failed, put_unknown FROM store_metrics WHERE id = 1",
+      `SELECT list_requests, list_pages, list_ms, head_requests, head_ms, get_requests, get_bytes, range_get_requests, range_get_bytes,
+        put_requests, put_ms, delete_requests, delete_ms, put_allowed, put_rejected_quota, put_failed, put_unknown FROM store_metrics WHERE id = 1`,
     ).toArray()[0];
     const state = this.sql.exec<Pick<StoreStateRow, "reconcile_count" | "reconciled_at" | "last_reconcile_ms" | "last_drift_bytes" | "last_drift_objects">>(
       "SELECT reconcile_count, reconciled_at, last_reconcile_ms, last_drift_bytes, last_drift_objects FROM store_state WHERE id = 1",
@@ -405,6 +426,10 @@ export class LayerfsQuotaLedger {
       listMs: row?.list_ms ?? 0,
       headRequests: row?.head_requests ?? 0,
       headMs: row?.head_ms ?? 0,
+      getRequests: row?.get_requests ?? 0,
+      getBytes: row?.get_bytes ?? 0,
+      rangeGetRequests: row?.range_get_requests ?? 0,
+      rangeGetBytes: row?.range_get_bytes ?? 0,
       putRequests: row?.put_requests ?? 0,
       putMs: row?.put_ms ?? 0,
       deleteRequests: row?.delete_requests ?? 0,
@@ -428,6 +453,8 @@ export class LayerfsQuotaLedger {
       `UPDATE store_metrics SET
         list_requests = list_requests + ?, list_pages = list_pages + ?, list_ms = list_ms + ?,
         head_requests = head_requests + ?, head_ms = head_ms + ?,
+        get_requests = get_requests + ?, get_bytes = get_bytes + ?,
+        range_get_requests = range_get_requests + ?, range_get_bytes = range_get_bytes + ?,
         put_requests = put_requests + ?, put_ms = put_ms + ?,
         delete_requests = delete_requests + ?, delete_ms = delete_ms + ?,
         put_allowed = put_allowed + ?, put_rejected_quota = put_rejected_quota + ?,
@@ -435,6 +462,8 @@ export class LayerfsQuotaLedger {
       WHERE id = 1`,
       delta.listRequests ?? 0, delta.listPages ?? 0, clampDurationMs(delta.listMs ?? 0),
       delta.headRequests ?? 0, clampDurationMs(delta.headMs ?? 0),
+      delta.getRequests ?? 0, delta.getBytes ?? 0,
+      delta.rangeGetRequests ?? 0, delta.rangeGetBytes ?? 0,
       delta.putRequests ?? 0, clampDurationMs(delta.putMs ?? 0),
       delta.deleteRequests ?? 0, clampDurationMs(delta.deleteMs ?? 0),
       delta.putAllowed ?? 0, delta.putRejectedQuota ?? 0, delta.putFailed ?? 0, delta.putUnknown ?? 0,
@@ -1065,6 +1094,12 @@ export class LayerfsQuotaLedger {
       await this.syncAlarm();
     }
     return { status: asLedgerStatus(state.status) };
+  }
+
+  async recordRead(input: { storeKey: string; kind: "get" | "range_get"; bytes: number }): Promise<void> {
+    this.ensureStoreSync(input.storeKey);
+    const bytes = Number.isFinite(input.bytes) ? Math.max(0, Math.min(Number.MAX_SAFE_INTEGER, Math.trunc(input.bytes))) : 0;
+    this.addMetricsSync(input.kind === "get" ? { getRequests: 1, getBytes: bytes } : { rangeGetRequests: 1, rangeGetBytes: bytes });
   }
 
   /** Force or lazily initialize/reconcile Store usage from R2 within bounded LIST pages. */

@@ -131,6 +131,7 @@ export type ActiveContainerEpisode = {
 export type BudgetEntry = { at: number; ms: number };
 
 export type SandboxLifecycleMetrics = {
+  containerActiveMs: number;
   workspaceOpCount: number;
   coldStartCount: number;
   warmHitCount: number;
@@ -173,6 +174,7 @@ export function emptyLifecycleState(): SandboxLifecycleState {
     lastPrewarmWastedAt: null,
     firstOpSamplesMs: [],
     metrics: {
+      containerActiveMs: 0,
       workspaceOpCount: 0,
       coldStartCount: 0,
       warmHitCount: 0,
@@ -246,8 +248,18 @@ export function liveEpisodeKeepaliveTailMs(episode: ActiveContainerEpisode | nul
 /** 计算当前尚未消费的预启动容器已占用的实时毫秒数。 */
 export function liveEpisodePrewarmMs(episode: ActiveContainerEpisode | null, now: number): number {
   if (!episode || episode.origin !== "prewarm" || episode.lastOpAt !== null) return 0;
-  const maxDeadline = episodeIdleDeadline(episode)!;
-  return Math.max(0, Math.min(now, maxDeadline) - episode.bootedAt);
+  return liveEpisodeActiveMs(episode, now);
+}
+
+function boundedEpisodeEndAt(episode: ActiveContainerEpisode, now: number): number {
+  const anchor = episode.lastOpAt ?? episode.bootedAt;
+  const maxEnd = anchor + episode.appliedIdleMs;
+  return Math.max(anchor, Math.min(now, maxEnd));
+}
+
+export function liveEpisodeActiveMs(episode: ActiveContainerEpisode | null, now: number): number {
+  if (!episode) return 0;
+  return Math.max(0, boundedEpisodeEndAt(episode, now) - episode.bootedAt);
 }
 
 export function settleEpisodeOnStop(
@@ -257,15 +269,14 @@ export function settleEpisodeOnStop(
 ): boolean {
   const ep = state.episode;
   if (!ep) return false;
-  const anchor = ep.lastOpAt ?? ep.bootedAt;
-  const maxEnd = anchor + ep.appliedIdleMs;
-  const endedAt = Math.max(anchor, Math.min(now, maxEnd));
+  const endedAt = boundedEpisodeEndAt(ep, now);
+  const activeMs = Math.max(0, endedAt - ep.bootedAt);
+  state.metrics.containerActiveMs += activeMs;
   if (ep.origin === "prewarm" && ep.lastOpAt === null) {
-    const wastedMs = Math.max(0, endedAt - ep.bootedAt);
     state.metrics.prewarmWasted += 1;
-    state.metrics.prewarmExtraMs += wastedMs;
+    state.metrics.prewarmExtraMs += activeMs;
     state.lastPrewarmWastedAt = endedAt;
-    state.prewarmBudgetWindow = pushBudgetEntry(state.prewarmBudgetWindow, endedAt, wastedMs);
+    state.prewarmBudgetWindow = pushBudgetEntry(state.prewarmBudgetWindow, endedAt, activeMs);
   } else if (ep.lastOpAt !== null && ep.appliedIdleMs > SANDBOX_BASE_IDLE_MS) {
     const tailMs = Math.max(0, endedAt - (ep.lastOpAt + SANDBOX_BASE_IDLE_MS));
     if (tailMs > 0) {
@@ -375,6 +386,7 @@ export function recordPrewarmFailure(state: SandboxLifecycleState, now: number):
   state.lastPrewarmFailedAt = now;
   if (state.episode?.origin === "prewarm" && state.episode.lastOpAt === null) {
     const elapsed = Math.max(0, now - state.episode.bootedAt);
+    state.metrics.containerActiveMs += elapsed;
     state.metrics.prewarmExtraMs += elapsed;
     state.prewarmBudgetWindow = pushBudgetEntry(state.prewarmBudgetWindow, now, elapsed);
     state.episode = null;
@@ -409,10 +421,7 @@ export function recordWorkspaceOpBegin(
   const wasKeepaliveHit = !coldBoot && !wasPrewarmHit && prevLastOpAt !== null && prevAppliedIdleMs > SANDBOX_BASE_IDLE_MS && now > prevLastOpAt + SANDBOX_BASE_IDLE_MS;
 
   if (coldBoot) {
-    if (ep && ep.origin === "prewarm" && ep.lastOpAt === null) {
-      // Unlikely unless prewarmed container died just before op or container_only transitioned; caller handles container_only as coldBoot=false.
-      settleEpisodeOnStop(state, now, "observed_stopped");
-    }
+    settleEpisodeOnStop(state, now, "observed_stopped");
     state.metrics.coldStartCount += 1;
     state.episode = {
       origin: "demand",
@@ -547,6 +556,7 @@ export type SandboxLifecycleSnapshot = {
   prewarmErrorRate: number;
   prewarmHitRate: number;
   prewarmExtraSec: number;
+  totalContainerSeconds: number;
   extraContainerSeconds: number;
   firstOpCount: number;
   lastFirstOpMs: number | null;
@@ -627,6 +637,7 @@ export function buildLifecycleSnapshot(
     prewarmErrorRate: roundRate(state.metrics.prewarmFailures, state.metrics.prewarmAttempts),
     prewarmHitRate: roundRate(state.metrics.prewarmHits, settledPrewarms),
     prewarmExtraSec: roundSec(totalPrewarmMs),
+    totalContainerSeconds: roundSec(state.metrics.containerActiveMs + liveEpisodeActiveMs(ep, now)),
     extraContainerSeconds: roundSec(totalKeepaliveMs + totalPrewarmMs),
     firstOpCount: state.firstOpSamplesMs.length,
     lastFirstOpMs: state.metrics.lastFirstOpMs,
