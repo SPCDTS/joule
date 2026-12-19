@@ -395,6 +395,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
   const topicFreshAt = new Map<string, number>();
   const dirtyTopics = new Set<string>();
   const inFlightModuleLoad = new Map<string, Promise<void>>();
+  const inFlightOptimisticIds = new Set<string>();
   const channelRequests = new Map<string, { path: string; controller: AbortController; promise: Promise<unknown> }>();
 
   const isCancelled = (err: unknown): boolean =>
@@ -938,60 +939,85 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
 
   const loadChatMessages = async (tKey: string, statusOnly = false) => {
     const myEpoch = epoch;
-    const view = await readChannel("chatThread", G.chatView, `/admin/threads/${encodeURIComponent(tKey)}/chat?limit=40`);
-    myEpoch.throwIfAborted();
-    if (tKey === state.chat.activeThread) {
-      state.chat.turnRunning = view.active > 0;
-      state.chat.switchCompacting = Boolean(view.switchCompacting);
-      state.chat.compacting = Boolean(view.compacting || view.switchCompacting);
-      state.memory.activeTurnRunning = view.active > 0;
+    if (!statusOnly && !state.chat.loadedThreads[tKey]) {
+      state.chat.loadingThread = tKey;
     }
-    if (statusOnly) return;
-    const messages = view.messages.map((m): ChatMessageItem => ({
-      id: m.id,
-      source: m.source,
-      role: m.role,
-      name: m.name || (m.source === "qq" ? "IM" : m.source === "mail" ? "Mail" : undefined),
-      at: fmtShortClock(m.at),
-      atMs: m.at,
-      turnId: m.turnId,
-      status: m.status,
-      text: m.text,
-      ...(m.assets.length
-        ? {
-            assets: m.assets.map((a) => ({
-              scope: a.scope,
-              id: a.id,
-              name: a.name,
-              bytes: a.bytes,
-            })),
-          }
-        : {}),
-    }));
-    state.chat.messagesByThread[tKey] = messages;
-    state.chat.revision += 1;
-    const turnIds = [...new Set(view.messages.map((m) => m.turnId).filter((x): x is string => Boolean(x)))];
-    if (turnIds.length) {
-      const progressMap = new Map<string, ChatStepItem[]>();
-      cb.renderOpenModule("chat");
-      const tp = new URLSearchParams();
-      for (const tid of turnIds.slice(-8)) tp.append("turn", tid);
-      const prog = await readChannel("chatProgress", G.progress, `/admin/threads/${encodeURIComponent(tKey)}/progress?${tp.toString()}`).catch(fallback([]));
+    try {
+      const view = await readChannel("chatThread", G.chatView, `/admin/threads/${encodeURIComponent(tKey)}/chat?limit=40`);
       myEpoch.throwIfAborted();
-      for (const item of prog) {
-        if (item.turnId && Array.isArray(item.steps)) {
-          progressMap.set(
-            item.turnId,
-            item.steps.map((st) => ({
-              title: st.title,
-              status: st.status,
-            })),
-          );
+      if (tKey === state.chat.activeThread) {
+        state.chat.turnRunning = view.active > 0 || (tKey === "owner" && inFlightOptimisticIds.size > 0);
+        state.chat.switchCompacting = Boolean(view.switchCompacting);
+        state.chat.compacting = Boolean(view.compacting || view.switchCompacting);
+        state.memory.activeTurnRunning = view.active > 0;
+      }
+      if (statusOnly) return;
+      state.chat.loadedThreads[tKey] = true;
+      delete state.chat.loadFailedThreads[tKey];
+      if (state.chat.loadingThread === tKey) {
+        state.chat.loadingThread = null;
+      }
+      const mapped = view.messages.map((m): ChatMessageItem => ({
+        id: m.id,
+        source: m.source,
+        role: m.role,
+        name: m.name || (m.source === "qq" ? "IM" : m.source === "mail" ? "Mail" : undefined),
+        at: fmtShortClock(m.at),
+        atMs: m.at,
+        turnId: m.turnId,
+        status: m.status,
+        text: m.text,
+        ...(m.assets.length
+          ? {
+              assets: m.assets.map((a) => ({
+                scope: a.scope,
+                id: a.id,
+                name: a.name,
+                bytes: a.bytes,
+              })),
+            }
+          : {}),
+      }));
+      const pendingOptimistic = (state.chat.messagesByThread[tKey] ?? []).filter(
+        (m) => Boolean(m.optimistic) && inFlightOptimisticIds.has(m.id),
+      );
+      const messages = pendingOptimistic.length ? [...mapped, ...pendingOptimistic] : mapped;
+      state.chat.messagesByThread[tKey] = messages;
+      state.chat.revision += 1;
+      const turnIds = [...new Set(view.messages.map((m) => m.turnId).filter((x): x is string => Boolean(x)))];
+      if (turnIds.length) {
+        const progressMap = new Map<string, ChatStepItem[]>();
+        cb.renderOpenModule("chat");
+        const tp = new URLSearchParams();
+        for (const tid of turnIds.slice(-8)) tp.append("turn", tid);
+        const prog = await readChannel("chatProgress", G.progress, `/admin/threads/${encodeURIComponent(tKey)}/progress?${tp.toString()}`).catch(fallback([]));
+        myEpoch.throwIfAborted();
+        for (const item of prog) {
+          if (item.turnId && Array.isArray(item.steps)) {
+            progressMap.set(
+              item.turnId,
+              item.steps.map((st) => ({
+                title: st.title,
+                status: st.status,
+              })),
+            );
+          }
+        }
+        for (const message of messages) {
+          if (message.turnId && message.role === "assistant") message.steps = progressMap.get(message.turnId);
         }
       }
-      for (const message of messages) {
-        if (message.turnId && message.role === "assistant") message.steps = progressMap.get(message.turnId);
+    } catch (err) {
+      if (myEpoch === epoch && !statusOnly && !isCancelled(err)) {
+        if (state.chat.loadingThread === tKey) {
+          state.chat.loadingThread = null;
+        }
+        if (!state.chat.loadedThreads[tKey]) {
+          state.chat.loadFailedThreads[tKey] = true;
+          cb.renderOpenModule("chat");
+        }
       }
+      throw err;
     }
   };
 
@@ -2176,6 +2202,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     topicFreshAt.clear();
     dirtyTopics.clear();
     inFlightModuleLoad.clear();
+    inFlightOptimisticIds.clear();
     for (const url of blobUrls.values()) URL.revokeObjectURL(url);
     blobUrls.clear();
     mcpRawRows = [];
@@ -2360,28 +2387,53 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     },
 
     async sendChat(text: string) {
+      if (state.chat.sending) return;
       const trimmed = text.trim();
       if (!trimmed) return;
       if (state.chat.activeThread !== "owner") {
         cb.showToast("外部会话仅支持只读查看", true);
         return;
       }
+      const myEpoch = epoch;
+      const requestId = crypto.randomUUID();
+      const optId = "opt:" + requestId;
+      const now = Date.now();
+      const wasTurnRunning = state.chat.turnRunning;
+      const optimisticMsg: ChatMessageItem = {
+        id: optId,
+        source: "web",
+        role: "user",
+        name: "主人 (Web)",
+        at: fmtShortClock(now),
+        atMs: now,
+        turnId: null,
+        status: "sending",
+        text: trimmed,
+        optimistic: true,
+      };
+      state.chat.sending = true;
+      state.chat.drafts.owner = "";
+      state.chat.turnRunning = true;
+      state.chat._scrollToBottom = true;
+      state.chat._followBottom = true;
+      state.chat.messagesByThread.owner = [...(state.chat.messagesByThread.owner ?? []), optimisticMsg];
+      inFlightOptimisticIds.add(optId);
+      cb.renderOpenModule("chat");
+      let postSucceeded = false;
       try {
         await api("POST", "/admin/threads/owner/chat", {
-          requestId: crypto.randomUUID(),
+          requestId,
           text: trimmed,
         });
-        state.chat.drafts.owner = "";
-        state.chat.turnRunning = true;
-        state.chat._scrollToBottom = true;
-        state.chat._followBottom = true;
+        postSucceeded = true;
+        optimisticMsg.status = "sent";
+        inFlightOptimisticIds.delete(optId);
         abortChannel("chatThread");
         abortChannel("chatSubagents");
         abortChannel("chatProgress");
         cb.pulseEdge("qq", { dir: "toCore", color: "#07bbd1" });
         await loadChat("owner");
         cb.renderOpenModule("chat");
-        const myEpoch = epoch;
         setTimeout(() => {
           if (myEpoch !== epoch) return;
           markTopicDirty("usage");
@@ -2389,7 +2441,24 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
           if (cb.getOpenModule?.() === "chat") void loadParts("chat", chatParts()).catch(notifyError);
         }, 650);
       } catch (err) {
-        notifyError(err);
+        inFlightOptimisticIds.delete(optId);
+        if (myEpoch === epoch) {
+          if (!postSucceeded) {
+            state.chat.messagesByThread.owner = (state.chat.messagesByThread.owner ?? []).filter((m) => m.id !== optId);
+            if (!state.chat.drafts.owner) {
+              state.chat.drafts.owner = trimmed;
+              state.chat.draftRestoreSeq += 1;
+            }
+            state.chat.turnRunning = wasTurnRunning;
+          }
+          notifyError(err);
+          cb.renderOpenModule("chat");
+        }
+      } finally {
+        if (myEpoch === epoch) {
+          state.chat.sending = false;
+          cb.renderOpenModule("chat");
+        }
       }
     },
 
@@ -2465,6 +2534,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
           }
         }
         state.chat.subagentHistories[id] = entries;
+        state.chat.historyOpen = false;
         state.chat.viewingSubagentId = id;
         cb.renderOpenModule("chat");
       } catch (err) {

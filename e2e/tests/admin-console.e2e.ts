@@ -359,6 +359,11 @@ test('跨通道消息贴底与上翻发消息回底、子任务历史检视、�
     await waitForModuleReady(browser, 'chat');
     await expect(browser.locator('#chat-stream-box')).toContainText('演示群跨端消息-');
     await expect(browser.locator('.chat-src-badge.is-qq').first()).toHaveText('IM');
+    await expect(browser.locator('#joule-dock-arrow')).toHaveText('↙');
+    assert.equal(await browser.evaluate(() => {
+      const r = document.getElementById('joule-dock-badge')?.getBoundingClientRect();
+      return Boolean(r && r.left >= 2 && r.right <= window.innerWidth - 2);
+    }), true);
     await assertChatAtBottom(browser, '进入主人会话');
 
     await browser.evaluate(() => { location.hash = '#v=diag'; });
@@ -386,9 +391,22 @@ test('跨通道消息贴底与上翻发消息回底、子任务历史检视、�
     await expect(browser.locator(subSpawnTurn)).toBeVisible();
     await assertChatAtBottom(browser, '上翻状态下发送消息后重新贴底');
     await expect(browser.locator(`.chat-turn:has(.chat-body:has-text("[子 agent 完成]")) .chat-message.assistant[data-source="web"] .chat-body:has-text("子任务回报:${subMarker}")`)).toBeVisible({ timeout: 30_000 });
+    assert.deepEqual(await browser.evaluate(() => {
+      const reportCard = document.querySelector('.chat-msg.chat-card-subagent');
+      const reportTurn = reportCard?.closest('.chat-turn');
+      return {
+        isSystem: Boolean(reportCard?.classList.contains('is-system') && !reportCard.classList.contains('is-user')),
+        nodes: reportTurn ? [...reportTurn.querySelectorAll('.chat-turn-node')].map(n => n.textContent?.trim()) : [],
+      };
+    }), { isSystem: true, nodes: ['01', '02'] });
 
-    await openDrawerFor(browser, '[data-sub-pick]');
-    await Promise.all([browser.waitForResponse({ method: 'GET', url: '**/admin/subagents/*/history*' }), browser.locator('[data-sub-pick]').first().click()]);
+    await browser.locator('#chat-sub-pop > summary').click();
+    assert.equal(await browser.evaluate(() => Boolean(document.getElementById('chat-sub-pop')?.hasAttribute('open'))), true);
+    await browser.locator('#chat-input').click();
+    assert.equal(await browser.evaluate(() => Boolean(document.getElementById('chat-sub-pop')?.hasAttribute('open'))), false);
+    await browser.locator('#chat-sub-pop > summary').click();
+    await Promise.all([browser.waitForResponse({ method: 'GET', url: '**/admin/subagents/*/history*' }), browser.locator('#chat-sub-pop [data-sub-pick]').first().click()]);
+    assert.equal(await browser.evaluate(() => Boolean(document.getElementById('chat-sub-pop')?.hasAttribute('open'))), false);
     await expect(browser.locator('#chat-back-parent')).toBeVisible();
     await expect(browser.locator('[data-scroll-key="subagent-stream"]')).toContainText(`子任务结果:${subMarker}`);
     await browser.locator('#chat-back-parent').click();
@@ -408,14 +426,79 @@ test('跨通道消息贴底与上翻发消息回底、子任务历史检视、�
 
     await browser.locator(`${subSpawnTurn} .chat-turn-link`).click();
     await expect(browser.locator('#trace-tree .execution-node').first()).toBeVisible();
+    assert.equal(await browser.evaluate(() => {
+      const mainRect = document.querySelector('.chat-stage-main')?.getBoundingClientRect();
+      const drawerRect = document.querySelector('.chat-trace-drawer')?.getBoundingClientRect();
+      const sendBtn = document.getElementById('chat-send');
+      const sendRect = sendBtn?.getBoundingClientRect();
+      const hit = sendRect ? document.elementFromPoint(sendRect.left + sendRect.width / 2, sendRect.top + sendRect.height / 2) : null;
+      return Boolean(mainRect && drawerRect && sendBtn && mainRect.right <= drawerRect.left && (hit === sendBtn || sendBtn.contains(hit)));
+    }), true);
     const allNodes = await browser.locator('#trace-tree .execution-node').count();
     await browser.locator('#trace-issues').click();
     await expect(browser.locator('#trace-tree .execution-node')).toHaveCount(1);
     assert.ok(allNodes > 1);
     await browser.locator('[data-trace-node="tool-unk"]').click();
     await expect(browser.locator('.trace-detail-pane')).toContainText('mayHaveSideEffects');
-    await browser.locator('#trace-close').click();
+    await browser.locator('#chat-reset').click();
+    await expect(browser.locator('#chat-reset')).toHaveText('确认清空');
+    await browser.keyboard.press('Escape');
+    await expect(browser.locator('#chat-reset')).toHaveText('归档清空');
+    await expect(browser.locator('#trace-tree')).toHaveCount(1);
+    await browser.keyboard.press('Escape');
     await expect(browser.locator('#trace-tree')).toHaveCount(0);
+    assert.equal(await browser.evaluate(() => document.body.classList.contains('in-module')), true);
+
+    let postChatMode: 'pass' | 'fail' | 'hold' = 'fail';
+    let releaseHeldPost: (() => void) | null = null;
+    let markPostArrived: (() => void) | null = null;
+    const heldPostArrived = new Promise<void>(resolve => { markPostArrived = resolve; });
+    await browser.route('**/admin/threads/owner/chat', async route => {
+      if (route.request.method !== 'POST' || postChatMode === 'pass') return route.continue();
+      if (postChatMode === 'hold') {
+        markPostArrived?.();
+        await new Promise<void>(resolve => { releaseHeldPost = resolve; });
+      }
+      return route.fulfill({ status: 500, json: { error: 'unavailable' } });
+    });
+
+    await browser.locator('#chat-input').fill('');
+    const singleLineHeight = await browser.evaluate(() => document.getElementById('chat-input')?.getBoundingClientRect().height ?? 0);
+    const rollbackDraft = '第一行回滚草稿\n第二行补充参数\n第三行验收条件';
+    await browser.locator('#chat-input').click();
+    await browser.locator('#chat-input').fill(rollbackDraft);
+    const expandedHeight = await browser.evaluate(() => document.getElementById('chat-input')?.getBoundingClientRect().height ?? 0);
+    assert.ok(expandedHeight > singleLineHeight + 14);
+    await Promise.all([
+      browser.waitForResponse({ method: 'POST', url: '**/admin/threads/owner/chat' }),
+      browser.keyboard.press('Enter'),
+    ]);
+    await expect(async () => {
+      const snap = await browser.evaluate(() => {
+        const el = document.getElementById('chat-input');
+        return el instanceof HTMLTextAreaElement
+          ? { val: el.value, focused: document.activeElement === el, h: el.getBoundingClientRect().height }
+          : null;
+      });
+      assert.ok(snap && snap.focused && snap.val === rollbackDraft && snap.h > singleLineHeight + 14);
+    }).toPass();
+
+    postChatMode = 'hold';
+    const heldRespPromise = browser.waitForResponse({ method: 'POST', url: '**/admin/threads/owner/chat' });
+    await browser.locator('#chat-input').fill('待失败旧消息A');
+    await browser.keyboard.press('Enter');
+    await heldPostArrived;
+    await browser.keyboard.type('在途新草稿B');
+    assert.equal(await controlVal(browser, 'chat-input'), '在途新草稿B');
+    releaseHeldPost?.();
+    await heldRespPromise;
+    await expect(browser.locator('#chat-send')).toHaveText('发送');
+    assert.deepEqual(await browser.evaluate(() => {
+      const el = document.getElementById('chat-input');
+      return el instanceof HTMLTextAreaElement ? { val: el.value, focused: document.activeElement === el } : null;
+    }), { val: '在途新草稿B', focused: true });
+    await browser.locator('#chat-input').fill('');
+    postChatMode = 'pass';
 
     await browser.route('**/admin/threads/owner/history*', async route => {
       const isSecond = new URL(route.request.url).searchParams.get('cursor') === 'cur-2';
@@ -618,6 +701,36 @@ test('记忆 409 冲突提示与服务端分页、联系人增改、农历任务
     await app.open('/admin/#v=memory');
     await waitForModuleReady(browser, 'memory');
     await expect(browser.locator('#module-stage')).toContainText(`待恢复冲突-${tag}`);
+
+    await openDrawerFor(browser, '#mem-add-in');
+    await browser.locator('#mem-add-in').click();
+    await browser.locator('#mem-add-in').fill('跨刷新保留的新建记忆草稿');
+    for (const vis of ['owner_private', '']) {
+      await Promise.all([
+        browser.waitForResponse({ method: 'GET', url: '**/admin/mind/memories*' }),
+        setField(browser, '#mem-vis', vis, 'change'),
+      ]);
+      await browser.evaluate(() => new Promise(requestAnimationFrame));
+    }
+    assert.deepEqual(await browser.evaluate(() => {
+      const el = document.getElementById('mem-add-in');
+      return el instanceof HTMLTextAreaElement ? { focused: document.activeElement === el, val: el.value } : null;
+    }), { focused: true, val: '跨刷新保留的新建记忆草稿' });
+
+    await browser.locator('#mem-edit-txt').click();
+    assert.ok((await controlVal(browser, 'mem-edit-txt')).includes(`待恢复冲突-${tag}`));
+    await browser.locator('#mem-edit-txt').fill('');
+    for (const vis of ['owner_private', '']) {
+      await Promise.all([
+        browser.waitForResponse({ method: 'GET', url: '**/admin/mind/memories*' }),
+        setField(browser, '#mem-vis', vis, 'change'),
+      ]);
+      await browser.evaluate(() => new Promise(requestAnimationFrame));
+    }
+    assert.deepEqual(await browser.evaluate(() => {
+      const el = document.getElementById('mem-edit-txt');
+      return el instanceof HTMLTextAreaElement ? { focused: document.activeElement === el, val: el.value } : null;
+    }), { focused: true, val: '' });
 
     await browser.locator('#mem-edit-txt').fill(dupTargetText);
     await clickWait(browser, '#mem-edit-save', 'PUT', '**/admin/mind/memories/*');

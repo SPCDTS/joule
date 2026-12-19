@@ -83,7 +83,16 @@ export interface ChatMessageItem {
   turnId?: string | null;
   status?: string | null;
   text?: string;
-  batch?: { source: string; count: number; items: ChatBatchItem[] };
+  optimistic?: boolean;
+  batch?: {
+    source: string;
+    heading?: string;
+    time?: string;
+    count: number;
+    extra?: number;
+    tail?: string;
+    items: ChatBatchItem[];
+  };
   steps?: ChatStepItem[];
   assets?: ChatAssetItem[];
 }
@@ -506,6 +515,14 @@ export interface D7State {
     revision: number;
     historyOpen: boolean;
     historyLoading: boolean;
+    loadedThreads: Record<string, boolean>;
+    loadFailedThreads: Record<string, boolean>;
+    loadingThread: string | null;
+    sending: boolean;
+    draftRestoreSeq: number;
+    resetArmedAt: number | null;
+    brbFiringUntil: number | null;
+    showAllSubagents: boolean;
     drafts: Record<string, string>;
     threads: ChatThreadItem[];
     messagesByThread: Record<string, ChatMessageItem[]>;
@@ -904,6 +921,14 @@ export function createInitialState(): D7State {
       revision: 0,
       historyOpen: false,
       historyLoading: false,
+      loadedThreads: {},
+      loadFailedThreads: {},
+      loadingThread: null,
+      sending: false,
+      draftRestoreSeq: 0,
+      resetArmedAt: null,
+      brbFiringUntil: null,
+      showAllSubagents: false,
       drafts: { owner: "" },
       threads: [
         {
