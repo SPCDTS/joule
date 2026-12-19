@@ -18,7 +18,7 @@ import { createD7Sync, type D7SyncController } from "./d7-sync";
 
 type Rgb = readonly [number, number, number];
 type HealthTone = "ready" | "unconfigured" | "degraded";
-type DockPort = "top-left" | "top-right" | "bottom-left" | "bottom-right" | "bottom-center";
+type DockPort = "top-left" | "top-right" | "bottom-left" | "bottom-right" | "bottom-center" | "left-center" | "right-center";
 
 interface Point {
   x: number;
@@ -1607,7 +1607,6 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
     const arrows = ["→", "↘", "↓", "↙", "←", "↖", "↑", "↗"];
     const arrow = arrows[Math.round(deg / 45) % 8]!;
 
-    const dockSize = mob ? 40 : 48;
     const targetScale = mob ? 0.31 : 0.44;
     let port: DockPort;
     let pocket: RigDockLayout["pocket"];
@@ -1620,6 +1619,11 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
         pocket = { notched: true, margin: M, pw: 148, ph: 72, chamfer: 12 };
         jx = Math.round(viewW * 0.5);
         jy = viewH - 38;
+      } else if (Math.abs(iconUy) < 0.22) {
+        port = iconUx > 0 ? "left-center" : "right-center";
+        pocket = { notched: true, margin: M, pw: 146, ph: 88, chamfer: 12 };
+        jx = iconUx > 0 ? M + 68 : viewW - M - 68;
+        jy = Math.round(viewH * 0.5);
       } else if (iconUy <= 0) {
         port = iconUx > 0 ? "bottom-left" : "bottom-right";
         pocket = { notched: true, margin: M, pw: 146, ph: 72, chamfer: 12 };
@@ -1652,6 +1656,8 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
 
     const sjx = jx - M;
     const sjy = jy - M;
+    const sideCenter = port === "left-center" || port === "right-center";
+    const dockSize = sideCenter ? 44 : mob ? 40 : 48;
     const half = dockSize * 0.5;
     const notchGap = mob ? 6 : 8;
     let dcx = Infinity;
@@ -1701,6 +1707,11 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
       hasTailBand = !mob && iconRise > pocket.ph + 14;
       tailBandH = hasTailBand ? Math.max(60, iconRise - (padY + 54) + 6) : 0;
       footH = hasTailBand ? 44 : Math.max(66, bh - padY);
+    } else if (sideCenter) {
+      const iconDepth = port === "left-center" ? six : SW - six;
+      bw = Math.ceil(Math.max(pocket.pw, iconDepth + half) + bayPad);
+      bh = Math.ceil(Math.max(pocket.ph, 2 * (Math.abs(siy - SH * 0.5) + half)) + 2 * bayPad);
+      indentX = Math.max(0, bw - padX + 12);
     } else {
       bh = Math.ceil(Math.max(pocket.ph, SH - (siy - half)) + bayPad);
       tailBandH = mob ? 0 : Math.max(66, bh - (padY + 76) + 8);
@@ -1727,6 +1738,7 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
     if (id) return computeRigDockLayout(id).pocket;
     if (viewW <= 820) return { notched: true, margin: 6, pw: 98, ph: 52, chamfer: 8 };
     if (port === "bottom-center") return { notched: true, margin: 10, pw: 148, ph: 72, chamfer: 12 };
+    if (port === "left-center" || port === "right-center") return { notched: true, margin: 10, pw: 146, ph: 88, chamfer: 12 };
     return { notched: true, margin: 10, pw: 146, ph: 72, chamfer: 12 };
   }
   function computeStagePort(id: string): DockPort {
@@ -1965,9 +1977,9 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
       const jcy = jRect.top + jRect.height * 0.5;
       const port = cs.dock.port || (moduleStage.dataset.port as DockPort) || computeStagePort(activeModule);
       let bx: number;
-      if (port === "top-left" || port === "bottom-left") {
+      if (port.includes("left")) {
         bx = Math.max(2, Math.round(jRect.left - bw + 2));
-      } else if (port === "top-right" || port === "bottom-right") {
+      } else if (port.includes("right")) {
         bx = Math.min(viewW - bw - 2, Math.round(jRect.right - 2));
       } else {
         bx = Math.min(viewW - bw - 4, Math.round(jRect.right + 2));
@@ -2008,6 +2020,9 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
     }
 
     const { pw, ph, chamfer: ch } = spec;
+    const sideCenter = port === "left-center" || port === "right-center";
+    const sideX = (depth: number) => port === "left-center" ? depth : W - depth;
+    let sideCut: [number, number][] = [];
     let pts: [number, number][];
     if (port === "top-left") {
       pts = [[pw, 0], [W, 0], [W, H], [0, H], [0, ph], [pw - ch, ph], [pw, ph - ch]];
@@ -2017,6 +2032,15 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
       pts = [[0, 0], [W, 0], [W, H], [pw, H], [pw, H - ph + ch], [pw - ch, H - ph], [0, H - ph]];
     } else if (port === "bottom-right") {
       pts = [[0, 0], [W, 0], [W, H - ph], [W - pw + ch, H - ph], [W - pw, H - ph + ch], [W - pw, H], [0, H]];
+    } else if (sideCenter) {
+      const ty = Math.max(0, Math.round(H * 0.5 - ph * 0.5));
+      const by = Math.min(H, ty + ph);
+      const bevel = Math.min(ch, pw, (by - ty) * 0.5);
+      sideCut = [
+        [sideX(0), by], [sideX(pw - bevel), by], [sideX(pw), by - bevel],
+        [sideX(pw), ty + bevel], [sideX(pw - bevel), ty], [sideX(0), ty],
+      ];
+      pts = [[sideX(0), 0], [sideX(W), 0], [sideX(W), H], [sideX(0), H], ...sideCut];
     } else {
       const lx = Math.round(W * 0.5 - pw * 0.5);
       const rx = lx + pw;
@@ -2060,7 +2084,7 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
     const vias = svg.querySelectorAll(".stage-chassis-via");
     if (rig && bayFill && bayWall) {
       const bw = Math.min(W - 40, rig.bay.bw);
-      const bh = Math.min(H - 40, rig.bay.bh);
+      const bh = Math.min(sideCenter ? H : H - 40, rig.bay.bh);
       const c = Math.max(8, ch);
       let fillPts: [number, number][] = [];
       let wallD = "";
@@ -2086,6 +2110,16 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
         wallD = `M ${W - 0.5} ${H - bh} L ${W - bw + c} ${H - bh} L ${W - bw} ${H - bh + c} L ${W - bw} ${H - 0.5}`;
         v1 = { x: W - bw + c - 1.5, y: H - bh - 1.5 };
         v2 = { x: W - bw - 1.5, y: H - bh + c - 1.5 };
+      } else if (sideCenter) {
+        const ty = Math.round((H - bh) * 0.5);
+        const by = ty + bh;
+        const bevel = Math.min(c, bw, bh * 0.5);
+        const x = sideX(bw);
+        const bendX = sideX(bw - bevel);
+        fillPts = [[sideX(0), ty], [bendX, ty], [x, ty + bevel], [x, by - bevel], [bendX, by], [sideX(0), by], ...sideCut];
+        wallD = `M ${sideX(0.5)} ${ty} L ${bendX} ${ty} L ${x} ${ty + bevel} L ${x} ${by - bevel} L ${bendX} ${by} L ${sideX(0.5)} ${by}`;
+        v1 = { x: x - 1.5, y: ty + bevel - 1.5 };
+        v2 = { x: x - 1.5, y: by - bevel - 1.5 };
       } else {
         const lx = Math.round(W * 0.5 - pw * 0.5);
         const rx = lx + pw;
