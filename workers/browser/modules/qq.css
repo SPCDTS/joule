@@ -184,7 +184,7 @@
   padding: 9px 11px;
   background: rgba(8, 11, 18, 0.78);
   border: 1px solid rgba(136, 148, 170, 0.16);
-  border-left: 2px solid var(--accent);
+  border-left: 2px solid var(--ok);
   border-radius: 2px;
 }
 
@@ -193,8 +193,8 @@
 }
 
 #module-stage[data-module="qq"] .qq-deliv-item.is-err {
-  border-left-color: var(--danger);
   border-color: rgba(255, 90, 54, 0.36);
+  border-left-color: var(--danger);
 }
 
 #module-stage[data-module="qq"] .qq-deliv-top {

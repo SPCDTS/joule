@@ -573,9 +573,6 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
   const isFault = () => state.qqHealth === "degraded";
 
   function getActiveTheme(id = activeModule || "hub") {
-    if (isFault() && (id === "qq" || id === "diag")) {
-      return { accent: "#ff5a36", soft: "rgba(255, 90, 54, 0.15)", line: "rgba(255, 90, 54, 0.48)", ink: "#090606" };
-    }
     return MODULE_THEMES[id] ?? MODULE_THEMES.hub!;
   }
   function getActiveThemeColor(id = activeModule || "hub"): string {
