@@ -26,6 +26,7 @@ import {
   evaluateSubagentWatch,
   formatDurationBrief,
   formatSubagentLiveSummary,
+  mergeValidationError,
   narrowIdentity,
   reportKey,
   reportText,
@@ -145,6 +146,22 @@ type WorkspaceRow = {
 };
 type Dispatch = { actor: string; inputId: string };
 export type SubagentReply = { text: string; error?: true; dispatch?: Dispatch };
+export type MergeOptions = { targetBranch?: string; expectedTargetCommit?: string; message?: string };
+export type BatchMergeItem = {
+  id: string;
+  ok: boolean;
+  error: boolean;
+  status: "merged" | "fast_forward" | "unchanged" | "already_merged" | "conflict" | "parent_dirty" | "failed" | "not_run";
+  text: string;
+  from?: string;
+  into?: string;
+  commit?: string;
+  remountStatus?: "remounted" | "skipped_not_mounted" | "failed";
+  remountError?: string;
+};
+export type BatchMergeReply = SubagentReply & {
+  details: { total: number; succeeded: number; failed: number; notRun: number; totalMs: number; items: BatchMergeItem[] };
+};
 export type ReclaimReply = SubagentReply & { status: "reclaimed" | "already_reclaimed" | "skipped" | "failed"; timing: ReclaimTiming };
 type Reply = SubagentReply;
 type Host = {
@@ -160,6 +177,7 @@ type Host = {
   cleanupWorkspaceOnFailedSpawn?(id: string, capabilities: SubagentCapabilities, workspaceInit?: SubagentWorkspaceInit): Promise<boolean>;
   diffWorkspace?(id: string): Promise<SubagentReply>;
   mergeWorkspace?(id: string, opts: { targetBranch?: string; expectedTargetCommit?: string; message?: string }): Promise<SubagentReply>;
+  mergeWorkspaces?(ids: string[], opts: MergeOptions): Promise<BatchMergeReply>;
   reclaimWorkspace?(id: string, opts: { force?: boolean }): Promise<ReclaimReply>;
 };
 
@@ -220,7 +238,7 @@ const workspaceInfoFromRow = (row: WorkspaceRow): SubagentWorkspaceInfo => {
   };
 };
 const COMMIT_REF_SCHEMA = Type.String({ pattern: LAYERFS_COMMIT_REF_RE.source, description: "可选：LayerFS Commit/Layer ID（66 位无前缀小写十六进制，或 8–66 位前缀）" });
-const BRANCH_REF_SCHEMA = Type.String({ pattern: LAYERFS_BRANCH_NAME_RE.source, description: "merge 可选：目标父分支名（默认使用派发时记录的父分支）" });
+const BRANCH_REF_SCHEMA = Type.String({ pattern: LAYERFS_BRANCH_NAME_RE.source, description: "merge 的目标父分支，整批生效。默认使用各自的父分支，禁止 main 和 sn-*。" });
 const PARAMETERS = Type.Object({
   action: Type.Union([
     Type.Literal("spawn"),
@@ -251,18 +269,21 @@ const PARAMETERS = Type.Object({
   model: Type.Optional(Type.Object({ ...ModelSelectionSchema.properties }, { additionalProperties: false, description: "仅主人交互会话可用：为 spawn / message / set_model 显式指定或切换该子 agent 的模型（省略时沿用子任务默认模型或主模型）" })),
   task: Type.Optional(Type.String({ minLength: 1, maxLength: 20000, description: "spawn 必填：自包含的任务目标、上下文与验收标准；若涉及已启用技能须写明技能名，便于子 agent 用 read_skill 读取" })),
   summary: Type.Optional(Type.String({ minLength: 1, maxLength: 80, description: "spawn 必填：15–30 字中文任务简介（供管理台展示，不含凭据或原始参数）" })),
-  id: Type.Optional(Type.String({ pattern: `^${SUBAGENT_ID}$`, description: "message / set_model / cancel / diff / merge 必填，reclaim 与 ids 二选一，使用 spawn 或 list 返回的子 agent ID" })),
+  id: Type.Optional(Type.String({ pattern: `^${SUBAGENT_ID}$`, description: "spawn 或 list 返回的子 agent ID。message / set_model / cancel / diff 必填。merge / reclaim 与 ids 二选一。" })),
   ids: Type.Optional(Type.Array(Type.String({ pattern: `^${SUBAGENT_ID}$` }), {
-    minItems: 1, maxItems: MAX_RECLAIM_IDS, uniqueItems: true, description: "仅 reclaim 可用，按顺序逐项回收，ID 不可重复，单项失败仍继续。force 对所有项生效。",
+    minItems: 1, maxItems: MAX_RECLAIM_IDS, uniqueItems: true, description: "merge / reclaim 按输入顺序处理 1 至 16 个不重复的小写 UUID。merge 遇错即停。reclaim 单项失败仍继续，force 对整批生效。",
   })),
   text: Type.Optional(Type.String({ minLength: 1, maxLength: 20000, description: "message 必填：追加给该子 agent 的说明" })),
   mode: Type.Optional(Type.Union([Type.Literal("followUp"), Type.Literal("steer")], { description: "message 可选：followUp（默认，当前步骤完成后再处理）或 steer（若子 agent 正在运行，在下一工具边界立即注入纠偏；不可与 model 同用）" })),
   timeoutMs: Type.Optional(Type.Integer({ minimum: MIN_TIMEOUT_MS, description: "spawn 可选：明确截止时长（毫秒）；无硬期限请省略" })),
   targetBranch: Type.Optional(BRANCH_REF_SCHEMA),
-  expectedTargetCommit: Type.Optional(COMMIT_REF_SCHEMA),
+  expectedTargetCommit: Type.Optional(Type.String({
+    pattern: LAYERFS_COMMIT_REF_RE.source,
+    description: "merge 时各目标首项的预期提交或层 ID（8 至 66 位小写十六进制）。同一目标后续项自动沿用最新合并提交。",
+  })),
   force: Type.Optional(Type.Boolean({ description: "reclaim 可选：强制回收未合并分支或 blocked_unknown / blocked_pinned 工作区（运行中子 agent 仍需先 cancel）" })),
 }, { additionalProperties: false });
-const DESCRIPTION = "管理后台独立上下文子 agent（spawn 派出 / message 追问 / set_model 切换模型 / list 查看 / cancel 取消 / diff 查看分支变更 / merge 合并分支到父分支 / reclaim 卸载并回收分支或快照）。多个独立子任务可在同一轮内并行多次调用 spawn；spawn 立即返回，结果以“[子 agent 完成]”自动唤醒父回合，勿轮询 list，本轮无后续工具时用 send_message(final:true) 结束等待。运行中紧急纠偏或同步契约变更用 message(mode=\"steer\")。同一 sandboxId 的共享非分支工作区按队列串行执行；多子任务并行修改同一 LayerFS 仓库请传 sandbox=\"branch\"，只读审查或对照请传 sandbox=\"snapshot\"。默认 sandboxPlacement=\"shared\"，每容器 1 个父挂载，未回收的共享分支和快照合计最多 16 个。满额请先 reclaim 或显式传 sandboxPlacement=\"isolated\"。完成后分别用 diff / merge / reclaim 校验、合并并回收。完全独立的 scratch/layerfs 工作区可传 sandbox=\"isolated\"。跨子任务共享只读定稿产物可用 r2://（不进容器队列）。子 agent 不能发 QQ、改权限/模型或发布技能。";
+const DESCRIPTION = "管理后台独立上下文子 agent（spawn 派出 / message 追问 / set_model 切换模型 / list 查看 / cancel 取消 / diff 查看分支变更 / merge 单项或按 ids 顺序合并到父分支，遇错即停 / reclaim 卸载并回收分支或快照）。多个独立子任务可在同一轮内并行多次调用 spawn；spawn 立即返回，结果以“[子 agent 完成]”自动唤醒父回合，勿轮询 list，本轮无后续工具时用 send_message(final:true) 结束等待。运行中紧急纠偏或同步契约变更用 message(mode=\"steer\")。同一 sandboxId 的共享非分支工作区按队列串行执行；多子任务并行修改同一 LayerFS 仓库请传 sandbox=\"branch\"，只读审查或对照请传 sandbox=\"snapshot\"。默认 sandboxPlacement=\"shared\"，每容器 1 个父挂载，未回收的共享分支和快照合计最多 16 个。满额请先 reclaim 或显式传 sandboxPlacement=\"isolated\"。完成后分别用 diff / merge / reclaim 校验、合并并回收。完全独立的 scratch/layerfs 工作区可传 sandbox=\"isolated\"。跨子任务共享只读定稿产物可用 r2://（不进容器队列）。子 agent 不能发 QQ、改权限/模型或发布技能。";
 
 export class ParentSubagents {
   private readonly cancellingTools = new Set<string>();
@@ -826,7 +847,12 @@ export class ParentSubagents {
         if (args.force !== undefined && args.action !== "reclaim") {
           return reply("force 仅可与 action='reclaim' 同用。", true);
         }
-        if (args.ids !== undefined && args.action !== "reclaim") return reply("ids 仅可与 action='reclaim' 同用。", true);
+        if (args.ids !== undefined && args.action !== "reclaim" && args.action !== "merge") return reply("ids 仅可用于 merge 或 reclaim。", true);
+        if (args.action === "merge") {
+          if ((args.id === undefined) === (args.ids === undefined)) return reply("merge 必须且只能传 id 或 ids 之一。", true);
+          const invalid = mergeValidationError(args.ids ?? [args.id], args);
+          if (invalid) return reply(invalid, true);
+        }
         if (args.action === "reclaim") {
           if ((args.id === undefined) === (args.ids === undefined)) return reply("reclaim 必须且只能传 id 或 ids 之一。", true);
           if (!validReclaimIds(args.ids ?? [args.id])) return reply(`reclaim 需要 1 至 ${MAX_RECLAIM_IDS} 个有效且不重复的子 agent ID。`, true);
@@ -838,7 +864,7 @@ export class ParentSubagents {
         if (args.action === "spawn" && !validSpawnTimeout(args.timeoutMs)) return reply("timeoutMs 必须为至少 1000 的安全整数，且截止时间不能溢出。", true);
         if (args.action === "set_model" && (!args.id || !args.model)) return reply("set_model 需要 id 与 model", true);
         if (args.action === "message" && (!args.id || !args.text)) return reply("message 需要 id 与 text", true);
-        if ((args.action === "cancel" || args.action === "diff" || args.action === "merge") && !args.id) {
+        if ((args.action === "cancel" || args.action === "diff") && !args.id) {
           return reply(`${args.action} 需要 id`, true);
         }
         const seed = `${api.conversationId}:${api.taskId}`;
@@ -935,13 +961,18 @@ export class ParentSubagents {
             return reply(res.text, res.error);
           }
           if (args.action === "merge") {
-            const res = this.host.mergeWorkspace
-              ? await this.host.mergeWorkspace(args.id!, {
-                ...(args.targetBranch ? { targetBranch: args.targetBranch } : {}),
-                ...(args.expectedTargetCommit ? { expectedTargetCommit: args.expectedTargetCommit } : {}),
-                ...(args.summary ? { message: args.summary } : {}),
-              })
-              : { text: "当前运行环境不支持分支 merge。", error: true as const };
+            const opts = {
+              ...(args.targetBranch ? { targetBranch: args.targetBranch } : {}),
+              ...(args.expectedTargetCommit ? { expectedTargetCommit: args.expectedTargetCommit } : {}),
+              ...(args.summary ? { message: args.summary } : {}),
+            };
+            if (args.ids) {
+              if (!this.host.mergeWorkspaces) return reply("当前运行环境不支持批量合并。", true);
+              const res = await this.host.mergeWorkspaces(args.ids, opts);
+              return { ...reply(res.text, res.error), details: res.details };
+            }
+            if (!this.host.mergeWorkspace) return reply("当前运行环境不支持分支 merge。", true);
+            const res = await this.host.mergeWorkspace(args.id!, opts);
             return reply(res.text, res.error);
           }
           return this.reclaim(args.ids ?? args.id!, args.force);

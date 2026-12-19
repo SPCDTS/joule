@@ -12,7 +12,7 @@ import { isOwnerActor } from "../identity";
 import { ownerIds, scopeOf } from "../policy";
 import { assertSharedSubmountCapacity, commitFailureDiagDetail, decodeFileRead, extractCommitFailure, extractLayerfsCliFailure, extractWorkspaceSetupFailure, formatSandboxFailure, isLoggableSandboxFailure, normalizeToolPath, sandboxFailure, WORKSPACE_ROOT, workspaceRootFor, workspaceSetupDiagDetail, type ReadResult, type SandboxFailure, type WorkspaceCancelSummary } from "../sandbox/client";
 import { layerfsConfigured } from "../sandbox/layerfs-gateway";
-import { isValidLayerfsBranchName, isValidLayerfsCommitRef, snapshotBranchName, subagentBranchName } from "../sandbox/layerfs-identity";
+import { isValidLayerfsCommitRef, snapshotBranchName, subagentBranchName } from "../sandbox/layerfs-identity";
 import { resourceSandboxName } from "../sandbox/resources";
 import { fileKey } from "../sandbox/object-files";
 import type { WorkspaceOperation, WorkspaceRunResult } from "../sandbox/workspace";
@@ -20,8 +20,8 @@ import { classifyError, logDiag } from "../shared/diagnostics";
 import { sha256Hex } from "../shared/hash";
 import { executeResolvedSkillBash, jsonToolResult, skillBashAuditOutcome, skillBashToolResult, skillRuntimeErrorCode } from "../skill-runtime/tools";
 import type { SkillCatalog } from "../skills";
-import { confirmedIdentity, ReclaimTimer, subagentName, summarizeSubagentCancellation, type ParentSubagentStatus, type SubagentCancellation, type SubagentCapabilities, type SubagentIdentity, type SubagentReport, type SubagentWorkspacePlacement } from "../subagent/model";
-import type { ParentSubagents, ReclaimReply, SubagentCaller, SubagentCallerSelection, SubagentOrigin, SubagentReply, SubagentWorkspaceInit } from "../subagent/parent";
+import { confirmedIdentity, isValidMergeTargetBranch, mergeValidationError, ReclaimTimer, subagentName, summarizeSubagentCancellation, type ParentSubagentStatus, type SubagentCancellation, type SubagentCapabilities, type SubagentIdentity, type SubagentReport, type SubagentWorkspacePlacement } from "../subagent/model";
+import type { BatchMergeItem, BatchMergeReply, MergeOptions, ParentSubagents, ReclaimReply, SubagentCaller, SubagentCallerSelection, SubagentOrigin, SubagentReply, SubagentWorkspaceInit } from "../subagent/parent";
 import { notifyAdmin } from "../requests/live-hub";
 import { isInboundMail, isWeb, isWebAdmin, subagentIdOfReport, targetOf, type InboundRow } from "./model";
 
@@ -33,6 +33,14 @@ export interface ThreadSubagentDeps {
   codingPrincipalForInput(input: InboundRow | undefined): Promise<PolicyPrincipal | undefined>; mcpAuthority(input: InboundRow | undefined): Promise<McpAuthority | undefined>;
 }
 const errOut = (text: string) => ({ isError: true as const, output: [{ type: "text" as const, text }] });
+type MergeAudit = Pick<BatchMergeItem, "id" | "from" | "into" | "status" | "commit" | "remountStatus" | "remountError">;
+type MergeRefresh = { status: NonNullable<BatchMergeItem["remountStatus"]>; error?: string };
+type MergeTarget = {
+  expectedHead?: string;
+  refresh: () => Promise<MergeRefresh>;
+  pending: BatchMergeItem[];
+};
+type MergeBatch = { targets: Map<string, MergeTarget>; item: BatchMergeItem };
 type ReclaimOutcome = SubagentReply & { status?: ReclaimReply["status"]; audit?: object };
 
 function describeLayerfsRpcError(error: unknown): string {
@@ -41,6 +49,25 @@ function describeLayerfsRpcError(error: unknown): string {
   if (cli) return formatSandboxFailure(code, error, cli);
   if (code !== "sandbox_error") return formatSandboxFailure(code, error);
   return error instanceof Error ? error.message : "layerfs_error";
+}
+
+function advancesMergeTarget(status: BatchMergeItem["status"]): boolean {
+  return status === "merged" || status === "fast_forward";
+}
+
+function batchMergeReply(items: BatchMergeItem[], start: number, invalid?: string): BatchMergeReply {
+  const total = items.length;
+  const succeeded = items.filter(item => item.ok).length;
+  const failed = items.filter(item => item.error).length;
+  const notRun = total - succeeded - failed;
+  const totalMs = Math.max(0, Date.now() - start);
+  const summary = `批量合并 ${total} 项，成功 ${succeeded} 项，失败 ${failed} 项，未执行 ${notRun} 项，耗时 ${totalMs} ms。`;
+  const lines = items.map(item => `${item.id} [${item.status}] ${item.text}`);
+  return {
+    text: [invalid ?? summary, ...lines].join("\n"),
+    ...(invalid || failed ? { error: true } : {}),
+    details: { total, succeeded, failed, notRun, totalMs, items },
+  };
 }
 
 export class ThreadSubagentRuntime {
@@ -684,13 +711,74 @@ export class ThreadSubagentRuntime {
     }
     return { text: lines.join("\n") };
   }
-  async mergeSubagentWorkspace(id: string, opts: { targetBranch?: string; expectedTargetCommit?: string; message?: string }): Promise<SubagentReply> {
+  async mergeSubagentWorkspace(id: string, opts: MergeOptions): Promise<SubagentReply> {
+    return this.mergeOne(id, opts);
+  }
+  async mergeSubagentWorkspaces(ids: string[], opts: MergeOptions): Promise<BatchMergeReply> {
+    const start = Date.now();
+    const invalid = mergeValidationError(ids, opts);
+    const items: BatchMergeItem[] = ids.map(id => ({ id, ok: false, error: false, status: "not_run", text: "未执行" }));
+    if (invalid) return batchMergeReply(items, start, invalid);
+    const targets = new Map<string, MergeTarget>();
+    try {
+      for (const item of items) {
+        item.status = "failed";
+        try {
+          const result = await this.mergeOne(item.id, opts, { targets, item });
+          item.text = result.text;
+          item.error = !!result.error;
+          item.ok = !result.error;
+        } catch (error) {
+          item.error = true;
+          item.text = item.commit && advancesMergeTarget(item.status)
+            ? `目标分支已推进至 ${item.commit}，但处理合并结果失败（${sandboxFailure(error)}）。`
+            : `合并处理失败（${sandboxFailure(error)}）。`;
+        }
+        if (item.error) break;
+      }
+    } finally {
+      for (const target of targets.values()) {
+        if (!target.pending.length) continue;
+        const refresh = await target.refresh();
+        for (const item of target.pending) {
+          item.remountStatus = refresh.status;
+          if (refresh.error) item.remountError = refresh.error;
+          if (refresh.status === "failed") {
+            item.text += ` 警告：合并已成功持久化，但目标分支挂载刷新失败（${refresh.error ?? "remount_failed"}），下次访问将尝试重新挂载。`;
+          }
+        }
+      }
+    }
+    for (const item of items) {
+      if (item.status === "not_run") continue;
+      item.remountStatus ??= "skipped_not_mounted";
+      try {
+        await this.auditMerge(item);
+      } catch (error) {
+        item.ok = false;
+        item.error = true;
+        item.text += ` 合并审计写入失败（${sandboxFailure(error)}）。`;
+      }
+    }
+    return batchMergeReply(items, start);
+  }
+  private auditMerge({ id, from, into, status, commit, remountStatus, remountError }: MergeAudit) {
+    return this.deps.audit("subagent_merge", {
+      id, from, into, status, ...(commit ? { commit } : {}), remountStatus, ...(remountError ? { remountError } : {}),
+    });
+  }
+  private async mergeOne(id: string, opts: MergeOptions, batch?: MergeBatch): Promise<SubagentReply> {
     await this.deps.initialize();
     const ns = await this.deps.namespace();
     const [row, ws] = await Promise.all([
       this.deps.database.get<{ status: ParentSubagentStatus }>("SELECT status FROM subagents WHERE id=?", id),
       this.deps.subagents.workspaceOf(id),
     ]);
+    const intoBranch = opts.targetBranch ?? ws?.parentBranch ?? "work";
+    if (batch) {
+      batch.item.from = ws?.branch ?? undefined;
+      batch.item.into = intoBranch;
+    }
     if (!row) return { text: `本会话没有子 agent ${id}`, error: true };
     if (!ws || ws.mode !== "branch" || !ws.branch) {
       return { text: `子 agent ${id} 不是可写分支工作区，无法 merge。`, error: true };
@@ -705,8 +793,7 @@ export class ThreadSubagentRuntime {
     if (ws.reclaimStatus === "blocked_unknown") {
       return { text: `禁止自动合并：子 agent ${id} 存在未确认结果的在途/未知操作（blocked_unknown），请先 diff 核实分支状态后再决定。`, error: true };
     }
-    const intoBranch = opts.targetBranch ?? ws.parentBranch ?? "work";
-    if (!isValidLayerfsBranchName(intoBranch) || intoBranch === "main" || intoBranch.startsWith("sn-") || intoBranch === ws.branch) {
+    if (!isValidMergeTargetBranch(intoBranch) || intoBranch === ws.branch) {
       return { text: `目标父分支「${intoBranch}」非法，无法 merge。`, error: true };
     }
     const fencedTarget = await this.deps.database.get<{ subagent_id: string }>(
@@ -724,6 +811,21 @@ export class ThreadSubagentRuntime {
     const parentResource = await resources.get(ns, ws.parentSandboxId);
     if (!parentResource) return { text: `找不到父工作区 ${ws.parentSandboxId}，无法执行合并。`, error: true };
     const parentSbx = this.deps.env.SANDBOX.getByName(parentResource.name);
+
+    const key = JSON.stringify([ws.parentSandboxId, ws.project, intoBranch]);
+    const target: MergeTarget = batch?.targets.get(key) ?? {
+      expectedHead: opts.expectedTargetCommit,
+      pending: [],
+      refresh: async () => {
+        try {
+          return await parentSbx.refreshBranchMount({ project: ws.project, branch: intoBranch });
+        } catch (error) {
+          return { status: "failed", error: describeLayerfsRpcError(error) };
+        }
+      },
+    };
+    batch?.targets.set(key, target);
+    const { expectedHead } = target;
 
     if (ws.mergeStatus === "merged" || ws.mergeStatus === "fast_forward") {
       let verify;
@@ -748,6 +850,15 @@ export class ThreadSubagentRuntime {
         && verify.childHead === ws.headCommit
         && (!ws.mergeTargetBranch || ws.mergeTargetBranch === intoBranch)
       ) {
+        if (batch) {
+          const matchesHead = verify.intoHead === expectedHead || (expectedHead && expectedHead.length < 66 && verify.intoHead?.startsWith(expectedHead));
+          if (expectedHead && !matchesHead) {
+            return { text: `目标分支 ${intoBranch} 的当前提交缺失或与 expectedTargetCommit 不符，无法幂等跳过。`, error: true };
+          }
+          if (!expectedHead && verify.intoHead) target.expectedHead = verify.intoHead;
+          batch.item.status = "already_merged";
+          if (ws.mergeCommit) batch.item.commit = ws.mergeCommit;
+        }
         return { text: `分支 ${ws.branch} 已合并到 ${intoBranch}${ws.mergeCommit ? `（提交 ${ws.mergeCommit}）` : ""}（幂等跳过）。` };
       }
     }
@@ -758,13 +869,14 @@ export class ThreadSubagentRuntime {
         fromBranch: ws.branch,
         intoBranch,
         project: ws.project,
-        ...(opts.expectedTargetCommit ? { expectedHead: opts.expectedTargetCommit } : {}),
+        ...(expectedHead ? { expectedHead } : {}),
         message: opts.message ?? `merge ${ws.branch} into ${intoBranch}`,
         remountParent: false,
       });
     } catch (error) {
       return { text: `合并失败（${describeLayerfsRpcError(error)}）；请检查分支与 expectedTargetCommit 后重试。`, error: true };
     }
+    if (batch) batch.item.status = res.status;
     if (res.status === "parent_dirty") {
       return { text: `目标分支「${res.branch}」当前有 ${res.changesCount} 项未提交修改，已阻止合并；请先提交或清理父工作区后再 merge。`, error: true };
     }
@@ -778,6 +890,14 @@ export class ThreadSubagentRuntime {
       };
     }
 
+    if (batch) {
+      if (res.commit) batch.item.commit = res.commit;
+      if (advancesMergeTarget(res.status)) {
+        target.pending.push(batch.item);
+        if (!res.commit) return { text: "合并未返回目标提交，无法继续校验后续合并。", error: true };
+        target.expectedHead = res.commit;
+      }
+    }
     const now = Date.now();
     const mergedSourceHead = res.sourceHead ?? res.secondParent ?? null;
     const savedMergeStatus = res.status === "unchanged" ? "skipped" : res.status;
@@ -789,34 +909,21 @@ export class ThreadSubagentRuntime {
       headCommit: mergedSourceHead,
     });
 
-    let refreshResult: { status: "remounted" | "skipped_not_mounted" | "failed"; branch: string; remountedCount: number; error?: string } = {
-      status: "skipped_not_mounted",
-      branch: intoBranch,
-      remountedCount: 0,
-    };
-    if (res.status !== "unchanged") {
-      try {
-        refreshResult = await parentSbx.refreshBranchMount({ project: ws.project, branch: intoBranch });
-      } catch (error) {
-        refreshResult = {
-          status: "failed",
-          branch: intoBranch,
-          remountedCount: 0,
-          error: describeLayerfsRpcError(error),
-        };
-      }
+    const notify = () => notifyAdmin(this.deps.env, this.deps.ctx, { topics: ["subagents", "chat"], thread: ns, actor: id });
+    if (batch) {
+      notify();
+      const text = res.status === "unchanged"
+        ? `分支 ${ws.branch} 相对于 ${intoBranch} 无新增提交。`
+        : `${ws.branch} 已合并到 ${intoBranch}（提交 ${res.commit}）。`;
+      return { text };
     }
 
-    await this.deps.audit("subagent_merge", {
-      id,
-      from: ws.branch,
-      into: intoBranch,
-      status: res.status,
-      ...(res.commit ? { commit: res.commit } : {}),
-      remountStatus: refreshResult.status,
-      ...(refreshResult.error ? { remountError: refreshResult.error } : {}),
+    const refreshResult: MergeRefresh = res.status === "unchanged" ? { status: "skipped_not_mounted" } : await target.refresh();
+    await this.auditMerge({
+      id, from: ws.branch, into: intoBranch, status: res.status, commit: res.commit ?? undefined,
+      remountStatus: refreshResult.status, remountError: refreshResult.error,
     });
-    notifyAdmin(this.deps.env, this.deps.ctx, { topics: ["subagents", "chat"], thread: ns, actor: id });
+    notify();
     if (res.status === "unchanged") {
       return { text: `分支 ${ws.branch} 相对于 ${intoBranch} 无新增提交（unchanged），已标记为无需合并。` };
     }
