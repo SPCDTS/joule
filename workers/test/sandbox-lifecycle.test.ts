@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { formatSandboxFailure } from "../src/sandbox/client";
 import {
   beginPrewarmEpisode,
   buildLifecycleSnapshot,
@@ -17,6 +18,43 @@ import {
   SANDBOX_BASE_IDLE_MS,
   settleEpisodeOnStop,
 } from "../src/sandbox/lifecycle";
+
+describe("LayerFS 挂载容量提示", () => {
+  const setup = { failedStep: "mount", lastCompletedStep: "branch", errorClass: "cli_quota", ms: 12, steps: [] };
+
+  it.each([
+    { ...setup, cliDetailCode: "Capacity" },
+    { ...setup, errorClass: "cli_other", cliDetailCode: "Capacity" },
+    { ...setup, errorClass: "cli_other", cliCode: "Capacity" },
+    setup,
+  ])("区分容器挂载槽位与 R2 存储配额并保留诊断 %#", failure => {
+    const text = formatSandboxFailure("workspace_setup_failed", undefined, failure);
+    expect(text).toContain("命令尚未执行");
+    expect(text).toContain("LayerFS 守护进程已用尽工作区挂载槽位");
+    expect(text).toContain("与 R2 存储字节配额无关");
+    expect(text).toContain("reclaim");
+    expect(text).toContain('sandboxPlacement="isolated"');
+    expect(text).toContain(`步骤=mount，最后完成=branch，分类=${failure.errorClass}`);
+    if ("cliDetailCode" in failure) expect(text).toContain("CLI详情码=Capacity");
+    if ("cliCode" in failure) expect(text).toContain("CLI码=Capacity");
+    expect(text).toContain("耗时=12ms");
+  });
+
+  it("其他步骤的 cli_quota 只提示核查对应限额", () => {
+    const text = formatSandboxFailure("workspace_setup_failed", undefined, { ...setup, failedStep: "connect", lastCompletedStep: "machine" });
+    expect(text).toContain("步骤=connect");
+    expect(text).not.toMatch(/挂载槽位|R2/);
+  });
+
+  it("派发前拒绝时显示父挂载与共享子挂载用量", () => {
+    const usage = { used: 17, limit: 17, submountsUsed: 16, submountsLimit: 16, parentMounts: 1 };
+    const text = formatSandboxFailure("shared_submount_capacity", new Error("shared_submount_capacity:" + JSON.stringify(usage)));
+    expect(text).toContain("挂载总数 17/17，父挂载 1，未回收的共享分支和快照 16/16");
+    expect(text).toContain("未创建分支或子任务");
+    expect(text).toContain("reclaim");
+    expect(text).toContain('sandboxPlacement="isolated"');
+  });
+});
 
 describe("sandbox lifecycle policy, keepalive, prewarm, and intent resolution", () => {
   it("preserves 3-minute baseline by default and allows opt-in env defaults", () => {

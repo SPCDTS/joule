@@ -8,6 +8,8 @@ import { classifyError } from "../shared/diagnostics";
 import { containsSecret } from "../shared/redact";
 
 export const SCRATCH_ROOT = "/scratch", WORKSPACE_ROOT = "/workspace", SUBMOUNT_ROOT_PREFIX = "/workspaces/m", OUT_ROOT = "/out", SKILL_STATE_ROOT = "/opt/skill-state", SKILL_OUT_ROOT = "/opt/skill-out", EXEC_MAX_TIMEOUT_MS = 120_000, BASH_OUTPUT_MAX_BYTES = 48 * 1024;
+export const LAYERFS_MAX_SHARED_SUBMOUNTS = 16;
+export const LAYERFS_HOST_MAX_WORKSPACES = 17;
 export const LAYERFS_SUBMOUNT_ROOT_RE = /^\/workspaces\/m\/[a-z0-9][a-z0-9._-]{0,63}$/;
 export const LAYERFS_SUBMOUNT_PATH_RE = /^\/workspaces\/m\/[a-z0-9][a-z0-9._-]{0,63}(?:\/|$)/;
 export const isLayerfsWorkspaceRoot = (root: string): boolean => root === WORKSPACE_ROOT || LAYERFS_SUBMOUNT_ROOT_RE.test(root);
@@ -237,7 +239,7 @@ export const workspaceRootFor = (storage: WorkspaceStorageKind): string => stora
 export const SANDBOX_FAILURES = [
   "sandbox_unavailable", "path_denied", "not_found", "is_directory", "not_a_directory", "binary_file", "too_large", "output_limit",
   "skill_deps_install_failed", "skill_markdown_missing", "skill_too_many_files", "skill_too_large", "file_too_large", "files_too_large", "skill_binary_file",
-  "workspace_quota", "workspace_setup_failed", "persistence_failed", "operation_unknown", "operation_aborted", "operation_expired", "operation_conflict", "workspace_conflict", "blob_corrupt",
+  "workspace_quota", "workspace_setup_failed", "shared_submount_capacity", "persistence_failed", "operation_unknown", "operation_aborted", "operation_expired", "operation_conflict", "workspace_conflict", "blob_corrupt",
   "offset_out_of_range", "edit_not_found", "edit_ambiguous", "edit_overlap", "permission_denied", "readonly_workspace", "layerfs_unconfigured", "invalid_request", "sandbox_error",
 ] as const;
 export type SandboxFailure = typeof SANDBOX_FAILURES[number];
@@ -301,6 +303,24 @@ export const WorkspaceSetupStepTimingSchema = Type.Object({
   status: Type.Enum(["ok", "failed", "skipped"] as const),
   ms: Type.Integer({ minimum: 0, maximum: 3_600_000 }),
 }, { additionalProperties: false });
+
+export const SharedSubmountCapacitySchema = Type.Object({
+  used: Type.Integer({ minimum: 0 }),
+  limit: Type.Integer({ minimum: 1 }),
+  submountsUsed: Type.Integer({ minimum: 0 }),
+  submountsLimit: Type.Integer({ minimum: 1 }),
+  parentMounts: Type.Literal(1),
+}, { additionalProperties: false });
+export type SharedSubmountCapacity = Static<typeof SharedSubmountCapacitySchema>;
+
+export function assertSharedSubmountCapacity(count: number): void {
+  if (count < LAYERFS_MAX_SHARED_SUBMOUNTS) return;
+  const issue: SharedSubmountCapacity = {
+    used: 1 + count, limit: LAYERFS_HOST_MAX_WORKSPACES,
+    submountsUsed: count, submountsLimit: LAYERFS_MAX_SHARED_SUBMOUNTS, parentMounts: 1,
+  };
+  throw new Error("shared_submount_capacity:" + JSON.stringify(issue));
+}
 
 export const WorkspaceSetupFailureSchema = Type.Object({
   failedStep: WorkspaceSetupStepSchema,
@@ -455,6 +475,9 @@ function extractTaggedSandboxIssue<T>(
   try { return parse(JSON.parse(raw)); } catch { return undefined; }
 }
 
+export const extractSharedSubmountCapacity = (error: unknown, issues?: unknown): SharedSubmountCapacity | undefined =>
+  extractTaggedSandboxIssue(["shared_submount_capacity"], raw => Check(SharedSubmountCapacitySchema, raw) ? raw : undefined, error, issues);
+
 export const parseWorkspaceSetupFailure = (raw: unknown): WorkspaceSetupFailure | undefined =>
   Check(WorkspaceSetupFailureSchema, raw) ? raw : undefined;
 
@@ -518,7 +541,10 @@ function formatCommitTokens(commit: CommitFailure): string {
   return `（${parts.join("，")}）`;
 }
 
+const SHARED_SUBMOUNT_RECOVERY = '请用 subagent(action="reclaim", id="…") 回收已完成任务的共享分支或快照，或在派发时显式传入 sandboxPlacement="isolated" 使用独立容器。';
+
 export const SANDBOX_FAILURE_MESSAGES: Record<SandboxFailure, string> = {
+  shared_submount_capacity: `当前容器的 LayerFS 共享子挂载已达上限，未创建分支或子任务。${SHARED_SUBMOUNT_RECOVERY}`,
   workspace_quota: "操作被拒绝：/scratch 归档单次非缓存内容最多 32MiB / 5000 个文件且禁符号链接（写入单文件上限 10MiB）；临时大文件、下载或含软链目录请放 /tmp，大交付物放 /out 或 r2://；容器已重置，未提交变更已丢弃。",
   workspace_setup_failed: "工作区准备或挂载失败，命令尚未执行；未产生命令执行副作用，可稍后重试或检查工作区存储状态。",
   persistence_failed: "命令已执行，但持久化失败；文件变更未确认，不能当作成功，也不要盲目重跑有副作用的命令。",
@@ -575,6 +601,11 @@ function formatCliFailureTokens(cli: LayerfsCliFailure): string {
 
 export function formatSandboxFailure(code: SandboxFailure, error?: unknown, extraIssues?: unknown): string {
   const base = `${code}：${SANDBOX_FAILURE_MESSAGES[code]}`;
+  if (code === "shared_submount_capacity") {
+    const usage = extractSharedSubmountCapacity(error, extraIssues);
+    if (!usage) return base;
+    return `${base}（挂载总数 ${usage.used}/${usage.limit}，父挂载 ${usage.parentMounts}，未回收的共享分支和快照 ${usage.submountsUsed}/${usage.submountsLimit}）`;
+  }
   if (code === "workspace_setup_failed") {
     const setup = extractWorkspaceSetupFailure(error, extraIssues);
     if (!setup) return base;
@@ -586,6 +617,12 @@ export function formatSandboxFailure(code: SandboxFailure, error?: unknown, extr
     if (setup.exitCode !== undefined) parts.push(`退出码=${setup.exitCode}`);
     if (setup.signal) parts.push(`信号=${setup.signal}`);
     parts.push(`耗时=${setup.ms}ms`);
+    if (setup.cliCode === "Capacity" || setup.cliDetailCode === "Capacity" || setup.errorClass === "cli_quota") {
+      const reason = setup.failedStep === "mount"
+        ? `当前容器的 LayerFS 守护进程已用尽工作区挂载槽位。该限制与 R2 存储字节配额无关。${SHARED_SUBMOUNT_RECOVERY}`
+        : "LayerFS 在准备工作区时触发配额限制，请按失败步骤核查具体限额。";
+      return `${code}：命令尚未执行。${reason}（${parts.join("，")}）`;
+    }
     return `${base}（${parts.join("，")}）`;
   }
   if (code === "workspace_quota") {
