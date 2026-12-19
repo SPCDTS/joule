@@ -9,7 +9,7 @@ import { TokenVault } from "../shared/crypto";
 import { publicOrigin } from "../mcp/config";
 import { logDiag } from "../shared/diagnostics";
 import { SkillStateManager, type SkillBashInput, type SkillRunOutcome, type SkillStateSummary } from "../skill-runtime/state";
-import { assertSharedSubmountCapacity, classifyContainerExit, formatSandboxFailure, SandboxError, sandboxFailure, WORKSPACE_ROOT, workspaceRootFor, type ExecResult, type ExportedOutput, type FileEdit, type LayerfsBranchDiffResult, type LayerfsBranchForkResult, type LayerfsBranchInspectResult, type LayerfsBranchMergeResult, type LayerfsBranchPublishResult, type LayerfsBranchStatus, type LayerfsCommitInBranchResult, type LayerfsMountHolderRecord, type LayerfsSnapshotReadResult, type ReadResult, type SandboxClient, type SandboxDaemonStats, type SandboxResourceSnapshot, type WorkspaceCancelSummary, type WorkspaceOperationCancellation, type WorkspaceStorageKind } from "./client";
+import { assertSharedSubmountCapacity, classifyContainerExit, extractLayerfsCliFailure, formatSandboxFailure, SandboxError, sandboxFailure, WORKSPACE_ROOT, workspaceRootFor, type ExecResult, type ExportedOutput, type FileEdit, type LayerfsBranchDiffResult, type LayerfsBranchForkResult, type LayerfsBranchInspectResult, type LayerfsBranchMergeResult, type LayerfsBranchPublishResult, type LayerfsBranchStatus, type LayerfsCommitInBranchResult, type LayerfsMountHolderRecord, type LayerfsSnapshotReadResult, type ReadResult, type SandboxClient, type SandboxDaemonStats, type SandboxResourceSnapshot, type WorkspaceCancelSummary, type WorkspaceOperationCancellation, type WorkspaceStorageKind } from "./client";
 import { computeLayerfsUsage, deleteLayerfsObjectsWithStats, inspectLayerfsStoreState, LAYERFS_STORE_KEY_PATTERN, layerfsConfigured, layerfsMaxBytes, layerfsStoreFetch, layerfsStoreKey, mintLayerfsCredentials, resolveLayerfsProjectStack, type LayerfsStoreGcIntentRecord } from "./layerfs-gateway";
 import { deriveLayerfsBranchId, isValidLayerfsBranchName, isValidLayerfsCommitOrBranchRef, isValidLayerfsCommitRef, LAYERFS_BRANCH_ID_RE, LAYERFS_INODE_SCOPE_RE, LAYERFS_STACK_ID_RE } from "./layerfs-identity";
 import type { LayerfsLedgerStatus, LayerfsStoreMetrics } from "./layerfs-quota-ledger";
@@ -175,6 +175,17 @@ type RemovalCheck =
   | { mode: "unmodified"; baselineCommit: string }
   | { mode: "absent_verified" }
   | { mode: "force" };
+type VerifiedReclaimProof =
+  | {
+    mode: "merged_into"; storeKey: string; project: string; branch: string; branchId: string;
+    forkedFrom: string | null; headCommit: string; baseLayer: string | null; root: string | null;
+    intoBranch: string; intoBranchId: string; intoHead: string; verifiedAt: number;
+  }
+  | {
+    mode: "unmodified"; storeKey: string; project: string; branch: string; branchId: string;
+    forkedFrom: string | null; headCommit: string | null; baseLayer: string | null; root: string | null;
+    baselineCommit: string; verifiedAt: number;
+  };
 type SubMountRecord = {
   detached?: boolean;
   mountKey: string;
@@ -268,6 +279,7 @@ export class SandboxDO extends DurableObject<Env> {
   private readonly mountStats = { mount: new MountTimingTracker(), remount: new MountTimingTracker(), unmount: new MountTimingTracker() };
   private readonly branchQueues = new Map<string, Promise<void>>();
   private readonly subMounts = new Map<string, SubMountEntry>();
+  private readonly verifiedReclaimProofs = new Map<string, VerifiedReclaimProof>();
   private readonly stackInfoCache = new Map<string, { stackId: string; scopeId: string | null }>();
   private activeOps = 0;
   private lastActivityAt = 0;
@@ -453,6 +465,28 @@ export class SandboxDO extends DurableObject<Env> {
   private fenceBranch(project: string, branch: string, storeKey = this.layerfsKey()): void {
     this.ctx.storage.sql.exec("INSERT OR IGNORE INTO layerfs_fences(store_key,project,branch) VALUES (?,?,?)", storeKey, project, branch);
   }
+  private reclaimProofKey(storeKey: string, project: string, branch: string): string {
+    return `${storeKey}\0${project}\0${branch}`;
+  }
+  private storeVerifiedReclaimProof(proof: VerifiedReclaimProof): void {
+    const key = this.reclaimProofKey(proof.storeKey, proof.project, proof.branch);
+    this.verifiedReclaimProofs.delete(key);
+    while (this.verifiedReclaimProofs.size >= 128) {
+      const oldest = this.verifiedReclaimProofs.keys().next().value;
+      if (oldest === undefined) break;
+      this.verifiedReclaimProofs.delete(oldest);
+    }
+    this.verifiedReclaimProofs.set(key, proof);
+  }
+  private takeVerifiedReclaimProof(storeKey: string, project: string, branch: string): VerifiedReclaimProof | undefined {
+    const key = this.reclaimProofKey(storeKey, project, branch);
+    const proof = this.verifiedReclaimProofs.get(key);
+    this.verifiedReclaimProofs.delete(key);
+    return proof;
+  }
+  private clearVerifiedReclaimProof(storeKey: string, project: string, branch: string): void {
+    this.verifiedReclaimProofs.delete(this.reclaimProofKey(storeKey, project, branch));
+  }
   async beginBranchReclaim(input: { storeKey: string; project: string; branch: string; isolated?: boolean }): Promise<boolean> {
     const { storeKey, project, branch } = input;
     if (!isValidLayerfsBranchName(project) || !isValidLayerfsBranchName(branch) || branch === "main" || branch === "work") throw new Error("invalid_request");
@@ -463,6 +497,7 @@ export class SandboxDO extends DurableObject<Env> {
         if (!binding && await this.isContainerRunning()) throw new Error("operation_conflict");
         this.abortPendingPrewarm("reclaim");
       } else if (storeKey !== this.layerfsKey() || binding?.branch === branch) throw new Error("operation_conflict");
+      this.clearVerifiedReclaimProof(storeKey, project, branch);
       return this.ctx.storage.sql.exec(
         "INSERT OR IGNORE INTO layerfs_fences(store_key,project,branch) VALUES (?,?,?) RETURNING branch", storeKey, project, branch,
       ).toArray().length === 1;
@@ -471,6 +506,7 @@ export class SandboxDO extends DurableObject<Env> {
   async cancelBranchPreflight(input: { storeKey: string; project: string; branch: string }): Promise<void> {
     const { storeKey, project, branch } = input;
     await this.withBranchLock(project, branch, async () => {
+      this.clearVerifiedReclaimProof(storeKey, project, branch);
       if (!this.ctx.storage.sql.exec(
         "DELETE FROM layerfs_fences WHERE store_key=? AND project=? AND branch=? AND proof IS NULL AND retired=0 RETURNING branch",
         storeKey, project, branch,
@@ -1692,6 +1728,8 @@ export class SandboxDO extends DurableObject<Env> {
     return unmounted;
   }
   private forgetDetachedBranch(project: string, branch: string): void {
+    const storeKey = this.layerfsKey();
+    if (storeKey) this.clearVerifiedReclaimProof(storeKey, project, branch);
     this.ctx.storage.sql.exec("DELETE FROM workspace_submounts WHERE detached=1 AND project=? AND branch=?", project, branch);
     for (const [key, sub] of this.subMounts) {
       if (sub.detached && sub.project === project && sub.branch === branch) this.subMounts.delete(key);
@@ -2115,7 +2153,7 @@ export class SandboxDO extends DurableObject<Env> {
       return this.client.layerfsSnapshotRead!({ ...input, project });
     }), { touchContainerIdle: true });
   }
-  async branchHead(input: { branch: string; project?: string; mountKey?: string }): Promise<LayerfsBranchStatus> {
+  async branchHead(input: { branch: string; project?: string; mountKey?: string }): Promise<LayerfsBranchStatus & { historyQueueWaitMs?: number }> {
     const project = input.project ?? "workspace";
     if (!isValidLayerfsBranchName(project) || !isValidLayerfsBranchName(input.branch)) {
       throw new Error("invalid_request");
@@ -2143,9 +2181,12 @@ export class SandboxDO extends DurableObject<Env> {
         mountName: "ws", skipWorkspaceStatus: Boolean(sub || input.branch !== (this.storeBinding?.branch ?? "work")),
       }),
     });
+    const queuedProbe = async ({ queueMs }: WorkspaceQueueMeta) => ({
+      ...await (active && this.ctx.container?.running ? this.destroyUnmountContext.run(true, probe) : probe()),
+      historyQueueWaitMs: queueMs,
+    });
     return this.wrapTaggedRpc(() => this.trackActivity(() =>
-      active ? this.workspace.serial(() => this.ctx.container?.running ? this.destroyUnmountContext.run(true, probe) : probe())
-        : this.workspace.serialReady(probe), { touchContainerIdle: true }));
+      active ? this.workspace.serial(queuedProbe) : this.workspace.serialReady(queuedProbe), { touchContainerIdle: true }));
   }
   async inspectBranch(input: { branch: string; project?: string }): Promise<LayerfsBranchInspectResult> {
     const project = input.project ?? "workspace";
@@ -2167,11 +2208,153 @@ export class SandboxDO extends DurableObject<Env> {
   private timedSerialHistory<T extends object>(work: () => Promise<T>) {
     return this.serialHistory(async ({ queueMs }) => ({ ...await work(), historyQueueWaitMs: queueMs }));
   }
+  async isolatedBranchHeadIfRunning(input: { project: string; branch: string }) {
+    return await this.isContainerRunning() ? this.branchHead(input) : null;
+  }
+  async verifyBranchForReclaim(input: {
+    project: string; branch: string; mountKey?: string; shared: boolean; mountOnly: boolean; intoBranch?: string; baselineCommit?: string;
+  }) {
+    const { project, branch, intoBranch, baselineCommit } = input;
+    const storeKey = this.layerfsKey();
+    if (storeKey) this.clearVerifiedReclaimProof(storeKey, project, branch);
+    let historyQueueWaitMs = 0;
+    let liveHead: string | undefined;
+    let prefetchedFrom: LayerfsBranchInspectResult | undefined;
+    if (input.shared) {
+      try {
+        const live = await this.branchHead({ project, branch, mountKey: input.mountKey });
+        historyQueueWaitMs = live.historyQueueWaitMs ?? 0;
+        if (live.branch !== branch || live.project !== project) throw new Error("workspace_conflict");
+        liveHead = live.headCommit ?? undefined;
+        if (live.dirty || live.unhealthy || live.changesCount > 0 || live.branchMoved) {
+          return { kind: "dirty" as const, changesCount: live.changesCount, historyQueueWaitMs };
+        }
+        if (live.branchId !== undefined && live.forkedFrom !== undefined && live.root !== undefined) {
+          prefetchedFrom = {
+            exists: true,
+            project,
+            branch,
+            branchId: live.branchId ? live.branchId.toLowerCase() : null,
+            headCommit: live.headCommit ? live.headCommit.toLowerCase() : null,
+            baseLayer: live.baseLayer ? live.baseLayer.toLowerCase() : null,
+            forkedFrom: live.forkedFrom ? live.forkedFrom.toLowerCase() : null,
+            root: live.root ? live.root.toLowerCase() : null,
+          };
+        }
+      } catch (error) {
+        const failure = extractLayerfsCliFailure(error);
+        if (failure?.cliDetailCode !== "NoSuchBranch") throw error;
+        if (!input.mountOnly && failure.command === "branch get" && failure.errorClass === "cli_not_found") {
+          return { kind: "absent" as const, historyQueueWaitMs };
+        }
+      }
+    }
+    if (input.mountOnly) return { kind: "mount" as const, historyQueueWaitMs };
+    let baselineDiffCount: number | undefined;
+    if (baselineCommit && liveHead === baselineCommit && this.client.layerfsBranchDiff && this.client.layerfsBranchInspect
+      && (intoBranch === undefined || this.client.layerfsCommitInBranch)) {
+      if (!isValidLayerfsCommitRef(baselineCommit) || (intoBranch !== undefined && !isValidLayerfsBranchName(intoBranch))) throw new Error("invalid_request");
+      const result = await this.wrapTaggedRpc(() => this.withBranchesLock(project, intoBranch ? [branch, intoBranch] : [branch], () =>
+        this.trackActivity(() => this.timedSerialHistory(async () => {
+          if (intoBranch) {
+            const target = await this.client.layerfsBranchInspect!({ project, branch: intoBranch });
+            if (!target.exists || target.branch !== intoBranch || target.project !== project) return { kind: "unavailable" as const };
+          }
+          const diff = await this.probeBaselineDiff(project, branch, baselineCommit);
+          const after = await this.client.layerfsBranchInspect!({ project, branch });
+          if (after.branch !== branch || after.project !== project) return { kind: "unavailable" as const };
+          if (after.exists === false) return { kind: "absent" as const };
+          if (!after.exists || after.headCommit !== liveHead) return { kind: "unavailable" as const };
+          if (prefetchedFrom && (
+            (after.branchId?.toLowerCase() ?? null) !== (prefetchedFrom.branchId ?? null)
+            || (after.forkedFrom?.toLowerCase() ?? null) !== (prefetchedFrom.forkedFrom ?? null)
+            || (after.baseLayer?.toLowerCase() ?? null) !== (prefetchedFrom.baseLayer ?? null)
+            || (after.root?.toLowerCase() ?? null) !== (prefetchedFrom.root ?? null)
+          )) {
+            return { kind: "unavailable" as const };
+          }
+          if (diff.clean && storeKey && after.branchId) {
+            this.storeVerifiedReclaimProof({
+              mode: "unmodified",
+              storeKey,
+              project,
+              branch,
+              branchId: after.branchId.toLowerCase(),
+              forkedFrom: after.forkedFrom?.toLowerCase() ?? null,
+              headCommit: after.headCommit ?? null,
+              baseLayer: after.baseLayer ?? null,
+              root: after.root ?? null,
+              baselineCommit: baselineCommit.toLowerCase(),
+              verifiedAt: Date.now(),
+            });
+          }
+          return { kind: "baseline" as const, clean: diff.clean, diffCount: diff.count };
+        }), { touchContainerIdle: true }),
+      ));
+      historyQueueWaitMs += result.historyQueueWaitMs;
+      if (result.kind !== "baseline" || result.clean || !intoBranch) return { ...result, historyQueueWaitMs };
+      baselineDiffCount = result.diffCount;
+    }
+    if (intoBranch !== undefined) {
+      const result = await this.verifyBranchMergedInto({
+        project, fromBranch: branch, intoBranch, baselineCommit: baselineDiffCount === undefined ? baselineCommit : undefined, reclaim: true,
+        ...(prefetchedFrom ? { prefetchedFrom } : {}),
+      });
+      historyQueueWaitMs += result.historyQueueWaitMs;
+      if (result.probeUnavailable || result.movedConcurrently || result.intoMissing) return { kind: "unavailable" as const, historyQueueWaitMs };
+      if (result.branchMissing) return { kind: "absent" as const, historyQueueWaitMs };
+      if (liveHead && result.childHead !== liveHead) return { kind: "unavailable" as const, historyQueueWaitMs };
+      if (result.merged) {
+        if (storeKey && result.childBranchId && result.intoBranchId && result.childHead && result.intoHead) {
+          this.storeVerifiedReclaimProof({
+            mode: "merged_into",
+            storeKey,
+            project,
+            branch,
+            branchId: result.childBranchId.toLowerCase(),
+            forkedFrom: result.forkedFrom?.toLowerCase() ?? null,
+            headCommit: result.childHead,
+            baseLayer: result.childBaseLayer ?? null,
+            root: result.childRoot ?? null,
+            intoBranch,
+            intoBranchId: result.intoBranchId,
+            intoHead: result.intoHead,
+            verifiedAt: Date.now(),
+          });
+        }
+        return { kind: "merged" as const, ...result, historyQueueWaitMs };
+      }
+      if (result.childHead) {
+        if (result.unchangedAtBaseline && storeKey && baselineCommit && result.childBranchId) {
+          this.storeVerifiedReclaimProof({
+            mode: "unmodified",
+            storeKey,
+            project,
+            branch,
+            branchId: result.childBranchId.toLowerCase(),
+            forkedFrom: result.forkedFrom?.toLowerCase() ?? null,
+            headCommit: result.childHead,
+            baseLayer: result.childBaseLayer ?? null,
+            root: result.childRoot ?? null,
+            baselineCommit: baselineCommit.toLowerCase(),
+            verifiedAt: Date.now(),
+          });
+        }
+        return { kind: "baseline" as const, clean: result.unchangedAtBaseline === true, diffCount: baselineDiffCount ?? result.diffCount, historyQueueWaitMs };
+      }
+    }
+    const result = await this.verifyBranchUnmodifiedFromBaseline({ project, branch, baselineCommit });
+    historyQueueWaitMs += result.historyQueueWaitMs;
+    if (!result.exists) return { kind: "absent" as const, historyQueueWaitMs };
+    return { kind: "baseline" as const, clean: result.clean, diffCount: result.diffCount, historyQueueWaitMs };
+  }
   async verifyBranchMergedInto(input: {
     fromBranch: string;
     intoBranch?: string;
+    reclaim?: boolean;
     baselineCommit?: string;
     project?: string;
+    prefetchedFrom?: LayerfsBranchInspectResult;
   }): Promise<{
     historyQueueWaitMs: number;
     merged: boolean;
@@ -2182,8 +2365,10 @@ export class SandboxDO extends DurableObject<Env> {
     movedConcurrently?: boolean;
     childHead: string | null;
     intoHead: string | null;
+    intoBranchId?: string | null;
     childBranchId?: string | null;
     childBaseLayer?: string | null;
+    childRoot?: string | null;
     forkedFrom?: string | null;
     diffCount?: number;
   }> {
@@ -2200,7 +2385,10 @@ export class SandboxDO extends DurableObject<Env> {
     }
     return this.wrapTaggedRpc(() => this.withBranchesLock(project, [input.fromBranch, intoBranch], () =>
       this.trackActivity(() => this.timedSerialHistory(async () => {
-        const from1 = await this.client.layerfsBranchInspect!({ project, branch: input.fromBranch });
+        const from1 = input.reclaim && input.prefetchedFrom && input.prefetchedFrom.exists
+          && input.prefetchedFrom.branch === input.fromBranch && input.prefetchedFrom.project === project
+          ? input.prefetchedFrom
+          : await this.client.layerfsBranchInspect!({ project, branch: input.fromBranch });
         const into1 = await this.client.layerfsBranchInspect!({ project, branch: intoBranch });
         if (from1.exists === false) {
           return { merged: false, branchMissing: true, childHead: null, intoHead: into1.headCommit ?? null };
@@ -2211,35 +2399,32 @@ export class SandboxDO extends DurableObject<Env> {
         const fromHead1 = from1.headCommit ?? null;
         const intoHead1 = into1.headCommit ?? null;
         if (!fromHead1) {
-          return { merged: false, childHead: null, intoHead: intoHead1, childBranchId: from1.branchId ?? null, childBaseLayer: from1.baseLayer ?? null, forkedFrom: from1.forkedFrom ?? null };
+          return { merged: false, childHead: null, intoHead: intoHead1, childBranchId: from1.branchId ?? null, childBaseLayer: from1.baseLayer ?? null, childRoot: from1.root ?? null, forkedFrom: from1.forkedFrom ?? null };
         }
-        let diffCount = 0;
-        let diffHasMore = false;
-        if (input.baselineCommit && this.client.layerfsBranchDiff) {
-          let cursor: string | undefined;
-          for (let page = 0; page < 16; page++) {
-            const diff = await this.client.layerfsBranchDiff({
-              project,
-              ref: input.fromBranch,
-              from: input.baselineCommit,
-              limit: 100,
-              ...(cursor ? { cursor } : {}),
-            });
-            diffCount += diff.items.length;
-            if (diffCount > 0 || !diff.nextCursor) {
-              diffHasMore = Boolean(diff.nextCursor);
-              break;
+        let diffCount: number | undefined;
+        if (input.baselineCommit && fromHead1 === input.baselineCommit && this.client.layerfsBranchDiff) {
+          const diff = await this.probeBaselineDiff(project, input.fromBranch, input.baselineCommit);
+          diffCount = diff.count;
+          if (diff.clean) {
+            if (input.reclaim) {
+              const after = await this.client.layerfsBranchInspect!({ project, branch: input.fromBranch });
+              if (!after.exists || after.headCommit !== fromHead1
+                || (after.branchId ?? null) !== (from1.branchId ?? null)
+                || (after.forkedFrom ?? null) !== (from1.forkedFrom ?? null)
+                || (after.baseLayer ?? null) !== (from1.baseLayer ?? null)
+                || (after.root ?? null) !== (from1.root ?? null)) {
+                return { merged: false, movedConcurrently: true, childHead: after.headCommit ?? null, intoHead: intoHead1 };
+              }
             }
-            cursor = diff.nextCursor;
-          }
-          if (fromHead1 === input.baselineCommit && diffCount === 0 && !diffHasMore) {
             return {
               merged: false,
               unchangedAtBaseline: true,
               childHead: fromHead1,
               intoHead: intoHead1,
+              intoBranchId: into1.branchId ?? null,
               childBranchId: from1.branchId ?? null,
               childBaseLayer: from1.baseLayer ?? null,
+              childRoot: from1.root ?? null,
               forkedFrom: from1.forkedFrom ?? null,
               diffCount: 0,
             };
@@ -2250,18 +2435,20 @@ export class SandboxDO extends DurableObject<Env> {
           commit: fromHead1,
           branch: intoBranch,
         });
-        const [from2, into2] = await Promise.all([
-          this.client.layerfsBranchInspect!({ project, branch: input.fromBranch }),
-          this.client.layerfsBranchInspect!({ project, branch: intoBranch }),
-        ]);
+        const from2 = await this.client.layerfsBranchInspect!({ project, branch: input.fromBranch });
+        const into2 = await this.client.layerfsBranchInspect!({ project, branch: intoBranch });
         if (from2.exists === false) {
           return { merged: false, branchMissing: true, childHead: null, intoHead: into2.headCommit ?? intoHead1 };
         }
         if (!into2.exists) {
           return { merged: false, intoMissing: true, childHead: from2.headCommit ?? fromHead1, intoHead: null };
         }
-        if (from2.headCommit !== fromHead1 || into2.headCommit !== intoHead1 || from2.branchId !== from1.branchId
-            || into2.branchId !== into1.branchId || from2.forkedFrom !== from1.forkedFrom) {
+        if (from2.headCommit !== fromHead1 || into2.headCommit !== intoHead1
+            || (from2.branchId ?? null) !== (from1.branchId ?? null)
+            || (into2.branchId ?? null) !== (into1.branchId ?? null)
+            || (from2.forkedFrom ?? null) !== (from1.forkedFrom ?? null)
+            || (from2.baseLayer ?? null) !== (from1.baseLayer ?? null)
+            || (from2.root ?? null) !== (from1.root ?? null)) {
           return {
             merged: false,
             movedConcurrently: true,
@@ -2274,13 +2461,26 @@ export class SandboxDO extends DurableObject<Env> {
           merged: Boolean(check.found && check.isAncestor),
           childHead: fromHead1,
           intoHead: intoHead1,
+          intoBranchId: into1.branchId ?? null,
           childBranchId: from1.branchId ?? null,
           childBaseLayer: from1.baseLayer ?? null,
+          childRoot: from1.root ?? null,
           forkedFrom: from1.forkedFrom ?? null,
-          ...(input.baselineCommit ? { diffCount } : {}),
+          ...(diffCount !== undefined ? { diffCount } : {}),
         };
       }), { touchContainerIdle: true }),
     ));
+  }
+  private async probeBaselineDiff(project: string, branch: string, baselineCommit: string) {
+    let cursor: string | undefined;
+    for (let page = 0; page < 16; page++) {
+      const diff = await this.client.layerfsBranchDiff!({
+        project, ref: branch, from: baselineCommit, limit: 100, ...(cursor ? { cursor } : {}),
+      });
+      if (diff.items.length || !diff.nextCursor) return { count: diff.items.length, clean: !diff.items.length };
+      cursor = diff.nextCursor;
+    }
+    throw new Error("persistence_failed");
   }
   async verifyBranchUnmodifiedFromBaseline(input: {
     branch: string;
@@ -2324,24 +2524,7 @@ export class SandboxDO extends DurableObject<Env> {
             diffCount: 0,
           };
         }
-        let diffCount = 0;
-        let cursor: string | undefined;
-        let hasMore = false;
-        for (let page = 0; page < 16; page++) {
-          const diff = await this.client.layerfsBranchDiff!({
-            project,
-            ref: input.branch,
-            from: input.baselineCommit,
-            limit: 100,
-            ...(cursor ? { cursor } : {}),
-          });
-          diffCount += diff.items.length;
-          if (diffCount > 0 || !diff.nextCursor) {
-            hasMore = Boolean(diff.nextCursor);
-            break;
-          }
-          cursor = diff.nextCursor;
-        }
+        const diff = await this.probeBaselineDiff(project, input.branch, input.baselineCommit);
         const inspectAfter = await this.client.layerfsBranchInspect!({ project, branch: input.branch });
         const headAfter = inspectAfter.headCommit ?? null;
         const baseAfter = inspectAfter.baseLayer ?? inspect.baseLayer ?? null;
@@ -2353,12 +2536,12 @@ export class SandboxDO extends DurableObject<Env> {
         );
         return {
           exists: inspectAfter.exists,
-          clean: headMatches && baselineMatched && !hasMore && diffCount === 0,
+          clean: headMatches && baselineMatched && diff.clean,
           headCommit: headAfter,
           branchId: inspectAfter.branchId ?? inspect.branchId ?? null,
           baseLayer: baseAfter,
           forkedFrom: inspectAfter.forkedFrom ?? inspect.forkedFrom ?? null,
-          diffCount,
+          diffCount: diff.count,
         };
       }), { touchContainerIdle: true }),
     ));
@@ -2479,7 +2662,7 @@ export class SandboxDO extends DurableObject<Env> {
     }
   }
 
-  private async verifyRemoval(proof: Retirement, check: RemovalCheck): Promise<boolean> {
+  private async verifyRemoval(proof: Retirement, check: RemovalCheck, reused?: VerifiedReclaimProof): Promise<boolean> {
     const { branch, branchId, project, forkedFrom } = proof;
     const conflict = (kind: string): never => {
       throw new SandboxError("workspace_conflict", { command: "branch remove", errorClass: "cli_conflict", conflict: { kind, target: branch } });
@@ -2498,11 +2681,36 @@ export class SandboxDO extends DurableObject<Env> {
     const before = await inspect();
     if (!before.exists) return false;
     const head = before.headCommit ?? before.baseLayer;
+    const now = Date.now();
+    const proofFresh = Boolean(
+      reused
+      && reused.storeKey === proof.storeKey
+      && reused.project === project
+      && reused.branch === branch
+      && reused.branchId === branchId
+      && reused.forkedFrom === forkedFrom
+      && reused.mode === check.mode
+      && now >= reused.verifiedAt
+      && now - reused.verifiedAt <= 60_000,
+    );
+    const matchesBefore = proofFresh && reused !== undefined
+      && (before.headCommit ?? null) === reused.headCommit
+      && (before.baseLayer ?? null) === reused.baseLayer
+      && (before.root ?? null) === reused.root
+      && before.branchId?.toLowerCase() === reused.branchId
+      && (reused.forkedFrom === null || before.forkedFrom?.toLowerCase() === reused.forkedFrom);
     if (check.mode === "merged_into") {
       if (!head || head !== check.expectedHead || check.intoBranch === branch) return conflict("head_moved");
       const target = () => this.client.layerfsBranchInspect!({ project, branch: check.intoBranch });
       const first = await target();
       if (!first.exists || !first.headCommit || !first.branchId || first.branch !== check.intoBranch || first.project !== project) return conflict("target_missing");
+      if (matchesBefore && reused?.mode === "merged_into"
+        && reused.intoBranch === check.intoBranch
+        && reused.headCommit === check.expectedHead
+        && first.branchId === reused.intoBranchId
+        && first.headCommit === reused.intoHead) {
+        return true;
+      }
       const ancestor = await this.client.layerfsCommitInBranch!({ project, commit: head, branch: check.intoBranch });
       const last = await target();
       if (!ancestor.found || !ancestor.isAncestor || ancestor.branch !== check.intoBranch || ancestor.commit !== head
@@ -2511,13 +2719,16 @@ export class SandboxDO extends DurableObject<Env> {
       }
     } else if (check.mode === "unmodified") {
       if (!head || head !== check.baselineCommit || forkedFrom !== check.baselineCommit) return conflict("baseline_mismatch");
+      if (matchesBefore && reused?.mode === "unmodified" && reused.baselineCommit === check.baselineCommit) {
+        return true;
+      }
       const diff = await this.client.layerfsBranchDiff!({ project, ref: branch, from: check.baselineCommit, limit: 100 });
       if (diff.items.length || diff.nextCursor) return conflict("unmerged_changes");
     } else if (check.mode !== "force") {
       return conflict("invalid_verification");
     }
     const after = await inspect();
-    if (!after.exists || after.headCommit !== before.headCommit || after.baseLayer !== before.baseLayer) return conflict("head_moved");
+    if (!after.exists || after.headCommit !== before.headCommit || after.baseLayer !== before.baseLayer || after.root !== before.root) return conflict("head_moved");
     return true;
   }
 
@@ -2548,6 +2759,7 @@ export class SandboxDO extends DurableObject<Env> {
           if (storeKey !== this.layerfsKey()) throw new Error("workspace_conflict");
           const state = await inspectLayerfsStoreState(this.env, storeKey, { project });
           if (!state?.projectStack || state.incarnation === null) throw new Error("persistence_failed");
+          if (storeKey !== this.layerfsKey()) throw new Error("workspace_conflict");
           const branchId = deriveLayerfsBranchId(state.projectStack.stackId, branch);
           if (input.expectedBranchId !== undefined && branchId !== input.expectedBranchId.toLowerCase()) throw new Error("workspace_conflict");
           return { storeKey, incarnation: state.incarnation, project, branch, branchId, forkedFrom: input.expectedForkedFrom?.toLowerCase() ?? null };
@@ -2562,10 +2774,19 @@ export class SandboxDO extends DurableObject<Env> {
         ))) throw new Error("workspace_conflict");
         this.ctx.storage.sql.exec("UPDATE layerfs_fences SET proof=? WHERE store_key=? AND project=? AND branch=?", serialized, storeKey, project, branch);
         const verification: RemovalCheck = bound.retired || input.retirement ? { mode: "absent_verified" } : check;
-        if (verification.mode === "absent_verified") await this.verifyRemoval(retirement, verification);
+        const absent = verification.mode === "absent_verified";
+        if (absent) await this.verifyRemoval(retirement, verification);
+        const current = input.mountKey ? this.subMounts.get(input.mountKey) : undefined;
+        if (current && (current.branch !== branch || current.project !== project)) throw new Error("workspace_conflict");
+        const mounts = [...this.subMounts.values()].filter(entry => entry.project === project && entry.branch === branch);
+        const orphanProbe = input.mountKey && input.mountKey !== "default" && !current
+          && (this.isContainerReady() || this.ctx.container?.running);
+        const needsUnmount = !bound.retired && (orphanProbe || mounts.some(entry => !entry.detached));
         const unmountStart = Date.now();
-        const unmounted = bound.retired ? false : await this.unmountSubMountsForBranch(project, branch, input.mountKey, input.discard === true);
-        const unmountMs = bound.retired ? 0 : Math.max(0, Date.now() - unmountStart);
+        const unmounted = needsUnmount
+          ? await this.unmountSubMountsForBranch(project, branch, input.mountKey, input.discard === true)
+          : !bound.retired && mounts.length > 0;
+        const unmountMs = needsUnmount ? Math.max(0, Date.now() - unmountStart) : 0;
         const ownerStopped = async () => {
           if (input.ownerKind === "isolated") {
             if (!input.childSandboxName) return false;
@@ -2580,10 +2801,12 @@ export class SandboxDO extends DurableObject<Env> {
         const verifyIdentity = async () => {
           if (JSON.stringify(await identity()) !== serialized) throw new Error("workspace_conflict");
         };
-        const remove = async () => {
-          await verifyIdentity();
+        const reusedProof = this.takeVerifiedReclaimProof(storeKey, project, branch);
+        const remove = async (afterRepair: boolean) => {
+          if (afterRepair || needsUnmount) await verifyIdentity();
           if (input.ownerKind === "isolated" && !await ownerStopped()) throw new Error("workspace_conflict");
-          if (!await this.verifyRemoval(retirement, verification)) return true;
+          if (absent || !await this.verifyRemoval(retirement, verification, afterRepair ? undefined : reusedProof)) return true;
+          if (storeKey !== this.layerfsKey()) throw new Error("workspace_conflict");
           const result = await this.client.layerfsBranchRemove!({ project, branch });
           if (result.removed !== true || result.branch !== branch) throw new Error("persistence_failed");
           return Boolean(result.alreadyMissing);
@@ -2591,14 +2814,14 @@ export class SandboxDO extends DurableObject<Env> {
         let releasedOps: string[] = [];
         let alreadyMissing: boolean;
         try {
-          alreadyMissing = await remove();
+          alreadyMissing = await remove(false);
         } catch (error) {
           const issues = error instanceof SandboxError ? error.issues as { cliCode?: string; cliDetailCode?: string; command?: string } | undefined : undefined;
           if (!(error instanceof SandboxError) || sandboxFailure(error) !== "workspace_conflict" || issues?.command !== "branch remove"
             || ![issues.cliCode, issues.cliDetailCode].some(code => code === "InUse" || code === "MountsActive" || code === "Unresolved")
             || !this.client.layerfsRepairMountHolders) throw error;
           releasedOps = await this.repairDeadHolders(retirement, ownerStopped, error);
-          alreadyMissing = await remove();
+          alreadyMissing = await remove(true);
         }
         await verifyIdentity();
         await this.verifyRemoval(retirement, { mode: "absent_verified" });
