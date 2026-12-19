@@ -34,6 +34,26 @@ const adminFetch = (method: string, path: string, body?: unknown) => worker.fetc
 }), { ...env, ADMIN_TOKEN: TOKEN });
 
 describe("sandbox native client, workspace persistence, r2:// and admin API", () => {
+  it.each([false, true])("父工作区并发核验只统计历史队列等待，容器运行状态为 %s", async running => {
+    await runInDurableObject(env.SANDBOX.getByName("history-timing"), async (inst, state) => {
+      let now = Date.now();
+      vi.spyOn(Date, "now").mockImplementation(() => now);
+      Object.defineProperty(state, "container", { configurable: true, value: { running } });
+      const { client, workspace } = inst as unknown as { client: SandboxClient; workspace: WorkspaceManager };
+      Object.assign(inst, { isContainerReady: () => true, storeCredsExpiresAt: now + 120_000 });
+      workspace.markHydrated();
+      vi.spyOn(client, "layerfsBranchInspect").mockImplementation(async ({ project = "workspace", branch }) => {
+        now += 4;
+        return { project, branch, exists: false };
+      });
+      const verify = (id: string) => inst.verifyBranchMergedInto({ fromBranch: `sa-${id}`, intoBranch: `target-${id}` });
+      const [first, second] = await Promise.all([verify("a"), verify("b")]);
+      expect(first).toMatchObject({ branchMissing: true, historyQueueWaitMs: 0 });
+      expect(second).toMatchObject({ branchMissing: true, historyQueueWaitMs: 8 });
+      expect((await verify("c")).historyQueueWaitMs).toBe(0);
+    });
+  });
+
   it("区分挂载锁排队和执行耗时，失败后仍计时并释放锁", async () => {
     const sbx = env.SANDBOX.getByName("mount-timing");
     await runInDurableObject(sbx, async (inst, state) => {
