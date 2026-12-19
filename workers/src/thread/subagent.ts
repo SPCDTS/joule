@@ -993,6 +993,17 @@ export class ThreadSubagentRuntime {
     if ((ws.mode === "branch" || ws.mode === "snapshot") && (!parentResource || !parentSbx)) {
       return { text: `无法回收：找不到父工作区 ${ws.parentSandboxId}，无法安全核验或清理子分支。`, error: true };
     }
+    let containerLifecycle: { totalContainerSeconds: number; extraContainerSeconds: number; coldStartCount: number } | undefined;
+    const captureChildLifecycle = async (child: { lifecycleStatus?: () => Promise<{ totalContainerSeconds: number; extraContainerSeconds: number; coldStartCount: number }> }) => {
+      if (typeof child.lifecycleStatus !== "function") return undefined;
+      const snap = await child.lifecycleStatus().catch(() => null);
+      if (!snap) return undefined;
+      return {
+        totalContainerSeconds: snap.totalContainerSeconds,
+        extraContainerSeconds: snap.extraContainerSeconds,
+        coldStartCount: snap.coldStartCount,
+      };
+    };
     const newFence = !ws.reclaimPhase || ws.reclaimPhase === "none";
     const rollbackFences: Array<() => Promise<void>> = [];
     const rejectPreflight = async (text: string): Promise<SubagentReply> => {
@@ -1161,6 +1172,7 @@ export class ThreadSubagentRuntime {
           timer.enter("detachMs");
           await childSbx.detachIsolatedBranch({ storeKey: ws.storeKey, project: ws.project, branch: ws.branch, branchId: ws.branchId, discard });
           if (await childSbx.isContainerRunning() !== false) throw new Error("isolated_container_not_stopped");
+          containerLifecycle = await captureChildLifecycle(childSbx);
           await this.deps.subagents.updateWorkspaceRecovery(id, { childSandboxName, detached: true });
           await advanceReclaimPhase("detached");
         }
@@ -1209,6 +1221,7 @@ export class ThreadSubagentRuntime {
         timer.enter("cleanupResourceMs");
         await childSbx.purge({ discard: opts.force });
         if (await childSbx.isContainerRunning() !== false) return { text: "隔离工作区容器仍在运行，无法删除资源登记。", error: true };
+        containerLifecycle = await captureChildLifecycle(childSbx);
         await this.deps.subagents.updateWorkspaceRecovery(id, { childPurged: true, detached: true });
         await advanceReclaimPhase("cleaning_resource");
         await resources.delete(ns, childRes.id);
@@ -1222,6 +1235,7 @@ export class ThreadSubagentRuntime {
       ...(ws.branch ? { branch: ws.branch } : {}),
       ...(reconciledMergedThisRun ? { reconciledMerged: true } : {}),
       ...(recoveredHoldersCount > 0 ? { recoveredHoldersCount } : {}),
+      ...(containerLifecycle ? { containerLifecycle } : {}),
     };
     notifyAdmin(this.deps.env, this.deps.ctx, { topics: ["subagents", "chat"], thread: ns, actor: id });
     const suffix = [
