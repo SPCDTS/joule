@@ -251,6 +251,7 @@ const UNEXPECTED_SANDBOX_FAILURES = new Set<SandboxFailure>(["sandbox_error", "s
 export const isUnexpectedSandboxFailure = (code: SandboxFailure): boolean => UNEXPECTED_SANDBOX_FAILURES.has(code);
 
 export const WORKSPACE_SETUP_STEPS = ["prepare", "home", "machine", "connect", "attach", "project", "branch", "mount", "verify"] as const;
+export const WORKSPACE_SETUP_SUBSTEPS = ["branch_fork", "branch_get", "branch_baseline_get", "commit_get"] as const;
 export const WORKSPACE_SETUP_ERROR_CLASSES = [
   "timeout", "signaled", "binary_missing", "fs_permission", "fs_not_found", "fs_io",
   "mount_not_present", "fuse_error", "network_error", "invalid_json", "nonzero_exit",
@@ -294,6 +295,7 @@ export const WORKSPACE_SETUP_CLI_PHASES = [
 ] as const;
 
 export const WorkspaceSetupStepSchema = Type.Enum(WORKSPACE_SETUP_STEPS);
+export const WorkspaceSetupSubStepSchema = Type.Enum(WORKSPACE_SETUP_SUBSTEPS);
 export const WorkspaceSetupLastCompletedStepSchema = Type.Enum(["none", ...WORKSPACE_SETUP_STEPS] as const);
 export const WorkspaceSetupErrorClassSchema = Type.Enum(WORKSPACE_SETUP_ERROR_CLASSES);
 export const WorkspaceSetupConnectionStepSchema = Type.Enum(WORKSPACE_SETUP_CONNECTION_STEPS);
@@ -324,6 +326,7 @@ export function assertSharedSubmountCapacity(count: number): void {
 
 export const WorkspaceSetupFailureSchema = Type.Object({
   failedStep: WorkspaceSetupStepSchema,
+  subStep: Type.Optional(WorkspaceSetupSubStepSchema),
   lastCompletedStep: WorkspaceSetupLastCompletedStepSchema,
   errorClass: WorkspaceSetupErrorClassSchema,
   cliCode: Type.Optional(Type.Enum(LAYERFS_CLI_CODES)),
@@ -340,6 +343,7 @@ export const WorkspaceSetupFailureSchema = Type.Object({
 }, { additionalProperties: false });
 
 export type WorkspaceSetupStep = typeof WORKSPACE_SETUP_STEPS[number];
+export type WorkspaceSetupSubStep = typeof WORKSPACE_SETUP_SUBSTEPS[number];
 export type WorkspaceSetupErrorClass = typeof WORKSPACE_SETUP_ERROR_CLASSES[number];
 export type WorkspaceSetupConnectionStep = typeof WORKSPACE_SETUP_CONNECTION_STEPS[number];
 export type WorkspaceSetupCliPhase = typeof WORKSPACE_SETUP_CLI_PHASES[number];
@@ -498,6 +502,7 @@ export const extractLayerfsCliFailure = (error: unknown, issues?: unknown): Laye
 
 export const workspaceSetupDiagDetail = (setup: WorkspaceSetupFailure): Record<string, string | number> => ({
   failedStep: setup.failedStep,
+  ...(setup.subStep ? { subStep: setup.subStep } : {}),
   lastCompletedStep: setup.lastCompletedStep,
   errorClass: setup.errorClass,
   mountMs: setup.ms,
@@ -609,7 +614,9 @@ export function formatSandboxFailure(code: SandboxFailure, error?: unknown, extr
   if (code === "workspace_setup_failed") {
     const setup = extractWorkspaceSetupFailure(error, extraIssues);
     if (!setup) return base;
-    const parts = [`步骤=${setup.failedStep}`, `最后完成=${setup.lastCompletedStep}`, `分类=${setup.errorClass}`];
+    const parts = [`步骤=${setup.failedStep}`];
+    if (setup.subStep) parts.push(`子步骤=${setup.subStep}`);
+    parts.push(`最后完成=${setup.lastCompletedStep}`, `分类=${setup.errorClass}`);
     if (setup.cliCode) parts.push(`CLI码=${setup.cliCode}`);
     if (setup.cliDetailCode) parts.push(`CLI详情码=${setup.cliDetailCode}`);
     if (setup.cliPhase) parts.push(`阶段=${setup.cliPhase}`);

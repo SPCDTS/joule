@@ -134,6 +134,7 @@ export type LayerfsTimingState = {
   coldStarts: number;
   coldCommitCounts: Record<LayerfsCommitStatus, number>;
   lastColdStart?: ColdStart;
+  lastColdStartFailure?: ColdStart;
   warmTotalOps: number;
   warmCommitCounts: Record<LayerfsCommitStatus, number>;
   warmCommitModes?: Record<WorkspaceCommitMode, number>;
@@ -163,6 +164,14 @@ export function createEmptyTimingState(): LayerfsTimingState {
     warmCommitCounts: emptyCommitCounts(),
     buckets: {},
   };
+}
+
+function parseColdStart(raw: unknown): ColdStart | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const cold = { ...(raw as ColdStart) };
+  if (cold.setupFailure !== undefined && !parseWorkspaceSetupFailure(cold.setupFailure)) delete cold.setupFailure;
+  if (cold.commitFailure !== undefined && !parseCommitFailure(cold.commitFailure)) delete cold.commitFailure;
+  return cold;
 }
 
 export function parseLayerfsTimingState(raw: string | null | undefined): LayerfsTimingState {
@@ -208,17 +217,9 @@ export function parseLayerfsTimingState(raw: string | null | undefined): Layerfs
       }
       if (Object.keys(cleanRes).length) base.lastResources = cleanRes;
     }
-    if (rec.lastColdStart && typeof rec.lastColdStart === "object" && !Array.isArray(rec.lastColdStart)) {
-      const cold = { ...(rec.lastColdStart as ColdStart) };
-      if (cold.setupFailure !== undefined) {
-        const validSetup = parseWorkspaceSetupFailure(cold.setupFailure);
-        if (validSetup) cold.setupFailure = validSetup; else delete cold.setupFailure;
-      }
-      if (cold.commitFailure !== undefined) {
-        const validCommit = parseCommitFailure(cold.commitFailure);
-        if (validCommit) cold.commitFailure = validCommit; else delete cold.commitFailure;
-      }
-      base.lastColdStart = cold;
+    for (const key of ["lastColdStart", "lastColdStartFailure"] as const) {
+      const cold = parseColdStart(rec[key]);
+      if (cold) base[key] = cold;
     }
     if (rec.lastWarmSample && typeof rec.lastWarmSample === "object" && !Array.isArray(rec.lastWarmSample)) {
       const warmSample = { ...(rec.lastWarmSample as WarmOperationSample) };
@@ -301,6 +302,10 @@ export function recordColdSample(state: LayerfsTimingState, sample: ColdStart): 
   state.coldStarts += 1;
   state.coldCommitCounts[sample.commitStatus] = (state.coldCommitCounts[sample.commitStatus] ?? 0) + 1;
   state.lastColdStart = sample;
+  if (sample.failedAt !== undefined || sample.setupFailure !== undefined || sample.commitFailure !== undefined
+    || sample.commitStatus === "failed" || sample.commitStatus === "unknown") {
+    state.lastColdStartFailure = sample;
+  }
   const res = sample.commitDetail?.resources ?? sample.executeDetail?.resources;
   if (res) state.lastResources = res;
   state.updatedAt = Math.max(state.updatedAt ?? 0, sample.startedAt);

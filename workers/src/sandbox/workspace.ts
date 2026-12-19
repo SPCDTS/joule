@@ -313,15 +313,16 @@ export class WorkspaceManager {
     this.ensureTables();
     this.deps.storage.sql.exec("DELETE FROM workspace_layerfs_timing WHERE id=1");
   }
-  workspaceTiming(): { lastColdStart?: ColdStart; warm?: LayerfsWarmSummary } {
+  workspaceTiming(): { lastColdStart?: ColdStart; lastColdStartFailure?: ColdStart; warm?: LayerfsWarmSummary } {
     const state = this.loadTimingState();
     const warm = summarizeWarmTiming(state);
     return {
       ...(state.lastColdStart ? { lastColdStart: state.lastColdStart } : {}),
+      ...(state.lastColdStartFailure ? { lastColdStartFailure: state.lastColdStartFailure } : {}),
       ...(warm ? { warm } : {}),
     };
   }
-  layerfsTiming(): { lastColdStart?: ColdStart; warm?: LayerfsWarmSummary } {
+  layerfsTiming(): { lastColdStart?: ColdStart; lastColdStartFailure?: ColdStart; warm?: LayerfsWarmSummary } {
     return this.mode() === "layerfs" ? this.workspaceTiming() : {};
   }
   latestResources(): SandboxResourceSnapshot | undefined {

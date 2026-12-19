@@ -1,6 +1,7 @@
 import { test, before, after } from "node:test";
 import { createServer } from "node:http";
 import { spawnSync } from "node:child_process";
+import { channel } from "node:diagnostics_channel";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, symlinkSync, realpathSync, existsSync, chmodSync, readdirSync, lstatSync, promises as fs } from "node:fs";
 import path from "node:path";
@@ -371,6 +372,7 @@ test("layerfsMount reports sanitized sub-stage failures without leaking secrets 
     await assert.rejects(() => rt.layerfsMount(mountCfg), err => {
       assert.equal(err.message, "workspace_setup_failed");
       assert.equal(err.issues.failedStep, "branch");
+      assert.equal(err.issues.subStep, "branch_fork");
       assert.equal(err.issues.lastCompletedStep, "attach");
       assert.equal(err.issues.errorClass, "cli_unavailable");
       assert.deepEqual(err.issues.steps.map(s => [s.step, s.status]), [
@@ -378,6 +380,47 @@ test("layerfsMount reports sanitized sub-stage failures without leaking secrets 
       ]);
       return true;
     });
+
+    const branchInfo = { branch: "work", id: "11" + "aa".repeat(16), forked_from: forkReply.commit };
+    const busy = { code: 125, stderr: { code: "Busy" } };
+    const childProcesses = channel("child_process");
+    let inFlight = 0, maxInFlight = 0;
+    const trackLookup = ({ process: child }) => child.once("spawn", () => {
+      const [bin, command, action] = child.spawnargs;
+      if (bin !== fakeBin || action !== "get" || !["branch", "commit"].includes(command)) return;
+      maxInFlight = Math.max(maxInFlight, ++inFlight);
+      child.once("close", () => { inFlight--; });
+    });
+    childProcesses.subscribe(trackLookup);
+    try {
+      for (const [config, branchGet, subStep, errorClass, lookups] of [
+        [{}, busy, "branch_get", "cli_busy", ["branch work"]],
+        [{}, { stdout: { ...branchInfo, id: "invalid" } }, "branch_get", "invalid_json", ["branch work"]],
+        [{}, { stdout: { ...branchInfo, forked_from: null } }, "branch_get", "cli_conflict", ["branch work"]],
+        [{ expectedBranchId: "11" + "bb".repeat(16) }, { stdout: branchInfo }, "branch_get", "cli_conflict", ["branch work"]],
+        [{}, { stdout: branchInfo }, "branch_baseline_get", "invalid_json", ["branch work", "branch main"]],
+        [{ baselineCommit: "12aaaaaa" }, { stdout: branchInfo }, "commit_get", "cli_busy", ["branch work", "commit 12aaaaaa"]],
+        [{ forkFrom: "12aaaaaa" }, { stdout: branchInfo }, "commit_get", "cli_busy", ["branch work", "commit 12aaaaaa"]],
+      ]) {
+        writeScenario({
+          "store connect": { stdout: { projects: ["workspace"], outcome: "updated" } },
+          "branch fork": { code: 125, stderr: { code: "Exists" } },
+          "branch get": branchGet,
+          "commit get": busy,
+        });
+        await assert.rejects(rt.layerfsMount({ ...mountCfg, ...config }), err => {
+          assert.equal(err.message, "workspace_setup_failed");
+          assert.partialDeepStrictEqual(err.issues, { failedStep: "branch", subStep, errorClass });
+          return true;
+        });
+        const calls = readCalls();
+        assert.equal(calls.filter(args => args[1] === "fork").length, 1);
+        assert.deepEqual(calls.filter(args => args[1] === "get").map(args => `${args[0]} ${args[3]}`), lookups);
+      }
+      assert.equal(maxInFlight, 1);
+    } finally {
+      childProcesses.unsubscribe(trackLookup);
+    }
 
     writeScenario({
       "home init": { code: 0, stdout: {} },
@@ -426,6 +469,7 @@ test("layerfsMount reports sanitized sub-stage failures without leaking secrets 
     await assert.rejects(() => rt.layerfsMount({ ...mountCfg, baselineCommit: "12" + "aa".repeat(32) }), err => {
       assert.equal(err.message, "workspace_setup_failed");
       assert.equal(err.issues.failedStep, "branch");
+      assert.equal(err.issues.subStep, "branch_get");
       assert.equal(err.issues.errorClass, "cli_conflict");
       return true;
     });
