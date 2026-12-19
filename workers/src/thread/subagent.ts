@@ -751,7 +751,7 @@ export class ThreadSubagentRuntime {
     }
     for (const item of items) {
       if (item.status === "not_run") continue;
-      item.remountStatus ??= "skipped_not_mounted";
+      if (item.status === "unchanged") item.remountStatus ??= "skipped_not_mounted";
       try {
         await this.auditMerge(item);
       } catch (error) {
@@ -764,7 +764,7 @@ export class ThreadSubagentRuntime {
   }
   private auditMerge({ id, from, into, status, commit, remountStatus, remountError }: MergeAudit) {
     return this.deps.audit("subagent_merge", {
-      id, from, into, status, ...(commit ? { commit } : {}), remountStatus, ...(remountError ? { remountError } : {}),
+      id, from, into, status, ...(commit ? { commit } : {}), ...(remountStatus ? { remountStatus } : {}), ...(remountError ? { remountError } : {}),
     });
   }
   private async mergeOne(id: string, opts: MergeOptions, batch?: MergeBatch): Promise<SubagentReply> {
@@ -774,14 +774,14 @@ export class ThreadSubagentRuntime {
       this.deps.database.get<{ status: ParentSubagentStatus }>("SELECT status FROM subagents WHERE id=?", id),
       this.deps.subagents.workspaceOf(id),
     ]);
-    const intoBranch = opts.targetBranch ?? ws?.parentBranch ?? "work";
-    if (batch) {
-      batch.item.from = ws?.branch ?? undefined;
-      batch.item.into = intoBranch;
-    }
     if (!row) return { text: `本会话没有子 agent ${id}`, error: true };
     if (!ws || ws.mode !== "branch" || !ws.branch) {
       return { text: `子 agent ${id} 不是可写分支工作区，无法 merge。`, error: true };
+    }
+    const intoBranch = opts.targetBranch ?? ws.parentBranch ?? "work";
+    if (batch) {
+      batch.item.from = ws.branch;
+      batch.item.into = intoBranch;
     }
     if (row.status === "running") return { text: `子 agent ${id} 仍在运行中，请等待完成或先 cancel 后再合并。`, error: true };
     if (await this.deps.subagents.hasSiblingWorkspaceReference(id, { branch: ws.branch, runningOnly: true })) {
@@ -853,7 +853,7 @@ export class ThreadSubagentRuntime {
         if (batch) {
           const matchesHead = verify.intoHead === expectedHead || (expectedHead && expectedHead.length < 66 && verify.intoHead?.startsWith(expectedHead));
           if (expectedHead && !matchesHead) {
-            return { text: `目标分支 ${intoBranch} 的当前提交缺失或与 expectedTargetCommit 不符，无法幂等跳过。`, error: true };
+            return { text: `目标分支 ${intoBranch} 的当前提交缺失或与预期提交不符，无法幂等跳过。`, error: true };
           }
           if (!expectedHead && verify.intoHead) target.expectedHead = verify.intoHead;
           batch.item.status = "already_merged";
