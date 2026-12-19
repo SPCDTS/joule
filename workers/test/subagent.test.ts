@@ -3333,3 +3333,214 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
     }
   });
 });
+
+describe("子任务批量合并", () => {
+  const ids = ["a", "b", "c"].map(letter => letter.repeat(8) + "-0000-4000-8000-000000000000");
+  const branches = ["sa-one", "sa-two", "sa-three"];
+  const base = "12" + "0".repeat(64);
+  const commits = branches.map(branch => "12" + sha256Hex(branch));
+  const sourceHead = (branch: string) => "12" + sha256Hex("source:" + branch);
+  const args = { action: "merge" as const, ids };
+  const api = { conversationId: "conv:merge", taskId: "merge" } as unknown as Parameters<ReturnType<ParentSubagents["tool"]>["execute"]>[1];
+  const ctx = {} as Parameters<ReturnType<ParentSubagents["tool"]>["execute"]>[2];
+  const mergeTool = (parent: ParentSubagents, owner = true, external = false) => parent.tool(async () => ({
+    identity: { turn: "message", as: { userId: "10000001", owner, nickname: "" } },
+    origin: { target: { kind: "private", userId: "10000001" }, selfId: "1", scopeName: "", domain: external ? "external" : "owner" },
+  }), async () => ({ provider: "faux", id: "test" }));
+  const merged = (index: number) => ({
+    status: index === 1 ? "fast_forward" as const : "merged" as const,
+    branch: "work", commit: commits[index], sourceHead: sourceHead(branches[index]), overwritten: [], overwrittenCount: 0,
+  });
+  const audits = async () => (await rows<{ detail: string }>("owner", "SELECT detail FROM events WHERE kind='subagent_merge' ORDER BY rowid"))
+    .map(row => JSON.parse(row.detail));
+
+  async function setupMerge() {
+    await seedThreadInput("owner");
+    const { assignedSandboxId } = await env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner").list("owner");
+    const resetRows = async () => {
+      await runInDurableObject(thread("owner"), (_, state) => {
+        const sql = state.storage.sql;
+        sql.exec("DELETE FROM events WHERE kind='subagent_merge'");
+        sql.exec("DELETE FROM subagent_workspaces");
+        sql.exec("DELETE FROM subagents");
+        for (const [i, id] of ids.entries()) {
+          sql.exec("INSERT INTO subagents(id,task,created_at,status,identity_json,origin_json,timeout_ms,deadline) VALUES(?,'merge',0,'done','{}','{}',0,0)", id);
+          sql.exec(`INSERT INTO subagent_workspaces(subagent_id,parent_sandbox_id,mode,placement,storage_kind,project,parent_branch,branch,merge_status,reclaim_status,created_at,updated_at)
+            VALUES(?,?,'branch','shared','layerfs','workspace','work',?,'pending','active',0,0)`, id, assignedSandboxId, branches[i]);
+        }
+      });
+    };
+    await resetRows();
+    const merge = vi.spyOn(SandboxDO.prototype, "mergeBranch").mockImplementation(async input => merged(branches.indexOf(input.fromBranch)));
+    const verify = vi.spyOn(SandboxDO.prototype, "verifyBranchMergedInto").mockImplementation(async input => ({
+      merged: true, childHead: sourceHead(input.fromBranch), intoHead: commits[2], historyQueueWaitMs: 0,
+    }));
+    const refresh = vi.spyOn(SandboxDO.prototype, "refreshBranchMount").mockResolvedValue({ status: "remounted", branch: "work", remountedCount: 1 });
+    const run = (options: { ids?: string[]; targetBranch?: string; expectedTargetCommit?: string; summary?: string } = {}) =>
+      runInDurableObject(thread("owner"), inst => mergeTool((inst as unknown as { subagents: ParentSubagents }).subagents).execute({ ...args, ...options }, api, ctx));
+    const resetMocks = () => {
+      merge.mockReset().mockImplementation(async input => merged(branches.indexOf(input.fromBranch)));
+      verify.mockReset().mockImplementation(async input => ({
+        merged: true, childHead: sourceHead(input.fromBranch), intoHead: commits[2], historyQueueWaitMs: 0,
+      }));
+      refresh.mockReset().mockResolvedValue({ status: "remounted", branch: "work", remountedCount: 1 });
+    };
+    return { merge, verify, refresh, run, resetRows, resetMocks };
+  }
+
+  it("校验权限互斥并完成有序串联、unchanged 保留与幂等并发核验", async () => {
+    const { merge, verify, refresh, run, resetRows, resetMocks } = await setupMerge();
+    await runInDurableObject(thread("owner"), async inst => {
+      const { subagents, subagentHost } = inst as unknown as { subagents: ParentSubagents; subagentHost: ThreadSubagentRuntime };
+      const single = vi.spyOn(subagentHost, "mergeSubagentWorkspace");
+      const batch = vi.spyOn(subagentHost, "mergeSubagentWorkspaces");
+      const tool = mergeTool(subagents);
+      expect(Check(tool.parameters, args)).toBe(true);
+      for (const invalid of [
+        { action: "merge" as const }, { ...args, id: ids[0] }, { ...args, ids: [ids[0], ids[0]] },
+        { ...args, expectedTargetCommit: "xyz" }, { ...args, targetBranch: "main" },
+        ...(["spawn", "message", "set_model", "cancel", "list", "diff"] as const).map(action => ({ action, ids })),
+      ]) {
+        expect((await tool.execute(invalid, api, ctx)).isError).toBe(true);
+      }
+      for (const blocked of [mergeTool(subagents, false), mergeTool(subagents, true, true)]) {
+        expect((await blocked.execute(args, api, ctx)).isError).toBe(true);
+      }
+      expect(single).not.toHaveBeenCalled();
+      expect(batch).not.toHaveBeenCalled();
+      single.mockRestore();
+      batch.mockRestore();
+    });
+
+    const order = [2, 1, 0];
+    const result = await run({ ids: order.map(i => ids[i]), targetBranch: "work", expectedTargetCommit: base, summary: "合入分支" });
+    expect(result.isError).not.toBe(true);
+    expect(merge.mock.calls.map(([input]) => input)).toEqual(order.map((i, pos) => ({
+      fromBranch: branches[i], intoBranch: "work", project: "workspace", message: "合入分支", remountParent: false,
+      expectedHead: pos ? commits[order[pos - 1]] : base,
+    })));
+    expect(refresh).toHaveBeenCalledExactlyOnceWith({ project: "workspace", branch: "work" });
+    expect(refresh.mock.invocationCallOrder[0]).toBeGreaterThan(merge.mock.invocationCallOrder[2]);
+    const events = order.map(i => ({ id: ids[i], from: branches[i], into: "work", status: merged(i).status, commit: commits[i], remountStatus: "remounted" }));
+    expect(await audits()).toEqual(events);
+    expect(result.details).toMatchObject({ total: 3, succeeded: 3, failed: 0, notRun: 0, totalMs: expect.any(Number), items: events });
+    expect(result.output?.[0]).toMatchObject({ text: expect.stringContaining("批量合并 3 项，成功 3 项") });
+
+    merge.mockClear();
+    refresh.mockClear();
+    const repeated = await run({ expectedTargetCommit: commits[2].slice(0, 12) });
+    expect(repeated.details).toMatchObject({ succeeded: 3, items: ids.map(id => ({ id, status: "already_merged" })) });
+    expect((await audits()).every(e => e.status !== "already_merged" || e.remountStatus === undefined)).toBe(true);
+    expect(verify).toHaveBeenCalledTimes(3);
+    const stale = await run({ expectedTargetCommit: base });
+    expect(stale.isError).toBe(true);
+    expect(stale.details).toMatchObject({ failed: 1, notRun: 2 });
+    expect(JSON.stringify(stale)).toContain("预期提交不符");
+    verify.mockResolvedValueOnce({ merged: true, childHead: sourceHead(branches[0]), intoHead: null, historyQueueWaitMs: 0 });
+    expect((await run({ expectedTargetCommit: commits[2] })).isError).toBe(true);
+    expect(merge).not.toHaveBeenCalled();
+    expect(refresh).not.toHaveBeenCalled();
+    expect(await audits()).toHaveLength(8);
+
+    await resetRows();
+    resetMocks();
+    merge.mockResolvedValueOnce(merged(0)).mockResolvedValueOnce({ ...merged(1), status: "unchanged" });
+    const unchangedRes = await run();
+    expect(unchangedRes.details).toMatchObject({ succeeded: 3, items: [{}, { status: "unchanged", remountStatus: "skipped_not_mounted" }, {}] });
+    expect(merge.mock.calls.map(([input]) => input.expectedHead)).toEqual([undefined, commits[0], commits[0]]);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    refresh.mockClear();
+    merge.mockResolvedValueOnce({ ...merged(1), status: "unchanged", commit: null });
+    expect((await run({ ids: [ids[1]] })).isError).not.toBe(true);
+    expect(refresh).not.toHaveBeenCalled();
+
+    await resetRows();
+    resetMocks();
+    expect((await run({ ids: [ids[0], ids[2]] })).isError).not.toBe(true);
+    merge.mockClear();
+    refresh.mockClear();
+    const moved = await run();
+    expect(moved.isError).toBe(true);
+    expect(moved.details).toMatchObject({ succeeded: 2, failed: 1, items: [{ status: "already_merged" }, { status: "fast_forward" }, { status: "failed" }] });
+    expect(merge).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ fromBranch: branches[1], expectedHead: commits[2] }));
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it("遇错即停并刷新已推进目标，支持交错目标与刷新隔离", async () => {
+    const { merge, refresh, run, resetRows, resetMocks } = await setupMerge();
+    for (const failure of ["conflict", "parent_dirty", "workspace_conflict"] as const) {
+      await resetRows();
+      resetMocks();
+      merge.mockResolvedValueOnce(merged(0));
+      if (failure === "conflict") merge.mockResolvedValueOnce({ status: failure, branch: "work", paths: ["a"], total: 1, conflicts: [] });
+      if (failure === "parent_dirty") merge.mockResolvedValueOnce({ status: failure, branch: "work", changesCount: 1 });
+      if (failure === "workspace_conflict") merge.mockRejectedValueOnce(new Error(failure));
+      const result = await run();
+      const status = failure === "workspace_conflict" ? "failed" : failure;
+      expect(result.isError).toBe(true);
+      expect(result.details).toMatchObject({
+        total: 3, succeeded: 1, failed: 1, notRun: 1,
+        items: [
+          { id: ids[0], ok: true, error: false, status: "merged", remountStatus: "remounted" },
+          { id: ids[1], ok: false, error: true, status },
+          { id: ids[2], ok: false, error: false, status: "not_run" },
+        ],
+      });
+      expect(merge).toHaveBeenCalledTimes(2);
+      expect(refresh).toHaveBeenCalledExactlyOnceWith({ project: "workspace", branch: "work" });
+      expect(refresh.mock.invocationCallOrder[0]).toBeGreaterThan(merge.mock.invocationCallOrder[1]);
+      const failureAudits = await audits();
+      expect(failureAudits).toMatchObject([{ id: ids[0], remountStatus: "remounted" }, { id: ids[1], status }]);
+      expect(failureAudits[1].remountStatus).toBeUndefined();
+      expect(await rows("owner", "SELECT merge_commit FROM subagent_workspaces WHERE subagent_id=?", ids[0])).toEqual([{ merge_commit: commits[0] }]);
+    }
+
+    await resetRows();
+    resetMocks();
+    const missingId = "d".repeat(8) + "-0000-4000-8000-000000000000";
+    const missingRes = await run({ ids: [missingId] });
+    expect(missingRes.isError).toBe(true);
+    expect(missingRes.details).toMatchObject({ failed: 1, items: [{ id: missingId, status: "failed" }] });
+    expect((missingRes.details as { items: Array<Record<string, unknown>> }).items[0].into).toBeUndefined();
+    expect((await audits())[0].remountStatus).toBeUndefined();
+
+    await resetRows();
+    resetMocks();
+    await rows("owner", "UPDATE subagent_workspaces SET parent_branch='other' WHERE subagent_id=?", ids[1]);
+    await runInDurableObject(thread("owner"), inst => {
+      const { subagents } = inst as unknown as { subagents: ParentSubagents };
+      const update = subagents.updateWorkspace.bind(subagents);
+      vi.spyOn(subagents, "updateWorkspace").mockImplementationOnce(update).mockRejectedValueOnce(new Error("private_failure"));
+    });
+    merge.mockResolvedValueOnce(merged(0)).mockResolvedValueOnce({ ...merged(1), branch: "other" });
+    refresh.mockResolvedValueOnce({ status: "failed", branch: "work", remountedCount: 0, error: "remount_failed" });
+    const persistErr = await run();
+    expect(persistErr.isError).toBe(true);
+    expect(persistErr.details).toMatchObject({ succeeded: 1, failed: 1, notRun: 1 });
+    expect(JSON.stringify(persistErr)).not.toContain("private_failure");
+    expect(merge).toHaveBeenCalledTimes(2);
+    expect(refresh.mock.calls).toEqual([[{ project: "workspace", branch: "work" }], [{ project: "workspace", branch: "other" }]]);
+    expect(await audits()).toMatchObject([
+      { id: ids[0], status: "merged", remountStatus: "failed", remountError: "remount_failed" },
+      { id: ids[1], status: "fast_forward", remountStatus: "remounted" },
+    ]);
+
+    await resetRows();
+    resetMocks();
+    await runInDurableObject(thread("owner"), inst => {
+      vi.spyOn((inst as unknown as { subagents: ParentSubagents }).subagents, "updateWorkspace").mockRestore();
+    });
+    await rows("owner", "UPDATE subagent_workspaces SET project='other' WHERE subagent_id=?", ids[1]);
+    refresh.mockRejectedValueOnce(new Error("permission_denied"));
+    const multiTarget = await run({ expectedTargetCommit: base });
+    expect(multiTarget.isError).not.toBe(true);
+    expect(merge.mock.calls.map(([input]) => input.expectedHead)).toEqual([base, base, commits[0]]);
+    expect(refresh.mock.calls).toEqual([[{ project: "workspace", branch: "work" }], [{ project: "other", branch: "work" }]]);
+    const items = ids.map((id, i) => i === 1
+      ? { id, remountStatus: "remounted" }
+      : { id, remountStatus: "failed", remountError: expect.stringContaining("permission_denied") });
+    expect(multiTarget.details).toMatchObject({ succeeded: 3, failed: 0, items });
+    expect(multiTarget.output?.[0]).toMatchObject({ text: expect.stringContaining("合并已成功持久化") });
+    expect(await audits()).toMatchObject(items);
+  });
+});

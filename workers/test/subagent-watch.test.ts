@@ -7,6 +7,8 @@ import {
   evaluateSubagentWatch,
   formatDurationBrief,
   formatSubagentLiveSummary,
+  isValidMergeTargetBranch,
+  mergeValidationError,
   validReclaimIds,
   watchReportText,
 } from "../src/subagent/model";
@@ -22,6 +24,27 @@ describe("subagent reclaim", () => {
     expect(validReclaimIds(ids.slice(0, 1))).toBe(true);
     for (const invalid of [[], ids[0], [ids[0], ids[0]], ["bad"], [null], [...ids, crypto.randomUUID()]]) {
       expect(validReclaimIds(invalid)).toBe(false);
+    }
+  });
+
+  it("校验批量合并的目标分支、提交引用和 ID 列表", () => {
+    const ids = Array.from({ length: 16 }, () => crypto.randomUUID());
+    const validCommit = "12" + "a".repeat(64);
+    expect(isValidMergeTargetBranch("work")).toBe(true);
+    expect(isValidMergeTargetBranch("feat-1")).toBe(true);
+    for (const bad of ["main", "sn-locked", "bad/name", ""]) {
+      expect(isValidMergeTargetBranch(bad)).toBe(false);
+    }
+    expect(mergeValidationError(ids, { targetBranch: "work", expectedTargetCommit: validCommit })).toBeUndefined();
+    expect(mergeValidationError(ids.slice(0, 1), { expectedTargetCommit: validCommit.slice(0, 12) })).toBeUndefined();
+    for (const invalidIds of [[], [ids[0], ids[0]], [ids[0], "bad"], [ids[0].toUpperCase()], [...ids, crypto.randomUUID()]]) {
+      expect(mergeValidationError(invalidIds, {})).toBeTruthy();
+    }
+    for (const targetBranch of ["main", "sn-locked", "bad/name", ""]) {
+      expect(mergeValidationError(ids.slice(0, 1), { targetBranch })).toBeTruthy();
+    }
+    for (const expectedTargetCommit of ["xyz", "1234", "A".repeat(12)]) {
+      expect(mergeValidationError(ids.slice(0, 1), { expectedTargetCommit })).toBeTruthy();
     }
   });
 
@@ -195,6 +218,7 @@ describe("watch formatting helpers", () => {
     expect(CODEMODE_ROUTING_RULE).toContain("并行");
     expect(SEND_RULE).toContain("update_steps");
     expect(DELEGATION_RULE).toContain("空输出结束本轮");
+    expect(DELEGATION_RULE).toContain('subagent(action="merge", ids=[...])');
 
     const baseRow = {
       kind: "subagent" as const,

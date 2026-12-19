@@ -102,6 +102,7 @@ export class ThreadDO extends DurableObject<Env> {
     cleanupWorkspaceOnFailedSpawn: (id, caps, init) => this.subagentHost.cleanupWorkspaceOnFailedSpawn(id, caps, init),
     diffWorkspace: id => this.subagentHost.diffSubagentWorkspace(id),
     mergeWorkspace: (id, opts) => this.subagentHost.mergeSubagentWorkspace(id, opts),
+    mergeWorkspaces: (ids, opts) => this.subagentHost.mergeSubagentWorkspaces(ids, opts),
     reclaimWorkspace: (id, opts) => this.subagentHost.reclaimSubagentWorkspace(id, opts),
   });
   private readonly deliveryHost = new ThreadDeliveryHost({ env: this.env, ctx: this.ctx, database: this.database, initialize: () => this.initialize(), namespace: () => this.namespace(), sessionGeneration: () => this.sessionGeneration(), resolvePolicyPrincipal: (i, o) => this.policy.resolvePolicyPrincipal(i, o) });

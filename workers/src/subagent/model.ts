@@ -5,6 +5,7 @@ import type { SkillRuntimeSnapshot } from "../skills";
 import type { ModelSelection } from "../settings";
 import type { TurnKind } from "../policy";
 import type { CancelConfirmation, WorkspaceCancelStage, WorkspaceCancelStatus, WorkspaceCancelSummary } from "../sandbox/client";
+import { isValidLayerfsBranchName, isValidLayerfsCommitRef } from "../sandbox/layerfs-identity";
 import { sha256Hex } from "../shared/hash";
 import { containsSecret, redactInPlace } from "../shared/redact";
 import { stripProviderMarkup } from "../send-clean";
@@ -255,6 +256,22 @@ export function validReclaimIds(ids: unknown): ids is string[] {
   for (const id of ids) if (typeof id !== "string" || !subagentIdPattern.test(id)) return false;
   return new Set(ids).size === ids.length;
 }
+
+export function isValidMergeTargetBranch(branch: string): boolean {
+  return typeof branch === "string" && isValidLayerfsBranchName(branch) && branch !== "main" && !branch.startsWith("sn-");
+}
+
+export function mergeValidationError(ids: unknown, opts: { targetBranch?: string; expectedTargetCommit?: string }): string | undefined {
+  const { targetBranch, expectedTargetCommit } = opts;
+  if (!validReclaimIds(ids)) return `merge 需要 1 至 ${MAX_RECLAIM_IDS} 个有效且不重复的子 agent ID。`;
+  if (targetBranch !== undefined && !isValidMergeTargetBranch(targetBranch)) {
+    return "targetBranch 必须为有效的父分支名，不能是 main 或以 sn- 开头。";
+  }
+  if (expectedTargetCommit !== undefined && (typeof expectedTargetCommit !== "string" || !isValidLayerfsCommitRef(expectedTargetCommit))) {
+    return "expectedTargetCommit 格式非法，须为 8–66 位无前缀小写十六进制提交或层 ID。";
+  }
+}
+
 export const WATCH_INTERVAL_MS = 3 * 60_000, STALL_THRESHOLD_MS = 5 * 60_000, PROGRESS_NUDGE_MS = 6 * 60_000, WATCH_ALERT_COOLDOWN_MS = 10 * 60_000;
 export const subagentName = (parent: string, id: string) => `sub:${parent}:${id}`, reportKey = (id: string, requestId: string) => `subagent-report:${id}:${requestId}`;
 export const clip = (text: string, max: number) => text.length > max ? text.slice(0, max) + `…（截断，共 ${text.length} 字）` : text;
