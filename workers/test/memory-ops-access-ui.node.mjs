@@ -264,6 +264,11 @@ test("events 模块覆盖 GitHub App、事件源设置与 Joule 邮箱收发", a
   const { window, document, click, settle } = mountDom(ADMIN_PAGE_HTML, { token: "synthetic-admin-test" });
   const calls = [];
   let createdBox = "";
+  const ghSource = {
+    id: "github", configured: true, paused: false, cursor: null, lastPollAt: null,
+    held: 0, budget: { used: 25, perHour: 60 }, degraded: false, failures: 0, lastErrorCode: null,
+    settings: { intervalS: 300, mergeWindowS: 60, budgetPerHour: 60, filters: { requireLabels: ["bug"], excludeLabels: ["wontfix"], excludeSenders: ["renovate"] } },
+  };
 
   globalThis.fetch = async (path, opts) => {
     const method = opts?.method ?? "GET", url = String(path), body = opts?.body ? JSON.parse(opts.body) : undefined;
@@ -274,11 +279,12 @@ test("events 模块覆盖 GitHub App、事件源设置与 Joule 邮箱收发", a
         sources: [
           { id: "gmail", paused: false, degraded: false, configured: true, cursor: "100", lastPollAt: now, budget: { used: 1, perHour: 20 }, held: 0, settings: { intervalS: 300, mergeWindowS: 60, budgetPerHour: 20, filters: { requireLabels: ["INBOX"], excludeLabels: [], excludeSenders: [] } } },
           { id: "outlook", paused: false, degraded: false, configured: true, cursor: true, lastPollAt: now, budget: { used: 0, perHour: 20 }, held: 0, settings: { intervalS: 300, mergeWindowS: 60, budgetPerHour: 20, filters: { requireLabels: [], excludeLabels: [], excludeSenders: [] } } },
+          ghSource,
         ],
         watch: { topic: "projects/p/topics/t", expiration: now + 3600_000 },
         outlook: { address: "me@example.test", reauth: false },
         github: {
-          configured: true, revision: "1",
+          configured: true, revision: "1", count: 2052, capacity: 5000, pendingCapacity: 200,
           value: { repositoryIds: [{ installationId: 456, repositoryId: 42 }], selections: ["issues"], rules: [{ event: "push", actions: "*" }], commentFilters: { excludeConnectedUser: true, ignoreBots: false }, paused: false, settings: { intervalS: 300, mergeWindowS: 60, budgetPerHour: 20, filters: { requireLabels: ["bug"], excludeLabels: ["wontfix"], excludeSenders: ["renovate"] } } },
           connections: { slug: "test-app", installations: [{ installationId: 456, user: { id: 7, login: "owner" }, repositories: [{ id: 42, name: "SPCDTS/cs_agent" }] }], identities: [{ id: 7, login: "owner" }] },
           receipts: [{ delivery_id: "del-01", received_at: now, repository: "SPCDTS/cs_agent", event: "push", action: "", state: "done", reason: null, outcome: "silent" }],
@@ -306,6 +312,30 @@ test("events 模块覆盖 GitHub App、事件源设置与 Joule 邮箱收发", a
 
   assert.match(stage.textContent, /GitHub App/);
   assert.match(stage.textContent, /me@example\.test/);
+
+  const ghCard = () => stage.querySelector('[data-es-sel="gh"]');
+  const summary = () => [...stage.querySelectorAll(".hd-spec-v")].find(el => el.textContent.includes("暂存"));
+  await click(ghCard());
+  assert.ok(ghCard().classList.contains("is-on"));
+  assert.equal(stage.querySelector('[data-es-sel="github"]'), null);
+  assert.match(ghCard().textContent, /25 \/ 60/);
+  assert.doesNotMatch(ghCard().textContent, /2052 \/ 5000/);
+  assert.equal(ghCard().querySelector(".hw-chip").textContent, "合并队列 0");
+  assert.equal(ghCard().querySelector(".hw-chip").classList.contains("is-warn"), false);
+  assert.equal(summary().textContent, "0 暂存 · 0 失败");
+  assert.equal(summary().matches(".amber, .err"), false);
+
+  ghSource.held = 2;
+  await sync.loadEvents();
+  assert.equal(ghCard().querySelector(".hw-chip.is-warn").textContent, "合并队列 2");
+  assert.equal(summary().textContent, "2 暂存 · 0 失败");
+  assert.ok(summary().classList.contains("amber"));
+
+  Object.assign(ghSource, { degraded: true, failures: 3, lastErrorCode: "github_rate_limited" });
+  await sync.loadEvents();
+  assert.equal(ghCard().querySelector(".hw-sub-pill").textContent, "降级");
+  assert.match(ghCard().textContent, /失败 3/);
+  assert.match(ghCard().textContent, /github_rate_limited/);
 
   await click(stage.querySelector("#ev-gh-cap-refresh"));
   await click(stage.querySelector('[data-gh-rule="issues"]'));

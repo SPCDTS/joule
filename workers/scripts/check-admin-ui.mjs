@@ -329,9 +329,14 @@ function fixtures(messages, groupMessages, commitSha) {
     }
     if (path === "/admin/events") return Response.json({ events: [] });
     if (path === "/admin/event-sources") {
+      const settings = { intervalS: 60, mergeWindowS: 30, budgetPerHour: 60, filters: { requireLabels: [], excludeLabels: [], excludeSenders: [] } };
       return Response.json({
-        sources: [], watch: { topic: false }, runs: [],
-        github: { connections: { configured: false, slug: "demo", identities: [], installations: [] }, configured: false, revision: "r1", count: 0, capacity: 0, pendingCapacity: 0, value: { repositoryIds: [], selections: [], paused: false, settings: { intervalS: 60, mergeWindowS: 30, budgetPerHour: 10, filters: { requireLabels: [], excludeLabels: [], excludeSenders: [] } } }, receipts: [] },
+        sources: [{
+          id: "github", configured: true, paused: false, cursor: null, lastPollAt: null, settings,
+          held: 0, budget: { used: 25, perHour: 60 }, degraded: false, failures: 0, lastErrorCode: null,
+        }],
+        watch: { topic: false }, runs: [],
+        github: { connections: { configured: true, slug: "demo", identities: [], installations: [] }, configured: true, revision: "r1", count: 2052, capacity: 5000, pendingCapacity: 200, value: { repositoryIds: [], selections: [], paused: false, settings }, receipts: [] },
       });
     }
     if (path === "/admin/schedules") {
@@ -490,6 +495,18 @@ async function test({ call, evaluate, errors }) {
       for (const tab of tabs) {
         await click(`[${attr}="${tab}"]`);
         await waitFor((a, t) => document.querySelector(`[${a}="${t}"]`)?.classList.contains("is-on"), attr, tab);
+        if (modId === "events" && tab === "sources") {
+          await waitFor(() => document.querySelector('[data-es-sel="gh"]'));
+          const gh = await evaluate(() => {
+            const card = document.querySelector('[data-es-sel="gh"]');
+            const queue = card.querySelector(".hw-chip");
+            return { text: card.textContent, queue: queue.textContent, warn: queue.classList.contains("is-warn") };
+          });
+          assert.match(gh.text, /25 \/ 60/);
+          assert.doesNotMatch(gh.text, /2052 \/ 5000|\b200\b/);
+          assert.equal(gh.queue, "合并队列 0");
+          assert.equal(gh.warn, false);
+        }
         await assertNoOverflow(`desktop-1440-${modId}-${tab}`);
       }
     }

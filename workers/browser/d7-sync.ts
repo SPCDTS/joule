@@ -1510,6 +1510,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       });
     }
     const gh = srcView.github;
+    const ghSource = srcView.sources.find((s) => s.id === "github");
     githubRaw = { revision: gh.revision, value: structuredClone(gh.value) };
     let hasPendingGhOauth = false;
     try {
@@ -1548,17 +1549,18 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       name: "GitHub App",
       oauth: gh.configured ? (gh.connections.slug || "已授权") : "未配置",
       last: gh.receipts[0] ? fmtClock(gh.receipts[0].received_at) : "webhook",
-      enabled: !gh.value.paused,
-      degraded: false,
+      enabled: !gh.value.paused && !ghSource?.paused,
+      degraded: Boolean(ghSource?.degraded),
       canPause: true,
       rules: gh.value.rules?.length ? gh.value.rules.map(formatGitHubRuleLabel) : gh.value.selections,
       githubRevision: gh.revision,
       intervalS: gh.value.settings.intervalS,
       mergeWindowS: gh.value.settings.mergeWindowS,
-      budgetUsed: gh.count,
-      budgetPerHour: gh.capacity,
-      held: gh.pendingCapacity,
-      failures: 0,
+      budgetUsed: ghSource?.budget.used ?? 0,
+      budgetPerHour: ghSource?.budget.perHour ?? gh.value.settings.budgetPerHour,
+      held: ghSource?.held ?? 0,
+      failures: ghSource?.failures ?? 0,
+      lastErrorCode: ghSource?.lastErrorCode ?? undefined,
     });
     state.events.sources = list;
     if (!state.events.selectedSourceId || !list.some((x) => x.id === state.events.selectedSourceId)) {
