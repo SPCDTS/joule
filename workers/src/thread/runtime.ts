@@ -268,13 +268,15 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
       ): Promise<{ allow: true } | { allow: false; reason: string }> => {
         if (!draftText.trim() || !host.env.MIND || !host.complete) return { allow: true };
         const owners = ownerIds(host.env);
-        const ownerPlaceholders = owners.length ? owners.map(() => "?").join(",") : "''";
+        const ownerQqClause = owners.length
+          ? ` OR (reply_channel='qq' AND chat_kind='private' AND (self_id='' OR user_id!=self_id) AND user_id IN (${owners.map(() => "?").join(",")}))`
+          : "";
         const [snapshot, recentOwnerRows] = await Promise.all([
           host.env.MIND.getByName("main").privacyGuardSnapshot({ channel, senderId, sourceThread: ns }).catch(() => undefined),
           host.database.all<{ text: string }>(
             `SELECT text FROM inbound
-             WHERE session_generation=? AND revoked=0 AND kind='message'
-               AND (reply_channel='web' OR (chat_kind='private' AND user_id IN (${ownerPlaceholders})))
+             WHERE session_generation=? AND revoked=0 AND kind='message' AND mail_meta IS NULL
+               AND ((reply_channel='web' AND user_id IN ('owner','admin:web'))${ownerQqClause})
              ORDER BY rowid DESC LIMIT 6`,
             input.session_generation,
             ...owners,
@@ -291,7 +293,7 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
             scope,
             senderId,
             senderLabel,
-            recentOwnerMessages: recentOwnerRows.map(r => r.text.trim()).filter(Boolean),
+            recentOwnerMessages: recentOwnerRows.map(r => redactInPlace(r.text.trim()).text).filter(Boolean),
           },
           host.complete,
         );

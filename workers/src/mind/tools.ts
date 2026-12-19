@@ -62,12 +62,11 @@ export function createMindOwnerTools(
       execute: async (args, api, ctx) => {
         try {
           const caller = await guard(api, ctx);
-          const visibility = args.visibility ?? (args.personId ? "shared_with_person" : "owner_private");
           if (args.id) {
             const updated = await mind().updateMemory(args.id, {
               text: args.text,
               domain: args.domain,
-              visibility,
+              ...(args.visibility !== undefined ? { visibility: args.visibility } : {}),
               ...(args.kind ? { kind: args.kind } : {}),
               ...(args.personId !== undefined ? { subjectPersonId: args.personId } : {}),
             });
@@ -75,6 +74,7 @@ export function createMindOwnerTools(
             recordAudit("memory_write", { result: "ok", tool: "mind_remember", op: "update", domain: updated.domain, visibility: updated.visibility, kind: updated.kind });
             return json(updated);
           }
+          const visibility = args.visibility ?? (args.personId ? "shared_with_person" : "owner_private");
           const created = await mind().remember({
             domain: args.domain,
             visibility,
@@ -124,7 +124,7 @@ export function createMindOwnerTools(
             query: args.query,
             domain: args.domain,
             personId: args.personId,
-            includeExternalUnverified: args.includeExternal ?? true,
+            includeExternalUnverified: args.includeExternal,
             includeHistory: args.includeHistory,
             limit: args.limit,
           });

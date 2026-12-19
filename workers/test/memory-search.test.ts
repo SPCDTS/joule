@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { normalizeMemoryKey } from "../src/mind/canonical";
-import { checkExternalOutboundPrivacy, findVerbatimPrivateLeak } from "../src/mind/privacy-guard";
+import { buildOutboundPrivacyPrompt, checkExternalOutboundPrivacy, findVerbatimPrivateLeak, splitDraftChunks } from "../src/mind/privacy-guard";
 import { buildProjection } from "../src/mind/projection";
 import { buildSemanticConsolidationPlan, parseSemanticReply, validateSemanticActions } from "../src/mind/semantic";
 import type { MindMemoryRecord } from "../src/mind/types";
@@ -562,5 +562,32 @@ describe("non-keyword standing projection, speaker-switch turn diffing, and outb
       async () => ({ text: '{"allow":true}' }),
     );
     expect(allowedPersonReply).toEqual({ allow: true, mode: "model" });
+
+    const boundarySecretMsg = `${"铺垫文本".repeat(51)} Bearer sk-boundary-secret-1234567890abcdef`;
+    const redactedPrompt = buildOutboundPrivacyPrompt({
+      ...baseCtx,
+      recentOwnerMessages: [boundarySecretMsg],
+      draftText: "正常回复",
+    });
+    expect(redactedPrompt).not.toContain("sk-boundary-secret");
+    expect(redactedPrompt).toContain("[已隐藏]");
+
+    const longMailDraft = `${"这是一段常规公开技术讨论邮件正文。".repeat(300)}尾段隐晦透露：主人下午要去协和做年度体检所以无法参会。`;
+    expect(longMailDraft.length).toBeGreaterThan(5000);
+    const chunks = splitDraftChunks(longMailDraft);
+    expect(chunks.length).toBeGreaterThanOrEqual(2);
+    let inspectedCalls = 0;
+    const blockedTailChunk = await checkExternalOutboundPrivacy(
+      { ...baseCtx, channel: "email", draftText: longMailDraft },
+      async prompt => {
+        inspectedCalls++;
+        if (prompt.includes("尾段隐晦透露")) {
+          return { text: '{"allow":false,"reason":"邮件后半段透露主人非公开体检行程"}' };
+        }
+        return { text: '{"allow":true}' };
+      },
+    );
+    expect(inspectedCalls).toBe(chunks.length);
+    expect(blockedTailChunk).toEqual({ allow: false, mode: "model", reason: "邮件后半段透露主人非公开体检行程" });
   });
 });

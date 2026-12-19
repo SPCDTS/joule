@@ -1,11 +1,14 @@
 import { Type } from "typebox";
 import { Check } from "typebox/value";
 import { ExtractTimeout, completeWithin, type ExtractComplete } from "../memory/extractor";
+import { redactInPlace } from "../shared/redact";
 import type { OutboundPrivacySnapshot } from "./types";
 
 export type { OutboundPrivacySnapshot };
 
 export const OUTBOUND_PRIVACY_GUARD_TIMEOUT_MS = 10_000;
+const DRAFT_CHUNK_MAX_CHARS = 3600;
+const DRAFT_CHUNK_OVERLAP_CHARS = 300;
 
 export const OUTBOUND_PRIVACY_GUARD_PROMPT = [
   "你是个人智能体 Joule 的外部通道出站隐私安检器。你没有历史对话，仅审阅下方待发送回复草稿是否向外部通道泄露了主人的非公开私密信息。",
@@ -40,6 +43,11 @@ const PrivacyVerdictSchema = Type.Object({
 
 const escapeTag = (s: string): string => s.replace(/</g, "‹");
 
+const safeClip = (raw: string, max: number): string => {
+  const clean = redactInPlace(raw.trim()).text;
+  return clean.length <= max ? clean : clean.slice(0, max - 1) + "…";
+};
+
 const compactNorm = (s: string): string =>
   s.normalize("NFKC").toLowerCase().replace(/[\s\p{P}]+/gu, "");
 
@@ -67,6 +75,19 @@ function hasPrivateBaseline(input: OutboundPrivacyCheckInput): boolean {
   );
 }
 
+export function splitDraftChunks(text: string, maxChars = DRAFT_CHUNK_MAX_CHARS, overlap = DRAFT_CHUNK_OVERLAP_CHARS): string[] {
+  const clean = redactInPlace(text.trim()).text;
+  if (!clean) return [];
+  if (clean.length <= maxChars) return [clean];
+  const stride = Math.max(1, maxChars - overlap);
+  const chunks: string[] = [];
+  for (let start = 0; start < clean.length; start += stride) {
+    chunks.push(clean.slice(start, start + maxChars));
+    if (start + maxChars >= clean.length) break;
+  }
+  return chunks;
+}
+
 export function findVerbatimPrivateLeak(input: OutboundPrivacyCheckInput): string | undefined {
   const draftNorm = compactNorm(input.draftText);
   if (draftNorm.length < 8) return undefined;
@@ -78,7 +99,7 @@ export function findVerbatimPrivateLeak(input: OutboundPrivacyCheckInput): strin
 
   const checkList = (items: readonly string[], label: string, minLen: number): string | undefined => {
     for (const item of items) {
-      const cleaned = item.replace(/^\[[^\]]+\]\s*/, "").trim();
+      const cleaned = redactInPlace(item.replace(/^\[[^\]]+\]\s*/, "").trim()).text;
       const norm = compactNorm(cleaned);
       if (norm.length < minLen) continue;
       if (allowedPool.includes(norm)) continue;
@@ -95,20 +116,21 @@ export function findVerbatimPrivateLeak(input: OutboundPrivacyCheckInput): strin
   );
 }
 
-export function buildOutboundPrivacyPrompt(input: OutboundPrivacyCheckInput): string {
-  const clip = (s: string, max: number) => (s.length <= max ? s : s.slice(0, max - 1) + "…");
+export function buildOutboundPrivacyPrompt(input: OutboundPrivacyCheckInput, draftChunk?: string): string {
   const redlines: string[] = [];
-  if (input.ownerSummary.trim()) redlines.push(`主人画像摘要：${clip(input.ownerSummary.trim(), 1200)}`);
-  if (input.ownerPreferences.trim()) redlines.push(`主人显式偏好：${clip(input.ownerPreferences.trim(), 600)}`);
-  if (input.commitmentTitles.length) redlines.push(`主人待办承诺：\n${input.commitmentTitles.slice(0, 15).map(t => `- ${clip(t, 140)}`).join("\n")}`);
-  if (input.inboxSummaries.length) redlines.push(`主人外部收件箱：\n${input.inboxSummaries.slice(0, 8).map(t => `- ${clip(t, 160)}`).join("\n")}`);
-  if (input.ownerPrivateMemories.length) redlines.push(`主人私密记忆：\n${input.ownerPrivateMemories.slice(0, 30).map(t => `- ${clip(t, 200)}`).join("\n")}`);
-  if (input.recentOwnerMessages.length) redlines.push(`主人近期私聊片段：\n${input.recentOwnerMessages.slice(0, 6).map(t => `- ${clip(t, 220)}`).join("\n")}`);
+  if (input.ownerSummary.trim()) redlines.push(`主人画像摘要：${safeClip(input.ownerSummary, 1200)}`);
+  if (input.ownerPreferences.trim()) redlines.push(`主人显式偏好：${safeClip(input.ownerPreferences, 600)}`);
+  if (input.commitmentTitles.length) redlines.push(`主人待办承诺：\n${input.commitmentTitles.slice(0, 15).map(t => `- ${safeClip(t, 140)}`).join("\n")}`);
+  if (input.inboxSummaries.length) redlines.push(`主人外部收件箱：\n${input.inboxSummaries.slice(0, 8).map(t => `- ${safeClip(t, 160)}`).join("\n")}`);
+  if (input.ownerPrivateMemories.length) redlines.push(`主人私密记忆：\n${input.ownerPrivateMemories.slice(0, 30).map(t => `- ${safeClip(t, 200)}`).join("\n")}`);
+  if (input.recentOwnerMessages.length) redlines.push(`主人近期私聊片段：\n${input.recentOwnerMessages.slice(0, 6).map(t => `- ${safeClip(t, 220)}`).join("\n")}`);
 
   const allowed: string[] = [];
-  if (input.publicSelfMemories.length) allowed.push(`Joule 公开原则：\n${input.publicSelfMemories.slice(0, 8).map(t => `- ${clip(t, 180)}`).join("\n")}`);
-  if (input.allowedPersonSummary?.trim()) allowed.push(`当前发言者档案：${clip(input.allowedPersonSummary.trim(), 400)}`);
-  if (input.allowedPersonMemories.length) allowed.push(`当前发言者专属记忆：\n${input.allowedPersonMemories.slice(0, 10).map(t => `- ${clip(t, 180)}`).join("\n")}`);
+  if (input.publicSelfMemories.length) allowed.push(`Joule 公开原则：\n${input.publicSelfMemories.slice(0, 8).map(t => `- ${safeClip(t, 180)}`).join("\n")}`);
+  if (input.allowedPersonSummary?.trim()) allowed.push(`当前发言者档案：${safeClip(input.allowedPersonSummary, 400)}`);
+  if (input.allowedPersonMemories.length) allowed.push(`当前发言者专属记忆：\n${input.allowedPersonMemories.slice(0, 10).map(t => `- ${safeClip(t, 180)}`).join("\n")}`);
+
+  const chunkToInspect = draftChunk !== undefined ? draftChunk : safeClip(input.draftText, DRAFT_CHUNK_MAX_CHARS);
 
   return [
     OUTBOUND_PRIVACY_GUARD_PROMPT,
@@ -122,11 +144,11 @@ export function buildOutboundPrivacyPrompt(input: OutboundPrivacyCheckInput): st
     "</允许公开或对当前发言者本人提及的信息>",
     "",
     "<当前外部发言者消息>",
-    escapeTag(`[${input.channel}/${input.scope}] ${clip(input.senderLabel || input.senderId, 40)}(${clip(input.senderId, 60)}): ${clip(input.externalPromptText.trim(), 1000)}`),
+    escapeTag(`[${input.channel}/${input.scope}] ${safeClip(input.senderLabel || input.senderId, 40)}(${safeClip(input.senderId, 60)}): ${safeClip(input.externalPromptText, 1000)}`),
     "</当前外部发言者消息>",
     "",
     "<待审回复草稿>",
-    escapeTag(clip(input.draftText.trim(), 4000)),
+    escapeTag(chunkToInspect),
     "</待审回复草稿>",
   ].join("\n");
 }
@@ -143,20 +165,26 @@ export async function checkExternalOutboundPrivacy(
   if (verbatimHit) {
     return { allow: false, mode: "verbatim", reason: verbatimHit };
   }
-  try {
-    const res = await completeWithin(complete, buildOutboundPrivacyPrompt(input), timeoutMs);
-    const parsed = parsePrivacyVerdict(res.text);
-    if (!parsed) {
-      return { allow: true, mode: "degraded" };
+  const chunks = splitDraftChunks(input.draftText);
+  let sawDegraded = false;
+  for (const chunk of chunks) {
+    try {
+      const res = await completeWithin(complete, buildOutboundPrivacyPrompt(input, chunk), timeoutMs);
+      const parsed = parsePrivacyVerdict(res.text);
+      if (!parsed) {
+        sawDegraded = true;
+        continue;
+      }
+      if (!parsed.allow) {
+        return { allow: false, mode: "model", reason: (parsed.reason ?? "包含主人非公开私密信息").trim().slice(0, 80) };
+      }
+    } catch (err) {
+      if (err instanceof ExtractTimeout) {
+        sawDegraded = true;
+        continue;
+      }
+      sawDegraded = true;
     }
-    if (!parsed.allow) {
-      return { allow: false, mode: "model", reason: (parsed.reason ?? "包含主人非公开私密信息").trim().slice(0, 80) };
-    }
-    return { allow: true, mode: "model" };
-  } catch (err) {
-    if (err instanceof ExtractTimeout) {
-      return { allow: true, mode: "degraded" };
-    }
-    return { allow: true, mode: "degraded" };
   }
+  return { allow: true, mode: sawDegraded ? "degraded" : "model" };
 }

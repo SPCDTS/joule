@@ -228,10 +228,12 @@ export class MindDO extends DurableObject<Env> {
     await this.initialize();
     guardSecret(patch.summary, patch.preferences);
     const cur = await this.getOwnerProfile(), now = Date.now();
-    const next: OwnerProfile = { id: "owner", summary: patch.summary ?? cur.summary, preferences: patch.preferences ?? cur.preferences, updatedAt: now };
+    const summaryChanged = patch.summary !== undefined && patch.summary !== cur.summary;
+    const nextUpdatedAt = summaryChanged || (patch.summary !== undefined && cur.updatedAt === 0) ? now : cur.updatedAt;
+    const next: OwnerProfile = { id: "owner", summary: patch.summary ?? cur.summary, preferences: patch.preferences ?? cur.preferences, updatedAt: nextUpdatedAt };
     this.sql.exec(
       "INSERT INTO owner_profile(id,summary,preferences,updated_at) VALUES('owner',?,?,?) ON CONFLICT(id) DO UPDATE SET summary=excluded.summary,preferences=excluded.preferences,updated_at=excluded.updated_at",
-      next.summary, next.preferences, now,
+      next.summary, next.preferences, nextUpdatedAt,
     );
     return next;
   }
@@ -321,7 +323,14 @@ export class MindDO extends DurableObject<Env> {
       this.sql.exec("UPDATE commitments SET person_id=? WHERE person_id=?", dst.id, src.id);
       const srcMems = this.sql.exec<MemoryRow>("SELECT * FROM memories WHERE subject_person_id=?", src.id).toArray();
       for (const m of srcMems) {
-        if (m.status === "active" && this.findActiveMemoryDuplicate({ domain: m.domain, visibility: m.visibility, subjectPersonId: dst.id, text: m.text }, m.id)) {
+        const dup = m.status === "active"
+          ? this.findActiveMemoryDuplicate({ domain: m.domain, visibility: m.visibility, subjectPersonId: dst.id, text: m.text }, m.id)
+          : undefined;
+        if (dup) {
+          if (m.author !== "extractor" && dup.author === "extractor") {
+            const promotedTrust = m.trust === "external_unverified" ? dup.trust : m.trust;
+            this.sql.exec("UPDATE memories SET author=?,trust=?,updated_at=? WHERE id=?", m.author, promotedTrust, now, dup.id);
+          }
           this.sql.exec("UPDATE memories SET status='forgotten',forgotten_reason='duplicate',subject_person_id=?,updated_at=? WHERE id=?", dst.id, now, m.id);
         } else {
           this.sql.exec("UPDATE memories SET subject_person_id=?,updated_at=? WHERE id=?", dst.id, now, m.id);
@@ -487,8 +496,8 @@ export class MindDO extends DurableObject<Env> {
       const relNorm = normalizeMemorySearchText(p.relationship);
       const extNorms = idByPerson.get(p.id) ?? [];
       const hit = needles.some(n =>
-        (nameNorm && (nameNorm.includes(n) || n.includes(nameNorm))) ||
-        extNorms.some(ext => ext && (ext === n || n.includes(ext))),
+        (nameNorm && (nameNorm.length >= 2 ? (nameNorm.includes(n) || (n.length >= 2 && n.includes(nameNorm))) : n === nameNorm)) ||
+        extNorms.some(ext => ext && (ext === n || (ext.length >= 3 && n.includes(ext)))),
       );
       if (hit) matched.set(p.id, [nameNorm, relNorm, ...extNorms].filter(Boolean).join(" "));
     }
@@ -591,7 +600,9 @@ export class MindDO extends DurableObject<Env> {
     if (opts.visibility) { where.push("visibility=?"); args.push(opts.visibility); }
     if (opts.personId) { where.push("subject_person_id=?"); args.push(opts.personId); }
     const matchedPeople = !opts.personId && opts.query?.trim() ? this.findMatchingPersonMap(opts.query) : undefined;
-    if (!opts.includeExternalUnverified) {
+    if (opts.includeExternalUnverified === false) {
+      where.push("trust!='external_unverified'");
+    } else if (opts.includeExternalUnverified === undefined && !opts.personId) {
       if (matchedPeople && matchedPeople.size > 0) {
         const ids = [...matchedPeople.keys()];
         where.push(`(trust!='external_unverified' OR subject_person_id IN (${ids.map(() => "?").join(",")}))`);
@@ -1125,11 +1136,13 @@ export class MindDO extends DurableObject<Env> {
         .slice(0, 12)
         .map(r => r.text);
     }
+    const senderKey = opts.senderId.trim().toLowerCase();
+    const filteredInbox = inbox.filter(i => !(i.channel === opts.channel && i.senderId.trim().toLowerCase() === senderKey));
     return {
       ownerSummary: owner.summary,
       ownerPreferences: owner.preferences,
       commitmentTitles: commitments.slice(0, 20).map(c => c.detail.trim() ? `${c.title}（${c.detail.trim()}）` : c.title),
-      inboxSummaries: inbox.slice(0, 10).map(i => i.summary),
+      inboxSummaries: filteredInbox.slice(0, 10).map(i => i.summary),
       ownerPrivateMemories,
       publicSelfMemories,
       ...(allowedPersonSummary ? { allowedPersonSummary } : {}),
