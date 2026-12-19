@@ -61,6 +61,7 @@ const groupDemoMessages = () => Array.from({ length: 16 }, (_, i) => ({
 
 function fixtures(messages, groupMessages, commitSha) {
   sessionStorage.setItem("joule-admin-token", "synthetic-browser-test");
+  const degraded = new URLSearchParams(location.search).has("degraded");
   window.qaCalls = [];
   const bootstrap = new Promise(resolve => { window.qaResumeBootstrap = resolve; });
   window.qaLiveSockets = [];
@@ -106,9 +107,10 @@ function fixtures(messages, groupMessages, commitSha) {
     if (path === "/admin/health" || path === "/admin/overview") await bootstrap;
     if (path === "/admin/live/ticket") return Response.json({ ticket: "a".repeat(64), expiresAt: Date.now() + 30000 });
     if (path === "/admin/health") {
+      const overall = degraded ? "degraded" : "ready";
       return Response.json({
-        overall: "ready", sampledAt: Date.now(), commit: commitSha,
-        components: { worker: "ready", bridge: "ready", model: "ready", requests: "ready", r2: "ready", events: "ready", schedule: "ready", sandbox: "ready", mcp: "ready" },
+        overall, sampledAt: Date.now(), commit: commitSha,
+        components: { worker: "ready", bridge: overall, model: "ready", requests: "ready", r2: "ready", events: "ready", schedule: "ready", sandbox: "ready", mcp: overall },
         alerts: { active: 0, unacked: 0 },
         requests: { detailBytes: 1024, maxDetailBytes: 134217728, detailUtilization: 0.001, recentErrors1h: 0, recentWarns1h: 0, latencyMs: 2 },
         r2: { status: "ready" },
@@ -117,9 +119,9 @@ function fixtures(messages, groupMessages, commitSha) {
     if (path === "/admin/overview") {
       return Response.json({
         commit: commitSha,
-        bridge: { connected: true, selfId: "10001", ignored: 0 },
+        bridge: { connected: !degraded, selfId: "10001", ignored: 0 },
         model: { provider: "demo", id: "demo-model" },
-        sendRules: [], mcp: [], configured: {},
+        sendRules: [], mcp: [], configured: degraded ? { NAPCAT_TOKEN: true, QQ_OWNER: true } : {},
         schedule: { active: 1, paused: 0 }, events: { held: 0 },
         threads: [
           { key: "owner", kind: "owner", name: "主人会话", stats: { inbound: { queued: 0, done: 1, failed: 0 }, outbox: 0, memory: { active: 1, profileBytes: 120 }, subagents: { running: 1 }, lastSentAt: null } },
@@ -284,7 +286,10 @@ function fixtures(messages, groupMessages, commitSha) {
 
     if (path === "/admin/logs") return Response.json({ logs: [] });
     if (path === "/admin/alerts") return Response.json({ alerts: [] });
-    if (path === "/admin/deliveries") return Response.json({ deliveries: [] });
+    if (path === "/admin/deliveries") return Response.json({ deliveries: degraded ? [
+      { id: "delivery-ok", state: "sent", messageId: "42", createdAt: Date.now() },
+      { id: "delivery-failed", state: "failed", error: "IM 断线", createdAt: Date.now() },
+    ] : [] });
     if (path === "/admin/mind/overview") return Response.json({ self: { name: "Joule", persona: "独立个人助手", boundaries: "信息墙", style: "简洁", updatedAt: Date.now() }, owner: { summary: "Owner", preferences: "简洁", updatedAt: Date.now() }, counts: { people: 1, memories: 1, commitmentsActive: 1, inboxUnread: 1, proposalsPending: 1, conversations: 2 } });
     if (path === "/admin/mind/people") return Response.json({ people: [{ id: "p1", displayName: "Alice", relationship: "同事", notes: "", updatedAt: Date.now(), identities: [{ channel: "email", externalId: "alice@example.test" }] }] });
     if (path === "/admin/mind/commitments") return Response.json({ commitments: [{ id: "c1111111-1111-4111-8111-111111111111", title: "跟进验收", detail: "", status: "active", dueAt: null, thread: "owner", personId: null, firedAt: null, createdAt: Date.now(), updatedAt: Date.now() }] });
@@ -639,6 +644,56 @@ async function test({ call, evaluate, errors }) {
     { path: "/admin/tool-policy", method: "PUT" },
     { path: "/admin/threads/owner/compact", method: "POST" },
   ]);
+
+  await viewport(1440, 960);
+  await navigate("/admin/?degraded");
+  await evaluate(() => window.qaResumeBootstrap());
+  await waitFor(() => document.querySelector("body.degraded #core-status-text")?.textContent === "7/9 · IM");
+
+  const danger = "rgb(255, 90, 54)";
+  const diagAccent = "rgb(56, 189, 248)";
+  const assertColor = async (selector, expected, { property = "backgroundColor", pseudo = null, count } = {}) => {
+    const colors = await evaluate((sel, prop, part) =>
+      Array.from(document.querySelectorAll(sel), el => getComputedStyle(el, part)[prop]), selector, property, pseudo);
+    assert.ok(colors.length, selector);
+    if (count !== undefined) assert.equal(colors.length, count, selector);
+    for (const color of colors) assert.equal(color, expected, `${selector}${pseudo ?? ""} ${property}`);
+  };
+
+  await click("#core-status-pill");
+  await waitForModuleReady("diag");
+  await assertColor(".diag-beacon.is-err", danger, { count: 2 });
+  const ok = await evaluate(() => getComputedStyle(document.querySelector(".diag-beacon.is-ok")).backgroundColor);
+  assert.notEqual(ok, danger, "IM 降级时就绪组件不应显示故障红色");
+  await assertColor(".diag-beacon.is-ok", ok, { count: 7 });
+  await assertColor("#diag-probe", diagAccent);
+
+  await click('[data-dtab="policy"]');
+  await waitFor(() => document.querySelector(".diag-cov-seg.is-enabled"));
+  await assertColor(".diag-cov-seg.is-enabled", diagAccent);
+  await click('[data-dtab="alerts"]');
+  await waitFor(() => document.querySelector(".diag-alerts-split .px-badge.ok"));
+  await assertColor(".diag-alerts-split .px-badge.ok", ok, { pseudo: "::before" });
+  await click('[data-dtab="ops"]');
+  await waitFor(() => document.querySelector("#ops-save-btn"));
+  await assertColor("#ops-save-btn", diagAccent);
+  await assertColor(".px-switch.is-on", "rgba(56, 189, 248, 0.14)");
+  await assertColor(".px-switch.is-on", diagAccent, { property: "borderTopColor" });
+  await assertColor(".px-switch.is-on", diagAccent, { pseudo: "::after" });
+
+  await evaluate(() => { location.hash = "#v=im"; });
+  await waitForModuleReady("qq");
+  await waitFor(() => document.querySelectorAll(".qq-deliv-item").length === 2);
+  await assertColor("#q-add-form .px-btn.accent", "rgb(7, 187, 209)");
+  await assertColor(".qq-pipeline-kicker .px-badge.err", danger, { pseudo: "::before" });
+  await assertColor(".qq-pipe-node.is-err", "rgba(255, 90, 54, 0.56)", { property: "borderTopColor" });
+  await assertColor(".qq-pipe-link.is-err", danger, { property: "color", count: 2 });
+  await assertColor(".qq-deliv-item:not(.is-err)", ok, { property: "borderLeftColor" });
+  await assertColor(".qq-deliv-item:not(.is-err) .p-pip", ok);
+  await assertColor(".qq-deliv-item:not(.is-err) .px-badge.ok", ok, { pseudo: "::before" });
+  await assertColor(".qq-deliv-item.is-err", danger, { property: "borderLeftColor" });
+  await assertColor(".qq-deliv-item.is-err .p-pip.red", danger);
+  await assertColor(".qq-deliv-item.is-err .px-badge.err", danger, { pseudo: "::before" });
   assert.deepEqual(errors, []);
 }
 
