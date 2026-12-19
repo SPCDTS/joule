@@ -165,13 +165,14 @@ function renderColdStartBlock(cold: LayerfsColdStartView | null): string {
     .join(" · ");
   const execTokens = formatOpDetailTokens(cold.executeDetail);
   const commitTokens = formatOpDetailTokens(cold.commitDetail);
-  const mountTokens = cold.helper
-    ? [
-        `助手 ${fmtMs(cold.helper.ms)}`,
-        ...(cold.helper.startupMs !== undefined ? [`启动 ${fmtMs(cold.helper.startupMs)}`] : []),
-        ...(cold.helper.ipcMs !== undefined ? [`IPC ${fmtMs(cold.helper.ipcMs)}`] : []),
-      ].join(" · ")
-    : "";
+  const mountTokens = [
+    ...(cold.mountLockWaitMs !== undefined ? [`等锁 ${fmtMs(cold.mountLockWaitMs)}`] : []),
+    ...(cold.mountLockHoldMs !== undefined ? [`持锁 ${fmtMs(cold.mountLockHoldMs)}`] : []),
+    ...(cold.helper ? [`助手 ${fmtMs(cold.helper.ms)}`] : []),
+    ...(cold.helper?.startupMs !== undefined ? [`启动 ${fmtMs(cold.helper.startupMs)}`] : []),
+    ...(cold.helper?.ipcMs !== undefined ? [`IPC ${fmtMs(cold.helper.ipcMs)}`] : []),
+    ...(cold.helper?.steps ?? []).map(step => `${step.name} ${fmtMs(step.ms)}`),
+  ].join(" · ");
   const failure = cold.setupFailure
     ? `<div class="sb-diag-err mono">挂载失败：${escapeHtml(cold.setupFailure.failedStep)}（上一步 ${escapeHtml(cold.setupFailure.lastCompletedStep)} · ${escapeHtml(cold.setupFailure.errorClass)}）</div>`
     : cold.commitFailure

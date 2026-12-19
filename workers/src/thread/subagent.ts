@@ -20,8 +20,8 @@ import { classifyError, logDiag } from "../shared/diagnostics";
 import { sha256Hex } from "../shared/hash";
 import { executeResolvedSkillBash, jsonToolResult, skillBashAuditOutcome, skillBashToolResult, skillRuntimeErrorCode } from "../skill-runtime/tools";
 import type { SkillCatalog } from "../skills";
-import { confirmedIdentity, subagentName, summarizeSubagentCancellation, type ParentSubagentStatus, type SubagentCancellation, type SubagentCapabilities, type SubagentIdentity, type SubagentReport, type SubagentWorkspacePlacement } from "../subagent/model";
-import type { ParentSubagents, SubagentCaller, SubagentCallerSelection, SubagentOrigin, SubagentReply, SubagentWorkspaceInit } from "../subagent/parent";
+import { confirmedIdentity, ReclaimTimer, subagentName, summarizeSubagentCancellation, type ParentSubagentStatus, type SubagentCancellation, type SubagentCapabilities, type SubagentIdentity, type SubagentReport, type SubagentWorkspacePlacement } from "../subagent/model";
+import type { ParentSubagents, ReclaimReply, SubagentCaller, SubagentCallerSelection, SubagentOrigin, SubagentReply, SubagentWorkspaceInit } from "../subagent/parent";
 import { notifyAdmin } from "../requests/live-hub";
 import { isInboundMail, isWeb, isWebAdmin, subagentIdOfReport, targetOf, type InboundRow } from "./model";
 
@@ -33,6 +33,7 @@ export interface ThreadSubagentDeps {
   codingPrincipalForInput(input: InboundRow | undefined): Promise<PolicyPrincipal | undefined>; mcpAuthority(input: InboundRow | undefined): Promise<McpAuthority | undefined>;
 }
 const errOut = (text: string) => ({ isError: true as const, output: [{ type: "text" as const, text }] });
+type ReclaimOutcome = SubagentReply & { status?: ReclaimReply["status"]; audit?: object };
 
 function describeLayerfsRpcError(error: unknown): string {
   const code = sandboxFailure(error);
@@ -823,16 +824,24 @@ export class ThreadSubagentRuntime {
     return { text: `已通过 ${res.status} 将分支 ${ws.branch} 合并到 ${intoBranch}${res.commit ? `（提交 ${res.commit}）` : ""}，并已刷新目标分支挂载。` };
   }
   private readonly reclaiming = new Set<string>();
-  async reclaimSubagentWorkspace(id: string, opts: { force?: boolean } = {}): Promise<SubagentReply> {
-    if (this.reclaiming.has(id)) return { text: "该工作区正在回收，请等待当前操作完成。", error: true };
-    this.reclaiming.add(id);
+  async reclaimSubagentWorkspace(id: string, opts: { force?: boolean } = {}): Promise<ReclaimReply> {
+    const timer = new ReclaimTimer();
+    const busy = this.reclaiming.has(id);
+    if (!busy) this.reclaiming.add(id);
     try {
-      return await this.reclaimWorkspace(id, { force: opts.force === true });
+      const { audit, ...reply }: ReclaimOutcome = busy
+        ? { text: "该工作区正在回收，请等待当前操作完成。", error: true }
+        : await this.reclaimWorkspace(id, { force: opts.force === true }, timer).catch((error): ReclaimOutcome =>
+          ({ text: `回收工作区失败（${sandboxFailure(error)}）。`, error: true }));
+      const status = reply.status ?? (reply.error ? "failed" : "skipped");
+      const timing = timer.finish();
+      await this.deps.audit("subagent_reclaim", { id, ...audit, ...(opts.force ? { force: true } : {}), status, timing });
+      return { ...reply, status, timing };
     } finally {
-      this.reclaiming.delete(id);
+      if (!busy) this.reclaiming.delete(id);
     }
   }
-  private async reclaimWorkspace(id: string, opts: { force: boolean }): Promise<SubagentReply> {
+  private async reclaimWorkspace(id: string, opts: { force: boolean }, timer: ReclaimTimer): Promise<ReclaimOutcome> {
     await this.deps.initialize();
     const ns = await this.deps.namespace();
     const [row, ws, recovery] = await Promise.all([
@@ -848,7 +857,7 @@ export class ThreadSubagentRuntime {
       return { text: `子 agent ${id} 未使用独立分支、快照或隔离工作区，无需单独回收。` };
     }
     if (ws.reclaimStatus === "reclaimed") {
-      return { text: `子 agent ${id} 工作区已回收（幂等跳过）。` };
+      return { text: `子 agent ${id} 工作区已回收（幂等跳过）。`, status: "already_reclaimed" };
     }
     if (ws.reclaimStatus === "blocked_unknown" && !opts.force) {
       return { text: `无法回收：子 agent ${id} 存在未确认结果的在途/未知操作（blocked_unknown），可能仍有未落盘或未合并状态；请先确认状态或传 force=true 强制回收。`, error: true };
@@ -926,6 +935,7 @@ export class ThreadSubagentRuntime {
         return rejectPreflight(`无法核验分支或容器身份（${describeLayerfsRpcError(error)}）。`);
       }
 
+      timer.enter("verifyMs");
       if (!opts.force) {
         if (childSbx) {
           let childRunning;
@@ -1080,12 +1090,15 @@ export class ThreadSubagentRuntime {
       const discard = opts.force === true || (ws.mode === "snapshot" && ws.branch.startsWith("sn-"));
       try {
         if (childSbx) {
+          timer.enter("detachMs");
           await childSbx.detachIsolatedBranch({ storeKey: ws.storeKey, project: ws.project, branch: ws.branch, branchId: ws.branchId, discard });
           if (await childSbx.isContainerRunning() !== false) throw new Error("isolated_container_not_stopped");
           await this.deps.subagents.updateWorkspaceRecovery(id, { childSandboxName, detached: true });
           await advanceReclaimPhase("detached");
         }
+        timer.enter("preflightMs");
         if (await this.deps.subagents.hasSiblingWorkspaceReference(id, target)) throw new Error("sandbox_in_use");
+        timer.enter("removeBranchMs");
         await advanceReclaimPhase("removing_branch");
         const rec = await parentSbx!.recoverDeadMountHoldersAndRemoveBranch({
           mountKey: ws.mountKey, branch: ws.branch, project: ws.project, expectedStoreKey: ws.storeKey,
@@ -1093,6 +1106,7 @@ export class ThreadSubagentRuntime {
           verifyPreRemove, retirement: recovery.retirement, discard, ownerKind: ws.placement, childSandboxName,
           ownerDeadProof: { taskNotRunning: true, noSiblingRefs: true },
         });
+        timer.unmountMs = rec.unmountMs ?? 0;
         if (!rec.branchRemoved || !rec.retirement || rec.retirement.storeKey !== ws.storeKey || rec.retirement.project !== ws.project
           || rec.retirement.branch !== ws.branch || !rec.retirement.branchId || !Number.isSafeInteger(rec.retirement.incarnation)
           || (ws.branchId && rec.retirement.branchId !== ws.branchId.toLowerCase())
@@ -1103,6 +1117,7 @@ export class ThreadSubagentRuntime {
           detached: true, branchRemoved: true, retirement: rec.retirement,
         });
         if (childSbx && isolatedChildResource) {
+          timer.enter("cleanupResourceMs");
           await advanceReclaimPhase("cleaning_resource");
           if (!recovery.childPurged) {
             await childSbx.purge({ discard });
@@ -1122,6 +1137,7 @@ export class ThreadSubagentRuntime {
         if (await childSbx.isContainerRunning() !== false) return { text: "资源登记缺失，隔离容器仍在运行。", error: true };
       } else {
         if (childRes.name !== name) throw new Error("operation_conflict");
+        timer.enter("cleanupResourceMs");
         await childSbx.purge({ discard: opts.force });
         if (await childSbx.isContainerRunning() !== false) return { text: "隔离工作区容器仍在运行，无法删除资源登记。", error: true };
         await this.deps.subagents.updateWorkspaceRecovery(id, { childPurged: true, detached: true });
@@ -1131,22 +1147,20 @@ export class ThreadSubagentRuntime {
       }
     }
     await this.deps.subagents.updateWorkspace(id, { reclaimStatus: "reclaimed", reclaimPhase: "reclaimed" });
-    await this.deps.audit("subagent_reclaim", {
-      id,
+    const audit = {
       mode: ws.mode,
       placement: ws.placement,
       ...(ws.branch ? { branch: ws.branch } : {}),
-      ...(opts.force ? { force: true } : {}),
       ...(reconciledMergedThisRun ? { reconciledMerged: true } : {}),
       ...(recoveredHoldersCount > 0 ? { recoveredHoldersCount } : {}),
-    });
+    };
     notifyAdmin(this.deps.env, this.deps.ctx, { topics: ["subagents", "chat"], thread: ns, actor: id });
     const suffix = [
       ws.branch ? `分支 ${ws.branch}` : "",
       reconciledMergedThisRun ? "已核实祖先提交并修正 merge 状态" : "",
       recoveredHoldersCount > 0 ? `已两阶段安全释放 ${recoveredHoldersCount} 个遗留死亡挂载占用` : "",
     ].filter(Boolean).join("；");
-    return { text: `已回收子 agent ${id} 工作区${suffix ? `（${suffix}）` : ""}。` };
+    return { text: `已回收子 agent ${id} 工作区${suffix ? `（${suffix}）` : ""}。`, status: "reclaimed", audit };
   }
   async subagentReport(report: SubagentReport): Promise<"accepted" | "duplicate" | "ignored"> { return await this.verifiedChild(report.subagentId, true) ? this.deps.subagents.report(report) : "ignored"; }
   async agentChildAllowed(id: string): Promise<boolean> { return Boolean(await this.verifiedChild(id, true)); }

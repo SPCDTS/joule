@@ -50,6 +50,42 @@ afterEach(async () => {
 });
 
 describe("SubagentDO lifecycle, steer, timeout, and read-only views", () => {
+  it("批量回收先校验整批参数和权限，单项抛错后继续执行", async () => {
+    await seedThreadInput("owner");
+    await runInDurableObject(thread("owner"), async (inst, state) => {
+      const { subagents, subagentHost } = inst as unknown as { subagents: ParentSubagents; subagentHost: ThreadSubagentRuntime };
+      const reclaim = vi.spyOn(subagentHost, "reclaimSubagentWorkspace");
+      const [id, second] = [crypto.randomUUID(), crypto.randomUUID()];
+      const makeTool = (owner: boolean, external = false) => subagents.tool(async () => ({
+        identity: { turn: "message", as: { userId: "10000001", owner, nickname: "" } },
+        origin: { target: { kind: "private", userId: "10000001" }, selfId: "1", scopeName: "", domain: external ? "external" : "owner" },
+      }), async () => ({ provider: "faux", id: "test" }));
+      const tool = makeTool(true);
+      const api = { conversationId: "conv:batch", taskId: "batch" } as unknown as Parameters<typeof tool.execute>[1];
+      const ctx = {} as Parameters<typeof tool.execute>[2];
+      const args = { action: "reclaim" as const, ids: [id, second] };
+      expect(Check(tool.parameters, args)).toBe(true);
+      for (const ids of [[], [id, id], ["bad"], Array.from({ length: 17 }, () => crypto.randomUUID())]) {
+        expect(Check(tool.parameters, { ...args, ids })).toBe(false);
+        expect((await tool.execute({ ...args, ids }, api, ctx)).isError).toBe(true);
+      }
+      expect((await tool.execute({ ...args, id }, api, ctx)).isError).toBe(true);
+      expect((await tool.execute({ action: "reclaim" }, api, ctx)).isError).toBe(true);
+      expect((await tool.execute({ ...args, action: "list" }, api, ctx)).isError).toBe(true);
+      for (const blocked of [makeTool(false), makeTool(true, true)]) {
+        expect((await blocked.execute(args, api, ctx)).isError).toBe(true);
+      }
+      expect(reclaim).not.toHaveBeenCalled();
+      reclaim.mockRejectedValueOnce(new Error("private_failure"));
+      const res = await tool.execute(args, api, ctx);
+      expect(res.isError).toBe(true);
+      expect(res.details).toMatchObject({ total: 2, failed: 2, items: [{ id, ok: false }, { id: second, ok: false }] });
+      expect(JSON.stringify(res)).not.toContain("private_failure");
+      const audit = state.storage.sql.exec<{ detail: string }>("SELECT detail FROM events WHERE kind='subagent_reclaim'").one();
+      expect(JSON.parse(audit.detail)).toMatchObject({ id: second, status: "failed", timing: { totalMs: expect.any(Number) } });
+    });
+  });
+
   it("spawns, runs, reports back, continues multi-step delegation, and reads history without opening Harness", async () => {
     const ready = gate();
     const { seen, outputs } = twoModels([
@@ -1852,8 +1888,9 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
       // While running, merge & reclaim are refused
       const mergeRunning = await tool.execute({ action: "merge", id: branchId }, mkApi("m-run"), ctx);
       expect(mergeRunning.isError).toBe(true);
-      const reclaimRunning = await tool.execute({ action: "reclaim", id: branchId, force: true }, mkApi("r-run"), ctx);
+      const reclaimRunning = await tool.execute({ action: "reclaim", ids: [branchId], force: true }, mkApi("r-run"), ctx);
       expect(reclaimRunning.isError).toBe(true);
+      expect(reclaimRunning.details).toMatchObject({ failed: 1, items: [{ text: expect.stringContaining("仍在运行中") }] });
 
       // diff works even while running
       const diffRes = await tool.execute({ action: "diff", id: branchId }, mkApi("diff-1"), ctx);
@@ -1950,6 +1987,12 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
       // After merge, reclaim succeeds! Also diff + merge + remount + reclaim second shared writer & isolated 2 writers + 1 reader
       const reclaimBranch = await tool.execute({ action: "reclaim", id: branchId }, mkApi("rec-ok"), ctx);
       expect(reclaimBranch.isError).not.toBe(true);
+      const timing = {
+        preflightMs: expect.any(Number), verifyMs: expect.any(Number), detachMs: expect.any(Number),
+        removeBranchMs: expect.any(Number), cleanupResourceMs: expect.any(Number), totalMs: expect.any(Number),
+      };
+      expect(reclaimBranch.details).toMatchObject({ id: branchId, ok: true, status: "reclaimed", timing });
+      expect(reclaimBranch.output?.[0]).toMatchObject({ text: expect.stringContaining("移除分支") });
       expect((await host.subagents.workspaceOf(branchId))?.reclaimStatus).toBe("reclaimed");
 
       const diffBranch2 = await tool.execute({ action: "diff", id: branch2Id }, mkApi("diff-2"), ctx);
@@ -1971,14 +2014,22 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
       const mergeIso2 = await tool.execute({ action: "merge", id: isoBranch2SubId }, mkApi("m-iso-2"), ctx);
       expect(mergeIso2.isError).not.toBe(true);
       expect(remountBranches).toContain("work");
-      const reclaimIso2 = await tool.execute({ action: "reclaim", id: isoBranch2SubId }, mkApi("rec-iso-2"), ctx);
-      expect(reclaimIso2.isError).not.toBe(true);
-
-      const reclaimIsoSnap = await tool.execute({ action: "reclaim", id: isoSnapId }, mkApi("rec-iso-snap"), ctx);
-      expect(reclaimIsoSnap.isError).not.toBe(true);
+      await host.subagents.updateWorkspace(snapId, { reclaimStatus: "blocked_pinned" });
+      const batch = await tool.execute({ action: "reclaim", ids: [isoBranch2SubId, snapId, isoSnapId, branchId] }, mkApi("rec-batch"), ctx);
+      expect(batch.isError).toBe(true);
+      expect(batch.details).toMatchObject({
+        total: 4, succeeded: 3, failed: 1, totalMs: expect.any(Number),
+        items: [
+          { id: isoBranch2SubId, ok: true, status: "reclaimed", timing },
+          { id: snapId, ok: false, error: true, text: expect.stringContaining("blocked_pinned"), timing },
+          { id: isoSnapId, ok: true, status: "reclaimed", timing },
+          { id: branchId, ok: true, status: "already_reclaimed", timing },
+        ],
+      });
+      expect(batch.output?.[0]).toMatchObject({ text: expect.stringContaining("成功 3 项，失败 1 项") });
+      expect((await host.subagents.workspaceOf(isoSnapId))?.reclaimStatus).toBe("reclaimed");
 
       // Reclaim blocked_pinned snapshot fails without force, succeeds with force
-      await host.subagents.updateWorkspace(snapId, { reclaimStatus: "blocked_pinned" });
       const reclaimPinned = await tool.execute({ action: "reclaim", id: snapId }, mkApi("rec-pin-fail"), ctx);
       expect(reclaimPinned.isError).toBe(true);
       expect((reclaimPinned.output?.[0] as { text: string }).text).toContain("blocked_pinned");
@@ -1986,8 +2037,9 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
       expect(reclaimPinnedForce.isError).not.toBe(true);
 
       cleanupOrder.length = 0;
-      const reclaimIsoForce = await tool.execute({ action: "reclaim", id: isoBranchSubId, force: true }, mkApi("rec-iso-force"), ctx);
+      const reclaimIsoForce = await tool.execute({ action: "reclaim", ids: [isoBranchSubId], force: true }, mkApi("rec-iso-force"), ctx);
       expect(reclaimIsoForce.isError).not.toBe(true);
+      expect(reclaimIsoForce.details).toMatchObject({ total: 1, succeeded: 1, failed: 0 });
     });
     expect(await resourcesDo.get("owner", isoBranchSbxId)).toBeNull();
     const purgeIdx = cleanupOrder.indexOf("purge:task-iso-branch");

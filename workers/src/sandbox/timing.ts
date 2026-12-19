@@ -1,9 +1,24 @@
 import type { WorkspaceStorageKind } from "./client";
+import type { MountLockTiming, MountTiming } from "./mount-profile";
 
 export type WorkspaceOpKind = "exec" | "read" | "write" | "writeBytes" | "edit";
 export type WorkspaceRunOutcomeStatus = "committed" | "unknown" | "failed" | "error";
 
-export type WorkspaceRunTiming = {
+export type WorkspaceMountTiming = Partial<MountLockTiming> & { helperMs?: number; steps?: MountTiming["steps"] };
+type MountStepName = MountTiming["steps"][number]["name"];
+
+type MountSummary = {
+  mountLockCount: number;
+  mountLockContendedCount: number;
+  maxMountLockWaitMs: number;
+  avgMountLockWaitMs: number;
+  avgMountLockHoldMs: number;
+  helperCount: number;
+  avgHelperMs: number;
+  avgStepMs: Partial<Record<MountStepName, number>>;
+};
+
+export type WorkspaceRunTiming = WorkspaceMountTiming & {
   mode: WorkspaceStorageKind;
   op: WorkspaceOpKind;
   status: WorkspaceRunOutcomeStatus;
@@ -17,7 +32,7 @@ export type WorkspaceRunTiming = {
   totalMs: number;
 };
 
-export type WorkspacePhaseSummary = {
+export type WorkspacePhaseSummary = Partial<MountSummary> & {
   count: number;
   contendedCount: number;
   coldCount: number;
@@ -32,17 +47,20 @@ export type WorkspacePhaseSummary = {
   p95TotalMs: number;
 };
 
-export type WorkspaceTimingSummary = {
+export type WorkspaceTimingSummary = Partial<MountSummary> & {
   totalOps: number;
   contendedOps: number;
   maxQueueMs: number;
   lastRun?: WorkspaceRunTiming;
+  lastMount?: WorkspaceMountTiming;
+  containerMountLock?: Record<"mount" | "remount" | "unmount", MountSummary>;
   byOp: Partial<Record<WorkspaceOpKind, WorkspacePhaseSummary>>;
 };
 
 const MAX_WINDOW_SAMPLES = 64;
 
 type OpAccumulator = {
+  mounts?: MountTimingTracker;
   count: number;
   contendedCount: number;
   coldCount: number;
@@ -73,12 +91,58 @@ export const workspaceQueueWaitMs = (queuedAhead: number, elapsedMs: number): nu
 export const isWorkspaceRunContended = (timing: Pick<WorkspaceRunTiming, "queuedAhead" | "queueMs">): boolean =>
   timing.queuedAhead > 0 || timing.queueMs > 0;
 
+export class MountTimingTracker {
+  private count = 0;
+  private contended = 0;
+  private maxWait = 0;
+  private wait = 0;
+  private hold = 0;
+  private helperCount = 0;
+  private sumHelperMs = 0;
+  private readonly steps = new Map<MountStepName, { sum: number; count: number }>();
+
+  record(sample: WorkspaceMountTiming): void {
+    if (sample.mountLockWaitMs !== undefined) {
+      this.count++;
+      if (sample.mountLockQueuedAhead || sample.mountLockWaitMs > 0) this.contended++;
+      this.maxWait = Math.max(this.maxWait, sample.mountLockWaitMs);
+      this.wait += sample.mountLockWaitMs;
+      this.hold += sample.mountLockHoldMs ?? 0;
+    }
+    if (sample.helperMs !== undefined) {
+      this.helperCount++;
+      this.sumHelperMs += sample.helperMs;
+      for (const { name, ms } of sample.steps ?? []) {
+        const step = this.steps.get(name) ?? { sum: 0, count: 0 };
+        step.sum += ms;
+        step.count++;
+        this.steps.set(name, step);
+      }
+    }
+  }
+
+  summary(): MountSummary {
+    return {
+      mountLockCount: this.count,
+      mountLockContendedCount: this.contended,
+      maxMountLockWaitMs: this.maxWait,
+      avgMountLockWaitMs: roundMs(this.wait / this.count),
+      avgMountLockHoldMs: roundMs(this.hold / this.count),
+      helperCount: this.helperCount,
+      avgHelperMs: roundMs(this.sumHelperMs / this.helperCount),
+      avgStepMs: Object.fromEntries(Array.from(this.steps, ([name, step]) => [name, roundMs(step.sum / step.count)])),
+    };
+  }
+}
+
 /** Bounded in-memory aggregator for WorkspaceManager phase and queue wait timings. */
 export class WorkspaceTimingTracker {
   private totalOps = 0;
   private contendedOps = 0;
   private maxQueueMs = 0;
   private lastRun?: WorkspaceRunTiming;
+  private lastMount?: WorkspaceMountTiming;
+  private mounts = new MountTimingTracker();
   private readonly buckets = new Map<WorkspaceOpKind, OpAccumulator>();
 
   record(sample: WorkspaceRunTiming): void {
@@ -106,6 +170,13 @@ export class WorkspaceTimingTracker {
       this.buckets.set(sample.op, acc);
     }
     acc.count += 1;
+    if (sample.mountLockWaitMs !== undefined || sample.helperMs !== undefined) {
+      const { mountLockQueuedAhead, mountLockWaitMs, mountLockHoldMs, helperMs, steps } = sample;
+      this.lastMount = { mountLockQueuedAhead, mountLockWaitMs, mountLockHoldMs, helperMs, steps };
+      this.mounts.record(sample);
+      acc.mounts ??= new MountTimingTracker();
+      acc.mounts.record(sample);
+    }
     if (contended) acc.contendedCount += 1;
     if (sample.cold) acc.coldCount += 1;
     if (sample.replayed) acc.replayedCount += 1;
@@ -124,6 +195,7 @@ export class WorkspaceTimingTracker {
     for (const [op, acc] of this.buckets.entries()) {
       const denom = Math.max(1, acc.count);
       byOp[op] = {
+        ...acc.mounts?.summary(),
         count: acc.count,
         contendedCount: acc.contendedCount,
         coldCount: acc.coldCount,
@@ -142,6 +214,7 @@ export class WorkspaceTimingTracker {
       totalOps: this.totalOps,
       contendedOps: this.contendedOps,
       maxQueueMs: this.maxQueueMs,
+      ...(this.lastMount ? { ...this.mounts.summary(), lastMount: this.lastMount } : {}),
       ...(this.lastRun ? { lastRun: { ...this.lastRun } } : {}),
       byOp,
     };
@@ -152,6 +225,8 @@ export class WorkspaceTimingTracker {
     this.contendedOps = 0;
     this.maxQueueMs = 0;
     this.lastRun = undefined;
+    this.lastMount = undefined;
+    this.mounts = new MountTimingTracker();
     this.buckets.clear();
   }
 }

@@ -466,6 +466,8 @@ test("sandbox、diag 与 proposals 模块覆盖存储模式切换/GC、文件编
             operation: "exec",
             totalMs: 420,
             phases: { reset: 12, credentials: 8, mount: 310, execute: 50, commit: 40 },
+            mountLockWaitMs: 125, mountLockHoldMs: 185,
+            helper: { ms: 152, steps: [{ name: "connect", ms: 82, spans: [] }] },
             commitStatus: "committed",
             committed: true,
           },
@@ -596,6 +598,7 @@ test("sandbox、diag 与 proposals 模块覆盖存储模式切换/GC、文件编
     assert.ok(diagPanel.textContent.includes("结果未知 1"));
     assert.ok(diagPanel.textContent.includes("P50 35 ms"));
     assert.ok(diagPanel.textContent.includes("P95 60 ms"));
+    assert.ok(diagPanel.textContent.includes("等锁 125 ms · 持锁 185 ms · 助手 152 ms · connect 82 ms"));
     await click(sb.stage.querySelector("#sb-gc"));
     await click(sb.stage.querySelector("#sb-gc"));
     await settle();
