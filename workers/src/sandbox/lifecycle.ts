@@ -366,11 +366,9 @@ export function evaluatePrewarmEligibility(
   };
 }
 
-export function beginPrewarmEpisode(state: SandboxLifecycleState, idleMs: number, now: number): void {
-  state.lastPrewarmAttemptAt = now;
-  state.metrics.prewarmAttempts += 1;
-  state.episode = {
-    origin: "prewarm",
+function newEpisode(origin: ActiveContainerEpisode["origin"], idleMs: number, now: number): ActiveContainerEpisode {
+  return {
+    origin,
     bootedAt: now,
     lastOpAt: null,
     appliedIdleMs: idleMs,
@@ -379,6 +377,18 @@ export function beginPrewarmEpisode(state: SandboxLifecycleState, idleMs: number
     extraKeepaliveMs: 0,
     prewarmWaitMs: 0,
   };
+}
+
+export function recordContainerStart(state: SandboxLifecycleState, idleMs: number, now: number): void {
+  if (state.episode?.origin === "prewarm" && state.episode.lastOpAt === null) return;
+  settleEpisodeOnStop(state, now, "observed_stopped");
+  state.episode = newEpisode("demand", idleMs, now);
+}
+
+export function beginPrewarmEpisode(state: SandboxLifecycleState, idleMs: number, now: number): void {
+  state.lastPrewarmAttemptAt = now;
+  state.metrics.prewarmAttempts += 1;
+  state.episode = newEpisode("prewarm", idleMs, now);
 }
 
 export function recordPrewarmFailure(state: SandboxLifecycleState, now: number): void {
@@ -405,13 +415,15 @@ export function recordWorkspaceOpBegin(
   opts: {
     now: number;
     coldBoot: boolean;
+    containerRunning?: boolean;
     keepalive: KeepaliveDecision;
     turnId?: string;
     turnFirst?: boolean;
   },
 ): WorkspaceOpTransition {
-  const { now, coldBoot, keepalive, turnId, turnFirst } = opts;
+  const { now, coldBoot, containerRunning = true, keepalive, turnId, turnFirst } = opts;
   state.metrics.workspaceOpCount += 1;
+  if (!containerRunning) settleEpisodeOnStop(state, now, "observed_stopped");
 
   const ep = state.episode;
   const prevTurnKey = ep?.lastTurnKey;
@@ -421,19 +433,15 @@ export function recordWorkspaceOpBegin(
   const wasKeepaliveHit = !coldBoot && !wasPrewarmHit && prevLastOpAt !== null && prevAppliedIdleMs > SANDBOX_BASE_IDLE_MS && now > prevLastOpAt + SANDBOX_BASE_IDLE_MS;
 
   if (coldBoot) {
-    settleEpisodeOnStop(state, now, "observed_stopped");
+    if (ep && (ep.origin !== "demand" || ep.lastOpAt !== null)) settleEpisodeOnStop(state, now, "observed_stopped");
     state.metrics.coldStartCount += 1;
-    state.episode = {
-      origin: "demand",
-      bootedAt: now,
-      lastOpAt: now,
-      appliedIdleMs: keepalive.idleMs,
-      lastTimeoutSetAt: now,
-      extensionCount: keepalive.extended ? 1 : 0,
-      extraKeepaliveMs: 0,
-      prewarmWaitMs: 0,
-      ...(turnId ? { lastTurnKey: turnId } : {}),
-    };
+    if (containerRunning) {
+      const demand = state.episode ??= newEpisode("demand", keepalive.idleMs, now);
+      demand.lastOpAt = now;
+      demand.appliedIdleMs = keepalive.idleMs;
+      demand.lastTimeoutSetAt = now;
+      demand.extensionCount = keepalive.extended ? 1 : 0;
+    }
     if (keepalive.extended) state.metrics.keepaliveArmedCount += 1;
     else if (keepalive.reason === "capped_extensions" || keepalive.reason === "capped_extra_runtime") state.metrics.keepaliveCappedCount += 1;
   } else if (wasPrewarmHit && ep) {
@@ -474,19 +482,12 @@ export function recordWorkspaceOpBegin(
     ep.lastTimeoutSetAt = now;
     if (turnId) ep.lastTurnKey = turnId;
   } else {
-    // Container was running without an episode record (e.g. DO restarted while container stayed running).
     state.metrics.warmHitCount += 1;
-    state.episode = {
-      origin: "demand",
-      bootedAt: now,
-      lastOpAt: now,
-      appliedIdleMs: keepalive.idleMs,
-      lastTimeoutSetAt: now,
-      extensionCount: keepalive.extended ? 1 : 0,
-      extraKeepaliveMs: 0,
-      prewarmWaitMs: 0,
-      ...(turnId ? { lastTurnKey: turnId } : {}),
-    };
+    if (containerRunning) {
+      state.episode = newEpisode("demand", keepalive.idleMs, now);
+      state.episode.lastOpAt = now;
+      state.episode.extensionCount = keepalive.extended ? 1 : 0;
+    }
   }
 
   state.recentOpAt.push(now);
@@ -504,10 +505,15 @@ export function recordWorkspaceOpBegin(
 
 export function recordWorkspaceOpEnd(
   state: SandboxLifecycleState,
-  opts: { finishedAt: number; durationMs: number; isFirstOp: boolean; failed: boolean },
+  opts: { finishedAt: number; durationMs: number; isFirstOp: boolean; failed: boolean; turnId?: string },
 ): void {
-  if (state.episode && state.episode.lastOpAt !== null) {
-    state.episode.lastOpAt = Math.max(state.episode.lastOpAt, opts.finishedAt);
+  const ep = state.episode;
+  if (ep?.origin === "demand" && ep.lastOpAt === null) {
+    ep.lastOpAt = opts.finishedAt;
+    ep.extensionCount = ep.appliedIdleMs > SANDBOX_BASE_IDLE_MS ? 1 : 0;
+    if (opts.turnId) ep.lastTurnKey = opts.turnId;
+  } else if (ep && ep.lastOpAt !== null) {
+    ep.lastOpAt = Math.max(ep.lastOpAt, opts.finishedAt);
   }
   if (opts.failed) {
     state.metrics.workspaceErrorCount += 1;
@@ -597,7 +603,8 @@ export function buildLifecycleSnapshot(
     phase = keepaliveActive ? "running_keepalive" : "running_base";
   } else {
     phase = "running_base";
-    idleTimeoutMs = SANDBOX_BASE_IDLE_MS;
+    idleTimeoutMs = ep?.appliedIdleMs ?? SANDBOX_BASE_IDLE_MS;
+    idleExpiresAt = episodeIdleDeadline(ep);
   }
 
   const liveKaMs = liveEpisodeKeepaliveTailMs(ep, now);
