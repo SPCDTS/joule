@@ -1,3 +1,4 @@
+import { Check } from "typebox/value";
 import { describe, expect, it } from "vitest";
 import { formatSandboxFailure } from "../src/sandbox/client";
 import {
@@ -18,6 +19,19 @@ import {
   SANDBOX_BASE_IDLE_MS,
   settleEpisodeOnStop,
 } from "../src/sandbox/lifecycle";
+import { MountProfile } from "../src/sandbox/mount-profile";
+
+it("LayerFS 新项目冷挂载的 8 步计时通过校验，最多允许 16 步", () => {
+  const cold = ["home", "machine", "connect", "attach", "project", "project", "branch", "mount"];
+  const profile = (names: string[]) => ({
+    mounted: true,
+    path: "/workspace",
+    timing: { ms: names.length, steps: names.map(name => ({ name, ms: 1, spans: [] })) },
+  });
+  expect(Check(MountProfile, profile(cold))).toBe(true);
+  expect(Check(MountProfile, profile([...cold, ...cold]))).toBe(true);
+  expect(Check(MountProfile, profile([...cold, ...cold, "mount"]))).toBe(false);
+});
 
 describe("LayerFS 挂载容量提示", () => {
   const setup = { failedStep: "mount", lastCompletedStep: "branch", errorClass: "cli_quota", ms: 12, steps: [] };
