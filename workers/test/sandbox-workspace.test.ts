@@ -1,5 +1,5 @@
 import { createHash, createHmac } from "node:crypto";
-import { abortAllDurableObjects, createExecutionContext, env, evictDurableObject, reset, runDurableObjectAlarm, runInDurableObject, waitOnExecutionContext } from "cloudflare:test";
+import { createExecutionContext, env, evictDurableObject, reset, runDurableObjectAlarm, runInDurableObject, waitOnExecutionContext } from "cloudflare:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { extractLayerfsCliFailure, normalizeToolPath, parseCommitFailure, parseWorkspaceSetupFailure, SandboxError, sandboxPath, type LayerfsMountConfig, type SandboxClient } from "../src/sandbox/client";
@@ -22,11 +22,11 @@ import { TOKEN, gate, input, sandboxRuntimeFixture, scriptedModel } from "./help
 
 afterEach(async () => {
   await reset();
-  await abortAllDurableObjects();
   vi.restoreAllMocks();
 });
 
 const encoder = new TextEncoder();
+const fixtureSandbox = () => env.SANDBOX.getByName("workspace-fixture");
 type MountLockHost = { wrapClientMountLock(client: SandboxClient): SandboxClient };
 const adminFetch = (method: string, path: string, body?: unknown) => worker.fetch(new Request(`https://test${path}`, {
   method, headers: { Authorization: `Bearer ${TOKEN}`, ...(body ? { "Content-Type": "application/json" } : {}) },
@@ -35,7 +35,7 @@ const adminFetch = (method: string, path: string, body?: unknown) => worker.fetc
 
 describe("sandbox native client, workspace persistence, r2:// and admin API", () => {
   it.each([false, true])("父工作区并发核验只统计历史队列等待，容器运行状态为 %s", async running => {
-    await runInDurableObject(env.SANDBOX.getByName("history-timing"), async (inst, state) => {
+    await runInDurableObject(fixtureSandbox(), async (inst, state) => {
       let now = Date.now();
       vi.spyOn(Date, "now").mockImplementation(() => now);
       Object.defineProperty(state, "container", { configurable: true, value: { running } });
@@ -55,7 +55,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
   });
 
   it("区分挂载锁排队和执行耗时，失败后仍计时并释放锁", async () => {
-    const sbx = env.SANDBOX.getByName("mount-timing");
+    const sbx = fixtureSandbox();
     await runInDurableObject(sbx, async (inst, state) => {
       let now = Date.now();
       vi.spyOn(Date, "now").mockImplementation(() => now);
@@ -171,7 +171,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     expect((await adminFetch("GET", "/admin/threads/owner/workspace/file?key=docs%2Fspec.txt")).status).toBe(404);
 
     // WorkspaceManager operation_conflict & unknown recovery without re-executing
-    await runInDurableObject(env.SANDBOX.getByName("ws-test"), async (_i, state) => {
+    await runInDurableObject(fixtureSandbox(), async (_i, state) => {
       const host = sandboxRuntimeFixture();
       const mgr = new WorkspaceManager({ workspace: "ws:test", bucket: env.ASSETS, storage: state.storage, runtime: host.client, resetRuntime: host.reset, runtimeReady: host.ready });
       const execOp = { operationId: "e1", operation: { kind: "exec" as const, command: "create binary" } };
@@ -313,7 +313,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
   });
 
   it("supports legacy workspace_ops schema without revision default across write/edit/exec", async () => {
-    const legacySbx = env.SANDBOX.getByName("legacy-ops");
+    const legacySbx = fixtureSandbox();
     const host = sandboxRuntimeFixture();
     host.client.editFile = async () => ({ replaced: 1 });
     await runInDurableObject(legacySbx, async (inst, state) => {
@@ -391,7 +391,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
 
   it("supports multi-sandbox resource lifecycle, storage reclamation, file PUT/inline preview, and sandbox_delete tool", async () => {
     // 1. ObjectFiles.deleteAll + SandboxDO.clearScratch + SandboxDO.purge (safe without container binding)
-    const purgeTarget = env.SANDBOX.getByName("resource:purge-test");
+    const purgeTarget = fixtureSandbox();
     await purgeTarget.writeObject("home/notes/a.md", "# Hello");
     await purgeTarget.writeObject("home/projects/b.txt", "data");
     await runInDurableObject(purgeTarget, async (inst, state) => {
@@ -849,7 +849,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     expect(probeCalls).toEqual([{ name: stagingProbe.name, storage: "layerfs", probe: true }]);
     await env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner").delete("owner", stagingProbe.id);
 
-    const probeDo = env.SANDBOX.getByName("probe-staging-do");
+    const probeDo = fixtureSandbox();
     await runInDurableObject(probeDo, async inst => {
       Object.assign((inst as unknown as { env: Record<string, unknown> }).env, {
         LAYERFS_STORE: mockStore,
@@ -1062,11 +1062,13 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
 
   it("lists r2:// workspace directories via ObjectFiles.list and r2_list with prefix isolation and permission boundaries", async () => {
     const files = new ObjectFiles(env.ASSETS, "list-unit");
-    await files.write("materials/alpha-9f2a.txt", "alpha");
-    await files.write("materials/随机清单-01.md", "清单内容");
-    await files.write("materials/weird_77.log", "log");
-    await files.write("materials-2/unrelated.txt", "sibling");
-    await files.write(temporaryFileRef("out/tmp.txt"), "temp");
+    await Promise.all([
+      files.write("materials/alpha-9f2a.txt", "alpha"),
+      files.write("materials/随机清单-01.md", "清单内容"),
+      files.write("materials/weird_77.log", "log"),
+      files.write("materials-2/unrelated.txt", "sibling"),
+      files.write(temporaryFileRef("out/tmp.txt"), "temp"),
+    ]);
 
     expect((await files.list("materials/")).files.map(f => f.key)).toEqual([
       "materials/alpha-9f2a.txt",
@@ -1094,17 +1096,17 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     }
 
     const ownerSbx = env.SANDBOX.getByName("owner");
-    await ownerSbx.writeObject("materials/alpha-9f2a.txt", "Alpha 内容");
-    await ownerSbx.writeObject("materials/随机清单-01.md", "随机正文");
-    await ownerSbx.writeObject("materials/weird_77.log", "日志 77");
-    await ownerSbx.writeObject("materials-2/unrelated.txt", "不应出现");
-
     const childRes = await env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner").create("owner", "r2-list-child", {});
-    await env.SANDBOX.getByName(childRes.name).writeObject("reports/q4.txt", "子资源报表");
-    await env.SANDBOX.getByName("group:200000001").writeObject("shared/agenda.md", "群议程");
-
     const extScope = "private:10000003";
-    await env.SANDBOX.getByName("ext:" + extScope).writeObject("notes/ext-only.txt", "外部私有");
+    await Promise.all([
+      ownerSbx.writeObject("materials/alpha-9f2a.txt", "Alpha 内容"),
+      ownerSbx.writeObject("materials/随机清单-01.md", "随机正文"),
+      ownerSbx.writeObject("materials/weird_77.log", "日志 77"),
+      ownerSbx.writeObject("materials-2/unrelated.txt", "不应出现"),
+      env.SANDBOX.getByName(childRes.name).writeObject("reports/q4.txt", "子资源报表"),
+      env.SANDBOX.getByName("group:200000001").writeObject("shared/agenda.md", "群议程"),
+      env.SANDBOX.getByName("ext:" + extScope).writeObject("notes/ext-only.txt", "外部私有"),
+    ]);
 
     const runSpy = vi.spyOn(SandboxDO.prototype, "run");
     const seen = scriptedModel([
@@ -1227,7 +1229,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
   it("resets container without committing on timed-out exec and records cgroup OOM telemetry & status", async () => {
     // 1. LayerFS timed-out exec must skip layerfsCommit and reset container immediately to kill detached processes
     resetDiagRateLimiterForTest();
-    const sbx = env.SANDBOX.getByName("timeout-oom-test");
+    const sbx = fixtureSandbox();
     const commits: string[] = [];
     let unmounted = 0;
     let mounts = 0;
@@ -1588,9 +1590,9 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     const truncPrefix = layerfsR2Prefix(truncStoreKey);
     const truncCreds = await mintLayerfsCredentials({ signingKey: "test-signing-key", storeKey: truncStoreKey, origin: "https://test" });
     const truncQuotaStub = env.LAYERFS_QUOTA.getByName(truncStoreKey);
-    for (let i = 0; i < 5; i++) {
-      await env.ASSETS.put(`${truncPrefix}packs/seed-${i}`, new Uint8Array([1, 2, 3, 4]));
-    }
+    await Promise.all(Array.from({ length: 5 }, (_, i) =>
+      env.ASSETS.put(`${truncPrefix}packs/seed-${i}`, new Uint8Array([1, 2, 3, 4])),
+    ));
     await runInDurableObject(truncQuotaStub, inst => {
       const ledger = (inst as unknown as { ledger: LayerfsQuotaLedger }).ledger;
       ledger.setScanBounds({ maxPages: 2, pageLimit: 2 });
@@ -1776,7 +1778,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
       mountEntered = false;
       holdMountGate = gate();
       const prewarmPromise = sbx.prewarm({ threadId: "owner", reason: "recent_workspace" });
-      await vi.waitFor(() => expect(mountEntered).toBe(true), { timeout: 3_000 });
+      await vi.waitFor(() => expect(mountEntered).toBe(true), { timeout: 3_000, interval: 10 });
       const concurrentRunPromise = sbx.run({ operationId: "op-pw-conc", operation: { kind: "exec", command: "conc" }, turnId: "t5", turnFirst: true });
       await runInDurableObject(sbx, async () => {
         holdMountGate?.open();
@@ -1975,7 +1977,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     legacyNoInlineCommit = false;
 
     // 2. End-to-end SandboxDO + WorkspaceManager + nativeSandboxClient with stateful backing store
-    const sbx = env.SANDBOX.getByName("layerfs-single-call-e2e");
+    const sbx = fixtureSandbox();
     const backing = new Map<string, string>();
     let overlay = new Map<string, string>();
     let branchHead: string | null = null;
@@ -2411,7 +2413,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     expect(logs.some(l => l.event === "sandbox_tool_failed" && l.level === "error" && l.code === "operation_unknown" && l.detail?.exitCode === 137)).toBe(true);
   });
 
-  it("quantifies queue/setup/execute/commit timings, serializes shared container reads while keeping r2:// and isolated sandboxes parallel, and isolates timeout/rollback across scratch and layerfs", async () => {
+  async function checkWorkspaceQueueTiming() {
     for (const mode of ["scratch", "layerfs"] as const) {
       resetDiagRateLimiterForTest();
       const sharedSbx = env.SANDBOX.getByName(`shared-${mode}`);
@@ -2498,8 +2500,12 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
       let isoPeakActive = 0;
       const isoEnteredFlags = Array<boolean>(7).fill(false);
       const isoResolvers = Array<(() => void) | undefined>(7).fill(undefined);
-      for (const [idx, iso] of isoStubs.entries()) {
-        await runInDurableObject(iso, async inst => {
+      let isoReadsReleased = false;
+      const releaseIsoReads = () => isoStubs.map((iso, idx) => runInDurableObject(iso, () => {
+        isoResolvers[idx]?.();
+      }));
+      await Promise.all(isoStubs.map((iso, idx) =>
+        runInDurableObject(iso, inst => {
           let isoReady = true;
           const wsDeps = (inst as unknown as { workspace: { deps: Record<string, unknown> } }).workspace.deps;
           Object.assign(wsDeps, {
@@ -2532,8 +2538,8 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
               exec: async (cmd: string) => ({ stdout: `iso:${cmd}`, stderr: "", code: 0, timedOut: false, truncated: false }),
             },
           });
-        });
-      }
+        }),
+      ));
 
       try {
         // 1) Pin long exec inside execute() BEFORE dispatching reads
@@ -2565,9 +2571,8 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
         expect(sharedReadsStarted).toBe(0);
         expect(sharedPeakInFlight).toBe(1);
 
-        await Promise.all(isoStubs.map((iso, idx) => runInDurableObject(iso, () => {
-          isoResolvers[idx]?.();
-        })));
+        await Promise.all(releaseIsoReads());
+        isoReadsReleased = true;
         const isoResults = await Promise.all(isoReadPromises);
         for (const [idx, r] of isoResults.entries()) {
           expect(r.outcome).toEqual({ status: "committed", result: { text: `${mode}-iso-marker-${idx}`, startLine: 1, endLine: 1, totalLines: 1 } });
@@ -2595,9 +2600,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
           expect(r.timing.commitMs).toBe(0);
         }
       } finally {
-        await Promise.all(isoStubs.map((iso, idx) => runInDurableObject(iso, () => {
-          isoResolvers[idx]?.();
-        }).catch(() => {})));
+        if (!isoReadsReleased) await Promise.allSettled(releaseIsoReads());
         if (!sharedExecReleased) {
           await runInDurableObject(sharedSbx, () => {
             releaseSharedExec?.();
@@ -2627,8 +2630,9 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
         expect(JSON.stringify(logs[0])).not.toContain("marker.txt");
       }, { timeout: 5_000, interval: 25 });
     }
+  }
 
-    // 2) Restart/eviction persistence + timeout/rollback isolation across two independent workspaces
+  async function checkWorkspaceRollbackIsolation() {
     for (const mode of ["scratch", "layerfs"] as const) {
       const wsA = env.SANDBOX.getByName(`iso-fault-a-${mode}`);
       const wsB = env.SANDBOX.getByName(`iso-fault-b-${mode}`);
@@ -2711,16 +2715,13 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
         });
       });
 
-      await wireFaultSandbox(wsA, "A");
-      await wireFaultSandbox(wsB, "B");
+      await Promise.all([wireFaultSandbox(wsA, "A"), wireFaultSandbox(wsB, "B")]);
       await wsA.writeFile("confirmed.txt", `persisted-a-${mode}`, `w-a-${mode}`);
       await wsB.writeFile("confirmed.txt", `persisted-b-${mode}`, `w-b-${mode}`);
 
       // Reboot / DO eviction preserves confirmed writes
-      await evictDurableObject(wsA);
-      await evictDurableObject(wsB);
-      await wireFaultSandbox(wsA, "A");
-      await wireFaultSandbox(wsB, "B");
+      await Promise.all([evictDurableObject(wsA), evictDurableObject(wsB)]);
+      await Promise.all([wireFaultSandbox(wsA, "A"), wireFaultSandbox(wsB, "B")]);
       expect(await wsA.readFile("confirmed.txt")).toMatchObject({ text: `persisted-a-${mode}` });
       expect(await wsB.readFile("confirmed.txt")).toMatchObject({ text: `persisted-b-${mode}` });
       const resetsBBeforeFault = resetsB;
@@ -2746,7 +2747,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
       expect(await wsA.readFile("confirmed.txt")).toMatchObject({ text: `persisted-a-${mode}` });
       expect(await wsB.readFile("confirmed.txt")).toMatchObject({ text: `persisted-b-${mode}` });
     }
-  });
+  }
 
   describe("operation cancellation and phased confirmation", () => {
     const createCancelHarness = async () => {
@@ -2859,10 +2860,10 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
       const commitsBeforeAbort = h.commitCount();
 
       const slowExec = h.sbx.run({ operationId: "sub:t1:exec-1", operation: { kind: "exec", command: "HOLD_START:cancelstart.txt:sleep24", timeoutMs: 60_000 } });
-      await vi.waitFor(() => expect(h.execHolds.has("sub:t1:exec-1")).toBe(true), { timeout: 3_000 });
+      await vi.waitFor(() => expect(h.execHolds.has("sub:t1:exec-1")).toBe(true), { timeout: 3_000, interval: 10 });
       expect(h.uncommittedFs().get("/workspace/cancelstart.txt")).toBe("started");
 
-      expect(await h.sbx.cancelOperations({ operationPrefix: "sub:t1:" })).toMatchObject({
+      expect(await h.sbx.cancelOperations({ operationPrefix: "sub:t1:", confirmTimeoutMs: 200 })).toMatchObject({
         matched: 1, preventedQueued: 0, abortedInFlight: 1, confirmed: "confirmed", status: "aborted_confirmed", mayHaveSideEffects: false,
       });
       expect(h.abortedOps).toContain("sub:t1:exec-1");
@@ -2890,8 +2891,8 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
       expect(await h.sbx.run({ operationId: "sub:peer:w1", operation: { kind: "write", path: "cancelpeer.txt", text: "peer" } })).toEqual({ status: "committed", result: { bytes: 4 } });
 
       const dirtyExec = h.sbx.run({ operationId: "sub:t2:exec-dirty", operation: { kind: "exec", command: "HOLD_START:cancelstart.txt:dirty", timeoutMs: 60_000 } });
-      await vi.waitFor(() => expect(h.execHolds.has("sub:t2:exec-dirty")).toBe(true), { timeout: 3_000 });
-      expect((await h.sbx.cancelOperations({ operationPrefix: "sub:t2:" })).status).toBe("aborted_confirmed");
+      await vi.waitFor(() => expect(h.execHolds.has("sub:t2:exec-dirty")).toBe(true), { timeout: 3_000, interval: 10 });
+      expect((await h.sbx.cancelOperations({ operationPrefix: "sub:t2:", confirmTimeoutMs: 200 })).status).toBe("aborted_confirmed");
       expect((await dirtyExec).status).toBe("aborted");
 
       // Path 2 (SPCDTS persistence follow-up): subsequent read + write/commit on same workspace BEFORE stop/eviction
@@ -2912,7 +2913,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
 
       // Queued cancellation stops waiting ops before start, preserves concurrent peer ops, and blocks late RPCs (including reads)
       const peerHold = h.sbx.run({ operationId: "sub:peer:hold", operation: { kind: "exec", command: "HOLD_START:peerhold.txt:wait", timeoutMs: 60_000 } });
-      await vi.waitFor(() => expect(h.execHolds.has("sub:peer:hold")).toBe(true), { timeout: 3_000 });
+      await vi.waitFor(() => expect(h.execHolds.has("sub:peer:hold")).toBe(true), { timeout: 3_000, interval: 10 });
       const queuedTarget = h.sbx.run({ operationId: "sub:q1:queued-exec", operation: { kind: "exec", command: "WRITE:/workspace/q.txt:never", timeoutMs: 60_000 } });
       const queuedPeer = h.sbx.run({ operationId: "sub:peer:queued-write", operation: { kind: "write", path: "peer2.txt", text: "p2" } });
 
@@ -2936,12 +2937,12 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
       await h.sbx.resetRuntime();
       h.setHoldMount(true);
       const setupOp = h.sbx.run({ operationId: "sub:setup1:exec", operation: { kind: "exec", command: "WRITE:/workspace/setup.txt:never", timeoutMs: 60_000 } });
-      await vi.waitFor(() => expect(h.mountEntered()).toBe(true), { timeout: 3_000 });
+      await vi.waitFor(() => expect(h.mountEntered()).toBe(true), { timeout: 3_000, interval: 10 });
       const setupCancelPromise = h.sbx.cancelOperations({ operationPrefix: "sub:setup1:", confirmTimeoutMs: 1_000 });
       await vi.waitFor(async () => {
         const requested = await runInDurableObject(h.sbx, inst => (inst as unknown as { workspace: { activeOp?: { abortRequested?: boolean } | null } }).workspace.activeOp?.abortRequested === true);
         expect(requested).toBe(true);
-      }, { timeout: 3_000 });
+      }, { timeout: 3_000, interval: 10 });
       await h.releaseMount();
       expect(await setupCancelPromise).toMatchObject({ status: "aborted_confirmed", confirmed: "confirmed", mayHaveSideEffects: false, abortedInFlight: 1 });
       expect(await setupOp).toEqual({ status: "aborted", operationId: "sub:setup1:exec", stage: "setup", confirmation: "confirmed", mayHaveSideEffects: false });
@@ -3039,7 +3040,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
       operationId: "sub:c1:write-1",
       operation: { kind: "write", path: "committed.txt", text: "safe" },
     });
-    await vi.waitFor(() => expect(commitEntered).toBe(true), { timeout: 3_000 });
+    await vi.waitFor(() => expect(commitEntered).toBe(true), { timeout: 3_000, interval: 10 });
 
     const duringCommit = await sbx.cancelOperations({ operationId: "sub:c1:write-1", confirmTimeoutMs: 60 });
     expect(duringCommit).toMatchObject({
@@ -3074,7 +3075,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
       operationId: "sub:u1:hang",
       operation: { kind: "exec", command: "HANG_UNKNOWN", timeoutMs: 60_000 },
     });
-    await vi.waitFor(() => expect(execHangEntered).toBe(true), { timeout: 3_000 });
+    await vi.waitFor(() => expect(execHangEntered).toBe(true), { timeout: 3_000, interval: 10 });
     const unknownSummary = await sbx.cancelOperations({ operationPrefix: "sub:u1:", confirmTimeoutMs: 60 });
     expect(unknownSummary).toMatchObject({
       status: "abort_requested_unknown",
@@ -3343,7 +3344,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
       operation: { kind: "exec", command: "HOLD_A", timeoutMs: 30_000 },
       mountKey: "sub:a",
     });
-    await vi.waitFor(() => expect(subAExecEntered).toBe(true), { timeout: 3_000 });
+    await vi.waitFor(() => expect(subAExecEntered).toBe(true), { timeout: 3_000, interval: 10 });
 
     const readB = await parentSbx.run({
       operationId: "sub:b:read-1",
@@ -4144,7 +4145,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
         const snap = await ownerSbx.lifecycleStatus();
         expect(snap.phase).toBe("stopped");
         expect(snap.prewarmWasted).toBe(2);
-      }, { timeout: 3_000 });
+      }, { timeout: 3_000, interval: 10 });
       expect((await ownerSbx.lifecycleStatus()).prewarmExtraSec).toBe(135);
       expect((await ownerSbx.instanceSummary()).active).toBeNull();
 
@@ -4384,7 +4385,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
       execEntered = false;
       now += 10_000;
       const busyRun = sbx.run({ operationId: "alarm-busy-long", operation: { kind: "exec", command: "long" }, turnId: "t4", turnFirst: true });
-      await vi.waitFor(() => expect(execEntered).toBe(true), { timeout: 3_000 });
+      await vi.waitFor(() => expect(execEntered).toBe(true), { timeout: 3_000, interval: 10 });
       now += 200_000;
       expect(await runDurableObjectAlarm(sbx)).toBe(true);
       expect(running).toBe(true);
@@ -4458,7 +4459,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
       now += 10_000;
       const pw3Boot = now;
       now += 30_000;
-      const recoverSbx = env.SANDBOX.getByName("recover-check");
+      const recoverSbx = fixtureSandbox();
       let recoverRunning = true;
       let recoverResolveMonitor: ((code?: unknown) => void) | null = null;
       const recoverTimeouts: number[] = [];
@@ -4622,7 +4623,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
   });
 
   it("refreshes scoped Store credentials in place for a surviving container and retries only auth failures once", async () => {
-    await runInDurableObject(env.SANDBOX.getByName("surviving-layerfs"), async (inst, state) => {
+    await runInDurableObject(fixtureSandbox(), async (inst, state) => {
       const host = inst as unknown as { env: object; storeCredsExpiresAt: number | null };
       Object.assign(host.env, { PUBLIC_ORIGIN: "https://joule.test", LAYERFS_STORE: {}, LAYERFS_STORE_TOKEN: "tok", LAYERFS_SIGNING_KEY: "key" });
       const branch = "sn-read", storeKey = layerfsStoreKey("parent"), stackId = "31" + "ab".repeat(16);
@@ -4767,7 +4768,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
       { errorClass: "timeout" }, { detail: "teardown custody retained at Close" },
       { detail: failure.detail + "; LAYERFS_FUSERMOUNT_UNMOUNT busy" },
     ]) expect(matches(patch)).toBe(false);
-    await runInDurableObject(env.SANDBOX.getByName("close-retained"), async (inst, state) => {
+    await runInDurableObject(fixtureSandbox(), async (inst, state) => {
       const host = inst as unknown as {
         env: object; client: object; workspace: WorkspaceManager; activeOps: number;
         destroyRuntime(reason: string, label: string, options: object): Promise<boolean>;
@@ -4816,7 +4817,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
   });
 
   it("recovers only irreversible Detach during destruction and keeps other mounts fail-closed", async () => {
-    await runInDurableObject(env.SANDBOX.getByName("retained-layerfs"), async (inst, state) => {
+    await runInDurableObject(fixtureSandbox(), async (inst, state) => {
       const host = inst as unknown as {
         env: object; client: object; workspace: WorkspaceManager; activeOps: number; storeCredsExpiresAt: number | null;
         daemonCredsExpiresAt: number | null; ready: boolean; subMounts: Map<string, object>;
@@ -4995,7 +4996,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
   });
 
   it("resolves stackId/branchId for ro bindings and avoids cold child submounts in branchHead after container restart", async () => {
-    const roAutoSbx = env.SANDBOX.getByName("ro-auto-scope");
+    const roAutoSbx = fixtureSandbox();
     let roMintedToken = "";
     let childMountCount = 0;
     const branchHeadCalls: Array<{ branch: string; mountName?: string; skipWorkspaceStatus?: boolean }> = [];
@@ -5177,9 +5178,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
   });
 
   it("fails closed on unmountOnly/reclaim/destroyRuntime unmount and guards recoverDeadMountHoldersAndRemoveBranch against unsafe holders", async () => {
-    const { SandboxDO } = await import("../src/sandbox/do");
-    void SandboxDO;
-    const parentSbx = env.SANDBOX.getByName("lfs-recover-guards");
+    const parentSbx = fixtureSandbox();
     const stackId = "31" + "ab".repeat(16);
     const projectScopeId = "9c".repeat(32);
     const branchName = "sa-recover";
@@ -5526,31 +5525,34 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
         holders: [{ operation: opLive, scopeKind: "branch", scopeId: childBranchId, projectId: stackId, liveness: holderLiveness }],
       });
     }
-    holderLiveness = "dead";
-    previewScopeKind = "project";
-    await expect(reclaim()).rejects.toThrow("missing or mismatched mount scope");
-    previewScopeKind = null;
-    previewScopeId = "11" + "ff".repeat(32);
-    await expect(reclaim()).rejects.toThrow("missing or mismatched mount scope");
-    previewScopeId = null;
-    for (const invalid of [{ scope_kind: undefined }, { scope_kind: "store" }, { scope_id: undefined }, { scope_id: "11" + "ff".repeat(32) }]) {
-      storeIntents[1]!.payload = { ...liveIntent, ...invalid };
-      await expect(reclaim()).rejects.toThrow("missing or mismatched mount scope");
-    }
-    storeIntents[1]!.payload = liveIntent;
-    holderKind = "removal";
-    await expect(reclaim()).rejects.toThrow("workspace_conflict");
-    holderKind = "mount";
-    previewPage = "more";
-    await expect(reclaim()).rejects.toThrow("workspace_conflict");
-    previewPage = null;
-    previewSize = 5;
-    await expect(reclaim()).rejects.toThrow("oversized");
-    previewSize = 1;
-    liveIntent.owner_boot = "";
-    await expect(reclaim()).rejects.toThrow("workspace_conflict");
-    liveIntent.owner_boot = "boot:prev";
-    expect(repairCalls.every(c => c.action === "preview")).toBe(true);
+    await runInDurableObject(parentSbx, async inst => {
+      const checkHolder = () => inst.recoverDeadMountHoldersAndRemoveBranch(input);
+      holderLiveness = "dead";
+      previewScopeKind = "project";
+      await expect(checkHolder()).rejects.toThrow("missing or mismatched mount scope");
+      previewScopeKind = null;
+      previewScopeId = "11" + "ff".repeat(32);
+      await expect(checkHolder()).rejects.toThrow("missing or mismatched mount scope");
+      previewScopeId = null;
+      for (const invalid of [{ scope_kind: undefined }, { scope_kind: "store" }, { scope_id: undefined }, { scope_id: "11" + "ff".repeat(32) }]) {
+        storeIntents[1]!.payload = { ...liveIntent, ...invalid };
+        await expect(checkHolder()).rejects.toThrow("missing or mismatched mount scope");
+      }
+      storeIntents[1]!.payload = liveIntent;
+      holderKind = "removal";
+      await expect(checkHolder()).rejects.toThrow("workspace_conflict");
+      holderKind = "mount";
+      previewPage = "more";
+      await expect(checkHolder()).rejects.toThrow("workspace_conflict");
+      previewPage = null;
+      previewSize = 5;
+      await expect(checkHolder()).rejects.toThrow("oversized");
+      previewSize = 1;
+      liveIntent.owner_boot = "";
+      await expect(checkHolder()).rejects.toThrow("workspace_conflict");
+      liveIntent.owner_boot = "boot:prev";
+      expect(repairCalls.every(c => c.action === "preview")).toBe(true);
+    });
 
     changedAfterSettle = true;
     await expect(reclaim()).rejects.toThrow("workspace_conflict");
@@ -5689,5 +5691,10 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
 
     ownerStopped = true;
     await parentSbx.purge();
+  });
+
+  it("quantifies queue/setup/execute/commit timings, serializes shared container reads while keeping r2:// and isolated sandboxes parallel, and isolates timeout/rollback across scratch and layerfs", async () => {
+    await checkWorkspaceQueueTiming();
+    await checkWorkspaceRollbackIsolation();
   });
 });
