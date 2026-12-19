@@ -1,12 +1,14 @@
 import { abortAllDurableObjects, env, reset, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createAssistantMessageEventStream, type AssistantMessage, type StreamOptions } from "@earendil-works/pi-ai";
 import { calculateCost, createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
+import { createRegistry, defineExtension, defineTool, Harness, MemoryStorage } from "@earendil-works/pi-durable";
 import tailConsumer from "../tail-consumer/src/index";
 import { classifyError, logDiag, resetDiagRateLimiterForTest, type DiagRecord } from "../src/shared/diagnostics";
 import { healthReport } from "../src/admin/health";
-import { codexModel } from "../src/models/providers/codex";
+import { CODEX_SPEC, codexModel } from "../src/models/providers/codex";
 import { RequestsDO } from "../src/requests/do";
 import { captureModels, requestTrace, snapshot, withTraceInput } from "../src/requests/capture";
 import type { RequestDetail, RequestQuery, ToolTrace } from "../src/requests/types";
@@ -620,5 +622,96 @@ describe("observability, requests ledger, diagnostics and tail worker", () => {
       expect(response.status).toBe(200);
       expect(await response.json()).toMatchObject({ summary: expected, models: [{ model: `pricing/${model}`, ...expected }] });
     }
+  });
+});
+
+describe("Codex stream errors", () => {
+  const model = codexModel({
+    slug: "gpt-6.3-astra", display_name: "GPT-6.3 Astra", visibility: "list", input_modalities: ["text"],
+    context_window: 272_000, max_output_tokens: 128_000, supported_reasoning_levels: [{ effort: "high" }],
+  });
+  const apiKey = `test.${btoa(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "test" } }))}.sig`;
+  function capture(events: unknown[]) {
+    const pending: Promise<unknown>[] = [], base = createModels();
+    const provider = CODEX_SPEC.create({ catalogs: () => ({ [model.provider]: [model] }), fetch: async () =>
+      new Response(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(""), { headers: { "Content-Type": "text/event-stream" } }) });
+    base.setProvider({ ...provider, auth: { apiKey: { name: "test", resolve: async () => ({ auth: { apiKey } }) } } });
+    const models = captureModels(base, env, { waitUntil: p => { pending.push(p); } }, { thread: "owner", actor: "thread", purpose: "conversation" },
+      () => ({ turnId: "turn:sse", inputId: "web:sse", generation: 0 }));
+    const recorded = async () => {
+      while (pending.length) await Promise.all(pending.splice(0));
+      const store = env.REQUESTS.getByName("main");
+      const { requests } = await store.list(query()), { logs } = await store.queryLogs({ event: "model_stream_error" });
+      expect(requests).toHaveLength(1);
+      expect(logs).toHaveLength(1);
+      return { request: requests[0]!, log: logs[0]! };
+    };
+    return { base, models, recorded };
+  }
+
+  it.each([
+    { event: { type: "error", code: "bad_tool", message: "Invalid tool", param: "tools[1].name", error: { type: "invalid_request_error" } },
+      summary: "HTTP 200 · Codex error: Invalid tool · bad_tool" },
+    { event: { type: "error", error: { code: "bad_tool", type: "invalid_request_error", param: "tools[1].name", message: "Bearer private-token" } },
+      summary: "HTTP 200 · [含凭据的内容已隐藏] · bad_tool" },
+    { event: { type: "response.failed", response: { status: "failed", error: { code: "bad_tool", type: "invalid_request_error", param: "tools[1].name", message: "bad_tool: Invalid tool" } } },
+      summary: "HTTP 200 · bad_tool: Invalid tool" },
+  ])("records $event.type without dispatching either tool intent %#", async ({ event, summary }) => {
+    const item = { type: "function_call", id: "fc_1", call_id: "call_1", name: "subagent", arguments: "" };
+    const { models, recorded } = capture([
+      { type: "response.output_item.added", output_index: 0, item },
+      { type: "response.output_item.done", output_index: 0, item: { ...item, arguments: '{"task":"private-task"}' } },
+      { type: "response.output_item.added", output_index: 1, item: { ...item, id: "fc_2", call_id: "call_2" } },
+      event,
+    ]);
+    const registry = createRegistry(), execute = vi.fn(async () => ({})), context = BACKGROUND_CONTEXT;
+    const subagent = defineTool({ name: "subagent", description: "派发", parameters: { type: "object", properties: { task: { type: "string" } } }, execute });
+    registry.install(defineExtension({ name: "test", tools: [subagent] }));
+    const harness = await Harness.open(new MemoryStorage(), { models, registry, settings: { stream: { transport: "sse" } } }, context);
+    try {
+      const root = await harness.root(context, { agent: { model: { provider: model.provider, modelId: model.id } } });
+      const submission = await root.submit({ type: "input", content: "private-prompt" }, context);
+      expect(await submission.wait(context)).toMatchObject({ status: "unanswered", reason: "model_error" });
+    } finally { await harness.close(context); }
+    expect(execute).not.toHaveBeenCalled();
+    const { request, log } = await recorded();
+    expect((await env.REQUESTS.getByName("main").detail(request.id))?.context?.tools).toMatchObject([{ name: "subagent" }]);
+    expect(request).toMatchObject({ status: "error", stopReason: "error", error: summary, toolCalls: [{ name: "subagent" }, { name: "subagent" }] });
+    expect(log).toMatchObject({ event: "model_stream_error", subsystem: "requests", requestId: request.id, thread: "owner", actor: "thread", turnId: "turn:sse",
+      code: "bad_tool", status: 200, detail: { provider: model.provider, model: model.id, httpStatus: 200, stopReason: "error", durationMs: request.durationMs,
+        lastStreamEventType: event.type, streamErrorCode: "bad_tool", streamErrorType: "invalid_request_error", streamErrorParam: "tools[1].name",
+        addedOutputItems: 2, doneOutputItems: 1, errorSummary: expect.stringContaining("bad_tool") } });
+    expect(JSON.stringify(log)).not.toContain("private-");
+  });
+
+  it.each([
+    { type: "error", code: "x".repeat(110) },
+    { type: "error", code: "private-task and more" },
+    { type: "error", error: { code: "sk-sensitive123456", type: "x".repeat(200), param: { arguments: "private-task" } } },
+    { type: "error", error: { type: "Bearer private-token", param: "tools private-task" }, payload: "private-prompt" },
+  ])("omits unsafe fields and SDK error payload fallbacks %#", async event => {
+    const { models, recorded } = capture([event]);
+    expect((await models.complete(model, { messages: [] }, { transport: "sse" })).stopReason).toBe("error");
+    const { request, log } = await recorded();
+    expect(log.detail?.lastStreamEventType).toBe("error");
+    for (const field of ["streamErrorCode", "streamErrorType", "streamErrorParam"]) expect(log.detail).not.toHaveProperty(field);
+    expect(JSON.stringify([log, request.error])).not.toMatch(/sensitive|private-|xxx|payload/);
+  });
+
+  it("captures a rejected stream result without changing the rejection", async () => {
+    const { base, models, recorded } = capture([]);
+    const failure = new Error("Connection lost");
+    vi.spyOn(base, "stream").mockImplementation((_model, _context, options) => {
+      const stream = createAssistantMessageEventStream();
+      void options?.onProviderStreamEvent?.({ type: "error", error: { code: "stream_closed" } }, model);
+      vi.spyOn(stream, "result").mockRejectedValue(failure);
+      return stream;
+    });
+    await expect(models.complete(model, { messages: [] })).rejects.toBe(failure);
+    const { request, log } = await recorded();
+    expect(request).toMatchObject({ status: "error", error: "Connection lost · stream_closed" });
+    expect(log.detail).toMatchObject({ streamErrorCode: "stream_closed", addedOutputItems: 0, doneOutputItems: 0 });
+    expect(log.detail).not.toHaveProperty("stopReason");
+    expect(log.detail).not.toHaveProperty("httpStatus");
   });
 });

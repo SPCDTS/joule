@@ -10,7 +10,8 @@ import { agentSearchOption, hostedSearchSteps } from "../models/hosted-search";
 import { boundCompactionResult, prepareCompactionRequest, selectCompactionModel } from "../models/switch-compact";
 import type { ModelSelection } from "../settings";
 import { logDiag } from "../shared/diagnostics";
-import { boundedText, errorSummary, redactInPlace, safeText } from "../shared/redact";
+import { isRecord } from "../shared/guards";
+import { boundedText, containsSecret, errorSummary, redactInPlace, safeText } from "../shared/redact";
 import type { ContentBlock, ContextSnapshot, MessagePart, RequestBinding, RequestDetail, RequestRecord, RequestScope, StepItem, StepStatus, TextPart, ToolCancellationInfo, ToolTrace } from "./types";
 
 const admission = new AsyncLocalStorage<string>();
@@ -85,6 +86,11 @@ function hasTokenDelta(event: unknown): boolean {
   return !!content && Array.isArray(content.parts) && content.parts.some(p => !!p && typeof p === "object" && ((typeof (p as Record<string, unknown>).text === "string" && ((p as Record<string, unknown>).text as string).length > 0) || "functionCall" in p));
 }
 
+function streamIdentifier(value: unknown): string | undefined {
+  if (typeof value !== "string" || value.length > 80 || !/^[\w.-]+(?:\[\d+\][\w.-]*)*$/.test(value)) return;
+  return containsSecret(value) ? undefined : value;
+}
+
 export function captureModels(
   base: MutableModels,
   env: Env,
@@ -98,18 +104,32 @@ export function captureModels(
     const startedAt = Date.now(), requestId = crypto.randomUUID();
     let reported = false, cacheReported = false, cacheWriteReported = false;
     let firstEventAt: number | undefined, firstTokenAt: number | undefined, alarmWaitMs: number | undefined, httpStatus: number | undefined;
+    let lastStreamEventType: string | undefined, streamErrorCode: string | undefined, streamErrorType: string | undefined, streamErrorParam: string | undefined;
+    let addedOutputItems = 0, doneOutputItems = 0, unsafeStreamCode = false;
     const requestBinding = purpose === "conversation" || purpose === "subagent" || purpose === "compaction" ? binding?.() : undefined;
     const onAlarmWait = (ms: number) => { alarmWaitMs = ms; };
     const stream = withAlarmWaitObserver(onAlarmWait, () => start(event => {
-      if (!event || typeof event !== "object") return;
+      if (!isRecord(event)) return;
       const now = Date.now();
       firstEventAt ??= now;
       if (firstTokenAt === undefined && hasTokenDelta(event)) firstTokenAt = now;
-      const value = event as { usage?: unknown; response?: { usage?: unknown }; usageMetadata?: unknown };
-      const usage = value.usage ?? value.response?.usage ?? value.usageMetadata;
+      const response = isRecord(event.response) ? event.response : undefined;
+      if (event.type !== lastStreamEventType) lastStreamEventType = streamIdentifier(event.type);
+      if (event.type === "response.output_item.added") addedOutputItems++;
+      if (event.type === "response.output_item.done") doneOutputItems++;
+      if (event.type === "error" || event.type === "response.failed") {
+        const nested = event.type === "response.failed" ? response?.error : event.error;
+        const error = isRecord(nested) ? nested : undefined;
+        const topCode = streamIdentifier(event.code), nestedCode = streamIdentifier(error?.code);
+        streamErrorCode = event.type === "response.failed" ? nestedCode ?? topCode : topCode ?? nestedCode;
+        unsafeStreamCode = (event.code != null && !topCode) || (error?.code != null && !nestedCode);
+        streamErrorType = streamIdentifier(error?.type) ?? streamIdentifier(event.error_type);
+        streamErrorParam = streamIdentifier(event.param) ?? streamIdentifier(error?.param);
+      }
+      const usage = event.usage ?? response?.usage ?? event.usageMetadata;
       if (usage && typeof usage === "object" && Object.values(usage).some(n => typeof n === "number")) reported = true;
       cacheReported ||= hasCacheMetric(usage, ["cached_tokens", "cache_read_input_tokens", "prompt_cache_hit_tokens", "cacheReadInputTokens", "cacheRead", "cachedContentTokenCount"])
-        || hasCacheMetric(value.usageMetadata, ["promptTokenCount"]);
+        || hasCacheMetric(event.usageMetadata, ["promptTokenCount"]);
       cacheWriteReported ||= hasCacheMetric(usage, ["cache_creation_input_tokens", "cacheWriteInputTokens", "cacheWrite"]);
     }, res => { httpStatus = res.status; }));
     const terminal = withAlarmWaitObserver(onAlarmWait, () => stream.result()).then(
@@ -138,11 +158,23 @@ export function captureModels(
       const outcome = await terminal;
       const firstEventMs = firstEventAt !== undefined ? Math.max(0, firstEventAt - startedAt) : null;
       const ttftMs = firstTokenAt !== undefined ? Math.max(0, firstTokenAt - startedAt) : firstEventMs;
+      const streamFailure = (message: string, stopReason?: "error") => {
+        const code = streamErrorCode ?? streamErrorType ?? "model_stream_error";
+        logDiag(env, ctx, { event: "model_stream_error", subsystem: "requests", requestId, thread: scope.thread, actor: scope.actor,
+          turnId: requestBinding?.turnId, code, status: httpStatus, detail: {
+            provider: model.provider, model: model.id, httpStatus, stopReason, durationMs: outcome.endedAt - startedAt,
+            lastStreamEventType, streamErrorCode, streamErrorType, streamErrorParam, addedOutputItems, doneOutputItems,
+            errorSummary: errorSummary(code, httpStatus),
+          } });
+        const hideMessage = unsafeStreamCode || message.length > 900 || /[{}]|\[\s*["\[]/.test(message);
+        const text = hideMessage ? "[上游错误正文已隐藏]" : safeText(message).trim();
+        return errorSummary(streamErrorCode && !text.includes(streamErrorCode) ? [text, streamErrorCode].filter(Boolean).join(" · ") : text, httpStatus);
+      };
       if (!outcome.ok) {
         const aborted = outcome.error instanceof Error && outcome.error.name === "AbortError";
-        const message = outcome.error instanceof Error ? outcome.error.message : String(outcome.error);
+        const message = outcome.error instanceof Error ? outcome.error.message : typeof outcome.error === "string" ? outcome.error : "";
         await saveCompletion({ ...baseRequest, endedAt: outcome.endedAt, durationMs: outcome.endedAt - startedAt, firstEventMs, ttftMs,
-          ...(alarmWaitMs !== undefined ? { alarmWaitMs } : {}), status: aborted ? "aborted" : "error", error: errorSummary(message, httpStatus) });
+          ...(alarmWaitMs !== undefined ? { alarmWaitMs } : {}), status: aborted ? "aborted" : "error", error: streamFailure(message) });
         return;
       }
       const { result, endedAt } = outcome, u = result.usage;
@@ -163,7 +195,8 @@ export function captureModels(
         ...baseRequest, endedAt, durationMs: endedAt - startedAt, firstEventMs, ttftMs, ...(alarmWaitMs !== undefined ? { alarmWaitMs } : {}),
         status: result.stopReason === "error" ? "error" : result.stopReason === "aborted" ? "aborted" : "done", stopReason: result.stopReason,
         toolCalls: [...searches.map(({ callId }) => ({ id: callId, name: "web_search" })), ...result.content.flatMap(b => b.type === "toolCall" ? [{ id: b.id, name: b.name }] : [])],
-        ...(result.errorMessage ? { error: errorSummary(result.errorMessage, httpStatus) } : {}),
+        ...(result.stopReason === "error" ? { error: streamFailure(result.errorMessage ?? "", result.stopReason) }
+          : result.errorMessage ? { error: errorSummary(result.errorMessage, httpStatus) } : {}),
         ...(measured ? { inputTokens: u.input + u.cacheRead + u.cacheWrite, outputTokens: u.output,
           cacheRead: cacheReported || u.cacheRead > 0 ? u.cacheRead : null, cacheWrite: cacheWriteReported || u.cacheWrite > 0 ? u.cacheWrite : null,
           reasoningTokens: u.reasoning ?? null, costUsd } : {}),

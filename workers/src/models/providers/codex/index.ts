@@ -296,7 +296,8 @@ export function codexModel(meta: CodexCatalogEntry): Model<"openai-codex-respons
     contextWindow: meta.context_window ?? known?.contextWindow ?? 16_384, maxTokens: meta.max_output_tokens ?? known?.maxTokens ?? 4_096,
     cost: known?.cost ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     // ChatGPT Codex 后端接口拒绝 max_output_tokens，保持 false 并由压缩请求侧限制推理强度与摘要上限。
-    compat: { ...known?.compat, supportsMidConvoEffort: false, supportsLongCacheRetention: false, supportsExplicitPromptCacheMode: false, supportsMaxOutputTokens: false } };
+    compat: { ...known?.compat, supportsMidConvoEffort: false, supportsLongCacheRetention: false, supportsExplicitPromptCacheMode: false, supportsMaxOutputTokens: false,
+      supportsOpenAIGrammarTools: false, supportsAdditionalTools: false, supportsToolSearch: false, supportsMidConvoSystemMessages: false } };
 }
 function createCodexProvider({ fetch, catalogs }: ProviderOptions = {}): Provider {
   const native = withResponsesSearch(openAICodexResponsesApi());
