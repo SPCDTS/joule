@@ -892,6 +892,10 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
     const waitReports = (count: number, filter: string) => vi.waitFor(async () => {
       expect(await rows("owner", `SELECT 1 FROM inbound WHERE kind='subagent' AND ${filter}`)).toHaveLength(count);
     }, { timeout: 5_000 });
+    const waitForSettling = () => runInDurableObject(t, async inst => {
+      const settling = inst["settling"];
+      while (settling.size) await Promise.allSettled([...settling.values()].map(a => a.completion));
+    });
     const expireWindow = () => runInDurableObject(t, async (inst, { storage }) => {
       const host = inst as unknown as { rearmAlarm(): Promise<void> };
       const until = await storage.get<number>("subagent_coalesce_until");
@@ -925,12 +929,14 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
       await t.submitWeb("owner", crypto.randomUUID(), "等待全部结果");
       await vi.waitFor(() => expect(seen.child).toHaveLength(4), { timeout: 5_000 });
       await vi.waitFor(async () => expect((await t.chatView("owner")).active).toBe(0));
+      await waitForSettling();
       await runInDurableObject(t, (_, { storage }) => { storage.sql.exec("DELETE FROM extract_queue"); });
       children[0]!.open();
       children[1]!.open();
       await waitReports(2, "when_busy IS NULL");
       await expireWindow();
       await waitReports(2, "status='done'");
+      await waitForSettling();
       children[2]!.open();
       await waitReports(1, "when_busy IS NULL");
       await expireWindow();
@@ -940,6 +946,7 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
       await waitReports(1, "when_busy IS NULL");
       previous.open();
       await waitReports(3, "status='done'");
+      await waitForSettling();
       await runInDurableObject(t, async (inst, { storage }) => {
         const host = inst as unknown as { runtime: Promise<Runtime>; idleWait?: Promise<void> };
         await host.idleWait;
