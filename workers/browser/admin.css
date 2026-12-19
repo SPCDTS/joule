@@ -131,6 +131,9 @@ body.degraded .core-status-pill.is-open { border-color: rgba(255, 90, 54, 0.92);
 .core-status-pip { width: 6px; height: 6px; background: var(--accent); flex-shrink: 0; }
 body.degraded .core-status-pip { background: var(--danger); animation: blinkSquare 1s steps(2, end) infinite; }
 @keyframes blinkSquare { 0%, 49% { opacity: 1; } 50%, 100% { opacity: 0.25; } }
+@keyframes panelRowIn { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes joulePlateDrop { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+.m-stagger { animation: joulePlateDrop 0.24s var(--ease-out) both; animation-delay: calc(var(--row-i, 0) * 42ms); }
 
 .joule-wrap {
   position: relative; width: 260px; height: 175px; display: flex; align-items: center; justify-content: center; pointer-events: auto;
@@ -308,7 +311,6 @@ body.in-module #module-backdrop { opacity: 1; }
 }
 .m-body > * { flex-shrink: 0; }
 #module-stage[data-module="chat"] > .m-body { overflow: hidden; padding: 1px 2px 3px 0; gap: 7px; }
-#module-stage[data-module="chat"] > .m-body > .chat-shell { flex: 1 1 auto; flex-shrink: 1; min-height: 170px; }
 
 #module-stage, #module-stage *, #viewport, .suggest-pop {
   scrollbar-width: thin;
@@ -682,11 +684,6 @@ body.is-live-off .live-dot { background: var(--amber); animation: blinkSquare 1s
 .px-fold > summary { cursor: pointer; font-family: var(--mono); font-size: 11.5px; color: var(--muted); list-style: none; padding: 3px 0; }
 .px-fold > summary::-webkit-details-marker { display: none; }
 .px-fold > summary:hover { color: var(--ink); }
-.chat-shell { display: grid; grid-template-columns: 224px 1fr; gap: 16px; flex: 1 1 auto; min-height: 0; }
-.chat-shell.is-rail-hidden { grid-template-columns: 1fr; }
-.chat-rail { border-right: 1px solid var(--line); padding-right: 10px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; min-height: 0; }
-.chat-rail-group { display: flex; flex-direction: column; gap: 2px; }
-.chat-sub-row { display: flex; align-items: center; gap: 4px; padding-left: 12px; }
 .chat-sub-cancel { border: none; background: transparent; color: var(--muted); cursor: pointer; font-size: 12px; padding: 2px 4px; }
 .chat-sub-cancel:hover { color: #ff9c87; }
 .chat-pane { display: flex; flex-direction: column; gap: 10px; min-width: 0; min-height: 0; }
@@ -973,7 +970,6 @@ body.is-live-off .live-dot { background: var(--amber); animation: blinkSquare 1s
 
 @media (max-width: 1180px) and (min-width: 821px) {
   #module-backdrop, #module-backdrop[data-port] { padding: 10px; }
-  .chat-shell { grid-template-columns: 184px 1fr; gap: 10px; }
   .hw-split { grid-template-columns: 224px 1fr; gap: 10px; }
   .hd-cockpit-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
@@ -1046,8 +1042,6 @@ body.is-live-off .live-dot { background: var(--amber); animation: blinkSquare 1s
   .hw-grid-2, .hw-grid-3, .hw-split { grid-template-columns: minmax(0, 1fr); }
   .hw-grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .mem-dom-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .chat-shell { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 280px; }
-  .chat-rail { flex-shrink: 0; border-right: none; border-bottom: 1px solid var(--line); padding-right: 0; padding-bottom: 8px; max-height: 96px; overflow-y: auto; }
   .chat-pane { flex: 1 1 auto; min-height: 180px; }
   .m-split, .trace-split { grid-template-columns: minmax(0, 1fr); }
   .m-split-side { border-right: none; border-bottom: 1px solid var(--line); padding-right: 0; padding-bottom: 8px; max-height: 140px; }
@@ -1055,7 +1049,7 @@ body.is-live-off .live-dot { background: var(--amber); animation: blinkSquare 1s
 
 @media (prefers-reduced-motion: reduce) {
   .core-status-pip, .diag-cell.degraded .diag-pip, .obj-pip, .hw-pulse-dot { animation: none !important; }
-  .command-box.is-typing .command-underline::after, .suggest-item.stagger-in, .event-chip { animation: none !important; }
+  .command-box.is-typing .command-underline::after, .suggest-item.stagger-in, .event-chip, .m-stagger, .m-inline-detail, .stage-joule-reply { animation: none !important; }
   *, *::before, *::after { transition-duration: 0.01ms !important; }
 }
 .sb-img-preview-meta { font-family: var(--mono); font-size: 11px; color: var(--muted); }

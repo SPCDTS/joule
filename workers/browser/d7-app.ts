@@ -1615,7 +1615,7 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
     const retUy = -iconUy;
     const deg = ((Math.atan2(retUy, retUx) * 180) / Math.PI + 360) % 360;
     const arrows = ["→", "↘", "↓", "↙", "←", "↖", "↑", "↗"];
-    const arrow = arrows[Math.round(deg / 45) % 8]!;
+    let arrow = arrows[Math.round(deg / 45) % 8]!;
 
     const targetScale = mob ? 0.31 : 0.44;
     let port: DockPort;
@@ -1662,6 +1662,9 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
         jx = viewW - M - 48;
         jy = 27;
       }
+    }
+    if (id === "chat") {
+      arrow = port === "top-right" ? "↙" : port === "top-left" ? "↘" : arrow;
     }
 
     const sjx = jx - M;
@@ -1987,7 +1990,9 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
       const jcy = jRect.top + jRect.height * 0.5;
       const port = cs.dock.port || (moduleStage.dataset.port as DockPort) || computeStagePort(activeModule);
       let bx: number;
-      if (port.includes("left")) {
+      if (activeModule === "chat" && port === "top-right") {
+        bx = Math.max(2, Math.round(jRect.left - bw - 2));
+      } else if (port.includes("left")) {
         bx = Math.max(2, Math.round(jRect.left - bw + 2));
       } else if (port.includes("right")) {
         bx = Math.min(viewW - bw - 2, Math.round(jRect.right - 2));
@@ -2679,7 +2684,6 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
     if (!activeModule) return;
     const prevBodyTop = moduleStage.querySelector(":scope > .m-body")?.scrollTop || 0;
     const prevStreamTop = moduleStage.querySelector("#chat-stream-box")?.scrollTop || 0;
-    const prevRailTop = moduleStage.querySelector(".chat-rail")?.scrollTop || 0;
     const prevTraceTop = moduleStage.querySelector(".trace-tree")?.scrollTop || 0;
     const prevPolicyTop = moduleStage.querySelector(".policy-matrix")?.scrollTop || 0;
     const prevFillTop = moduleStage.querySelector(".m-body > .hw-fill")?.scrollTop || 0;
@@ -2709,8 +2713,6 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
     } else if (newStream && prevStreamTop > 0) {
       newStream.scrollTop = prevStreamTop;
     }
-    const newRail = moduleStage.querySelector(".chat-rail");
-    if (newRail && prevRailTop > 0) newRail.scrollTop = prevRailTop;
     const newTrace = moduleStage.querySelector(".trace-tree");
     if (newTrace && prevTraceTop > 0) newTrace.scrollTop = prevTraceTop;
     const newPolicy = moduleStage.querySelector(".policy-matrix");
@@ -3126,7 +3128,7 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
       if (!activeModule) return;
       let cur: Element | null = e.target instanceof Element ? e.target : null;
       while (cur && cur !== moduleBackdrop) {
-        if (cur.matches(".chat-stream, .trace-tree, .chat-rail, .hw-workbench-side, .hw-workbench-main, .m-scroll-pane, .policy-matrix, .m-split-side, .hw-bay, .hw-fill, .m-body, .hd-table-wrap, .hd-col, textarea, pre")) {
+        if (cur.matches(".chat-stream, .trace-tree, .trace-detail-pane, .hw-workbench-side, .hw-workbench-main, .m-scroll-pane, .policy-matrix, .m-split-side, .hw-bay, .hw-fill, .m-body, .hd-table-wrap, .hd-col, textarea, pre")) {
           const canDown = e.deltaY > 0 && cur.scrollTop + cur.clientHeight < cur.scrollHeight - 1;
           const canUp = e.deltaY < 0 && cur.scrollTop > 1;
           if (canDown || canUp) return;
@@ -3323,6 +3325,43 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
     if (e.key === "Escape") {
       if (state.envMenuOpen) { state.envMenuOpen = false; envPop.classList.remove("open"); envPop.hidden = true; return; }
       if (suggestVisible) { e.preventDefault(); hideSuggestions(); return; }
+      if (activeModule === "chat") {
+        if (state.chat.resetArmedAt !== null) {
+          e.preventDefault();
+          state.chat.resetArmedAt = null;
+          scheduleActiveRefresh(true);
+          return;
+        }
+        const openSubPop = moduleStage.querySelector<HTMLDetailsElement>("details.chat-sub-pop[open]");
+        if (openSubPop) {
+          e.preventDefault();
+          openSubPop.open = false;
+          return;
+        }
+        if (state.chat.activeTraceTurnId !== null) {
+          e.preventDefault();
+          state.chat.activeTraceTurnId = null;
+          state.chat.selectedSpanId = null;
+          scheduleActiveRefresh(true);
+          return;
+        }
+        if (state.chat.viewingSubagentId !== null) {
+          e.preventDefault();
+          state.chat.viewingSubagentId = null;
+          state.chat._scrollToBottom = true;
+          state.chat._followBottom = true;
+          scheduleActiveRefresh(true);
+          return;
+        }
+        if (state.chat.historyOpen) {
+          e.preventDefault();
+          state.chat.historyOpen = false;
+          state.chat._scrollToBottom = true;
+          state.chat._followBottom = true;
+          scheduleActiveRefresh(true);
+          return;
+        }
+      }
       if (activeModule) { e.preventDefault(); returnToHub(); }
     }
   });

@@ -171,6 +171,7 @@ function seedSubtreeBaselines(root: ParentNode): void {
 
 const KEY_ATTRS = [
   "data-turn",
+  "data-msg-id",
   "data-req-id",
   "data-commitment-id",
   "data-mem-id",
@@ -564,7 +565,7 @@ function getIdentityMeta(id: string, state: D7State): { name: string; badge: str
   const curThread = state.chat.threads.find((t) => t.key === state.chat.activeThread);
   const map: Record<string, { name: string; badge: string; tone: "green" | "amber" | "red" | "muted" }> = {
     chat: {
-      name: state.chat.viewingSubagentId ? `子任务 · ${state.chat.viewingSubagentId}` : (curThread?.name || "对话"),
+      name: state.chat.viewingSubagentId ? `子任务 · ${state.chat.viewingSubagentId.slice(0, 8)}` : (curThread?.name || "对话"),
       badge: state.chat.viewingSubagentId ? "只读" : state.liveConnected ? "LIVE" : "轮询",
       tone: state.chat.turnRunning || state.chat.compacting || state.chat.switchCompacting ? "amber" : "green",
     },

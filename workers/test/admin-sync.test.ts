@@ -1,7 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ADMIN_CSRF_HEADER, api, writeToken } from "../browser/api";
-import { createInitialState, type D7State } from "../browser/d7-state";
+import { createInitialState, type ChatMessageItem, type D7State } from "../browser/d7-state";
 import { createD7Sync } from "../browser/d7-sync";
+import {
+  formatChatProse,
+  parseChatCard,
+  parseExternalEventBatch,
+  parseGitHubRef,
+  summarizeArchiveEntry,
+} from "../browser/modules/chat-cards";
 import { runtimeHooks } from "../browser/state";
 
 class MockWebSocket {
@@ -489,5 +496,459 @@ describe("admin d7-sync and api session state machine", () => {
     } finally {
       await sync.performLogout();
     }
+  });
+
+  it("维护会话首屏 loadedThreads 状态，sendChat 立即插入乐观消息并在失败时回滚草稿", async () => {
+    const initialLoad = Promise.withResolvers<Response>();
+    const postReq = Promise.withResolvers<Response>();
+    let chatFetchRound = 0;
+    let shouldFailPost = false;
+
+    const { sync, state, toasts, calls } = setupHarness("chat", (key) => {
+      if (key.startsWith("GET /admin/threads/owner/chat")) {
+        chatFetchRound++;
+        if (chatFetchRound === 1) return initialLoad.promise;
+        if (chatFetchRound === 2) {
+          return Response.json({
+            active: 0,
+            delta: false,
+            messages: [{ id: "srv:0", source: "web", role: "user", name: "主人 (Web)", text: "历史消息", at: 1000, assets: [], status: "done", turnId: "t0" }],
+          });
+        }
+        return Response.json({
+          active: 1,
+          delta: false,
+          messages: [
+            { id: "srv:0", source: "web", role: "user", name: "主人 (Web)", text: "历史消息", at: 1000, assets: [], status: "done", turnId: "t0" },
+            { id: "web:authoritative", source: "web", role: "user", name: "主人 (Web)", text: "立即发射", at: 2000, assets: [], status: "queued", turnId: "t1" },
+          ],
+        });
+      }
+      if (key === "POST /admin/threads/owner/chat") {
+        if (shouldFailPost) return new Response(JSON.stringify({ error: "busy" }), { status: 409, headers: { "Content-Type": "application/json" } });
+        return postReq.promise;
+      }
+    });
+
+    expect(state.chat.loadedThreads.owner).toBeUndefined();
+    expect(state.chat.loadingThread).toBeNull();
+
+    const firstLoad = sync.loadChatThread("owner");
+    expect(state.chat.loadingThread).toBe("owner");
+    initialLoad.resolve(
+      Response.json({
+        active: 0,
+        delta: false,
+        messages: [{ id: "srv:0", source: "web", role: "user", name: "主人 (Web)", text: "历史消息", at: 1000, assets: [], status: "done", turnId: "t0" }],
+      }),
+    );
+    await firstLoad;
+    expect(state.chat.loadedThreads.owner).toBe(true);
+    expect(state.chat.loadingThread).toBeNull();
+    expect(state.chat.messagesByThread.owner).toHaveLength(1);
+
+    state.chat.drafts.owner = "  立即发射  ";
+    state.chat._scrollToBottom = false;
+    state.chat._followBottom = false;
+
+    const sendPromise = sync.sendChat("  立即发射  ");
+    expect(state.chat.sending).toBe(true);
+    expect(state.chat.drafts.owner).toBe("");
+    expect(state.chat.turnRunning).toBe(true);
+    expect(state.chat._scrollToBottom).toBe(true);
+    expect(state.chat._followBottom).toBe(true);
+    const optMsg = state.chat.messagesByThread.owner?.at(-1);
+    expect(optMsg).toMatchObject({
+      source: "web",
+      role: "user",
+      name: "主人 (Web)",
+      status: "sending",
+      text: "立即发射",
+      optimistic: true,
+    });
+    expect(optMsg?.id.startsWith("opt:")).toBe(true);
+
+    await sync.sendChat("并发重复点击应被忽略");
+    expect(calls.filter((c) => c.key === "POST /admin/threads/owner/chat")).toHaveLength(1);
+
+    await sync.loadChatThread("owner");
+    expect(state.chat.messagesByThread.owner?.map((m) => m.text)).toEqual(["历史消息", "立即发射"]);
+    expect(state.chat.messagesByThread.owner?.some((m) => m.optimistic)).toBe(true);
+
+    postReq.resolve(Response.json({ accepted: true }, { status: 202 }));
+    await sendPromise;
+    expect(state.chat.sending).toBe(false);
+    expect(state.chat.messagesByThread.owner?.some((m) => m.optimistic)).toBe(false);
+    expect(state.chat.messagesByThread.owner?.map((m) => m.id)).toEqual(["srv:0", "web:authoritative"]);
+
+    shouldFailPost = true;
+    state.chat.turnRunning = false;
+    await sync.sendChat("失败需恢复草稿");
+    expect(state.chat.sending).toBe(false);
+    expect(state.chat.drafts.owner).toBe("失败需恢复草稿");
+    expect(state.chat.turnRunning).toBe(false);
+    expect(state.chat.messagesByThread.owner?.some((m) => m.optimistic)).toBe(false);
+    expect(toasts.some((t) => t.isErr)).toBe(true);
+  });
+});
+
+describe("chat-cards parsers, prose formatter, and archive summarizer", () => {
+  const makeMsg = (overrides: Partial<ChatMessageItem>): ChatMessageItem => ({
+    id: "m-1",
+    source: "web",
+    role: "user",
+    at: "12:00:00",
+    text: "",
+    ...overrides,
+  });
+
+  it("解析 GitHub 引用 URL 并拒绝非法路径段", () => {
+    expect(parseGitHubRef("https://github.com/SPCDTS/joule/pull/300")).toEqual({
+      repo: "SPCDTS/joule",
+      kind: "pull",
+      numberOrSha: "300",
+      label: "SPCDTS/joule · PR #300",
+      url: "https://github.com/SPCDTS/joule/pull/300",
+    });
+    expect(parseGitHubRef("https://github.com/SPCDTS/joule/issues/293#issuecomment-100")).toEqual({
+      repo: "SPCDTS/joule",
+      kind: "issues",
+      numberOrSha: "293",
+      commentKind: "讨论评论",
+      label: "SPCDTS/joule · Issue #293 · 讨论评论",
+      url: "https://github.com/SPCDTS/joule/issues/293#issuecomment-100",
+    });
+    expect(parseGitHubRef("https://github.com/SPCDTS/joule/pull/300#pullrequestreview-55")?.commentKind).toBe("评审");
+    expect(parseGitHubRef("https://github.com/SPCDTS/joule/pull/300#discussion_r77")?.commentKind).toBe("行内评论");
+    expect(parseGitHubRef("https://github.com/SPCDTS/joule/actions/runs/987654")).toMatchObject({
+      kind: "runs",
+      numberOrSha: "987654",
+      label: "SPCDTS/joule · Run #987654",
+    });
+    expect(parseGitHubRef("https://github.com/SPCDTS/joule/commit/5f3a501890abcdef1234567890abcdef12345678")).toMatchObject({
+      kind: "commit",
+      numberOrSha: "5f3a501",
+      label: "SPCDTS/joule · Commit 5f3a501",
+    });
+    expect(parseGitHubRef("https://github.com/SPCDTS/joule/releases")).toMatchObject({
+      kind: "releases",
+      label: "SPCDTS/joule · Releases",
+    });
+    expect(parseGitHubRef("https://github.com/SPCDTS/joule")).toMatchObject({
+      kind: "repo",
+      label: "SPCDTS/joule",
+    });
+    expect(parseGitHubRef("https://github.com/SPCDTS/..")).toBeUndefined();
+    expect(parseGitHubRef("https://github.com/./joule")).toBeUndefined();
+    expect(parseGitHubRef("http://github.com/SPCDTS/joule/pull/1")).toBeUndefined();
+    expect(parseGitHubRef("https://evil.example/SPCDTS/joule/pull/1")).toBeUndefined();
+  });
+
+  it("支持全角与半角外部事件批次解析，折叠长邮件 ID 并剥离尾部说明", () => {
+    const ghText = [
+      "[外部事件] github · 事件 3 件 · 12-08 13:26（北京时间）",
+      "1. ref=https://github.com/SPCDTS/joule/pull/300 · octocat · 主题：SPCDTS/joule: Upgrade chat · 12-08 13:25",
+      "   opened",
+      "2. ref=https://github.com/SPCDTS/joule/pull/300#pullrequestreview-12 · reviewer · 主题：SPCDTS/joule: Upgrade chat · 12-08 13:24",
+      "   submitted changes_requested: 请补充边界单测",
+      "3. ref=https://github.com/SPCDTS/joule/commit/5f3a501890abcdef · octocat · 主题：Push refs/heads/main · 12-08 13:20",
+      "   Repository push",
+      "[另有 4 件未展开]",
+      "[说明] 这是外部事件，不是用户消息。",
+    ].join("\n");
+
+    const ghBatch = parseExternalEventBatch("github", ghText);
+    expect(ghBatch).toBeDefined();
+    expect(ghBatch?.isMail).toBe(false);
+    expect(ghBatch?.count).toBe(3);
+    expect(ghBatch?.extra).toBe(4);
+    expect(ghBatch?.items[0]).toMatchObject({
+      actor: "octocat",
+      actionTag: "opened",
+      gh: { kind: "pull", numberOrSha: "300", label: "SPCDTS/joule · PR #300" },
+    });
+    expect(ghBatch?.items[1]).toMatchObject({
+      actor: "reviewer",
+      actionTag: "Request Changes",
+      summary: "请补充边界单测",
+      gh: { commentKind: "评审" },
+    });
+    expect(ghBatch?.items[2]?.actionTag).toBe("Repository push");
+
+    const outlookHalfwidth = [
+      "[外部事件] outlook · 新邮件 1 件 · 12-08 14:05 (北京时间)",
+      "1. ref=AAkALgAAAAAAHYQDEapmEc2byACqAC-EWg0A987654 · boss@example.com · 主题: 季度预算审批 · 12-08 14:02",
+      "   Approved budget for Q1, please proceed.",
+      "[说明] 这是外部事件",
+    ].join("\n");
+
+    const mailBatch = parseExternalEventBatch("outlook", outlookHalfwidth);
+    expect(mailBatch).toBeDefined();
+    expect(mailBatch?.isMail).toBe(true);
+    expect(mailBatch?.heading).toBe("新邮件");
+    expect(mailBatch?.items[0]).toMatchObject({
+      actor: "boss@example.com",
+      title: "季度预算审批",
+      shortRef: "AAkALgAA…987654",
+      summary: "Approved budget for Q1, please proceed.",
+    });
+    expect(mailBatch?.items[0]?.actionTag).toBeUndefined();
+
+    const fromPreBatch = parseExternalEventBatch("github", "", {
+      source: "github",
+      count: 1,
+      items: [
+        {
+          ref: "https://github.com/SPCDTS/joule/pull/301",
+          actor: "bot",
+          title: "Release",
+          time: "12-08 15:00",
+          summary: "submitted approved: Ship it",
+        },
+      ],
+    });
+    expect(fromPreBatch?.items[0]).toMatchObject({
+      actionTag: "Approved",
+      summary: "Ship it",
+      gh: { label: "SPCDTS/joule · PR #301" },
+    });
+  });
+
+  it("parseChatCard 覆盖邮件、子任务报告与巡检、定时任务、承诺、提案、Agent 通信与告警", () => {
+    const outlookNonBatch = parseChatCard(
+      makeMsg({ source: "outlook", role: "user", name: "事件来源", text: "外部事件已进入模型" }),
+    );
+    expect(outlookNonBatch).toEqual({
+      kind: "inbound_mail",
+      sender: "事件来源",
+      body: "外部事件已进入模型",
+    });
+
+    const jouleMail = parseChatCard(
+      makeMsg({
+        source: "mail",
+        role: "user",
+        name: "Mail",
+        text: "收到来自 alice@example.com 寄给 me@joule.test 的邮件（主题：合同定稿）：\n\n请查阅附件定稿。",
+      }),
+    );
+    expect(jouleMail).toEqual({
+      kind: "inbound_mail",
+      sender: "alice@example.com",
+      subject: "合同定稿",
+      body: "请查阅附件定稿。",
+    });
+
+    const subDone = parseChatCard(
+      makeMsg({
+        source: "subagent",
+        role: "user",
+        text: "[子 agent 完成] id=a1b2c3d4-e5f6-7890-abcd-ef1234567890 任务：重构卡片解析器\n【结果】已完成全部解析器单测\n详细输出正文",
+      }),
+    );
+    expect(subDone).toEqual({
+      kind: "subagent_report",
+      report: {
+        statusLabel: "任务完成",
+        rawTag: "[子 agent 完成]",
+        tone: "ok",
+        subagentId: "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+        shortId: "a1b2c3d4",
+        task: "重构卡片解析器",
+        calloutKind: "结果",
+        calloutText: "已完成全部解析器单测",
+        body: "详细输出正文",
+      },
+    });
+
+    const subWatch = parseChatCard(
+      makeMsg({
+        source: "subagent",
+        role: "user",
+        text: "[子 agent 疑似停滞] id=deadbeef-0000-4000-8000-000000000000 任务：长耗时构建\n已运行 8 分钟；最近活动：6 分钟前",
+      }),
+    );
+    expect(subWatch).toMatchObject({
+      kind: "subagent_report",
+      report: {
+        statusLabel: "疑似停滞",
+        rawTag: "[子 agent 疑似停滞]",
+        tone: "err",
+        shortId: "deadbeef",
+      },
+    });
+
+    const sched = parseChatCard(
+      makeMsg({
+        source: "schedule",
+        role: "user",
+        text: [
+          "[定时任务] 晨间巡检 · 计划时间 12-09 08:30（北京时间）· 农历冬月初九 第 12 次 · 创建者 owner · 目标会话 qq:group:12345",
+          "检查昨日错误日志并汇总。",
+          "[最近运行] 12-08 08:30 sent",
+          "[说明] 这是定时任务，不是用户消息。需要通知主人时省略 target 调用 send_message(final:true)。",
+        ].join("\n"),
+      }),
+    );
+    expect(sched).toEqual({
+      kind: "schedule",
+      schedule: {
+        name: "晨间巡检",
+        planTime: "12-09 08:30",
+        lunarHint: "农历冬月初九",
+        ordinal: "12",
+        creator: "owner",
+        targetHint: "目标会话 qq:group:12345",
+        prompt: "检查昨日错误日志并汇总。",
+        recentRuns: "12-08 08:30 sent",
+      },
+    });
+
+    const commitment = parseChatCard(
+      makeMsg({
+        source: "schedule",
+        role: "user",
+        text: "[到期承诺提醒] 承诺 #99887766「续费域名」已到期，请评估执行或主动提醒主人。\n详情：核对 Cloudflare 账单\n[说明] 内部说明",
+      }),
+    );
+    expect(commitment).toEqual({
+      kind: "commitment",
+      commitment: {
+        shortId: "99887766",
+        title: "续费域名",
+        body: "已到期，请评估执行或主动提醒主人。",
+        detail: "核对 Cloudflare 账单",
+      },
+    });
+
+    const proposal = parseChatCard(
+      makeMsg({
+        source: "schedule",
+        role: "user",
+        text: "[提案已批准] 主人已批准提案 ID=f0e1d2c3-1111-2222-3333-444455556666（动作：mail_send，摘要：发送回执，已审参数：{\"note\":\"测试（一）\"}）。如仍需执行该动作，请按原参数重新调用 mail_send。",
+      }),
+    );
+    expect(proposal).toEqual({
+      kind: "proposal",
+      proposal: {
+        proposalId: "f0e1d2c3-1111-2222-3333-444455556666",
+        shortId: "f0e1d2c3",
+        action: "mail_send",
+        summary: "发送回执",
+        payload: "{\"note\":\"测试（一）\"}",
+        note: "如仍需执行该动作，请按原参数重新调用 mail_send。",
+      },
+    });
+
+    expect(
+      parseChatCard(makeMsg({ source: "agent-out", role: "assistant", name: "→ peer-alpha", status: "accepted", text: "你好" })),
+    ).toEqual({
+      kind: "agent_comm",
+      direction: "out",
+      peer: "→ peer-alpha",
+      receiptLabel: "已入箱",
+      receiptTone: "ok",
+      body: "你好",
+    });
+    expect(
+      parseChatCard(makeMsg({ source: "agent-in", role: "user", name: "peer-beta", status: "duplicate", text: "同步请求" })),
+    ).toMatchObject({
+      kind: "agent_comm",
+      direction: "in",
+      receiptLabel: "重复投递",
+      receiptTone: "warn",
+    });
+    expect(
+      parseChatCard(makeMsg({ source: "agent-out", role: "assistant", status: "unconfirmed", text: "未知" })),
+    ).toMatchObject({ receiptLabel: "未确认", receiptTone: "warn" });
+    expect(
+      parseChatCard(makeMsg({ source: "agent-out", role: "assistant", status: "failed", text: "失败" })),
+    ).toMatchObject({ receiptLabel: "投递失败", receiptTone: "err" });
+
+    expect(
+      parseChatCard(makeMsg({ source: "qq", role: "assistant", text: "[运行告警] Bridge 连接中断" })),
+    ).toEqual({
+      kind: "standard",
+      isSystem: false,
+      alertTag: "运行告警",
+      body: "Bridge 连接中断",
+    });
+  });
+
+  it("formatChatProse 渲染 Markdown 结构、QQ 媒体标签并严格转义 XSS", () => {
+    const md = [
+      "### 核心进展",
+      "请核对 **关键指标** 与 `d7-sync.ts`，详见 [PR #300](https://github.com/SPCDTS/joule/pull/300) 或 https://example.com/docs）。",
+      "",
+      "- 列表项一",
+      "- 列表项二",
+      "",
+      "1. 步骤一",
+      "2. 步骤二",
+      "",
+      "> 引用提示",
+      "",
+      "```ts",
+      "const ok = a < b && c > d;",
+      "```",
+    ].join("\n");
+
+    const html = formatChatProse(md);
+    expect(html).toContain('<h4 class="chat-prose-h">核心进展</h4>');
+    expect(html).toContain("<strong>关键指标</strong>");
+    expect(html).toContain('<code class="chat-inline-code">d7-sync.ts</code>');
+    expect(html).toContain('<a class="chat-ext-link" href="https://github.com/SPCDTS/joule/pull/300" target="_blank" rel="noopener noreferrer">PR #300</a>');
+    expect(html).toContain('<a class="chat-ext-link" href="https://example.com/docs" target="_blank" rel="noopener noreferrer">https://example.com/docs</a>）。');
+    expect(html).toContain('<ul class="chat-prose-list"><li>列表项一</li><li>列表项二</li></ul>');
+    expect(html).toContain('<ol class="chat-prose-list"><li>步骤一</li><li>步骤二</li></ol>');
+    expect(html).toContain('<blockquote class="chat-prose-quote">引用提示</blockquote>');
+    expect(html).toContain('<div class="chat-code-wrap"><div class="chat-code-head"><span>ts</span></div><pre class="chat-code"><code>const ok = a &lt; b &amp;&amp; c &gt; d;</code></pre></div>');
+
+    const qqHtml = formatChatProse("收到 [image] 与 [record] 还有 [forward]", { qqMedia: true });
+    expect(qqHtml).toContain('<span class="chat-media-chip" title="[image]">图片</span>');
+    expect(qqHtml).toContain('<span class="chat-media-chip" title="[record]">语音</span>');
+    expect(qqHtml).toContain('<span class="chat-media-chip" title="[forward]">合并转发</span>');
+    expect(formatChatProse("普通文本 [image]", { qqMedia: false })).not.toContain("chat-media-chip");
+
+    const xss = formatChatProse('<img src=x onerror="alert(1)"> [点我](javascript:alert(1)) https://safe.test/"onclick="evil()');
+    expect(xss).not.toContain("<img");
+    expect(xss).not.toContain('href="javascript:');
+    expect(xss).not.toContain('"onclick=');
+    expect(xss).toContain("&lt;img src=x onerror=&quot;alert(1)&quot;&gt;");
+  });
+
+  it("summarizeArchiveEntry 映射角色标签、剥离 Turn Context 并限制预览长度", () => {
+    const userSummary = summarizeArchiveEntry({
+      id: 10,
+      kind: "pi.user",
+      reset: false,
+      messages: [
+        {
+          role: "user",
+          text: "请帮我检查最近的部署日志并整理成三点摘要，确认没有任何遗漏的告警项与慢查询问题，然后同步到群里\n\n<turn-context>\n<time>2026-12-20</time>\n</turn-context>",
+        },
+      ],
+    });
+    expect(userSummary.kindLabel).toBe("用户输入");
+    expect(userSummary.toneClass).toBe("is-user");
+    expect(userSummary.roleSummary).toBe("user");
+    expect(userSummary.preview).not.toContain("turn-context");
+    expect(userSummary.preview.length).toBeLessThanOrEqual(72);
+
+    const toolSummary = summarizeArchiveEntry({
+      id: 11,
+      kind: "pi.tool-result",
+      reset: false,
+      messages: [{ role: "toolResult", toolName: "send_message", text: "ok [Turn Context] secret" }],
+    });
+    expect(toolSummary).toEqual({
+      kindLabel: "工具结果",
+      toneClass: "is-tool",
+      roleSummary: "send_message",
+      preview: "ok",
+    });
+
+    expect(summarizeArchiveEntry({ id: 12, kind: "pi.assistant", reset: false, messages: [{ role: "assistant", text: "已完成" }] }).kindLabel).toBe("Joule 回复");
+    expect(summarizeArchiveEntry({ id: 13, kind: "pi.system", reset: false, messages: [{ role: "system", text: "初始化" }] }).kindLabel).toBe("系统记录");
   });
 });

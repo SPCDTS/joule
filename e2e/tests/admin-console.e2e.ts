@@ -359,6 +359,11 @@ test('跨通道消息贴底与上翻发消息回底、子任务历史检视、�
     await waitForModuleReady(browser, 'chat');
     await expect(browser.locator('#chat-stream-box')).toContainText('演示群跨端消息-');
     await expect(browser.locator('.chat-src-badge.is-qq').first()).toHaveText('IM');
+    await expect(browser.locator('#joule-dock-arrow')).toHaveText('↙');
+    assert.equal(await browser.evaluate(() => {
+      const r = document.getElementById('joule-dock-badge')?.getBoundingClientRect();
+      return Boolean(r && r.left >= 2 && r.right <= window.innerWidth - 2);
+    }), true);
     await assertChatAtBottom(browser, '进入主人会话');
 
     await browser.evaluate(() => { location.hash = '#v=diag'; });
@@ -386,9 +391,22 @@ test('跨通道消息贴底与上翻发消息回底、子任务历史检视、�
     await expect(browser.locator(subSpawnTurn)).toBeVisible();
     await assertChatAtBottom(browser, '上翻状态下发送消息后重新贴底');
     await expect(browser.locator(`.chat-turn:has(.chat-body:has-text("[子 agent 完成]")) .chat-message.assistant[data-source="web"] .chat-body:has-text("子任务回报:${subMarker}")`)).toBeVisible({ timeout: 30_000 });
+    assert.deepEqual(await browser.evaluate(() => {
+      const reportCard = document.querySelector('.chat-msg.chat-card-subagent');
+      const reportTurn = reportCard?.closest('.chat-turn');
+      return {
+        isSystem: Boolean(reportCard?.classList.contains('is-system') && !reportCard.classList.contains('is-user')),
+        nodes: reportTurn ? [...reportTurn.querySelectorAll('.chat-turn-node')].map(n => n.textContent?.trim()) : [],
+      };
+    }), { isSystem: true, nodes: ['01', '02'] });
 
-    await openDrawerFor(browser, '[data-sub-pick]');
-    await Promise.all([browser.waitForResponse({ method: 'GET', url: '**/admin/subagents/*/history*' }), browser.locator('[data-sub-pick]').first().click()]);
+    await browser.locator('#chat-sub-pop > summary').click();
+    assert.equal(await browser.evaluate(() => Boolean(document.getElementById('chat-sub-pop')?.hasAttribute('open'))), true);
+    await browser.locator('#chat-input').click();
+    assert.equal(await browser.evaluate(() => Boolean(document.getElementById('chat-sub-pop')?.hasAttribute('open'))), false);
+    await browser.locator('#chat-sub-pop > summary').click();
+    await Promise.all([browser.waitForResponse({ method: 'GET', url: '**/admin/subagents/*/history*' }), browser.locator('#chat-sub-pop [data-sub-pick]').first().click()]);
+    assert.equal(await browser.evaluate(() => Boolean(document.getElementById('chat-sub-pop')?.hasAttribute('open'))), false);
     await expect(browser.locator('#chat-back-parent')).toBeVisible();
     await expect(browser.locator('[data-scroll-key="subagent-stream"]')).toContainText(`子任务结果:${subMarker}`);
     await browser.locator('#chat-back-parent').click();
@@ -408,14 +426,28 @@ test('跨通道消息贴底与上翻发消息回底、子任务历史检视、�
 
     await browser.locator(`${subSpawnTurn} .chat-turn-link`).click();
     await expect(browser.locator('#trace-tree .execution-node').first()).toBeVisible();
+    assert.equal(await browser.evaluate(() => {
+      const mainRect = document.querySelector('.chat-stage-main')?.getBoundingClientRect();
+      const drawerRect = document.querySelector('.chat-trace-drawer')?.getBoundingClientRect();
+      const sendBtn = document.getElementById('chat-send');
+      const sendRect = sendBtn?.getBoundingClientRect();
+      const hit = sendRect ? document.elementFromPoint(sendRect.left + sendRect.width / 2, sendRect.top + sendRect.height / 2) : null;
+      return Boolean(mainRect && drawerRect && sendBtn && mainRect.right <= drawerRect.left && (hit === sendBtn || sendBtn.contains(hit)));
+    }), true);
     const allNodes = await browser.locator('#trace-tree .execution-node').count();
     await browser.locator('#trace-issues').click();
     await expect(browser.locator('#trace-tree .execution-node')).toHaveCount(1);
     assert.ok(allNodes > 1);
     await browser.locator('[data-trace-node="tool-unk"]').click();
     await expect(browser.locator('.trace-detail-pane')).toContainText('mayHaveSideEffects');
-    await browser.locator('#trace-close').click();
+    await browser.locator('#chat-reset').click();
+    await expect(browser.locator('#chat-reset')).toHaveText('确认清空');
+    await browser.keyboard.press('Escape');
+    await expect(browser.locator('#chat-reset')).toHaveText('归档清空');
+    await expect(browser.locator('#trace-tree')).toHaveCount(1);
+    await browser.keyboard.press('Escape');
     await expect(browser.locator('#trace-tree')).toHaveCount(0);
+    assert.equal(await browser.evaluate(() => document.body.classList.contains('in-module')), true);
 
     await browser.route('**/admin/threads/owner/history*', async route => {
       const isSecond = new URL(route.request.url).searchParams.get('cursor') === 'cur-2';
