@@ -12,5 +12,5 @@
     "isolatedModules": true,
     "verbatimModuleSyntax": true
   },
-  "include": ["browser/**/*.ts", "../site/**/*.ts", "test/chat-navigation-layout.test.ts"]
+  "include": ["browser/**/*.ts", "../site/**/*.ts", "test/admin-sync.test.ts", "test/chat-navigation-layout.test.ts"]
 }

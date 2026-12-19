@@ -14,5 +14,5 @@
     "types": ["@cloudflare/vitest-plugin/types"]
   },
   "include": ["src/**/*.ts", "tail-consumer/src/**/*.ts", "test/**/*.ts", "evals/**/*.ts", "vitest.config.ts", "worker-configuration.d.ts"],
-  "exclude": ["test/chat-navigation-layout.test.ts"]
+  "exclude": ["test/admin-sync.test.ts", "test/chat-navigation-layout.test.ts"]
 }
