@@ -46,7 +46,7 @@ button, input, select { font: inherit; color: inherit; }
 
 /* Synchronized Square-Dot Pixel Grid */
 #viewport {
-  position: absolute; inset: 0; overflow: hidden; cursor: grab; touch-action: none;
+  position: absolute; inset: 0; overflow: clip; cursor: grab; touch-action: none;
   background-image: radial-gradient(circle, rgba(136, 148, 170, 0.115) 1.15px, transparent 1.25px);
   background-size: 22px 22px; background-position: 0 0;
 }
