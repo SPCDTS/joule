@@ -174,7 +174,7 @@ export interface RequestItem {
   inTok: number;
   outTok: number;
   cacheRead: number;
-  costUsd: number;
+  costUsd: number | null;
   turnId: string | null;
   tools: string[];
   io: string;
@@ -189,7 +189,8 @@ export interface UsageModelStat {
   requests: number;
   inputTokens: number;
   outputTokens: number;
-  costUsd: number;
+  costUsd: number | null;
+  costMeasured?: number;
 }
 
 export interface DeliveryItemView {
@@ -557,6 +558,9 @@ export interface D7State {
     failedCount: number;
     detailUtilization: number;
     costUsd: string;
+    costValue: number | null;
+    costMeasured: number;
+    costRequests: number;
     models: UsageModelStat[];
     requests: RequestItem[];
   };
@@ -958,7 +962,10 @@ export function createInitialState(): D7State {
       p95Ms: 0,
       failedCount: 0,
       detailUtilization: 0,
-      costUsd: "$0.00",
+      costUsd: "—",
+      costValue: null,
+      costMeasured: 0,
+      costRequests: 0,
       models: [],
       requests: [],
     },

@@ -548,4 +548,21 @@ describe("observability, requests ledger, diagnostics and tail worker", () => {
     expect(ep3Body.observations.find(o => o.id === ep3Tool)?.dispatchActor).toBe(subB);
     expect(ep3Body.observations.find(o => o.id === to3Tool)?.dispatch).toBe(`subagent-report:${subB}:timeout@2000`);
   });
+
+  it("distinguishes unpriced, partially priced and zero-cost usage by model", async () => {
+    const store = env.REQUESTS.getByName("main");
+    for (const [model, costs, expected] of [
+      ["unpriced", [null], { requests: 1, costUsd: null, costMeasured: 0 }],
+      ["mixed", [null, 0.25], { requests: 2, costUsd: 0.25, costMeasured: 1 }],
+      ["zero", [0], { requests: 1, costUsd: 0, costMeasured: 1 }],
+    ] as const) {
+      for (const costUsd of costs) {
+        const detail = makeDetail(crypto.randomUUID());
+        await store.record({ ...detail, request: { ...detail.request, provider: "pricing", model, costUsd } });
+      }
+      const response = await adminReq("GET", `/admin/usage?model=pricing/${model}`);
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ summary: expected, models: [{ model: `pricing/${model}`, ...expected }] });
+    }
+  });
 });

@@ -35,7 +35,8 @@ function fmtLatency(ms: number): string {
   return `${(ms / 60_000).toFixed(1)}m`;
 }
 
-function fmtCost(usd: number): string {
+function fmtCost(usd: number | null): string {
+  if (usd === null || !Number.isFinite(usd)) return "—";
   if (usd <= 0) return "$0.00";
   if (usd < 0.01) return `$${usd.toFixed(4)}`;
   return `$${usd.toFixed(2)}`;
@@ -44,11 +45,14 @@ function fmtCost(usd: number): string {
 function deriveModels(requests: readonly RequestItem[]): UsageModelStat[] {
   const grouped = new Map<string, UsageModelStat>();
   for (const r of requests) {
-    const cur = grouped.get(r.model) ?? { model: r.model, requests: 0, inputTokens: 0, outputTokens: 0, costUsd: 0 };
+    const cur = grouped.get(r.model) ?? { model: r.model, requests: 0, inputTokens: 0, outputTokens: 0, costUsd: null, costMeasured: 0 };
     cur.requests += 1;
     cur.inputTokens += r.inTok;
     cur.outputTokens += r.outTok;
-    cur.costUsd += r.costUsd;
+    if (r.costUsd !== null && Number.isFinite(r.costUsd)) {
+      cur.costUsd = (cur.costUsd ?? 0) + r.costUsd;
+      cur.costMeasured = (cur.costMeasured ?? 0) + 1;
+    }
     grouped.set(r.model, cur);
   }
   return [...grouped.values()];
@@ -215,7 +219,7 @@ function buildReaderHTML(item: RequestItem | null, snapshotOpen: boolean, snapsh
           <span><i class="u-dot-cache"></i>缓存读 ${item.cacheRead.toLocaleString("en-US")}</span>
           <span><i class="u-dot-out"></i>输出 ${item.outTok.toLocaleString("en-US")}</span>
         </div>
-        <span class="${isErr ? "u-req-status is-err" : ""}">TTFT ${fmtLatency(item.ttftMs)} · 耗时 ${fmtLatency(item.durMs)} · ${isErr ? escapeHtml(item.status) : fmtCost(item.costUsd)}</span>
+        <span class="${isErr ? "u-req-status is-err" : ""}">TTFT ${fmtLatency(item.ttftMs)} · 耗时 ${fmtLatency(item.durMs)} · ${isErr ? escapeHtml(item.status) : item.costUsd === null ? "未定价" : fmtCost(item.costUsd)}</span>
       </div>
     </div>
     ${item.tools.length ? `<div class="hw-chip-list">${item.tools.map((t) => `<span class="hw-sub-pill">${escapeHtml(t)}</span>`).join("")}</div>` : ""}
@@ -272,10 +276,28 @@ export function renderUsage(
     1,
     sortedModels.reduce((acc, m) => acc + m.inputTokens + m.outputTokens, 0),
   );
-  const cost =
-    !activeBar && u.costUsd !== "$0.00"
-      ? u.costUsd
-      : `$${filtered.reduce((acc, r) => acc + r.costUsd, 0).toFixed(2)}`;
+  let { costValue, costMeasured } = u;
+  const costTotal = activeBar ? filtered.length : u.costRequests || totalReqCount;
+  if (activeBar) {
+    costValue = null;
+    costMeasured = 0;
+    for (const r of filtered) {
+      if (r.costUsd === null || !Number.isFinite(r.costUsd)) continue;
+      costValue = (costValue ?? 0) + r.costUsd;
+      costMeasured += 1;
+    }
+  }
+  const modelCount = `${sortedModels.length} 个模型`;
+  let cost = "—";
+  let costSub = modelCount;
+  if (costTotal > 0) {
+    if (costMeasured === 0 || costValue === null) {
+      costSub = `未定价 · ${modelCount}`;
+    } else {
+      cost = fmtCost(costValue);
+      if (costMeasured < costTotal) costSub = `仅已定价 ${costMeasured}/${costTotal} · ${modelCount}`;
+    }
+  }
 
   const total = filtered.length;
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
@@ -357,11 +379,14 @@ export function renderUsage(
             const isSelected = selectedReq?.id === r.id;
             const isErr = r.status === "error" || r.status === "failed";
             const totalReqTok = r.inTok + r.outTok;
+            const statusHtml = !isErr && r.costUsd === null
+              ? '<span title="未定价">—</span>'
+              : `<span>${isErr ? escapeHtml(r.status) : fmtCost(r.costUsd)}</span>`;
             return `<button type="button" class="u-req-item ${isSelected ? "is-selected" : ""} ${isErr ? "is-err" : ""}" data-req-id="${escapeHtml(r.id)}">
               <span class="u-req-time">${escapeHtml(r.at)}</span>
               <span class="u-req-model" title="${escapeHtml(r.model)}">${escapeHtml(r.model)}</span>
               <span class="u-req-tok" title="IN ${r.inTok.toLocaleString("en-US")} / OUT ${r.outTok.toLocaleString("en-US")}">${fmtCompact(totalReqTok)}</span>
-              <span class="u-req-status ${isErr ? "is-err" : ""}"><span class="p-pip ${r.status === "done" ? "" : r.status === "aborted" ? "amber" : "red"}"></span><span>${isErr ? escapeHtml(r.status) : fmtCost(r.costUsd)}</span></span>
+              <span class="u-req-status ${isErr ? "is-err" : ""}"><span class="p-pip ${r.status === "done" ? "" : r.status === "aborted" ? "amber" : "red"}"></span>${statusHtml}</span>
             </button>`;
           })
           .join("");
@@ -388,7 +413,7 @@ export function renderUsage(
           <div class="fs-hero-metrics u-hero-metrics">
             ${fsHeroMetricHTML("输入 Tokens", totalIn.toLocaleString("en-US"), `缓存读 ${fmtCompact(cacheRead)} · ${cachePct}`, "accent")}
             ${fsHeroMetricHTML("输出 Tokens", totalOut.toLocaleString("en-US"), `缓存命中 ${cachePct}`)}
-            ${fsHeroMetricHTML("估算费用", cost, `${sortedModels.length} 个模型`, "amber")}
+            ${fsHeroMetricHTML("估算费用", cost, costSub, "amber")}
             ${fsHeroMetricHTML("请求数", totalReqCount.toLocaleString("en-US"), `失败 ${failedCount}`, failedCount > 0 ? "err" : "")}
           </div>
           <div class="u-hero-aside">${waveStatus}</div>

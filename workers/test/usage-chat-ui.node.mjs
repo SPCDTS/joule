@@ -839,3 +839,53 @@ test("chat 模块初始贴底、切换线程贴底与上翻后轮询/WS 刷新�
   assert.match(stage.textContent, /新发送/);
   assert.equal(stream.scrollTop + stream.clientHeight, stream.scrollHeight);
 });
+
+test("usage 区分未定价、部分计价和真实零费用，零费用汇总不回退到请求明细", async t => {
+  const { document } = mountDom(ADMIN_PAGE_HTML, { token: "synthetic-admin-test" });
+  const originalFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = originalFetch; });
+  const showUsage = async (summary, costs) => {
+    const { stage, sync, render } = setupStage(document, d7Bundle.renderUsage);
+    const requests = costs.map((costUsd, i) => ({
+      id: `req-${i}`, startedAt: Date.now(), provider: "pricing", model: "test", status: "done", costUsd,
+    }));
+    globalThis.fetch = async path => {
+      const url = String(path);
+      if (url.startsWith("/admin/usage?")) {
+        const model = { model: "pricing/test", inputTokens: 0, outputTokens: 0, ...summary };
+        return Response.json({ summary, models: [model], series: [], choices: [model.model], bucket: 3600_000 });
+      }
+      if (url.startsWith("/admin/requests?")) return Response.json({ requests });
+      if (url === "/admin/requests/req-0") return Response.json({ request: requests[0], detailAvailable: false });
+      throw new Error("unexpected " + url);
+    };
+    await sync.loadModuleData("usage");
+    render();
+    const cost = stage.querySelector(".u-hero-metrics .fs-stat-big.amber");
+    return {
+      value: cost.textContent,
+      sub: cost.parentElement.querySelector(".fs-stat-sub").textContent,
+      rows: stage.querySelectorAll(".u-req-item .u-req-status"),
+      reader: stage.querySelector(".u-reader-card").textContent,
+    };
+  };
+
+  const unpriced = await showUsage({ requests: 1, costUsd: null, costMeasured: 0 }, [null]);
+  assert.equal(unpriced.value, "—");
+  assert.equal(unpriced.sub, "未定价 · 1 个模型");
+  assert.equal(unpriced.rows[0].querySelector('[title="未定价"]').textContent, "—");
+  assert.match(unpriced.reader, /未定价/);
+  assert.doesNotMatch(unpriced.reader, /\$0\.00/);
+
+  const mixed = await showUsage({ requests: 2, costUsd: 0.12, costMeasured: 1 }, [null, 0.12]);
+  assert.equal(mixed.value, "$0.12");
+  assert.equal(mixed.sub, "仅已定价 1/2 · 1 个模型");
+  assert.equal(mixed.rows[0].textContent, "—");
+  assert.equal(mixed.rows[1].textContent, "$0.12");
+
+  const zero = await showUsage({ requests: 1, costUsd: 0, costMeasured: 1 }, [0.12]);
+  assert.equal(zero.value, "$0.00");
+  assert.equal(zero.sub, "1 个模型");
+  assert.equal(zero.rows[0].textContent, "$0.12");
+  assert.doesNotMatch(zero.reader, /未定价/);
+});

@@ -50,8 +50,8 @@ export interface RequestToolSummary { id: string; callId: string; parentCallId?:
 export interface RequestDetail { request: RequestRecord; detailAvailable: boolean; bodyDeferred?: boolean; responseAvailable?: boolean; context?: ContextSnapshot; response?: MessagePart; tools?: RequestToolSummary[] }
 export interface ToolDetail { id: string; name: string; status: string; startedAt: number; endedAt?: number | null; arguments?: TextPart; result?: TextPart; structuredResult?: TextPart; detailAvailable?: boolean }
 export interface Usage {
-  summary: { inputTokens: number; outputTokens: number; requests: number; failed: number; running: number; measured: number; cacheRead: number; cacheInputTokens: number; cacheMeasured: number; avgDuration: number | null; reasoningTokens?: number; costUsd?: number | null; avgTtft?: number | null; avgFirstEvent?: number | null; durationP50?: number | null; durationP95?: number | null; doneCount?: number };
-  series: { inputTokens: number; outputTokens: number; at: number }[]; models: { inputTokens: number; outputTokens: number; model: string; requests: number; costUsd?: number | null; reasoningTokens?: number }[];
+  summary: { inputTokens: number; outputTokens: number; requests: number; failed: number; running: number; measured: number; cacheRead: number; cacheInputTokens: number; cacheMeasured: number; avgDuration: number | null; reasoningTokens?: number; costUsd?: number | null; costMeasured?: number; avgTtft?: number | null; avgFirstEvent?: number | null; durationP50?: number | null; durationP95?: number | null; doneCount?: number };
+  series: { inputTokens: number; outputTokens: number; at: number }[]; models: { inputTokens: number; outputTokens: number; model: string; requests: number; costUsd?: number | null; costMeasured?: number; reasoningTokens?: number }[];
   choices: string[]; bucket: number; retainedSince: number | null; retention?: { metadataDays: number; detailsDays: number; maxRequests: number; maxDetailBytes: number };
 }
 export interface Asset { scope: string; id: string; name: string; bytes: number }
