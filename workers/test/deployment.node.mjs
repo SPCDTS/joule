@@ -1,3 +1,4 @@
+import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -5,7 +6,7 @@ import { layerfsDigest, stagingBuild, verifyLayerfs } from "../scripts/staging-l
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parse } from "jsonc-parser";
-import { inSandbox } from "../../e2e/staging-smoke.mjs";
+import { delegate, inSandbox, verifyLayerfs as verifyLayerfsSmoke } from "../../e2e/staging-smoke.mjs";
 import { ensureCloudflareClient } from "../scripts/cloudflare-client.mjs";
 import { deploymentConfig, stagingLayerfsSecrets } from "../scripts/deploy.mjs";
 import { bundleModule } from "./browser-harness.mjs";
@@ -170,6 +171,123 @@ test("staging 沙箱保留验收和清理错误", async () => {
   });
   await assert.rejects(exercise(true, false), error => error === primary);
   await assert.rejects(exercise(false, true), error => error === cleanup);
+});
+
+const thread = "/admin/threads/owner", sandboxId = "sbx:" + "a".repeat(36);
+const wait = async () => {}, options = { timeoutMs: 50 };
+const reply = (turnId, text) => ({ role: "assistant", source: "web", turnId, text, at: 101 });
+
+function stagingApi(poll, other = path => assert.fail(path)) {
+  let request, state, polls;
+  return async (path, method = "GET", body) => {
+    if (method === "POST" && path === thread + "/chat") {
+      assert.match(body.requestId, /^[0-9a-f-]{36}$/);
+      const child = { id: randomUUID(), sandboxId, status: "done", lastReportAt: 100 };
+      const spawn = { kind: "tool", actor: "thread", turn: "turn:" + body.requestId, status: "done", dispatchActor: child.id };
+      const wake = { kind: "turn", actor: "thread", turn: "turn:" + child.id, status: "done", dispatch: "subagent-report:" + child.id + ":complete" };
+      request = { ...body, child, spawn, wake };
+      polls = 0;
+      return {};
+    }
+    if (method === "GET" && path.startsWith(thread + "/chat?after=")) {
+      state = { children: [request.child], observations: [request.spawn, request.wake], replies: [], ...poll(++polls, request) };
+      const row = { id: "web:" + request.requestId, turnId: request.spawn.turn, status: state.status ?? "done" };
+      return { messages: [row, ...state.replies], active: state.active, queued: state.queued };
+    }
+    if (method === "GET" && path === thread + "/subagents") return state?.children ?? [];
+    if (method === "GET" && path === thread + "/trace?turn=" + encodeURIComponent(request.spawn.turn)) return { observations: state.observations };
+    return other(path, method, body);
+  };
+}
+
+test("staging 子任务成功回报但缺少标记时立即诊断底层工具错误并脱敏", async () => {
+  const id = randomUUID(), secret = "synthetic-secret", raw = "网页回复原文 " + secret;
+  const api = stagingApi((n, { child, spawn, wake }) => {
+    assert.equal(n, 1);
+    const tool = { kind: "tool", actor: child.id, status: "error" };
+    return { observations: [spawn, { ...tool, label: "codemode", callId: "outer" },
+      { ...tool, label: "bash", callId: "inner", parentCall: "outer", id }, wake], replies: [reply(wake.turn, raw)] };
+  }, (path, method) => {
+    assert.equal(method, "GET");
+    assert.equal(path, "/admin/tools/" + id);
+    return { result: { text: "sandbox_unavailable: " + secret } };
+  });
+  await assert.rejects(delegate(api, sandboxId, "test", wait, options), error => {
+    assert.match(error.message, /阶段=child_tool，工具=bash，错误=sandbox_unavailable/);
+    assert.doesNotMatch(error.message, /synthetic-secret|网页回复原文/);
+    return true;
+  });
+  const noFailure = stagingApi((n, { wake }) => {
+    assert.equal(n, 1);
+    return { replies: [reply(wake.turn, raw)] };
+  });
+  await assert.rejects(delegate(noFailure, sandboxId, "test", wait, options), /阶段=reply_format/);
+});
+
+test("staging 忽略回报之后其他回合的有效标记，仅等待本次回报回合", async () => {
+  const foreign = reply("turn:other", "Jaaaaaaaaaaaaaaaa");
+  const api = stagingApi((n, { wake }) => ({ replies: n === 1 ? [foreign] : [foreign, reply(wake.turn, "J0123456789abcdef")] }));
+  assert.equal(await delegate(api, sandboxId, "test", wait, options), "0123456789abcdef");
+  const missing = stagingApi(() => ({ replies: [foreign] }));
+  await assert.rejects(delegate(missing, sandboxId, "test", wait, options), { message: "未收到本次子任务的网页回报" });
+});
+
+test("staging 等待延迟派发、回报和网页回复，跳过进度通知和运行中的回合", async () => {
+  let polls = 0;
+  const api = stagingApi((n, { child, spawn, wake }) => {
+    polls++;
+    const turn = { kind: "turn", actor: "thread", turn: spawn.turn, status: "done" };
+    if (n === 1) return { status: "running", observations: [{ ...turn, kind: "model", status: "running" }], children: [] };
+    if (n === 2) return { observations: [turn], children: [] };
+    if (n === 3) return { observations: [turn, spawn], children: [{ ...child, status: "running", lastReportAt: null }] };
+    if (n === 4) return { observations: [turn, spawn], children: [{ ...child, lastReportAt: null }] };
+    const watch = { ...wake, turn: "turn:watch", dispatch: "subagent-report:" + child.id + ":watch-progress@1" };
+    const observations = [turn, spawn, watch], replies = [reply(watch.turn, "Jaaaaaaaaaaaaaaaa")];
+    if (n === 6) observations.push({ ...wake, kind: "model", status: "running" });
+    if (n === 7) observations.push(wake);
+    if (n >= 6) replies.push(reply(wake.turn, n === 6 ? "Jbbbbbbbbbbbbbbbb" : "Jfedcba9876543210"));
+    return { observations, replies, children: [{ ...child, id: "other", status: "failed" }, child] };
+  });
+  assert.equal(await delegate(api, sandboxId, "test", wait, options), "fedcba9876543210");
+  assert.equal(polls, 7);
+});
+
+test("staging LayerFS 重启后由新子任务读回并校验 SHA-256，验收结束清理沙箱", async () => {
+  const workspace = thread + "/workspace", query = "?sandboxId=" + encodeURIComponent(sandboxId);
+  const value = "0123456789abcdef", digest = createHash("sha256").update(Buffer.from(value, "hex")).digest("hex").slice(0, 16);
+  for (const readBack of [value, "0000000000000000"]) {
+    const steps = [];
+    let stopped = false;
+    const api = stagingApi((n, { text, wake }) => {
+      assert.equal(n, 1);
+      assert.ok(text.includes(`sandboxId="${sandboxId}"`));
+      assert.match(text, stopped ? /check\.bin.*read_bytes/ : /check\.bin.*write_bytes.*sha256/);
+      steps.push(stopped ? "read" : "write");
+      return { replies: [reply(wake.turn, "J" + (stopped ? readBack : digest))] };
+    }, (path, method, body) => {
+      if (method === "POST" && path === workspace + "/resources") {
+        steps.push("create");
+        return { ...body, id: sandboxId, isDefault: false };
+      }
+      if (method === "GET" && path === workspace + query) {
+        steps.push("state");
+        return { storage: "layerfs", layerfs: { configured: true, bytes: 8 }, container: stopped ? "stopped" : "running" };
+      }
+      if (method === "POST" && path === workspace + "/reset-runtime" + query) {
+        steps.push("reset");
+        stopped = true;
+        return {};
+      }
+      assert.equal(method, "DELETE");
+      assert.equal(path, workspace + "/resources/" + sandboxId);
+      steps.push("delete");
+      return { deleted: true };
+    });
+    const run = verifyLayerfsSmoke(api, wait, options);
+    if (readBack === value) await run;
+    else await assert.rejects(run, { code: "ERR_ASSERTION", expected: digest });
+    assert.deepEqual(steps, ["create", "write", "state", "reset", "state", "read", "delete"]);
+  }
 });
 
 const { runLogin } = await import("data:text/javascript;base64," + Buffer.from(CHATGPT_HELPER).toString("base64"));
