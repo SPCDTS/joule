@@ -77,7 +77,7 @@ test("线上测试档案独占域名、Worker 和 R2，沿用基础迁移与沙�
   const config = deploymentConfig(base, staging);
   assert.equal(config.name, "joule-staging");
   assert.equal(config.vars.SANDBOX_SCRATCH_INSTANCE, undefined);
-  assert.equal(config.vars.SANDBOX_COLD_TIMING, undefined);
+  assert.equal(config.vars.SANDBOX_COLD_TIMING, "1");
   assert.equal(config.vars.PUBLIC_ORIGIN, "https://joule-staging.spcdts.dev");
   assert.deepEqual(config.routes, [{ pattern: "joule-staging.spcdts.dev", custom_domain: true }]);
   assert.deepEqual(config.r2_buckets, [{ binding: "ASSETS", bucket_name: "joule-staging-assets" }]);

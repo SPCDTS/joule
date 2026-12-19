@@ -5,6 +5,7 @@
   "services": [{ "binding": "LAYERFS_STORE", "service": "joule-staging-layerfs-store" }],
   "vars": {
     "PUBLIC_ORIGIN": "https://joule-staging.spcdts.dev",
+    "SANDBOX_COLD_TIMING": "1",
     "MEMORY_EXTRACT_NAMESPACES": ""
   }
 }
