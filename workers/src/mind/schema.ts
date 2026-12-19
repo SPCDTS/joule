@@ -1,4 +1,8 @@
 export const MIND_SCHEMA = `
+CREATE TABLE IF NOT EXISTS mind_meta (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS self_identity (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
@@ -44,6 +48,7 @@ CREATE TABLE IF NOT EXISTS memories (
   due_at INTEGER,
   done_at INTEGER,
   status TEXT NOT NULL DEFAULT 'active',
+  forgotten_reason TEXT,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );

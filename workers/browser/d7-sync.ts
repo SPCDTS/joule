@@ -51,7 +51,7 @@ import type {
 } from "./d7-state";
 import { formatCuaPairingCommand, formatScheduleRuleZh } from "./ops-format";
 import { runtimeHooks } from "./state";
-import { G, isCuaBridgeToken, isNum, isRec, isStr, type Guard, type MaintenanceOverride, type RequestDetail, type SourceSettings } from "./types";
+import { G, isCuaBridgeToken, isNum, isRec, isStr, type Guard, type MaintenanceOverride, type MindOverview, type RequestDetail, type SourceSettings } from "./types";
 
 export interface D7SyncCallbacks {
   getOpenModule?(): string | null;
@@ -106,6 +106,7 @@ export interface D7SyncController {
   releaseBreaker(scope: string): Promise<void>;
   reconcileDelivery(id: string): Promise<void>;
   loadMemory(): Promise<void>;
+  loadMemoryEntries(): Promise<void>;
   loadMemoryThreads(): Promise<void>;
   saveMemoryItem(
     entry: { text: string; domain: string; visibility: string; kind?: string; subjectPersonId?: string | null },
@@ -117,9 +118,14 @@ export interface D7SyncController {
   saveMindSelf(input: { name: string; persona: string; boundaries: string; style: string }): Promise<void>;
   saveMindOwner(input: { summary: string; preferences: string }): Promise<void>;
   addPerson(input: { id?: string; displayName: string; relationship?: string; channel?: string; externalId?: string; notes?: string }): Promise<void>;
+  deletePerson(id: string): Promise<void>;
+  unlinkPersonIdentity(personId: string, channel: string, externalId: string): Promise<void>;
+  mergePerson(sourceId: string, targetId: string): Promise<void>;
   addCommitment(input: { title: string; detail?: string; dueAtRaw?: string }): Promise<void>;
+  saveCommitment(input: { title: string; detail?: string; dueAtRaw?: string }, existingId?: string): Promise<void>;
   completeCommitment(id: string): Promise<void>;
   cancelCommitment(id: string): Promise<void>;
+  reopenCommitment(id: string): Promise<void>;
   openSkillDetail(name: string): Promise<void>;
   saveSkill(markdown: string): Promise<void>;
   toggleSkill(name: string, enable: boolean): Promise<void>;
@@ -248,6 +254,13 @@ function fmtClock(ms: number | undefined | null): string {
   const d = new Date(ms + 8 * 3600_000);
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}`;
+}
+
+function fmtDateClock(ms: number | undefined | null): string {
+  if (typeof ms !== "number" || !Number.isFinite(ms) || ms <= 0) return "—";
+  const d = new Date(ms + 8 * 3600_000);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
 }
 
 function fmtShortClock(ms: number | undefined | null): string {
@@ -781,6 +794,9 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         subagents: state.chat.threads.find((x) => x.key === t.key)?.subagents ?? [],
       }));
     }
+    if (o.mind && G.mindOverview(o.mind)) {
+      applyMindOverview(o.mind);
+    }
     cb.syncHudAndTopology();
     const open = cb.getOpenModule?.();
     if (open && (["chat", "model", "qq", "usage", "diag"].includes(open) || (open === "memory" && state.memory.subtab === "threads"))) {
@@ -1260,6 +1276,48 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     }
   };
 
+  let hasAuthoritativeDomains = false;
+
+  const applyMindOverview = (overview: MindOverview) => {
+    const counts = overview.counts ?? ({} as MindOverview["counts"]);
+    const prevVis = state.memory.overview.byVisibility;
+    const vis = overview.byVisibility;
+    state.memory.overview = {
+      selfName: typeof overview.self?.name === "string" && overview.self.name ? overview.self.name : "Joule",
+      selfPersona: typeof overview.self?.persona === "string" ? overview.self.persona : "",
+      selfBoundaries: typeof overview.self?.boundaries === "string" ? overview.self.boundaries : "",
+      selfStyle: typeof overview.self?.style === "string" ? overview.self.style : "",
+      ownerSummary: typeof overview.owner?.summary === "string" ? overview.owner.summary : "",
+      ownerPrefs: typeof overview.owner?.preferences === "string" ? overview.owner.preferences : "",
+      personaRevision,
+      persona: state.memory.overview.persona,
+      counts: {
+        people: Number(counts.people ?? 0),
+        memories: Number(counts.memories ?? 0),
+        commitmentsActive: Number(counts.commitmentsActive ?? 0),
+        inboxUnread: Number(counts.inboxUnread ?? 0),
+        proposalsPending: Number(counts.proposalsPending ?? 0),
+        conversations: Number(counts.conversations ?? 1),
+      },
+      byVisibility: vis && isRec(vis)
+        ? {
+            owner_private: Number(vis.owner_private ?? 0),
+            shared_with_person: Number(vis.shared_with_person ?? 0),
+            public_self: Number(vis.public_self ?? 0),
+          }
+        : prevVis,
+    };
+    if (overview.byDomain && isRec(overview.byDomain)) {
+      hasAuthoritativeDomains = true;
+      state.memory.domains = DOMAINS_META.map((d): MemoryDomainMeta => ({
+        id: d.id,
+        name: d.name,
+        color: d.color,
+        count: Number(overview.byDomain?.[d.id] ?? 0),
+      }));
+    }
+  };
+
   const loadMemoryList = async () => {
     const myEpoch = epoch;
     const mp = new URLSearchParams({
@@ -1270,6 +1328,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     if (state.memory.query.trim()) mp.set("q", state.memory.query.trim());
     if (state.memory.domainFilter) mp.set("domain", state.memory.domainFilter);
     if (state.memory.visFilter) mp.set("visibility", state.memory.visFilter);
+    if (state.memory.kindFilter) mp.set("kind", state.memory.kindFilter);
 
     let memList = await readChannel("memoryList", G.mindMemoryList, `/admin/mind/memories?${mp.toString()}`);
     myEpoch.throwIfAborted();
@@ -1287,6 +1346,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       domain: m.domain,
       visibility: m.visibility,
       status: m.status,
+      ...(m.forgottenReason ? { forgottenReason: m.forgottenReason } : {}),
       kind: m.kind || "fact",
       subject: m.subjectPersonId || "",
       text: m.text,
@@ -1301,20 +1361,15 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       state.memory.selectedEntryId = items[0]?.id ?? null;
     }
     const unfilteredActive =
+      !hasAuthoritativeDomains &&
       !state.memory.domainFilter &&
       !state.memory.visFilter &&
+      !state.memory.kindFilter &&
       !state.memory.query.trim() &&
       (state.memory.statusFilter || "active") === "active";
     if (unfilteredActive) {
-      let domainSourceItems = memList.items;
-      if (memList.total > items.length) {
-        cb.renderOpenModule("memory");
-        const fullSlice = await readChannel("memoryDomains", G.mindMemoryList, "/admin/mind/memories?status=active&page=1&limit=100").catch(fallback(null));
-        myEpoch.throwIfAborted();
-        if (fullSlice) domainSourceItems = fullSlice.items;
-      }
       const domainCounts = new Map<string, number>();
-      for (const it of domainSourceItems) {
+      for (const it of memList.items) {
         if (it.status === "active") domainCounts.set(it.domain, (domainCounts.get(it.domain) ?? 0) + 1);
       }
       state.memory.domains = DOMAINS_META.map((d): MemoryDomainMeta => ({
@@ -1328,17 +1383,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
 
   const loadMind = async () => {
     const overview = await readApi(G.mindOverview, "GET", "/admin/mind/overview");
-    state.memory.overview = {
-      selfName: overview.self.name,
-      selfPersona: overview.self.persona,
-      selfBoundaries: overview.self.boundaries,
-      selfStyle: overview.self.style,
-      ownerSummary: overview.owner.summary,
-      ownerPrefs: overview.owner.preferences,
-      personaRevision,
-      persona: state.memory.overview.persona,
-      counts: { ...overview.counts },
-    };
+    applyMindOverview(overview);
   };
 
   const loadPersona = async () => {
@@ -1370,7 +1415,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       id: c.id,
       title: c.title,
       detail: c.detail || "",
-      dueAt: c.dueAt ? fmtClock(c.dueAt) : "—",
+      dueAt: c.dueAt ? fmtDateClock(c.dueAt) : "—",
       status: c.status,
     }));
   };
@@ -2135,6 +2180,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     blobUrls.clear();
     mcpRawRows = [];
     personaRevision = cuaRevision = "absent";
+    hasAuthoritativeDomains = false;
     githubRaw = null;
     settingsRaw = null;
     opsRaw = null;
@@ -2634,6 +2680,16 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       }
     },
 
+    async loadMemoryEntries() {
+      try {
+        abortChannel("memoryList");
+        await loadMemoryList();
+        cb.renderOpenModule("memory");
+      } catch (err) {
+        notifyError(err);
+      }
+    },
+
     async saveMemoryItem(entry, existingId) {
       try {
         await api(
@@ -2643,7 +2699,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         );
         abortChannel("memoryList");
         state.memory.memError = "";
-        await loadMemory();
+        await Promise.all([loadMemoryList(), loadMind()]);
         cb.flashCore();
         cb.syncHudAndTopology();
         cb.renderOpenModule("memory");
@@ -2665,7 +2721,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         await api("DELETE", `/admin/mind/memories/${encodeURIComponent(id)}`);
         abortChannel("memoryList");
         state.memory.memError = "";
-        await loadMemory();
+        await Promise.all([loadMemoryList(), loadMind()]);
         cb.flashCore();
         cb.syncHudAndTopology();
         cb.renderOpenModule("memory");
@@ -2680,7 +2736,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         await api("POST", `/admin/mind/memories/${encodeURIComponent(id)}/restore`, {});
         abortChannel("memoryList");
         state.memory.memError = "";
-        await loadMemory();
+        await Promise.all([loadMemoryList(), loadMind()]);
         cb.flashCore();
         cb.syncHudAndTopology();
         cb.renderOpenModule("memory");
@@ -2701,7 +2757,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       try {
         const res = await readApi(G.mindConsolidate, "POST", "/admin/mind/consolidate", {});
         abortChannel("memoryList");
-        await loadMemory();
+        await Promise.all([loadMemoryList(), loadMind(), loadPeople()]);
         cb.flashCore();
         cb.syncHudAndTopology();
         cb.renderOpenModule("memory");
@@ -2709,10 +2765,10 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         if (typeof res.dedup === "number" && res.dedup > 0) parts.push(`精确去重 ${res.dedup} 条`);
         if (res.semantic) {
           parts.push(
-            `语义整理遗忘 ${res.semantic.forgotten} 条（重复 ${res.semantic.merged}、替代 ${res.semantic.superseded}）`,
+            `语义整理归档 ${res.semantic.forgotten} 条（合并 ${res.semantic.merged}、替代 ${res.semantic.superseded}）`,
           );
         }
-        if (res.profile === "synthesized") parts.push("已自动合并更新画像");
+        if (res.profile === "synthesized") parts.push("已更新主人画像");
         cb.showToast(parts.length ? parts.join("；") : "已整理去重");
       } catch (err) {
         notifyError(err);
@@ -2722,8 +2778,9 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     async saveMindSelf(input) {
       try {
         await readApi(G.anyRec, "PUT", "/admin/mind/self", input);
-        await loadMemory();
+        await loadMind();
         cb.flashCore();
+        cb.renderOpenModule("memory");
         cb.showToast("已保存自我认知");
       } catch (err) {
         notifyError(err);
@@ -2733,8 +2790,9 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     async saveMindOwner(input) {
       try {
         await readApi(G.anyRec, "PUT", "/admin/mind/owner", input);
-        await loadMemory();
+        await loadMind();
         cb.flashCore();
+        cb.renderOpenModule("memory");
         cb.showToast("已保存主人画像");
       } catch (err) {
         notifyError(err);
@@ -2758,7 +2816,9 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         }
         await readApi(G.anyRec, "POST", "/admin/mind/people", body);
         if (input.id) state.memory.editingPersonId = null;
-        await loadMemory();
+        state.memory.armedDeletePersonId = null;
+        await Promise.all([loadPeople(), loadMind()]);
+        cb.syncHudAndTopology();
         cb.showToast(input.id ? "已保存联系人" : "已添加联系人");
         cb.renderOpenModule("memory");
       } catch (err) {
@@ -2766,7 +2826,46 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       }
     },
 
-    async addCommitment(input) {
+    async deletePerson(id) {
+      try {
+        await api("DELETE", `/admin/mind/people/${encodeURIComponent(id)}`);
+        state.memory.armedDeletePersonId = null;
+        if (state.memory.editingPersonId === id) state.memory.editingPersonId = null;
+        await Promise.all([loadPeople(), loadMind(), loadMemoryList()]);
+        cb.syncHudAndTopology();
+        cb.renderOpenModule("memory");
+        cb.showToast("联系人已删除");
+      } catch (err) {
+        notifyError(err);
+      }
+    },
+
+    async unlinkPersonIdentity(personId, channel, externalId) {
+      try {
+        await api("DELETE", `/admin/mind/people/${encodeURIComponent(personId)}/identities`, { channel, externalId });
+        await loadPeople();
+        cb.renderOpenModule("memory");
+        cb.showToast("已解绑通道标识");
+      } catch (err) {
+        notifyError(err);
+      }
+    },
+
+    async mergePerson(sourceId, targetId) {
+      try {
+        await readApi(G.anyRec, "POST", "/admin/mind/people/merge", { sourceId, targetId });
+        state.memory.editingPersonId = null;
+        state.memory.armedDeletePersonId = null;
+        await Promise.all([loadPeople(), loadMind(), loadMemoryList()]);
+        cb.syncHudAndTopology();
+        cb.renderOpenModule("memory");
+        cb.showToast("联系人已合并");
+      } catch (err) {
+        notifyError(err);
+      }
+    },
+
+    async saveCommitment(input, existingId) {
       let dueAt: number | null = null;
       if (input.dueAtRaw?.trim()) {
         const parsed = parseBeijingInputMs(input.dueAtRaw);
@@ -2777,28 +2876,38 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         dueAt = parsed;
       }
       try {
-        await readApi(G.anyRec, "POST", "/admin/mind/commitments", {
-          title: input.title,
-          ...(input.detail ? { detail: input.detail } : {}),
-          dueAt,
-        });
-        abortChannel("memoryList");
-        state.memory.commitmentDraft = { open: null, title: "", dueAtRaw: "", detail: "", preset: "" };
-        await loadMemory();
+        if (existingId) {
+          await readApi(G.anyRec, "PUT", `/admin/mind/commitments/${encodeURIComponent(existingId)}`, {
+            title: input.title,
+            detail: input.detail ?? "",
+            dueAt,
+          });
+        } else {
+          await readApi(G.anyRec, "POST", "/admin/mind/commitments", {
+            title: input.title,
+            ...(input.detail ? { detail: input.detail } : {}),
+            dueAt,
+          });
+        }
+        state.memory.commitmentDraft = { open: null, editingId: null, title: "", dueAtRaw: "", detail: "", preset: "" };
+        await Promise.all([loadCommitments(), loadMind()]);
         cb.flashCore();
         cb.syncHudAndTopology();
         cb.renderOpenModule("memory");
-        cb.showToast("承诺已创建");
+        cb.showToast(existingId ? "承诺已更新" : "承诺已创建");
       } catch (err) {
         notifyError(err);
       }
     },
 
+    async addCommitment(input) {
+      await this.saveCommitment(input);
+    },
+
     async completeCommitment(id: string) {
       try {
         await readApi(G.anyRec, "POST", `/admin/mind/commitments/${encodeURIComponent(id)}/complete`, {});
-        abortChannel("memoryList");
-        await loadMemory();
+        await Promise.all([loadCommitments(), loadMind()]);
         cb.flashCore();
         cb.syncHudAndTopology();
         cb.renderOpenModule("memory");
@@ -2811,12 +2920,24 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     async cancelCommitment(id: string) {
       try {
         await readApi(G.anyRec, "POST", `/admin/mind/commitments/${encodeURIComponent(id)}/cancel`, {});
-        abortChannel("memoryList");
-        await loadMemory();
+        await Promise.all([loadCommitments(), loadMind()]);
         cb.flashCore();
         cb.syncHudAndTopology();
         cb.renderOpenModule("memory");
         cb.showToast("承诺已取消");
+      } catch (err) {
+        notifyError(err);
+      }
+    },
+
+    async reopenCommitment(id: string) {
+      try {
+        await readApi(G.anyRec, "POST", `/admin/mind/commitments/${encodeURIComponent(id)}/reopen`, {});
+        await Promise.all([loadCommitments(), loadMind()]);
+        cb.flashCore();
+        cb.syncHudAndTopology();
+        cb.renderOpenModule("memory");
+        cb.showToast("承诺已重开");
       } catch (err) {
         notifyError(err);
       }
@@ -2848,7 +2969,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       try {
         await api("PUT", `/admin/skills/${encodeURIComponent(name)}`, { markdown });
         state.memory.editingSkillName = name;
-        await loadMemory();
+        await loadSkills();
         const saved = state.memory.skills.find((s) => s.name === name);
         if (saved) {
           saved.md = markdown;
@@ -2864,7 +2985,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     async toggleSkill(name: string, enable: boolean) {
       try {
         await api("POST", `/admin/skills/${encodeURIComponent(name)}/${enable ? "enable" : "disable"}`);
-        await loadMemory();
+        await loadSkills();
         cb.flashCore();
         cb.renderOpenModule("memory");
       } catch (err) {
@@ -2877,7 +2998,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         await api("DELETE", `/admin/skills/${encodeURIComponent(name)}`);
         state.memory.armedDeleteSkill = null;
         if (state.memory.editingSkillName === name) state.memory.editingSkillName = null;
-        await loadMemory();
+        await loadSkills();
         cb.renderOpenModule("memory");
         cb.showToast(`已删除 ${name}`);
       } catch (err) {
@@ -2888,7 +3009,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     async clearSkillRuntime(name: string) {
       try {
         await api("POST", `/admin/skill-runtime/${encodeURIComponent(name)}/state/clear`);
-        await loadMemory();
+        await loadSkills();
         cb.renderOpenModule("memory");
         cb.showToast(`已清空 ${name} 状态`);
       } catch (err) {
@@ -2907,11 +3028,11 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
           state.memory.overview.personaRevision = personaRevision;
           state.memory.overview.persona = res.value.text;
         } else {
-          await loadMemory();
+          await loadPersona();
         }
         cb.flashCore();
         cb.renderOpenModule("memory");
-        cb.showToast("已保存人格");
+        cb.showToast("已保存系统人设");
       } catch (err) {
         notifyError(err);
       }

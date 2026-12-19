@@ -683,11 +683,21 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
   const nodeEls = new Map<string, HTMLElement>();
 
   /* ---------------- Sprite Rendering Helpers ---------------- */
+  function getProposalsActionableCount(): number {
+    const pendingProps = state.proposals.items.length
+      ? state.proposals.items.filter((p) => p.status === "pending").length
+      : state.memory.overview.counts.proposalsPending;
+    const unreadInbox = state.proposals.inbox.length
+      ? state.proposals.inbox.filter((i) => i.status === "unread").length
+      : state.memory.overview.counts.inboxUnread;
+    return pendingProps + unreadInbox;
+  }
+
   function resolveSpriteColor(id: string, ch: string, faultPhase = 0): Rgb | null {
     let col = PAL[ch] ?? null;
     if (!col) return null;
     if (id === "proposals") {
-      const hasPending = state.proposals.items.some((p) => p.status === "pending");
+      const hasPending = getProposalsActionableCount() > 0;
       if (!hasPending) {
         const anyApproved = state.proposals.items.some((p) => p.status === "approved" || p.status === "executed");
         if (anyApproved) {
@@ -802,7 +812,7 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
 
   function getNodeSpriteVariant(id: string): string {
     if (id === "proposals") {
-      if (state.proposals.items.some((p) => p.status === "pending")) return "pending";
+      if (getProposalsActionableCount() > 0) return "pending";
       return state.proposals.items.some((p) => p.status === "approved" || p.status === "executed") ? "approved" : "empty";
     }
     if (id === "qq") return state.qqHealth;
@@ -2815,20 +2825,22 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
   /* ---------------- Pixel Object Nodes & Dynamic Sync ---------------- */
   function getNodeHealth(id: string): string {
     if (id === "qq") return state.qqHealth === "degraded" ? "red" : state.qqHealth === "unconfigured" ? "muted" : "green";
-    if (id === "proposals" && state.proposals.items.some((p) => p.status === "pending")) return "amber";
+    if (id === "proposals" && getProposalsActionableCount() > 0) return "amber";
     return "green";
   }
   function getNodeSummaryHTML(id: string): string {
+    const propActionable = getProposalsActionableCount();
+    const memCount = state.memory.overview.counts.memories || state.memory.items.filter((m) => m.status === "active").length;
     const map: Record<string, string> = {
       qq: state.qqHealth === "degraded" ? "1006" : state.qqHealth === "unconfigured" ? "未配置" : `${state.qq.allowGroups.length} 群`,
       model: `${escapeHtml(state.model.current.id.split("/").pop())} · <span class="m-num">${state.usage.requests.length}</span>`,
-      memory: `<span class="m-num">${state.memory.items.filter((m) => m.status === "active").length}</span>`,
+      memory: `<span class="m-num">${memCount}</span>`,
       events: `${state.events.sources.filter((s) => s.enabled).length}/${state.events.sources.length}`,
       cron: `${state.cron.schedules.filter((j) => j.enabled).length}/${state.cron.schedules.length}`,
       sandbox: `${escapeHtml(state.sandbox.resources.find((r) => r.id === state.sandbox.activeId)?.label || state.sandbox.activeId)}`,
       mcp: `${state.mcp.servers.filter((s) => s.enabled).length}/${state.mcp.servers.length}`,
       usage: `<span class="m-in">${(state.usage.totalIn || state.usage.requests.reduce((a, r) => a + r.inTok, 0)).toLocaleString("en-US")}</span>`,
-      proposals: state.proposals.items.some((p) => p.status === "pending") ? `<span class="m-num">${state.proposals.items.filter((p) => p.status === "pending").length}</span>` : "✓",
+      proposals: propActionable > 0 ? `<span class="m-num">${propActionable}</span>` : "✓",
     };
     return map[id] || "";
   }

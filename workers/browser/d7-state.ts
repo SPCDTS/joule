@@ -215,6 +215,7 @@ export interface MemoryItemView {
   domain: string;
   visibility: "owner_private" | "shared_with_person" | "public_self";
   status: "active" | "forgotten" | "done";
+  forgottenReason?: string;
   kind: string;
   subject: string;
   text: string;
@@ -588,6 +589,7 @@ export interface D7State {
     statusFilter: string;
     domainFilter: string;
     visFilter: string;
+    kindFilter: string;
     page: number;
     total: number;
     selectedEntryId: string | null;
@@ -605,12 +607,15 @@ export interface D7State {
       personaRevision: string;
       persona: string;
       counts: { people: number; memories: number; commitmentsActive: number; inboxUnread: number; proposalsPending: number; conversations: number };
+      byVisibility: { owner_private: number; shared_with_person: number; public_self: number };
     };
     people: PersonItemView[];
     editingPersonId: string | null;
+    armedDeletePersonId: string | null;
     commitments: CommitmentItemView[];
     commitmentDraft: {
       open: boolean | null;
+      editingId: string | null;
       title: string;
       dueAtRaw: string;
       detail: string;
@@ -996,6 +1001,7 @@ export function createInitialState(): D7State {
       statusFilter: "active",
       domainFilter: "",
       visFilter: "",
+      kindFilter: "",
       page: 1,
       total: 0,
       selectedEntryId: null,
@@ -1020,11 +1026,13 @@ export function createInitialState(): D7State {
         personaRevision: "",
         persona: "",
         counts: { people: 0, memories: 0, commitmentsActive: 0, inboxUnread: 0, proposalsPending: 0, conversations: 1 },
+        byVisibility: { owner_private: 0, shared_with_person: 0, public_self: 0 },
       },
       people: [],
       editingPersonId: null,
+      armedDeletePersonId: null,
       commitments: [],
-      commitmentDraft: { open: null, title: "", dueAtRaw: "", detail: "", preset: "" },
+      commitmentDraft: { open: null, editingId: null, title: "", dueAtRaw: "", detail: "", preset: "" },
       skills: [],
       editingSkillName: null,
       armedDeleteSkill: null,

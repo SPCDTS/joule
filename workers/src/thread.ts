@@ -217,7 +217,7 @@ export class ThreadDO extends DurableObject<Env> {
     return openThreadRuntime({
       env: this.env, ctx: this.ctx, database: this.database, skills: this.skills, subagents: this.subagents, namespace: () => this.namespace(), models: () => this.models(), modelFetch: this.modelAlarm.fetch, loadSettings: f => this.loadSettings(f), loadToolPolicy: f => this.loadToolPolicy(f), searchAllowed: () => this.currentSearchAllowed,
       currentInput: (h, r, id, c) => this.currentInput(h, r, id, c), currentRunInputId: (h, r, id, c) => this.currentRunInputId(h, r, id, c),
-      prepareTurnContexts: (h, r, id, c) => prepareTurnContexts(this.turnContextDeps(), h, r, id, c), injectTurnContexts: (id, msgs) => injectTurnContexts(this.database, id, msgs, this.env),
+      prepareTurnContexts: (h, r, id, c, msgs) => prepareTurnContexts(this.turnContextDeps(), h, r, id, c, msgs), injectTurnContexts: (id, msgs) => injectTurnContexts(this.database, id, msgs, this.env),
       schedulePrewarm: t => this.schedulePrewarm(t),
       onWorkspaceUsed: name => this.recordWorkspaceUsed(name),
       onSandboxDeleted: name => this.handleSandboxDeleted(name),
@@ -233,6 +233,7 @@ export class ThreadDO extends DurableObject<Env> {
         )
       ),
       syncSelfModel: async () => { await this.loadSettings(true); },
+      complete: (p, s) => this.complete(p, s),
       onCompactionStart: () => { this.hadCompaction = true; void this.namespace().then(ns => { if (ns) notifyAdmin(this.env, this.ctx, { topics: ["chat"], thread: ns, actor: "thread" }); }).catch(() => {}); },
       audit: (k, d) => this.audit(k, d), runtimeWake: w => this.runtimeWake(w), closed: () => { this.runtime = undefined; this.runtimeStarted = false; },
     });

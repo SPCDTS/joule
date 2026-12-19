@@ -598,12 +598,12 @@
     <div class="chap-head">
       <p class="eyebrow">03 / MEMORY SYSTEM</p>
       <h2 class="chap-title">记忆系统</h2>
-      <p class="chap-note">跨通道自我认知、主人画像、联系人、分级记忆与承诺统一沉淀在 MindDO，按线程通过信息墙投影注入上下文；各 ThreadDO SQLite 同步维护线程记忆与 4 KiB 核心画像，未完成承诺随每轮 &lt;turn-context&gt; 冻结写入以保前缀缓存。</p>
+      <p class="chap-note">自我认知、主人画像、联系人图谱、分级记忆与承诺统一沉淀在全局单例 MindDO；窗口首轮锚定核心基线，切换发言者时按身份补充对应联系人记忆，细节由 LLM 按需调用 mind_recall 检索，并在外部通道出口叠加独立语义隐私安检。</p>
     </div>
 
     <div class="deploy-stage">
       <div class="deploy-scroll">
-        <svg id="memory-svg" class="deploy-svg diag-svg" viewBox="0 0 1160 440" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Joule MindDO 信息墙投影、ThreadDO 物化画像与上下文读取示意图">
+        <svg id="memory-svg" class="deploy-svg diag-svg" viewBox="0 0 1160 440" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Joule MindDO 信息墙分层召回、遗忘重算画像与活跃窗口差异注入示意图">
           <defs>
             <!-- Subtle dot-grid canvas -->
             <pattern id="mem-v2-dotGrid" width="22" height="22" patternUnits="userSpaceOnUse">
@@ -678,14 +678,14 @@
           <!-- Center -> Right -->
           <!-- 1. Dossier -> Context Prefix Core -->
           <path d="M 732 124 H 856" stroke="var(--accent)" stroke-width="2" marker-end="url(#mem-v2-arr-emerald)" />
-          <text x="794" y="113" text-anchor="middle" class="t-edge" fill="var(--accent)">稳定前缀</text>
+          <text x="794" y="113" text-anchor="middle" class="t-edge" fill="var(--accent)">首轮锚定</text>
           <circle class="loop-dot" r="3.2" fill="var(--accent)">
             <animateMotion dur="2.0s" begin="-0.4s" repeatCount="indefinite" path="M 732 124 H 856" />
           </circle>
 
           <!-- 2. Delta Row -> Context Prefix Delta -->
           <path d="M 750 276 C 776 276, 784 155, 856 155" stroke="var(--accent)" stroke-width="1.6" stroke-dasharray="5 3" marker-end="url(#mem-v2-arr-emerald)" />
-          <text x="805" y="146" text-anchor="middle" class="t-edge" fill="var(--accent)">画像增量</text>
+          <text x="805" y="146" text-anchor="middle" class="t-edge" fill="var(--accent)">规则与当日增量</text>
           <circle class="loop-dot" r="3" fill="var(--accent)">
             <animateMotion dur="2.4s" begin="-1.1s" repeatCount="indefinite" path="M 750 276 C 776 276, 784 155, 856 155" />
           </circle>
@@ -696,7 +696,7 @@
 
           <!-- 4. Commitments -> Turn 3 Dynamic Update -->
           <path d="M 750 352 C 798 352, 814 300, 856 300" stroke="var(--amber)" stroke-width="1.8" marker-end="url(#mem-v2-arr-amber)" />
-          <text x="802" y="352" text-anchor="middle" class="t-edge" fill="var(--amber)">每轮冻结注入</text>
+          <text x="802" y="352" text-anchor="middle" class="t-edge" fill="var(--amber)">变更差异冻结</text>
           <circle class="loop-dot" r="3" fill="var(--amber)">
             <animateMotion dur="2.4s" begin="-0.7s" repeatCount="indefinite" path="M 750 352 C 798 352, 814 300, 856 300" />
           </circle>
@@ -764,9 +764,9 @@
 
           <!-- Floating Funnel Pill -->
           <rect x="414" y="185" width="252" height="24" rx="12" fill="var(--bg)" stroke="var(--line-strong)" stroke-width="1" />
-          <text x="540" y="201" text-anchor="middle" class="t-mono" fill="var(--amber)">夜间合成 · 遗忘脱离旧画像重算</text>
+          <text x="540" y="201" text-anchor="middle" class="t-mono" fill="var(--amber)">语义互补合并 · 遗忘脱离旧画像重算</text>
 
-          <!-- Top Hero: Elevated 4 KiB Core Dossier Card -->
+          <!-- Top Hero: Elevated Core Dossier Card -->
           <g filter="url(#mem-v2-elevShadow)">
             <rect x="348" y="40" width="384" height="126" rx="12" fill="var(--panel)" stroke="var(--line-strong)" stroke-width="1.2" />
           </g>
@@ -778,40 +778,40 @@
               <path d="M 366.5 71.5 C 367.5 65.5, 371.2 63, 376 63 C 380.8 63, 384.5 65.5, 385.5 71.5 Z" />
             </g>
           </g>
-          <text x="396" y="65" class="t-title" fill="var(--ink)">核心画像 · profile</text>
-          <rect x="620" y="49" width="96" height="22" rx="11" fill="var(--accent-soft)" />
-          <text x="668" y="64" text-anchor="middle" class="t-mono" fill="var(--accent)">4 KiB 上限</text>
+          <text x="396" y="65" class="t-title" fill="var(--ink)">自我与主人画像 · MindDO</text>
+          <rect x="614" y="49" width="102" height="22" rx="11" fill="var(--accent-soft)" />
+          <text x="665" y="64" text-anchor="middle" class="t-mono" fill="var(--accent)">2500 字预算</text>
           <line x1="364" y1="80" x2="716" y2="80" stroke="var(--line)" stroke-width="1" />
           <text x="368" y="102" class="t-sans" fill="var(--ink)">他常驻北京，日常使用 M4 Mac，平时直接说事即可。</text>
           <text x="368" y="124" class="t-sans" fill="var(--muted)">协作时希望先自行排查推进，汇报先给结论，不附多余链接；</text>
-          <text x="368" y="146" class="t-sans" fill="var(--muted)">长期约定验证通过后再提 PR，并持续跟进远端 CI 至终态。</text>
+          <text x="368" y="146" class="t-sans" fill="var(--muted)">显式偏好约束与自我边界独立存储，不被夜间摘要覆盖。</text>
 
-          <!-- Bottom Ledger: ThreadDO SQLite Table -->
+          <!-- Bottom Ledger: MindDO SQLite Table -->
           <g>
             <rect x="330" y="226" width="420" height="176" rx="10" fill="var(--panel)" stroke="var(--line)" stroke-width="1.1" />
             <!-- Table Header Strip -->
             <path d="M 330 236 A 10 10 0 0 1 340 226 H 740 A 10 10 0 0 1 750 236 V 250 H 330 Z" fill="var(--surface)" />
             <line x1="330" y1="250" x2="750" y2="250" stroke="var(--line)" stroke-width="1" />
-            <text x="346" y="242" class="t-mono" fill="var(--ink)">MindDO &amp; ThreadDO · memories</text>
-            <text x="734" y="242" text-anchor="end" class="t-mono" fill="var(--faint)">分级可见 · 信息墙投影</text>
+            <text x="346" y="242" class="t-mono" fill="var(--ink)">MindDO · memories &amp; commitments</text>
+            <text x="734" y="242" text-anchor="end" class="t-mono" fill="var(--faint)">三级可见 · 信息墙隔离</text>
 
-            <!-- Row 1: Explicit Delta above Watermark -->
+            <!-- Row 1: Explicit Fact -->
             <circle cx="348" cy="263" r="3.5" fill="var(--accent)" />
             <text x="360" y="267" class="t-mono" fill="var(--accent)">fact</text>
             <text x="442" y="267" class="t-sans" fill="var(--ink)">日常使用 M4 Mac</text>
-            <rect x="682" y="254" width="52" height="18" rx="5" fill="var(--accent-soft)" />
-            <text x="708" y="267" text-anchor="middle" class="t-mono" fill="var(--accent)">待合入</text>
+            <rect x="676" y="254" width="58" height="18" rx="5" fill="var(--accent-soft)" />
+            <text x="705" y="267" text-anchor="middle" class="t-mono" fill="var(--accent)">显式写入</text>
 
-            <!-- Row 2: Async Extracted Delta above Watermark -->
+            <!-- Row 2: Async Extracted Fact -->
             <circle cx="348" cy="288" r="3.5" fill="var(--amber)" />
             <text x="360" y="292" class="t-mono" fill="var(--amber)">fact</text>
             <text x="442" y="292" class="t-sans" fill="var(--ink)">常驻北京</text>
-            <rect x="682" y="279" width="52" height="18" rx="5" fill="var(--amber-soft)" />
-            <text x="708" y="292" text-anchor="middle" class="t-mono" fill="var(--amber)">待合入</text>
+            <rect x="676" y="279" width="58" height="18" rx="5" fill="var(--amber-soft)" />
+            <text x="705" y="292" text-anchor="middle" class="t-mono" fill="var(--amber)">异步抽取</text>
 
-            <!-- Watermark Divider -->
-            <line x1="342" y1="307" x2="662" y2="307" stroke="var(--accent)" stroke-opacity="0.55" stroke-width="1.2" stroke-dasharray="3 3" />
-            <text x="734" y="311" text-anchor="end" class="t-mono" fill="var(--accent)">上次合成线</text>
+            <!-- Tier Divider -->
+            <line x1="342" y1="307" x2="640" y2="307" stroke="var(--accent)" stroke-opacity="0.55" stroke-width="1.2" stroke-dasharray="3 3" />
+            <text x="734" y="311" text-anchor="end" class="t-mono" fill="var(--accent)">规则优先 · 情景隔离</text>
 
             <!-- Row 3: Owner-only Rule -->
             <circle cx="348" cy="327" r="3.5" fill="var(--muted)" />
@@ -822,17 +822,17 @@
             <!-- Row 4: Commitment -->
             <circle cx="348" cy="352" r="3.5" fill="var(--amber)" />
             <text x="360" y="356" class="t-mono" fill="var(--amber)">commitment</text>
-            <text x="442" y="356" class="t-sans" fill="var(--ink)">周五前核对账单</text>
+            <text x="442" y="356" class="t-sans" fill="var(--ink)">#1eb9dcab 周五前核对账单</text>
             <rect x="688" y="343" width="46" height="18" rx="5" fill="var(--amber-soft)" />
             <text x="711" y="356" text-anchor="middle" class="t-mono" fill="var(--amber)">待办</text>
 
-            <!-- Row 5: Forgotten Tombstone -->
+            <!-- Row 5: Manual Tombstone vs Superseded -->
             <text x="344" y="385" class="t-mono" fill="var(--danger)">×</text>
             <text x="360" y="383" class="t-mono" fill="var(--danger)">fact</text>
-            <text x="442" y="383" class="t-sans" fill="var(--faint)">旧住址信息</text>
-            <line x1="440" y1="379" x2="510" y2="379" stroke="var(--danger)" stroke-opacity="0.7" stroke-width="1.3" />
-            <rect x="634" y="370" width="100" height="18" rx="5" fill="var(--danger-soft)" />
-            <text x="684" y="383" text-anchor="middle" class="t-mono" fill="var(--danger)">墓碑 · 禁复活</text>
+            <text x="442" y="383" class="t-sans" fill="var(--faint)">误抽条目</text>
+            <line x1="440" y1="379" x2="498" y2="379" stroke="var(--danger)" stroke-opacity="0.7" stroke-width="1.3" />
+            <rect x="628" y="370" width="106" height="18" rx="5" fill="var(--danger-soft)" />
+            <text x="681" y="383" text-anchor="middle" class="t-mono" fill="var(--danger)">手动墓碑 · 禁重抽</text>
           </g>
 
           <!-- ==================== RIGHT COLUMN: LLM CONTEXT WINDOW MEMORY-MAP ==================== -->
@@ -840,44 +840,43 @@
             <rect x="862" y="40" width="274" height="362" rx="12" fill="var(--panel)" stroke="var(--line-strong)" stroke-width="1.1" />
           </g>
           <!-- Header -->
-          <text x="880" y="66" class="t-title" fill="var(--ink)">每轮上下文窗口</text>
-          <text x="1118" y="66" text-anchor="end" class="t-mono" fill="var(--faint)">每次请求</text>
+          <text x="880" y="66" class="t-title" fill="var(--ink)">活跃上下文窗口</text>
+          <text x="1118" y="66" text-anchor="end" class="t-mono" fill="var(--faint)">差异冻结</text>
           <line x1="876" y1="78" x2="1122" y2="78" stroke="var(--line)" stroke-width="1" />
 
-          <!-- Top Emerald Band: Prefix-Cached <memory> -->
+          <!-- Top Emerald Band: Turn 1 Anchor -->
           <rect x="876" y="88" width="208" height="88" rx="8" fill="var(--accent-soft)" stroke="var(--accent)" stroke-opacity="0.35" stroke-width="1" />
-          <text x="888" y="106" class="t-mono" fill="var(--accent)">&lt;memory&gt; · 命中前缀缓存</text>
+          <text x="888" y="106" class="t-mono" fill="var(--accent)">Turn 1 · 首轮锚定（保缓存）</text>
           <rect x="888" y="114" width="184" height="22" rx="4" fill="var(--panel)" />
-          <text x="896" y="129" class="t-sans" fill="var(--ink)">4 KiB 核心画像（含规则）</text>
+          <text x="896" y="129" class="t-sans" fill="var(--ink)">自我设定 + 主人画像</text>
           <rect x="888" y="142" width="184" height="26" rx="4" fill="var(--panel)" stroke="var(--accent)" stroke-opacity="0.45" stroke-dasharray="3 2" />
-          <text x="896" y="159" class="t-mono" fill="var(--accent)">+ 待合入画像增量</text>
+          <text x="896" y="159" class="t-mono" fill="var(--accent)">+ 常驻规则与当日新记忆</text>
 
           <!-- Ruler Ticks on Right Margin -->
           <line x1="1092" y1="88" x2="1092" y2="176" stroke="var(--accent)" stroke-width="2.5" stroke-linecap="round" />
-          <text x="1126" y="102" text-anchor="end" class="t-mono" fill="var(--faint)">0K</text>
-          <text x="1126" y="172" text-anchor="end" class="t-mono" fill="var(--faint)">4K</text>
+          <text x="1126" y="136" text-anchor="end" class="t-mono" fill="var(--accent)">T1</text>
 
-          <!-- Turn 1-2 Band: History + On-demand Search -->
-          <text x="880" y="200" class="t-mono" fill="var(--faint)">Turn 1–2 · 对话与工具记录</text>
+          <!-- Turn 2 Band: Unchanged Omitted + On-demand Search -->
+          <text x="880" y="200" class="t-mono" fill="var(--faint)">Turn 2 · 未变画像零重复注入</text>
           <rect x="880" y="208" width="176" height="5" rx="2.5" fill="var(--line)" />
           <rect x="880" y="218" width="132" height="5" rx="2.5" fill="var(--line)" />
           <rect x="876" y="229" width="208" height="28" rx="7" fill="var(--surface)" stroke="var(--line-strong)" stroke-dasharray="3 3" />
-          <text x="888" y="247" class="t-mono" fill="var(--muted)">mind_recall 按需召回</text>
+          <text x="888" y="247" class="t-mono" fill="var(--muted)">mind_recall 查联系人与历史</text>
           <line x1="1092" y1="186" x2="1092" y2="258" stroke="var(--line-strong)" stroke-width="2" stroke-linecap="round" />
-          <text x="1126" y="226" text-anchor="end" class="t-mono" fill="var(--faint)">T1–2</text>
+          <text x="1126" y="226" text-anchor="end" class="t-mono" fill="var(--faint)">T2</text>
 
-          <!-- Turn 3 Band: Commitments Frozen Injection + Turn 3 Content -->
+          <!-- Turn 3 Band: Differential Commitments / State Change -->
           <rect x="876" y="266" width="208" height="68" rx="8" fill="var(--amber-soft)" stroke="var(--amber)" stroke-opacity="0.45" stroke-width="1" />
-          <text x="888" y="284" class="t-mono" fill="var(--amber)">Turn 3 · 冻结 commitments</text>
-          <text x="888" y="304" class="t-sans" fill="var(--ink)">未完成待办：周五前核对账单</text>
+          <text x="888" y="284" class="t-mono" fill="var(--amber)">Turn 3 · 状态变更差异追加</text>
+          <text x="888" y="304" class="t-sans" fill="var(--ink)">新增待办：#1eb9dcab 核对账单</text>
           <rect x="888" y="316" width="144" height="6" rx="3" fill="var(--amber)" fill-opacity="0.28" />
           <line x1="1092" y1="266" x2="1092" y2="334" stroke="var(--amber)" stroke-width="2.5" stroke-linecap="round" />
           <text x="1126" y="304" text-anchor="end" class="t-mono" fill="var(--amber)">T3</text>
 
-          <!-- Turn 4 Band: New Turn Appended After Frozen Turn Context -->
+          <!-- Turn 4 Band: New Turn Appended & Compaction Re-anchor -->
           <rect x="876" y="342" width="208" height="50" rx="8" fill="var(--surface)" stroke="var(--line-strong)" stroke-width="1" />
-          <text x="888" y="361" class="t-mono" fill="var(--ink)">Turn 4 · 新回合追加末尾</text>
-          <text x="888" y="380" class="t-sans" fill="var(--muted)">历史回合冻结不改，保前缀缓存</text>
+          <text x="888" y="361" class="t-mono" fill="var(--ink)">Turn 4 · 历史不改，压缩后重锚</text>
+          <text x="888" y="380" class="t-sans" fill="var(--muted)">外部回合禁投影私域，全程保缓存</text>
           <line x1="1092" y1="342" x2="1092" y2="392" stroke="var(--line-strong)" stroke-width="2" stroke-linecap="round" />
           <text x="1126" y="371" text-anchor="end" class="t-mono" fill="var(--faint)">T4</text>
         </svg>

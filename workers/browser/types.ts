@@ -34,6 +34,7 @@ export interface Overview {
   model: (ModelSelection & { subagentModel?: ModelSelection; backgroundModel?: ModelSelection; codexLoggedIn?: boolean }) | { unavailable: string };
   threads: { key: string; name?: string; kind: string; stats: ThreadStats; sandbox?: string }[];
   sendRules: { scope: string; until: number }[]; schedule: { error: string } | { active: number; paused: number }; events: { error: string } | { held: number };
+  mind?: MindOverview | null;
   mcp: { server: string; login: string; credential: string; enabled: boolean; tools: number | null }[]; configured: Record<string, boolean>;
 }
 export interface TextPart { text: string; chars?: number; truncated?: boolean }
@@ -104,7 +105,7 @@ export interface SubagentWorkspaceView {
 export interface SubagentItem { id: string; task: string; summary: string; status: string; createdAt: number; lastActiveAt: number; model?: ModelSelection; deadline?: number | null; endedAt?: number | null; spawner?: string | null; workspace?: SubagentWorkspaceView }
 export interface SessionHistory { entries: { id: number; kind: string; reset: boolean; archive?: { label: string; at: number }; messages: { role: string; text: string; toolName?: string }[] }[]; next?: string }
 export interface SubagentConversation { entries: { id: number; kind: string; reset: boolean; archive?: { label: string; at: number }; messages: { role: string; text: string; at?: number; toolName?: string; isError?: boolean; toolCalls?: { id: string; name: string; arguments: string }[] }[] }[]; next?: string; status: "running" | "done" | "failed" | "cancelled"; summary: string; syncedAt?: number }
-export interface MindMemoryRow { id: string; domain: "self" | "owner" | "person" | "world" | "project" | "commitment"; visibility: "owner_private" | "shared_with_person" | "public_self"; trust: string; kind: string; text: string; subjectPersonId: string | null; sourceThread: string; author: string; dueAt: number | null; doneAt: number | null; status: "active" | "forgotten" | "done"; createdAt: number; updatedAt: number }
+export interface MindMemoryRow { id: string; domain: "self" | "owner" | "person" | "world" | "project" | "commitment"; visibility: "owner_private" | "shared_with_person" | "public_self"; trust: string; kind: string; text: string; subjectPersonId: string | null; sourceThread: string; author: string; dueAt: number | null; doneAt: number | null; status: "active" | "forgotten" | "done"; forgottenReason?: string | null; createdAt: number; updatedAt: number }
 export interface MindMemoryList { items: MindMemoryRow[]; total: number; page: number; limit: number }
 export interface SkillSummary { name: string; description: string; files: unknown[]; enabled: boolean }
 export interface SkillDetail { name: string; body: string; files: Record<string, string> }
@@ -304,6 +305,9 @@ export interface MindOverview {
   self: MindSelfIdentity;
   owner: MindOwnerProfile;
   counts: { people: number; memories: number; commitmentsActive: number; inboxUnread: number; proposalsPending: number; conversations: number };
+  byDomain?: Record<string, number>;
+  byVisibility?: Record<string, number>;
+  byKind?: Record<string, number>;
 }
 export interface MindPerson {
   id: string; displayName: string; relationship: string; notes: string; updatedAt: number;

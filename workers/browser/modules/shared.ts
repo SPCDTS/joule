@@ -571,16 +571,29 @@ function getIdentityMeta(id: string, state: D7State): { name: string; badge: str
     model: { name: "模型", badge: `r${state.model.revNum}`, tone: "green" },
     usage: { name: "用量", badge: "", tone: "green" },
     qq: { name: "IM", badge: qqB, tone: qqTone },
-    memory: { name: "记忆", badge: String(state.memory.items.filter((m) => m.status === "active").length), tone: "green" },
+    memory: {
+      name: "记忆",
+      badge: String(state.memory.overview.counts.memories || state.memory.items.filter((m) => m.status === "active").length),
+      tone: "green",
+    },
     events: { name: "事件源", badge: "", tone: "green" },
     cron: { name: "定时任务", badge: `${state.cron.schedules.filter((s) => s.enabled).length}/${state.cron.schedules.length}`, tone: "green" },
     sandbox: { name: "沙箱", badge: `${state.sandbox.resources.length}/256`, tone: "green" },
     mcp: { name: "MCP", badge: "", tone: "green" },
-    proposals: {
-      name: "提案",
-      badge: String(state.proposals.items.filter((p) => p.status === "pending").length),
-      tone: state.proposals.items.some((p) => p.status === "pending") ? "amber" : "green",
-    },
+    proposals: (() => {
+      const pendingProps = state.proposals.items.length
+        ? state.proposals.items.filter((p) => p.status === "pending").length
+        : state.memory.overview.counts.proposalsPending;
+      const unreadInbox = state.proposals.inbox.length
+        ? state.proposals.inbox.filter((i) => i.status === "unread").length
+        : state.memory.overview.counts.inboxUnread;
+      const actionable = pendingProps + unreadInbox;
+      return {
+        name: "提案",
+        badge: String(actionable),
+        tone: actionable > 0 ? ("amber" as const) : ("green" as const),
+      };
+    })(),
     diag: { name: "诊断", badge: compOk, tone: compHealth.hasDegraded ? "red" : "green" },
   };
   return map[id] ?? { name: id, badge: "", tone: "green" };
