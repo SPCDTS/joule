@@ -16,7 +16,7 @@ Joule 采用全局单例 `MindDO` 作为唯一长期记忆与认知事实源。�
   - `visibility` 分为 `owner_private`（仅主人与后台自主回合可见）、`shared_with_person`（仅在与对应绑定联系人的外部对话及主人检索中可见）与 `public_self`（Joule 对外公开的身份设定）。
   - `trust` 分为 `owner_direct`、`joule_verified` 与 `external_unverified`（外部通道记录的未核实观察）。
 - **去重、演进替代与手动墓碑隔离**：按 `(domain, visibility, subject_person_id, 规整正文)` 对有效（`active`）记忆精确去重（折叠大小写、全半角、空白与句子标点差异，保留 `+`/`-`/`−` 正负号及数学、货币、单位等语义符号）。写入遇到同范围有效条目时返回已有条目并按需升级 `author`、应用 `supersedesId`。管理台编辑（`PUT /admin/mind/memories/:id`）与恢复（`POST /admin/mind/memories/:id/restore`）若与同范围有效条目冲突则返回 `409`（`mind_memory_conflict`）。仅手动遗忘（`forgotten_reason = 'manual'`）作为永久防重抽墓碑拦截后台 `extractor`；因状态演进替代（`superseded`）或语义合并（`merged`）退出的历史条目不会拉黑日后状态迁回时的合法抽取，且可通过 `mind_recall(includeHistory=true)` 追溯。
-- **中文分词、联系人姓名关联检索与凭据拦截**：使用 `Intl.Segmenter` 结合虚词切分做字面与关键词 IDF 加权打分（`segmentQueryTokens`），维护 NFKC 小写规整列 `text_norm` 并支持超过 300 条后的罕见词溢出分项召回。主人调用 `mind_recall` 时会自动匹配 `people` 姓名与渠道账号，将对应联系人的 `shared_with_person`（含 `external_unverified`）观察记忆纳入相关性排序，无需预先反查联系人 UUID。所有记忆、画像、联系人备注与承诺写入口均经 `containsSecret()` 拦截凭据与 Token。
+- **中文分词、联系人姓名关联检索与凭据拦截**：使用 `Intl.Segmenter` 结合虚词切分做字面与关键词 IDF 加权打分（`segmentQueryTokens`），维护 NFKC 小写规整列 `text_norm` 并支持超过 300 条后的罕见词溢出分项召回。主人调用 `mind_recall` 时默认仅在查询词或 `personId` 命中 `people` 姓名与渠道账号时放行对应联系人的 `external_unverified` 观察记忆（无需预先反查联系人 UUID）；显式传 `includeExternal=true` 可跨全库纳入未核实观察，显式传 `includeExternal=false` 则严格排除全部 `external_unverified` 条目。所有记忆、画像、联系人备注与承诺写入口均经 `containsSecret()` 拦截凭据与 Token。
 
 ## 2. 上下文差异投影、工具与自动化维护
 

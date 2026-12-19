@@ -589,5 +589,20 @@ describe("non-keyword standing projection, speaker-switch turn diffing, and outb
     );
     expect(inspectedCalls).toBe(chunks.length);
     expect(blockedTailChunk).toEqual({ allow: false, mode: "model", reason: "邮件后半段透露主人非公开体检行程" });
+
+    const maxMailDraft = "常规公开邮件段落内容填充。".repeat(1500);
+    expect(splitDraftChunks(maxMailDraft).length).toBeGreaterThanOrEqual(5);
+    let slowChunkCalls = 0;
+    const degradedSharedBudget = await checkExternalOutboundPrivacy(
+      { ...baseCtx, channel: "email", draftText: maxMailDraft },
+      async () => {
+        slowChunkCalls++;
+        await new Promise(resolve => setTimeout(resolve, 35));
+        return { text: '{"allow":true}' };
+      },
+      25,
+    );
+    expect(degradedSharedBudget).toEqual({ allow: true, mode: "degraded" });
+    expect(slowChunkCalls).toBeLessThanOrEqual(2);
   });
 });

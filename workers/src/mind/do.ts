@@ -327,9 +327,8 @@ export class MindDO extends DurableObject<Env> {
           ? this.findActiveMemoryDuplicate({ domain: m.domain, visibility: m.visibility, subjectPersonId: dst.id, text: m.text }, m.id)
           : undefined;
         if (dup) {
-          if (m.author !== "extractor" && dup.author === "extractor") {
-            const promotedTrust = m.trust === "external_unverified" ? dup.trust : m.trust;
-            this.sql.exec("UPDATE memories SET author=?,trust=?,updated_at=? WHERE id=?", m.author, promotedTrust, now, dup.id);
+          if (m.author !== "extractor" && m.trust !== "external_unverified" && dup.author === "extractor") {
+            this.sql.exec("UPDATE memories SET author=?,trust=?,updated_at=? WHERE id=?", m.author, m.trust, now, dup.id);
           }
           this.sql.exec("UPDATE memories SET status='forgotten',forgotten_reason='duplicate',subject_person_id=?,updated_at=? WHERE id=?", dst.id, now, m.id);
         } else {
@@ -408,13 +407,13 @@ export class MindDO extends DurableObject<Env> {
       if (dup) {
         if (resolvedSupersedesId && resolvedSupersedesId !== dup.id) {
           const prev = this.sql.exec<MemoryRow>("SELECT * FROM memories WHERE id=? AND status='active'", resolvedSupersedesId).toArray()[0];
-          if (prev && (input.author !== "extractor" || prev.author === "extractor")) {
+          if (prev && input.trust !== "external_unverified" && (input.author !== "extractor" || prev.author === "extractor")) {
             this.sql.exec("UPDATE memories SET status='forgotten',forgotten_reason='superseded',updated_at=? WHERE id=?", now, prev.id);
             if (prev.visibility === "owner_private") this.setProfileRebuildFlag(true);
           }
         }
-        if (dup.author === "extractor" && input.author !== "extractor") {
-          this.sql.exec("UPDATE memories SET author=?,kind=?,updated_at=? WHERE id=?", input.author, kind, now, dup.id);
+        if (dup.author === "extractor" && input.author !== "extractor" && input.trust !== "external_unverified") {
+          this.sql.exec("UPDATE memories SET author=?,trust=?,kind=?,updated_at=? WHERE id=?", input.author, input.trust, kind, now, dup.id);
         }
         return this.sql.exec<MemoryRow>("SELECT * FROM memories WHERE id=?", dup.id).one();
       }
@@ -430,7 +429,7 @@ export class MindDO extends DurableObject<Env> {
       const id = crypto.randomUUID();
       if (resolvedSupersedesId) {
         const prev = this.sql.exec<MemoryRow>("SELECT * FROM memories WHERE id=? AND status='active'", resolvedSupersedesId).toArray()[0];
-        if (prev && (input.author !== "extractor" || prev.author === "extractor")) {
+        if (prev && input.trust !== "external_unverified" && (input.author !== "extractor" || prev.author === "extractor")) {
           this.sql.exec("UPDATE memories SET status='forgotten',forgotten_reason='superseded',updated_at=? WHERE id=?", now, prev.id);
           if (prev.visibility === "owner_private") this.setProfileRebuildFlag(true);
         }
@@ -526,7 +525,7 @@ export class MindDO extends DurableObject<Env> {
     const sqlScoreParts = [
       `CASE WHEN ${col}=? THEN 1000 WHEN instr(${col}, ?)>0 THEN 500 ELSE 0 END`,
       ...tokens.map(t => `CASE WHEN instr(${col}, ?)>0 THEN ${Number((t.weight * 10).toFixed(4))} ELSE 0 END`),
-      "CASE WHEN author!='extractor' THEN 0.5 ELSE 0 END",
+      "CASE WHEN author!='extractor' AND trust!='external_unverified' THEN 0.5 ELSE 0 END",
     ];
     const scoreArgs: Array<string | number> = [qNorm, qNorm, ...tokens.map(t => t.term)];
     const CANDIDATE_CAP = 300;
@@ -728,7 +727,7 @@ export class MindDO extends DurableObject<Env> {
   async dedupMemories(): Promise<{ dedup: number }> {
     await this.initialize();
     const rows = this.sql.exec<MemoryRow>(
-      "SELECT * FROM memories WHERE status='active' ORDER BY CASE WHEN author='extractor' THEN 1 ELSE 0 END, created_at ASC, id ASC",
+      "SELECT * FROM memories WHERE status='active' ORDER BY CASE WHEN trust='external_unverified' THEN 2 WHEN author='extractor' THEN 1 ELSE 0 END, created_at ASC, id ASC",
     ).toArray();
     const seen = new Set<string>();
     const now = Date.now();

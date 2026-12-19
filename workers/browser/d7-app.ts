@@ -683,17 +683,21 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
   const nodeEls = new Map<string, HTMLElement>();
 
   /* ---------------- Sprite Rendering Helpers ---------------- */
+  function getProposalsActionableCount(): number {
+    const pendingProps = state.proposals.items.length
+      ? state.proposals.items.filter((p) => p.status === "pending").length
+      : state.memory.overview.counts.proposalsPending;
+    const unreadInbox = state.proposals.inbox.length
+      ? state.proposals.inbox.filter((i) => i.status === "unread").length
+      : state.memory.overview.counts.inboxUnread;
+    return pendingProps + unreadInbox;
+  }
+
   function resolveSpriteColor(id: string, ch: string, faultPhase = 0): Rgb | null {
     let col = PAL[ch] ?? null;
     if (!col) return null;
     if (id === "proposals") {
-      const pendingProps = state.proposals.items.length
-        ? state.proposals.items.filter((p) => p.status === "pending").length
-        : state.memory.overview.counts.proposalsPending;
-      const unreadInbox = state.proposals.inbox.length
-        ? state.proposals.inbox.filter((i) => i.status === "unread").length
-        : state.memory.overview.counts.inboxUnread;
-      const hasPending = pendingProps + unreadInbox > 0;
+      const hasPending = getProposalsActionableCount() > 0;
       if (!hasPending) {
         const anyApproved = state.proposals.items.some((p) => p.status === "approved" || p.status === "executed");
         if (anyApproved) {
@@ -808,13 +812,7 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
 
   function getNodeSpriteVariant(id: string): string {
     if (id === "proposals") {
-      const pendingProps = state.proposals.items.length
-        ? state.proposals.items.filter((p) => p.status === "pending").length
-        : state.memory.overview.counts.proposalsPending;
-      const unreadInbox = state.proposals.inbox.length
-        ? state.proposals.inbox.filter((i) => i.status === "unread").length
-        : state.memory.overview.counts.inboxUnread;
-      if (pendingProps + unreadInbox > 0) return "pending";
+      if (getProposalsActionableCount() > 0) return "pending";
       return state.proposals.items.some((p) => p.status === "approved" || p.status === "executed") ? "approved" : "empty";
     }
     if (id === "qq") return state.qqHealth;
@@ -2825,15 +2823,6 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
   }
 
   /* ---------------- Pixel Object Nodes & Dynamic Sync ---------------- */
-  function getProposalsActionableCount(): number {
-    const pendingProps = state.proposals.items.length
-      ? state.proposals.items.filter((p) => p.status === "pending").length
-      : state.memory.overview.counts.proposalsPending;
-    const unreadInbox = state.proposals.inbox.length
-      ? state.proposals.inbox.filter((i) => i.status === "unread").length
-      : state.memory.overview.counts.inboxUnread;
-    return pendingProps + unreadInbox;
-  }
   function getNodeHealth(id: string): string {
     if (id === "qq") return state.qqHealth === "degraded" ? "red" : state.qqHealth === "unconfigured" ? "muted" : "green";
     if (id === "proposals" && getProposalsActionableCount() > 0) return "amber";

@@ -166,10 +166,17 @@ export async function checkExternalOutboundPrivacy(
     return { allow: false, mode: "verbatim", reason: verbatimHit };
   }
   const chunks = splitDraftChunks(input.draftText);
+  const totalBudgetMs = chunks.length > 1 ? Math.max(1, Math.round(timeoutMs * 1.8)) : Math.max(1, timeoutMs);
+  const deadline = Date.now() + totalBudgetMs;
   let sawDegraded = false;
   for (const chunk of chunks) {
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) {
+      sawDegraded = true;
+      break;
+    }
     try {
-      const res = await completeWithin(complete, buildOutboundPrivacyPrompt(input, chunk), timeoutMs);
+      const res = await completeWithin(complete, buildOutboundPrivacyPrompt(input, chunk), Math.min(timeoutMs, remainingMs));
       const parsed = parsePrivacyVerdict(res.text);
       if (!parsed) {
         sawDegraded = true;

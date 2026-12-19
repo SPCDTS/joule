@@ -1071,6 +1071,49 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
     const mergedIconMem = (await mind.searchMemories({ query: "图标仓库", personId: pMain.id }))[0];
     expect(mergedIconMem?.author).toBe("owner");
     expect(mergedIconMem?.trust).toBe("owner_direct");
+
+    const pExtNote = await mind.upsertPerson({ displayName: "木木外部号", channel: "qq", externalId: "10000999" });
+    const extractorTargetMem = await mind.remember({
+      domain: "person",
+      visibility: "shared_with_person",
+      trust: "joule_verified",
+      kind: "preference",
+      text: "习惯用 Figma 组件变量对齐字号",
+      subjectPersonId: pMain.id,
+      sourceThread: "owner",
+      author: "extractor",
+    });
+    const extDupOnRemember = await mind.remember({
+      domain: "person",
+      visibility: "shared_with_person",
+      trust: "external_unverified",
+      kind: "episode",
+      text: "习惯用 figma 组件变量对齐字号！",
+      subjectPersonId: pMain.id,
+      sourceThread: "owner",
+      author: "qq:10000999",
+    });
+    expect(extDupOnRemember.id).toBe(extractorTargetMem.id);
+    expect(extDupOnRemember.author).toBe("extractor");
+    expect(extDupOnRemember.trust).toBe("joule_verified");
+    expect(extDupOnRemember.kind).toBe("preference");
+
+    await mind.remember({
+      domain: "person",
+      visibility: "shared_with_person",
+      trust: "external_unverified",
+      kind: "episode",
+      text: "  习惯用 Figma 组件变量对齐字号 ",
+      subjectPersonId: pExtNote.id,
+      sourceThread: "owner",
+      author: "qq:10000999",
+    });
+    await mind.mergePeople(pExtNote.id, pMain.id);
+    const afterExtMerge = (await mind.listMemories({ domain: "person", status: "active" })).items.find(m => m.id === extractorTargetMem.id);
+    expect(afterExtMerge?.author).toBe("extractor");
+    expect(afterExtMerge?.trust).toBe("joule_verified");
+    expect(afterExtMerge?.kind).toBe("preference");
+
     expect((await req(`/admin/mind/people/${pTemp.id}`, { method: "DELETE" })).status).toBe(200);
 
     const beforePrefWatermark = (await mind.getOwnerProfile()).updatedAt;
