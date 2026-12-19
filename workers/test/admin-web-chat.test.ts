@@ -249,7 +249,7 @@ describe("admin routes, session, settings, alerts and web chat", () => {
       expect(plan("SELECT id FROM pi_entries e WHERE e.conversation_id=2 AND json_extract(e.record,'$.kind')='pi.user' ORDER BY json_extract(e.record,'$.model[0].timestamp') DESC, e.id DESC LIMIT 100")).toContain("chat_pi_entry_kind_time");
       expect(plan("SELECT 1 FROM pi_submissions s WHERE s.conversation_id=2 AND json_extract(s.record,'$.type')='input' AND json_extract(s.record,'$.entry')=1")).toContain("chat_pi_sub_entry");
       expect(plan("SELECT 1 FROM pi_submissions s WHERE s.conversation_id=2 AND json_extract(s.record,'$.type')='input' AND json_extract(s.record,'$.answer')=1")).toContain("chat_pi_sub_answer");
-      expect(plan("SELECT 1 FROM pi_submissions s WHERE s.conversation_id=1 AND s.request_id=json_quote('evt_1')")).toContain("pi_submissions_by_request");
+      expect(plan("SELECT 1 FROM pi_submissions s WHERE s.conversation_id=1 AND s.request_id='evt_1'")).toContain("pi_submissions_by_request");
     });
   });
 

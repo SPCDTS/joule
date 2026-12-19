@@ -46,7 +46,7 @@ export function workspaceExecutionEnv(options: { id: string; cwd?: string; readO
       await f.writeObject(target, new Uint8Array());
       return target;
     }),
-    openTextLineReader: unsupported, openBinaryReader: unsupported, appendFile: unsupported, truncateFile: unsupported, flushFile: unsupported,
+    openTextLineReader: unsupported, openBinaryReader: unsupported, appendFile: unsupported, truncateFile: unsupported, flushFile: unsupported, flushDir: unsupported,
     renameFile: unsupported, fileInfo: unsupported, listDir: unsupported, openDirReader: unsupported, watch: unsupported, canonicalPath: unsupported,
     exists: unsupported, createDir: unsupported, remove: unsupported,
     exec: async () => ({ ok: false, error: new ExecutionError("shell_unavailable", "使用现有 bash 工具执行工作区命令") }), cleanup: async () => {},
