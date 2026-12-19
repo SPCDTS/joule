@@ -190,8 +190,8 @@ npm run check
 
 1. `workers`（服务端与浏览器端）与 `runner` 的 TypeScript 类型检查（含管理台 UI 构建产物检查）。
 2. 仓库脚本单测（`scripts/*.test.mjs`）与测试卫生门禁（`scripts/check-test-hygiene.mjs`）。
-3. `vitest` 双池测试：轻量 `node` 池纯逻辑单测，以及 `workerd` 运行时中的业务、权限、恢复与路由契约测试（本机按 CPU 自适应 2～6 并发、CI 3 并发，均以 `isolate: true` 隔离执行）。
-4. 独立 Node 环境测试（管理台 UI、部署配置、采集器、沙箱脚本、Codex 登录助手、技能导入与 `runner` 单元测试）。
+3. `vitest` 双池测试：轻量 `node` 池纯逻辑单测（含管理台前端会话与实时同步状态机），以及 `workerd` 运行时中的业务、权限、恢复与路由契约测试（本机按 CPU 自适应 2～6 并发、CI 3 并发，均以 `isolate: true` 隔离执行）。
+4. 独立 Node 环境测试（部署配置、沙箱脚本、Codex 登录助手与 `runner` 单元测试）。
 5. Wrangler 默认开发配置（`workers/wrangler.jsonc`）与 `tail-consumer` 的 dry-run 打包检查（`--containers-rollout=none`）。
 
 浏览器端到端用例覆盖真实管理台、网页回复、执行轨迹和 R2 附件。测试实例采用独立的 Worker、域名与存储。见[端到端验证](docs/EVAL.md#浏览器端到端验证)与[线上测试环境](docs/DEPLOY.md#线上测试环境)。
