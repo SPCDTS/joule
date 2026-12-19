@@ -79,6 +79,10 @@ test('空间总览 HUD、11 模块与 Subtab 巡检、键盘返回及桌面/窄�
     ['.node[data-id="cron"] .pixel-obj', 'cron'], ['.node[data-id="sandbox"] .pixel-obj', 'sandbox'], ['.node[data-id="mcp"] .pixel-obj', 'mcp'],
     ['.node[data-id="proposals"] .pixel-obj', 'proposals'], ['#core-status-pill', 'diag'],
   ];
+  const hubPorts: Record<string, string> = {
+    chat: 'top-right', qq: 'bottom-right', model: 'bottom-center', usage: 'top-right', memory: 'bottom-left',
+    events: 'left-center', cron: 'top-left', sandbox: 'top-left', mcp: 'top-right', proposals: 'right-center', diag: 'bottom-center',
+  };
   const subtabChecks: Record<string, [string, string[]]> = {
     memory: ['data-mtab', ['entries', 'mind', 'commitments', 'skills', 'threads']],
     events: ['data-etab', ['sources', 'mail', 'audit']],
@@ -90,6 +94,7 @@ test('空间总览 HUD、11 模块与 Subtab 巡检、键盘返回及桌面/窄�
   for (const [trigger, modId] of hubModules) {
     await browser.locator(trigger).click();
     await waitForModuleReady(browser, modId);
+    await expect(browser.locator(`#module-stage[data-port="${hubPorts[modId]}"]`)).toHaveCount(1);
     if (modId === 'chat') {
       await assertChatAtBottom(browser, '首次从总览进入会话');
       assert.equal(await browser.evaluate(() => { const el = document.querySelector('.chat-turn'); return el ? getComputedStyle(el).contentVisibility : ''; }), 'visible');
@@ -131,6 +136,78 @@ test('空间总览 HUD、11 模块与 Subtab 巡检、键盘返回及桌面/窄�
   }
   const runtimeErrors = await browser.evaluate(() => { const v = Reflect.get(window, '__e2eConsoleErrors'); return Array.isArray(v) ? v : []; });
   assert.deepEqual(runtimeErrors, []);
+});
+
+test('事件源和提案沿水平中线展开与收起，桌面正文避让停靠区，移动端保留角位', { session: 'console-admin' }, async ({ app, browser }) => {
+  await browser.emulateMedia({ reducedMotion: 'no-preference' });
+  await browser.setViewport({ width: 1457, height: 839 });
+  await app.open('/admin/');
+  await expect(browser.locator('#logout')).toBeVisible();
+  for (const [id, port, arrow, close] of [
+    ['events', 'left-center', '←', '#joule-dock-badge'],
+    ['proposals', 'right-center', '→', '[data-port-dock="proposals"]'],
+  ]) {
+    await browser.evaluate(id => {
+      const motion = { opening: 0, closing: 0, maxDrift: 0, worst: '' };
+      Reflect.set(window, '__dockMotion', motion);
+      const stage = document.getElementById('module-stage')!;
+      const node = document.querySelector(`.node[data-id="${id}"] .obj-stage`)!;
+      const joule = document.getElementById('joule-wrap')!;
+      const sample = () => {
+        const dock = stage.querySelector('[data-port-dock]');
+        const scale = stage.getBoundingClientRect().width / stage.offsetWidth;
+        if (dock && scale > 0.35 && scale < 0.9) {
+          for (const [name, el] of [['joule', joule], ['node', node], ['stage', stage], ['dock', dock]] as const) {
+            const rect = el.getBoundingClientRect();
+            const drift = Math.abs(rect.top + rect.height / 2 - innerHeight / 2);
+            if (drift > motion.maxDrift) {
+              motion.maxDrift = drift;
+              motion.worst = JSON.stringify({ name, phase: document.body.classList.contains('in-module') ? 'open' : 'close', top: rect.top, h: rect.height, ih: innerHeight, scale, port: stage.dataset.port, dockTop: (dock as HTMLElement).style.top });
+            }
+          }
+          motion[document.body.classList.contains('in-module') ? 'opening' : 'closing']++;
+        } else if (!dock && motion.opening) return;
+        requestAnimationFrame(sample);
+      };
+      return requestAnimationFrame(sample);
+    }, id);
+    await browser.locator(`.node[data-id="${id}"] .pixel-obj`).click();
+    await expect(browser.locator(`#module-stage[data-port="${port}"]`)).toHaveCount(1);
+    await expect(browser.locator('#joule-dock-arrow')).toHaveText(arrow);
+    await expect(async () => {
+      assert.equal(await browser.evaluate(() => document.getElementById('module-stage')!.style.transform), '');
+    }).toPass();
+    for (const [width, height] of [[1457, 839], [1024, 720]]) {
+      await browser.setViewport({ width, height });
+      const gaps = await browser.evaluate(async left => {
+        await new Promise(requestAnimationFrame);
+        const rect = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
+        const body = rect('#module-stage > .m-body');
+        const head = rect('#module-stage > .m-head');
+        const foot = rect('#module-stage > .stage-joule-foot');
+        return [rect('#joule-wrap'), rect('[data-port-dock]')].map(box => ({
+          drift: Math.abs(box.top + box.height / 2 - innerHeight / 2),
+          body: left ? body.left - box.right : box.left - body.right,
+          head: box.top - head.bottom, foot: foot.top - box.bottom,
+        }));
+      }, port === 'left-center');
+      for (const gap of gaps) {
+        assert.ok(gap.drift <= 40 && Math.min(gap.body, gap.head, gap.foot) >= 0, `${id} ${width} ${JSON.stringify(gap)}`);
+      }
+    }
+    await browser.setViewport({ width: 1457, height: 839 });
+    await browser.locator(close).click();
+    await expect(browser.locator('body:not(.in-module) #module-stage:not([data-module])')).toHaveCount(1);
+    const motion = await browser.evaluate(() => Reflect.get(window, '__dockMotion'));
+    assert.ok(motion.opening && motion.closing && motion.maxDrift <= 40, `${id} ${JSON.stringify(motion)}`);
+  }
+  await browser.setViewport({ width: 390, height: 844 });
+  for (const [id, port] of [['events', 'top-right'], ['proposals', 'top-left']]) {
+    await browser.locator(`.node[data-id="${id}"] .pixel-obj`).click();
+    await expect(browser.locator(`#module-stage[data-port="${port}"]`)).toHaveCount(1);
+    await browser.locator(`[data-port-dock="${id}"]`).click();
+    await expect(browser.locator('body:not(.in-module) #module-stage:not([data-module])')).toHaveCount(1);
+  }
 });
 
 test('权限与配额落库、沙箱文件编辑/重命名失败保护、LayerFS 模式切换与遥测重置及窄屏无溢出', { session: 'console-admin' }, async ({ app, browser }) => {

@@ -359,6 +359,8 @@ body.in-module #module-backdrop { opacity: 1; }
 .m-tab.is-on::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; background: var(--accent); }
 
 @media (min-width: 821px) {
+  #module-stage[data-port="left-center"] > .m-body { margin-left: var(--bay-indent-x, 200px); }
+  #module-stage[data-port="right-center"] > .m-body { margin-right: var(--bay-indent-x, 200px); }
   #module-stage[data-port="top-left"] > .m-head,
   #module-stage[data-port="top-left"] > .m-body > :first-child { margin-left: var(--bay-indent-x, 160px); }
   #module-stage[data-port="top-right"] > .m-head,
