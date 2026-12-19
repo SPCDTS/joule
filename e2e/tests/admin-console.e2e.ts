@@ -1,158 +1,18 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
-import { test, type Browser } from '@e2e-dev/web';
+import { test } from '@e2e-dev/web';
 import { expect, secrets } from 'e2e';
-import { admin, authorization, request, waitForDeploymentReady } from '../support.ts';
+import {
+  admin, assertChatAtBottom, assertNoOverflow, authorization, buildLayerfsDiagFixture, clickWait, controlVal,
+  isRecord, openDrawerFor, request, seedConsoleChatHistory, setField, submitForm, submitWait, waitForDeploymentReady, waitForModuleReady,
+} from '../support.ts';
 import { commit } from '../target.mjs';
 
 const GROUP_ID = 200000001;
 const DEMO_NOTE_KEY = 'home/notes/demo.md';
 let seededScheduleId = '';
 let extraSandboxId = '';
-const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
-
-async function waitForOwnerIdle(minMessages: number) {
-  const deadline = Date.now() + 30_000;
-  while (Date.now() < deadline) {
-    const view = await admin<{ messages: Array<{ text?: string }>; active?: number; queued?: number }>('/admin/threads/owner/chat');
-    if ((view.messages?.length ?? 0) >= minMessages && !view.active && !view.queued) return view;
-    await delay(120);
-  }
-  throw new Error('等待主人会话落库超时');
-}
-
-async function seedChatHistory() {
-  for (let i = 0; i < 4; i++) {
-    const text = Array.from({ length: 12 }, (_, idx) => `主人历史消息 #${i + 1} 第 ${idx + 1} 行：用于撑高真实会话流验证贴底与上翻保持。`).join('\n');
-    await admin('/admin/threads/owner/chat', 'POST', { requestId: randomUUID(), text });
-  }
-  await waitForOwnerIdle(8);
-  const harnessUrl = process.env.JOULE_E2E_HARNESS_URL;
-  assert.ok(harnessUrl, '本地控制台套件需要 JOULE_E2E_HARNESS_URL 提供 OneBot 通道桥接');
-  const inboundMarker = '演示群跨端消息-' + randomUUID().slice(0, 8);
-  const res = await fetch(harnessUrl + '/onebot-inbound', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ groupId: GROUP_ID, userId: 10000001, nickname: '群友1', mention: true, text: inboundMarker + '\n' + Array.from({ length: 6 }, (_, idx) => `群消息细节第 ${idx + 1} 行`).join('\n') }),
-  });
-  assert.equal(res.status, 200);
-  const deadline = Date.now() + 20_000;
-  while (Date.now() < deadline) {
-    const view = await admin<{ messages: Array<{ text?: string }>; active?: number; queued?: number }>('/admin/threads/owner/chat');
-    if (view.messages.some(m => m.text?.includes(inboundMarker)) && !view.active && !view.queued) return;
-    await delay(120);
-  }
-  throw new Error('等待 OneBot 群消息汇入主人会话超时');
-}
-
-async function assertNoOverflow(browser: Browser, label: string) {
-  const dims = await browser.evaluate(() => ({ scroll: document.documentElement.scrollWidth, inner: window.innerWidth }));
-  assert.ok(dims.scroll <= dims.inner, `${label} 横向溢出: scrollWidth=${dims.scroll} > innerWidth=${dims.inner}`);
-}
-
-async function waitForModuleReady(browser: Browser, modId: string) {
-  await expect(async () => {
-    assert.equal(await browser.evaluate(expected => document.body.classList.contains('in-module') && document.getElementById('module-stage')?.dataset.module === expected && Boolean(document.querySelector('#module-stage .m-title')?.textContent?.trim()), modId), true);
-  }).toPass({ timeout: 10_000 });
-}
-
-async function assertChatAtBottom(browser: Browser, label: string) {
-  await expect(async () => {
-    const dims = await browser.evaluate(() => { const b = document.getElementById('chat-stream-box'); return b ? { st: b.scrollTop, ch: b.clientHeight, sh: b.scrollHeight } : null; });
-    assert.ok(dims && dims.ch > 0 && dims.sh > dims.ch + 200 && dims.st > 150 && dims.st + dims.ch >= dims.sh - 4, `${label} 未贴底: ${JSON.stringify(dims)}`);
-  }).toPass({ timeout: 10_000 });
-}
-
-async function setField(browser: Browser, selector: string, value: string, eventName: 'input' | 'change' = 'input') {
-  await expect(browser.locator(selector)).toHaveCount(1);
-  await browser.evaluate((arg: { sel: string; val: string; ev: string }) => {
-    const node = document.querySelector(arg.sel);
-    if (!node) throw new Error('missing control: ' + arg.sel);
-    const drawer = node.closest('details');
-    if (drawer && !drawer.open) drawer.open = true;
-    if (node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement || node instanceof HTMLSelectElement) {
-      node.value = arg.val;
-      node.dispatchEvent(new Event(arg.ev, { bubbles: true }));
-    }
-  }, { sel: selector, val: value, ev: eventName });
-}
-
-async function openDrawerFor(browser: Browser, selector: string) {
-  await browser.evaluate((sel: string) => {
-    const node = document.querySelector(sel);
-    const drawer = node instanceof HTMLDetailsElement ? node : node?.closest('details');
-    if (drawer && !drawer.open) drawer.open = true;
-  }, selector);
-}
-
-async function submitForm(browser: Browser, selector: string) {
-  await expect(browser.locator(selector)).toHaveCount(1);
-  await openDrawerFor(browser, selector);
-  await browser.evaluate((sel: string) => {
-    const form = document.querySelector(sel);
-    if (!(form instanceof HTMLFormElement)) throw new Error('missing form: ' + sel);
-    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
-  }, selector);
-}
-
-const clickWait = async (browser: Browser, sel: string, method: string, url: string | RegExp) => (await Promise.all([browser.waitForResponse({ method, url }), browser.locator(sel).click()]))[0];
-const submitWait = async (browser: Browser, sel: string, method: string, url: string | RegExp) => (await Promise.all([browser.waitForResponse({ method, url }), submitForm(browser, sel)]))[0];
-const controlVal = (browser: Browser, id: string) => browser.evaluate((elId: string) => {
-  const el = document.getElementById(elId);
-  return el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement ? el.value : '';
-}, id);
-
-const stat = (count: number, p50: number, p95 = p50) => ({ count, windowCount: count, p50, p95, min: p50, max: p95, avg: p50 });
-const zeroCommits = { committed: 0, unchanged: 0, skipped: 0, failed: 0, unknown: 0 };
-
-function buildLayerfsDiagFixture(borrowed = false, epoch = 0) {
-  return {
-    container: 'running',
-    storage: 'layerfs',
-    instance: { active: 'basic', configured: 'basic', configuredScratch: 'lite', inlineCommit: true, restartRequired: false },
-    resources: { capturedAt: Date.UTC(2026, 11, 1, 2, 11), cgroupMemoryBytes: 134217728, cgroupMemoryPeakBytes: 201326592, cgroupMemoryLimitBytes: 1073741824, cgroupCpuUsageMs: 420, cgroupPidsCurrent: 6, daemonPid: 102, daemonRssKb: 32768, daemonHwmKb: 49152, daemonThreads: 4 },
-    subMounts: [{ mountKey: 'sub:sample-child', mountPath: '/workspaces/m/001122334455', branch: 'sa-sample-child', readOnly: false }],
-    scratch: { hasBackup: false, sizeBytes: 0, updatedAt: null, expiresAt: null },
-    lifecycle: {
-      phase: 'running_keepalive', keepaliveActive: true, keepaliveArmed: true, prewarmedPending: false, idleTimeoutMs: 600_000, baseExpiresAt: 1000, idleExpiresAt: 2000,
-      recentActiveOps: 3, workspaceOpCount: 4, coldStartCount: 1, coldStartRatio: 0.25, warmHitCount: 3, workspaceErrorCount: 0, workspaceErrorRate: 0,
-      keepaliveArmedCount: 1, keepaliveHitCount: 1, keepaliveCappedCount: 0, keepaliveExtraSec: 45, prewarmAttempts: 1, prewarmCoalesced: 0, prewarmHits: 1,
-      prewarmWasted: 0, prewarmFailures: 0, prewarmErrorRate: 0, prewarmHitRate: 1, prewarmExtraSec: 0, extraContainerSeconds: 45, firstOpCount: 1, lastFirstOpMs: 380, firstOpP50Ms: 380, firstOpP95Ms: 380,
-    },
-    layerfs: {
-      configured: true, storeEpoch: epoch, ...(borrowed ? { borrowed: true } : {}), objects: epoch > 0 ? 0 : 3, bytes: epoch > 0 ? 0 : 2048, maxBytes: 1048576, truncated: false,
-      lastColdStart: {
-        startedAt: Date.UTC(2026, 11, 1, 2, 10), operation: 'exec', totalMs: 412, phases: { reset: 8, credentials: 6, mount: 310, execute: 52, commit: 36 },
-        helper: { ms: 295, startupMs: 45, containerMs: 4, execRequestMs: 6, ipcMs: 10, steps: [{ name: 'mount', ms: 180, spans: [] }] },
-        executeDetail: { containerMs: 1, execRequestMs: 4, ipcMs: 7, startupMs: 28, helperMs: 12, commandMs: 8 },
-        commitDetail: { containerMs: 1, execRequestMs: 3, ipcMs: 5, startupMs: 22, helperMs: 5, cliMs: 27, cliSteps: { dispatchMs: 1, byNameMs: 3, recordsMs: 2, hostArgsMs: 1, storeOpenMs: 5, commitRpcMs: 12, closeStoresMs: 1, closeSessionsMs: 2 }, daemonMs: 14 },
-        commitStatus: 'unchanged', committed: false, commitMode: 'inline', samplingOverheadMs: 1,
-      },
-      lastColdStartFailure: {
-        startedAt: Date.UTC(2026, 11, 1, 2, 9), operation: 'exec', totalMs: 180, phases: { reset: 5, credentials: 4, mount: 171 },
-        commitStatus: 'unknown', committed: false, setupFailure: { failedStep: 'branch', subStep: 'branch_get', lastCompletedStep: 'connect', errorClass: 'cli_error', cliCode: 'Busy' },
-      },
-      warm: {
-        updatedAt: Date.UTC(2026, 11, 1, 2, 11), windowSize: 128, totalOps: 5, coldStarts: 1,
-        commitCounts: { ...zeroCommits, committed: 2, unchanged: 1, skipped: 2 },
-        coldCommitCounts: { ...zeroCommits, unchanged: 1 },
-        commitModes: { inline: 1, separate: 2, skipped: 2 },
-        byOperation: {
-          read: { count: 2, windowCount: 2, failedCount: 0, commitCounts: { ...zeroCommits, skipped: 2 }, totalMs: stat(2, 14, 18), executeMs: stat(2, 13, 17), breakdown: { ioMs: stat(2, 3, 4) } },
-          exec: { count: 1, windowCount: 1, failedCount: 0, commitCounts: { ...zeroCommits, unchanged: 1 }, totalMs: stat(1, 38), executeMs: stat(1, 18), commitMs: stat(1, 19), breakdown: { cliMs: stat(1, 15), storeOpenMs: stat(1, 4), commitRpcMs: stat(1, 9) } },
-          mutate: { count: 2, windowCount: 2, failedCount: 0, commitCounts: { ...zeroCommits, committed: 2 }, totalMs: stat(2, 44, 52), executeMs: stat(2, 16, 20), commitMs: stat(2, 27, 31), breakdown: { cliMs: stat(2, 21, 25), daemonMs: stat(2, 11, 13) } },
-        },
-        byCommitStatus: {
-          committed: { count: 2, windowCount: 2, failedCount: 0, commitCounts: { ...zeroCommits, committed: 2 }, totalMs: stat(2, 44, 52), commitMs: stat(2, 27, 31), breakdown: {} },
-          unchanged: { count: 1, windowCount: 1, failedCount: 0, commitCounts: { ...zeroCommits, unchanged: 1 }, totalMs: stat(1, 38), commitMs: stat(1, 19), breakdown: {} },
-          skipped: { count: 2, windowCount: 2, failedCount: 0, commitCounts: { ...zeroCommits, skipped: 2 }, totalMs: stat(2, 14, 18), breakdown: {} },
-        },
-        samplingOverheadMs: stat(5, 0, 1),
-      },
-    },
-    objects: { files: [], totalBytes: 0, truncated: false },
-  };
-}
 
 test.beforeAll(async () => {
   await waitForDeploymentReady({ requireAuth: true });
@@ -162,13 +22,12 @@ test.beforeAll(async () => {
   });
   seededScheduleId = schedule.id;
   extraSandboxId = (await admin<{ id: string }>('/admin/threads/owner/workspace/resources', 'POST', { label: '代码审计', storage: 'scratch' })).id;
-
   const putNote = await request('/admin/threads/owner/workspace/file?key=' + encodeURIComponent(DEMO_NOTE_KEY), {
     method: 'PUT', headers: { ...authorization(), 'Content-Type': 'text/plain; charset=utf-8' }, body: '# 示例笔记\n持久文件正文',
   });
   assert.equal(putNote.status, 200);
   await putNote.arrayBuffer();
-  await seedChatHistory();
+  await seedConsoleChatHistory(GROUP_ID);
 });
 
 test.afterAll(async () => {
@@ -200,10 +59,8 @@ test('空间总览 HUD、11 模块与 Subtab 巡检、键盘返回及桌面/窄�
   await expect(browser.locator('#logout')).toBeVisible();
   await expect(browser.locator('#nodes-layer .node')).toHaveCount(9);
   assert.deepEqual(await browser.evaluate(() => [
-    document.getElementById('login-form')?.hidden,
-    document.getElementById('command-box')?.hidden,
-    document.getElementById('env-pop')?.hidden,
-    document.getElementById('commit')?.textContent,
+    document.getElementById('login-form')?.hidden, document.getElementById('command-box')?.hidden,
+    document.getElementById('env-pop')?.hidden, document.getElementById('commit')?.textContent,
   ]), [true, false, true, commit]);
   const commitWidth = await browser.evaluate(() => document.getElementById('commit')?.getBoundingClientRect().width ?? 0);
   assert.ok(commitWidth > 0 && commitWidth < 90, `commit 应裁剪至约 7ch 宽度，实际 ${commitWidth}`);
@@ -260,10 +117,11 @@ test('空间总览 HUD、11 模块与 Subtab 巡检、键盘返回及桌面/窄�
   await browser.keyboard.press('Escape');
   await expect(async () => { assert.equal(await browser.evaluate(() => document.body.classList.contains('in-module')), false); }).toPass();
   await assertNoOverflow(browser, 'desktop-1920-hub');
+  const mobileModules: Array<[string, string]> = [['#v=chat', 'chat'], ['#v=diag/policy', 'diag'], ['#v=sandbox', 'sandbox']];
   for (const width of [390, 320]) {
     await browser.setViewport({ width, height: 844 });
     await assertNoOverflow(browser, `mobile-${width}-hub`);
-    for (const [hash, mod] of [['#v=chat', 'chat'], ['#v=diag/policy', 'diag'], ['#v=sandbox', 'sandbox']] as const) {
+    for (const [hash, mod] of mobileModules) {
       await browser.evaluate(h => { location.hash = h; }, hash);
       await waitForModuleReady(browser, mod);
       await assertNoOverflow(browser, `mobile-${width}-${mod}`);
@@ -275,7 +133,7 @@ test('空间总览 HUD、11 模块与 Subtab 巡检、键盘返回及桌面/窄�
   assert.deepEqual(runtimeErrors, []);
 });
 
-test('权限与配额落库、沙箱文件编辑/重命名失败保护、LayerFS 遥测重置及窄屏无溢出', { session: 'console-admin' }, async ({ app, browser }) => {
+test('权限与配额落库、沙箱文件编辑/重命名失败保护、LayerFS 模式切换与遥测重置及窄屏无溢出', { session: 'console-admin' }, async ({ app, browser }) => {
   const beforePolicy = await admin<{ revision: string; value: { owner: string[]; autonomous: string[]; external: string[] } }>('/admin/tool-policy');
   const hadAutoSubagent = beforePolicy.value.autonomous.includes('subagent');
   const beforeOps = await admin<{ revision: string; value: Record<string, unknown> }>('/admin/ops-settings');
@@ -293,15 +151,22 @@ test('权限与配额落库、沙箱文件编辑/重命名失败保护、LayerFS
     await app.open('/admin/#v=diag/ops');
     await waitForModuleReady(browser, 'diag');
     await expect(browser.locator('#module-stage')).toContainText('配额修订');
-    const kaWasOn = await browser.evaluate(() => document.getElementById('ops-ka-tog')?.classList.contains('is-on') ?? false);
-    if (!kaWasOn) await browser.locator('#ops-ka-tog').click();
+    const [kaWasOn, pwWasOn, icWasOn] = await browser.evaluate(() => [
+      document.getElementById('ops-ka-tog')?.classList.contains('is-on') ?? false,
+      document.getElementById('ops-pw-tog')?.classList.contains('is-on') ?? false,
+      document.getElementById('ops-inline-commit-tog')?.classList.contains('is-on') ?? false,
+    ]);
+    await browser.locator('#ops-ka-tog').click();
     await browser.locator('#ops-pw-tog').click();
     await browser.locator('#ops-inline-commit-tog').click();
     await browser.locator('#ops-ka-idle').fill('12');
     await setField(browser, '#ops-scratch-inst', 'basic', 'change');
     assert.equal((await submitWait(browser, '#ops-set-form', 'PUT', '**/admin/ops-settings')).status, 200);
-    const updatedOps = await admin<{ value: { sandbox?: { keepalive?: { idleMs?: number }; scratchInstance?: string } } }>('/admin/ops-settings');
+    const updatedOps = await admin<{ value: { sandbox?: { keepalive?: { enabled?: boolean; idleMs?: number }; prewarm?: { enabled?: boolean }; inlineCommit?: boolean; scratchInstance?: string } } }>('/admin/ops-settings');
+    assert.equal(updatedOps.value.sandbox?.keepalive?.enabled, !kaWasOn);
     assert.equal(updatedOps.value.sandbox?.keepalive?.idleMs, 12 * 60_000);
+    assert.equal(updatedOps.value.sandbox?.prewarm?.enabled, !pwWasOn);
+    assert.equal(updatedOps.value.sandbox?.inlineCommit, !icWasOn);
     assert.equal(updatedOps.value.sandbox?.scratchInstance, 'basic');
   } finally {
     const latestPolicy = await admin<{ revision: string; value: { autonomous: string[] } }>('/admin/tool-policy');
@@ -313,6 +178,8 @@ test('权限与配额落库、沙箱文件编辑/重命名失败保护、LayerFS
   }
 
   let borrowed = false, storeEpoch = 0, gcCalled = false, resetCalls = 0, deleteFileCalled = false;
+  let extraStorage: 'scratch' | 'layerfs' = 'scratch';
+  const storagePuts: Array<{ sandboxId: string | null; storage: unknown }> = [];
   try {
     await browser.route('**/admin/threads/owner/workspace/file*', async route => {
       const url = new URL(route.request.url);
@@ -320,13 +187,20 @@ test('权限与配额落库、沙箱文件编辑/重命名失败保护、LayerFS
       if (route.request.method === 'DELETE') deleteFileCalled = true;
       await route.continue();
     });
+    await browser.route('**/admin/threads/owner/workspace/storage*', async route => {
+      const url = new URL(route.request.url), parsed: unknown = JSON.parse(route.request.postData ?? '{}');
+      const next = isRecord(parsed) && parsed.storage === 'layerfs' ? 'layerfs' : 'scratch';
+      storagePuts.push({ sandboxId: url.searchParams.get('sandboxId'), storage: isRecord(parsed) ? parsed.storage : undefined });
+      if (url.searchParams.get('sandboxId') === extraSandboxId) extraStorage = next;
+      await route.fulfill({ status: 200, json: { storage: next } });
+    });
     await browser.route('**/admin/threads/owner/workspace/gc*', async route => { gcCalled = true; await route.fulfill({ status: 200, json: { deleted: 1, freedBytes: 128 } }); });
     await browser.route('**/admin/threads/owner/workspace/reset-layerfs*', async route => {
       resetCalls += 1; storeEpoch += 1;
       await route.fulfill({ status: 200, json: { reset: true, previousStoreKey: 'a'.repeat(32), storeKey: 'b'.repeat(32), storeEpoch, deletedObjects: 3 } });
     });
     await browser.route('**/admin/threads/owner/workspace?*', async route => {
-      if (new URL(route.request.url).searchParams.get('sandboxId') === extraSandboxId) return route.fulfill({ status: 200, json: buildLayerfsDiagFixture(borrowed, storeEpoch) });
+      if (new URL(route.request.url).searchParams.get('sandboxId') === extraSandboxId) return route.fulfill({ status: 200, json: buildLayerfsDiagFixture(borrowed, storeEpoch, extraStorage) });
       await route.continue();
     });
 
@@ -350,10 +224,19 @@ test('权限与配额落库、沙箱文件编辑/重命名失败保护、LayerFS
     assert.match(await checkOrig.text(), /已保存新正文/);
 
     await browser.locator(`[data-ws="${extraSandboxId}"]`).click();
+    await expect(browser).toHaveClass(browser.locator('[data-sb-mode="scratch"]'), /is-on/);
+    await Promise.all([
+      browser.waitForResponse({ method: 'PUT', url: '**/admin/threads/owner/workspace/storage*' }),
+      browser.waitForResponse({ method: 'GET', url: '**/admin/threads/owner/workspace?*' }),
+      browser.locator('[data-sb-mode="layerfs"]').click(),
+    ]);
+    assert.deepEqual(storagePuts.at(-1), { sandboxId: extraSandboxId, storage: 'layerfs' });
+    await expect(browser).toHaveClass(browser.locator('[data-sb-mode="layerfs"]'), /is-on/);
+
     for (const pillText of ['保温中', '冷启 25%', 'P50 380ms', '+45s']) await expect(browser.locator('.sb-lifecycle-pill')).toContainText(pillText);
     const diag = browser.locator('.sb-layerfs-diag');
     await expect(diag).toBeVisible();
-    for (const snippet of ['实际提交 2', '无变更 2', '内联 exec+commit', 'daemon #102', 'byName 3 ms', 'storeOpen 5 ms', 'commitRpc(余) 12 ms', '最近冷启动失败', '子步骤 branch_get', 'Busy']) {
+    for (const snippet of ['实际提交 2', '无变更 2', '内联 exec+commit', 'daemon #102', '等锁 9 ms', '持锁 301 ms', 'byName 3 ms', 'storeOpen 5 ms', 'commitRpc(余) 12 ms', '最近冷启动失败', '子步骤 branch_get', 'Busy']) {
       await expect(diag).toContainText(snippet);
     }
     await assertNoOverflow(browser, 'desktop-1440-sandbox-layerfs');
@@ -385,7 +268,7 @@ test('权限与配额落库、沙箱文件编辑/重命名失败保护、LayerFS
   }
 });
 
-test('跨通道消息贴底与上翻保持、子任务检视、轨迹异常筛选、归档分页、压缩状态栏与用量联动', { session: 'console-admin' }, async ({ app, browser }) => {
+test('跨通道消息贴底与上翻发消息回底、子任务历史检视、步骤卡片、轨迹异常筛选、归档分页、压缩状态栏与用量联动', { session: 'console-admin' }, async ({ app, browser }) => {
   try {
     await browser.setViewport({ width: 1440, height: 960 });
     await app.open('/admin/#v=chat');
@@ -416,16 +299,19 @@ test('跨通道消息贴底与上翻保持、子任务检视、轨迹异常筛�
     await browser.locator('#chat-input').fill(`[e2e-sim:subagent:${subMarker}]`);
     await browser.locator('#chat-send').click();
     const subSpawnTurn = `.chat-turn:has(.chat-message.user .chat-body:has-text("${subMarker}"))`;
+    await expect(browser.locator(subSpawnTurn)).toBeVisible();
+    await assertChatAtBottom(browser, '上翻状态下发送消息后重新贴底');
     await expect(browser.locator(`.chat-turn:has(.chat-body:has-text("[子 agent 完成]")) .chat-message.assistant[data-source="web"] .chat-body:has-text("子任务回报:${subMarker}")`)).toBeVisible({ timeout: 30_000 });
 
     await openDrawerFor(browser, '[data-sub-pick]');
-    await browser.locator('[data-sub-pick]').first().click();
+    await Promise.all([browser.waitForResponse({ method: 'GET', url: '**/admin/subagents/*/history*' }), browser.locator('[data-sub-pick]').first().click()]);
     await expect(browser.locator('#chat-back-parent')).toBeVisible();
+    await expect(browser.locator('[data-scroll-key="subagent-stream"]')).toContainText(`子任务结果:${subMarker}`);
     await browser.locator('#chat-back-parent').click();
+    await expect(browser.locator('#chat-stream-box')).toContainText(`子任务回报:${subMarker}`);
 
     await browser.route('**/admin/threads/owner/trace*', async route => {
-      const res = await route.fetch();
-      const raw: unknown = await res.json();
+      const res = await route.fetch(), raw: unknown = await res.json();
       if (!isRecord(raw) || !Array.isArray(raw.observations)) return route.fulfill({ status: res.status, body: await res.text() });
       const unknownSpan = {
         id: 'tool-unk', kind: 'tool', actor: 'thread', turn: raw.turnId, inputId: 'web:1', label: 'bash', status: 'aborted',
@@ -462,12 +348,16 @@ test('跨通道消息贴底与上翻保持、子任务检视、轨迹异常筛�
     let compactMode: 'real' | 'compacting' | 'switch' | 'active' = 'compacting';
     await browser.route('**/admin/threads/owner/chat*', async route => {
       if (route.request.method !== 'GET' || compactMode === 'real') return route.continue();
-      const res = await route.fetch();
-      const raw: unknown = await res.json();
+      const res = await route.fetch(), raw: unknown = await res.json(), base = isRecord(raw) ? raw : {};
       const patch = compactMode === 'compacting' ? { compacting: true, switchCompacting: false, active: 0 }
         : compactMode === 'switch' ? { compacting: true, switchCompacting: true, active: 1 }
           : { compacting: false, switchCompacting: false, active: 1 };
-      await route.fulfill({ status: 200, json: { ...(isRecord(raw) ? raw : {}), ...patch } });
+      await route.fulfill({ status: 200, json: { ...base, ...patch } });
+    });
+    await browser.route('**/admin/threads/owner/progress*', async route => {
+      if (compactMode !== 'active') return route.continue();
+      const lastTurn = new URL(route.request.url).searchParams.getAll('turn').at(-1) ?? '';
+      await route.fulfill({ status: 200, json: lastTurn ? [{ turnId: lastTurn, active: true, steps: [{ title: '检索日志', status: 'done' }, { title: '汇总诊断', status: 'in_progress' }] }] : [] });
     });
 
     assert.equal((await clickWait(browser, '#chat-compact', 'POST', '**/admin/threads/owner/compact')).status, 202);
@@ -484,14 +374,23 @@ test('跨通道消息贴底与上翻保持、子任务检视、轨迹异常筛�
     await app.open('/admin/?r=active#v=chat');
     await waitForModuleReady(browser, 'chat');
     await expect(browser.locator('#chat-status-pill')).toContainText('回复中');
+    await expect(browser.locator('.chat-step-summary').first()).toHaveText('1/2 步骤');
+    await expect(browser.locator('.chat-steps').first()).toContainText('检索日志');
+    await expect(browser.locator('.chat-steps').first()).toContainText('汇总诊断');
     compactMode = 'real';
 
     let sawErrorFilter = false;
     let usageCase: 'real' | 'model-key' | 'unpriced' | 'mixed' | 'zero' = 'real';
+    const requestModelQueries: Array<string | null> = [];
     const usageModels = [
       { model: 'faux/test', requests: 1, inputTokens: 800, outputTokens: 200 },
       { model: 'other/test', requests: 1, inputTokens: 200, outputTokens: 50 },
       { model: '', requests: 1, inputTokens: 0, outputTokens: 0 },
+    ];
+    const modelKeyRequests = [
+      { id: 'one', key: 'faux/test', startedAt: Date.now(), provider: 'faux', model: 'test' },
+      { id: 'two', key: 'other/test', startedAt: Date.now(), provider: 'other', model: 'other/test' },
+      { id: 'unknown', key: '', startedAt: Date.now(), provider: 'faux', model: '' },
     ];
     await browser.route(/\/admin\/usage(?:\?|$)/, async route => {
       if (usageCase === 'real') return route.continue();
@@ -508,7 +407,9 @@ test('跨通道消息贴底与上翻保持、子任务检视、轨迹异常筛�
       const url = new URL(route.request.url);
       if (usageCase === 'model-key') {
         if (url.pathname.startsWith('/admin/requests/')) return route.fulfill({ status: 200, json: { request: { id: url.pathname.split('/').pop() }, detailAvailable: false } });
-        return route.fulfill({ status: 200, json: { requests: [{ id: 'one', startedAt: Date.now(), provider: 'faux', model: 'test' }, { id: 'two', startedAt: Date.now(), provider: 'other', model: 'other/test' }, { id: 'unknown', startedAt: Date.now(), provider: 'faux', model: '' }] } });
+        const key = url.searchParams.get('model');
+        requestModelQueries.push(key);
+        return route.fulfill({ status: 200, json: { requests: modelKeyRequests.filter(r => !key || r.key === key) } });
       }
       if (usageCase !== 'real') {
         const costs = usageCase === 'unpriced' ? [null] : usageCase === 'mixed' ? [null, 0.12] : [0.12];
@@ -517,8 +418,7 @@ test('跨通道消息贴底与上翻保持、子任务检视、轨迹异常筛�
         return route.fulfill({ status: 200, json: { requests: rows } });
       }
       if (url.pathname.startsWith('/admin/requests/')) {
-        const res = await route.fetch();
-        const raw: unknown = await res.json();
+        const res = await route.fetch(), raw: unknown = await res.json();
         if (isRecord(raw) && isRecord(raw.context)) return route.fulfill({ status: 200, json: { ...raw, context: { ...raw.context, messages: Array.from({ length: 45 }, (_, i) => ({ role: 'user', text: `快照消息 ${i}`, chars: 8, truncated: false })), messageCount: 45 } } });
         return route.fulfill({ status: res.status, body: await res.text() });
       }
@@ -545,21 +445,41 @@ test('跨通道消息贴底与上翻保持、子任务检视、轨迹异常筛�
     await app.open('/admin/?r=umod#v=usage');
     await waitForModuleReady(browser, 'usage');
     await expect(browser.locator('[data-model-pick="faux/test"]')).toBeVisible();
+    assert.deepEqual(await browser.evaluate(() => [...document.querySelectorAll<HTMLElement>('[data-model-pick]')].map(e => e.dataset.modelPick)), ['faux/test', 'other/test']);
+    await expect(browser.locator('.u-seg-item[disabled] .u-seg-name')).toHaveText('—');
     assert.deepEqual(await browser.evaluate(() => { const s = document.getElementById('u-f-model'); return s instanceof HTMLSelectElement ? [...s.options].map(o => o.value) : []; }), ['', 'faux/test', 'other/test', 'extra/model']);
-    await clickWait(browser, '[data-model-pick="faux/test"]', 'GET', '**/admin/usage*');
+    await Promise.all([
+      browser.waitForResponse({ method: 'GET', url: '**/admin/usage*' }),
+      browser.waitForResponse({ method: 'GET', url: /\/admin\/requests(?:\?|$)/ }),
+      browser.locator('[data-model-pick="faux/test"]').click(),
+    ]);
+    assert.equal(requestModelQueries.at(-1), 'faux/test');
     await expect(browser.locator('#u-in')).toHaveText('800');
     assert.deepEqual(await browser.evaluate(() => [...document.querySelectorAll<HTMLElement>('[data-req-id]')].map(e => e.dataset.reqId)), ['one']);
-    await Promise.all([browser.waitForResponse({ method: 'GET', url: '**/admin/usage*' }), setField(browser, '#u-f-model', 'other/test', 'change')]);
+    await Promise.all([
+      browser.waitForResponse({ method: 'GET', url: '**/admin/usage*' }),
+      browser.waitForResponse({ method: 'GET', url: /\/admin\/requests(?:\?|$)/ }),
+      setField(browser, '#u-f-model', 'other/test', 'change'),
+    ]);
+    assert.equal(requestModelQueries.at(-1), 'other/test');
     await expect(browser.locator('#u-in')).toHaveText('200');
     assert.deepEqual(await browser.evaluate(() => [...document.querySelectorAll<HTMLElement>('[data-req-id]')].map(e => e.dataset.reqId)), ['two']);
 
-    for (const [mode, val, sub, hasUnpriced] of [['unpriced', '—', '未定价 · 1 个模型', true], ['mixed', '$0.12', '仅已定价 1/2 · 1 个模型', false], ['zero', '$0.00', '1 个模型', false]] as const) {
+    const pricingCases: Array<['unpriced' | 'mixed' | 'zero', string, string, string[], boolean]> = [
+      ['unpriced', '—', '未定价 · 1 个模型', ['—'], true],
+      ['mixed', '$0.12', '仅已定价 1/2 · 1 个模型', ['—', '$0.12'], false],
+      ['zero', '$0.00', '1 个模型', ['$0.12'], false],
+    ];
+    for (const [mode, val, sub, expectedRows, hasUnpricedReader] of pricingCases) {
       usageCase = mode;
       await app.open(`/admin/?r=${mode}#v=usage`);
       await waitForModuleReady(browser, 'usage');
       await expect(browser.locator('.u-hero-metrics .fs-stat-big.amber')).toHaveText(val);
       await expect(browser.locator('.u-hero-metrics')).toContainText(sub);
-      if (hasUnpriced) {
+      assert.deepEqual(await browser.evaluate(() => [...document.querySelectorAll('.u-req-item .u-req-status')].map(el => el.textContent?.trim() ?? '')), expectedRows);
+      if (mode !== 'zero') await expect(browser.locator('.u-req-item .u-req-status [title="未定价"]').first()).toHaveText('—');
+      else await expect(browser.locator('.u-req-item .u-req-status [title="未定价"]')).toHaveCount(0);
+      if (hasUnpricedReader) {
         await expect(browser.locator('.u-reader-card')).toContainText('未定价');
         assert.doesNotMatch(await browser.evaluate(() => document.querySelector('.u-reader-card')?.textContent ?? ''), /\$0\.00/);
       } else if (mode === 'zero') {
@@ -630,11 +550,7 @@ test('记忆 409 冲突提示与服务端分页、联系人增改、农历任务
 
     await clickWait(browser, '#mem-consolidate', 'POST', '**/admin/mind/consolidate');
     consolidateFail = false;
-    await Promise.all([
-      browser.waitForResponse({ method: 'POST', url: '**/admin/mind/consolidate' }),
-      browser.waitForResponse({ method: 'GET', url: '**/admin/mind/people' }),
-      browser.locator('#mem-consolidate').click(),
-    ]);
+    await Promise.all([browser.waitForResponse({ method: 'POST', url: '**/admin/mind/consolidate' }), browser.waitForResponse({ method: 'GET', url: '**/admin/mind/people' }), browser.locator('#mem-consolidate').click()]);
     await expect(browser.locator('body')).toContainText('精确去重 1 条');
 
     await browser.locator('[data-mtab="mind"]').click();
@@ -672,14 +588,14 @@ test('记忆 409 冲突提示与服务端分页、联系人增改、农历任务
     await expect(browser.locator('#cron-cancel-edit')).toHaveCount(0);
     await setField(browser, '#cron-new-kind', 'lunar_once', 'change');
     await expect(browser.locator('#cron-lunar-year')).toBeVisible();
-    for (const [sel, val, ev] of [['#cron-new-name', '测试农历一次', 'input'], ['#cron-new-prompt', '新年提醒', 'input'], ['#cron-lunar-year', '2050', 'input'], ['#cron-lunar-month', '1', 'change'], ['#cron-lunar-day', '1', 'change'], ['#cron-new-time', '09:00', 'input']] as const) {
-      await setField(browser, sel, val, ev);
-    }
+    const lunarFields: Array<[string, string, 'input' | 'change']> = [['#cron-new-name', '测试农历一次', 'input'], ['#cron-new-prompt', '新年提醒', 'input'], ['#cron-lunar-year', '2050', 'input'], ['#cron-lunar-month', '1', 'change'], ['#cron-lunar-day', '1', 'change'], ['#cron-new-time', '09:00', 'input']];
+    for (const [sel, val, ev] of lunarFields) await setField(browser, sel, val, ev);
     await expect(browser.locator('#cron-preview')).toContainText('一次性农历 · 2050年正月初一 09:00');
     const cronPostRes = await submitWait(browser, '#cron-add-form', 'POST', '**/admin/schedules');
     assert.equal(cronPostRes.status, 201);
     const createdCron: unknown = await cronPostRes.json();
     if (isRecord(createdCron) && typeof createdCron.id === 'string') createdLunarOnceId = createdCron.id;
+
     let proposalStatus = 'pending', inboxAcked = false;
     const propId = '11111111-1111-4111-8111-111111111111', inboxId = '22222222-2222-4222-8222-222222222222';
     await browser.route(/\/admin\/proposals(?:\/|\?|$)/, async route => {
@@ -710,8 +626,7 @@ test('记忆 409 冲突提示与服务端分页、联系人增改、农历任务
 
 test('模型预设与推理强度、MCP 与 Cua Android ARC 真实增删改、事件源与邮箱交互', { session: 'console-admin' }, async ({ app, browser }) => {
   await browser.addInitScript(() => { window.open = () => null; });
-  const modelPuts: Array<Record<string, unknown>> = [];
-  const codexCalls: string[] = [];
+  const modelPuts: Array<Record<string, unknown>> = [], codexCalls: string[] = [];
   let subModel: Record<string, unknown> | undefined = { provider: 'openai-codex', id: 'gpt-6-astra', reasoningEffort: 'high' };
   let replyGuard = true;
   const providers = [
@@ -771,24 +686,52 @@ test('模型预设与推理强度、MCP 与 Cua Android ARC 真实增删改、�
     await browser.unrouteAll();
 
     const mcpManageCalls: Array<Record<string, unknown>> = [];
-    let mcpLoginCalled = false, arcOauthCalled = false;
+    let mcpLoginCalled = false, mcpRefreshCalled = false, mcpLogoutCalled = false, arcOauthCalled = false;
+    let injectAuthorizedOauth = false, linearEnabled = true, linearCredentialSet = true;
+    await browser.route('**/admin/mcp/servers', async route => {
+      const res = await route.fetch(), raw: unknown = await res.json();
+      const servers = isRecord(raw) && Array.isArray(raw.servers) ? raw.servers : [];
+      if (!injectAuthorizedOauth) return route.fulfill({ status: res.status, json: raw });
+      const linearRow = {
+        server: {
+          id: 'linear', enabled: linearEnabled,
+          transport: { kind: 'streamable-http', url: 'https://mcp.linear.app/mcp', headers: {} },
+          credential: { kind: 'oauth', accountId: 'acc-lin', revision: '2', clientMetadataUrl: 'https://lin.example.test/client' },
+          access: { kind: 'owner-private', revision: 'r-lin' }, tools: { allow: ['linear-list'], readOnly: ['linear-list'] }, replay: 'unsafe', resourceAllow: [],
+        },
+        revision: 'r-lin', credentialSet: linearCredentialSet,
+      };
+      await route.fulfill({ status: 200, json: { ...(isRecord(raw) ? raw : {}), servers: [...servers, linearRow] } });
+    });
     await browser.route('**/admin/mcp/manage', async route => {
       const parsed: unknown = JSON.parse(route.request.postData ?? '{}');
-      if (isRecord(parsed)) mcpManageCalls.push(parsed);
+      if (isRecord(parsed)) {
+        mcpManageCalls.push(parsed);
+        if (parsed.id === 'linear' && parsed.action === 'disable') { linearEnabled = false; return route.fulfill({ status: 200, json: { ok: true } }); }
+      }
       await route.continue();
     });
     await browser.route('**/admin/mcp/*/login-link', async route => { mcpLoginCalled = true; await route.fulfill({ status: 200, json: { url: 'https://mcp.example.test/oauth' } }); });
+    await browser.route('**/admin/mcp/linear/refresh', async route => { mcpRefreshCalled = true; await route.fulfill({ status: 200, json: { results: [] } }); });
+    await browser.route('**/admin/mcp/linear/logout', async route => { mcpLogoutCalled = true; linearCredentialSet = false; await route.fulfill({ status: 200, json: { ok: true } }); });
     await browser.route('**/admin/cua/pair', async route => route.fulfill({ status: 200, json: { ticket: 'pair-ticket', expires: Date.now() + 60_000, origin: 'https://agent.example' } }));
     await browser.route('**/admin/cua/android/devices/*/oauth/start', async route => { arcOauthCalled = true; await route.fulfill({ status: 200, json: { url: 'https://arc.example.test/oauth' } }); });
-    await Promise.all([browser.waitForResponse({ method: 'GET', url: '**/admin/mcp/servers' }), app.open('/admin/?r=mcp#v=mcp')]);
+    const openMcpReady = (path: string) => Promise.all([
+      browser.waitForResponse({ method: 'GET', url: '**/admin/mcp/servers' }),
+      browser.waitForResponse({ method: 'GET', url: '**/admin/cua/devices' }),
+      browser.waitForResponse({ method: 'GET', url: '**/admin/cloudflare' }),
+      browser.waitForResponse({ method: 'GET', url: '**/admin/cloudflare/changes' }),
+      app.open(path),
+    ]);
+    await openMcpReady('/admin/?r=mcp#v=mcp');
     await waitForModuleReady(browser, 'mcp');
     await expect(browser.locator('#mcp-new-id')).toBeVisible();
-    await delay(80);
-    for (const [id, auth, url, scope, waitSel] of [
+    const mcpSeeds: Array<[string, string, string, string, string]> = [
       ['docs', 'none', 'https://docs.example.test/mcp', '', '[data-mcp-tog="docs"]'],
       ['scoped-oauth', 'oauth', 'https://oauth.example.test/mcp', 'read write', '[data-mcp-oauth="scoped-oauth"]'],
       ['edge-ws', 'reverse-websocket', '', '', '[data-mcp-tog="edge-ws"]'],
-    ] as const) {
+    ];
+    for (const [id, auth, url, scope, waitSel] of mcpSeeds) {
       await setField(browser, '#mcp-new-id', id);
       await setField(browser, '#mcp-new-auth', auth, 'change');
       await setField(browser, '#mcp-new-url', url);
@@ -807,6 +750,21 @@ test('模型预设与推理强度、MCP 与 Cua Android ARC 真实增删改、�
     assert.ok(mcpManageCalls.some(c => c.action === 'activate'));
     await expect(browser.locator('body')).toContainText('probe_required');
 
+    injectAuthorizedOauth = true;
+    await openMcpReady('/admin/?r=mcp-auth#v=mcp');
+    await waitForModuleReady(browser, 'mcp');
+    await expect(browser.locator('[data-mcp-open="linear"]')).toBeVisible();
+    await browser.locator('[data-mcp-open="linear"]').click();
+    await expect(browser.locator('[data-mcp-oauth-refresh="linear"]')).toBeVisible();
+    await expect(browser.locator('[data-mcp-logout="linear"]')).toBeVisible();
+    await Promise.all([browser.waitForResponse({ method: 'POST', url: '**/admin/mcp/linear/refresh' }), browser.waitForResponse({ method: 'GET', url: '**/admin/mcp/servers' }), browser.locator('[data-mcp-oauth-refresh="linear"]').click()]);
+    assert.equal(mcpRefreshCalled, true);
+    await Promise.all([browser.waitForResponse({ method: 'POST', url: '**/admin/mcp/manage' }), browser.waitForResponse({ method: 'GET', url: '**/admin/mcp/servers' }), browser.locator('[data-mcp-tog="linear"]').click()]);
+    assert.ok(mcpManageCalls.some(c => c.action === 'disable' && c.id === 'linear' && c.expectedRevision === 'r-lin'));
+    await Promise.all([browser.waitForResponse({ method: 'POST', url: '**/admin/mcp/linear/logout' }), browser.waitForResponse({ method: 'GET', url: '**/admin/mcp/servers' }), browser.locator('[data-mcp-logout="linear"]').click()]);
+    assert.equal(mcpLogoutCalled, true);
+    await expect(browser.locator('[data-mcp-logout="linear"]')).toHaveCount(0);
+
     await browser.locator('[data-mcptab="cua"]').click();
     await setField(browser, '#cua-setup-token', 'a'.repeat(32));
     await submitWait(browser, '#cua-setup-form', 'PUT', '**/admin/cua/setup');
@@ -815,11 +773,8 @@ test('模型预设与推理强度、MCP 与 Cua Android ARC 真实增删改、�
     await setField(browser, '[data-pc-plat]', 'win', 'change');
     await expect(browser.locator('.mcp-cmd-box')).toContainText('-Origin');
     await expect(browser.locator('.mcp-cmd-box')).toContainText('-Ticket');
-    await setField(browser, '#arc-in-id', 'pixel-9');
-    await setField(browser, '#arc-in-name', 'Pixel 9');
-    await setField(browser, '#arc-in-url', 'https://pixel9.example.test/mcp');
-    await setField(browser, '#arc-in-auth', 'oauth', 'change');
-    await setField(browser, '#arc-in-scope', 'device:read');
+    const arcFields: Array<[string, string, 'input' | 'change']> = [['#arc-in-id', 'pixel-9', 'input'], ['#arc-in-name', 'Pixel 9', 'input'], ['#arc-in-url', 'https://pixel9.example.test/mcp', 'input'], ['#arc-in-auth', 'oauth', 'change'], ['#arc-in-scope', 'device:read', 'input']];
+    for (const [sel, val, ev] of arcFields) await setField(browser, sel, val, ev);
     await submitWait(browser, '#cua-arc-form', 'PUT', '**/admin/cua/android/devices');
     await expect(browser.locator('[data-cua-sel="android:pixel-9"]')).toBeVisible();
     await browser.locator('[data-cua-sel="android:pixel-9"]').click();
@@ -850,6 +805,11 @@ test('模型预设与推理强度、MCP 与 Cua Android ARC 真实增删改、�
       budget: { used: 25, perHour: 60 }, degraded: false, failures: 0, lastErrorCode: null,
       settings: { intervalS: 300, mergeWindowS: 60, budgetPerHour: 60, filters: ghFilters },
     };
+    let ghValue: Record<string, unknown> = {
+      repositoryIds: [{ installationId: 456, repositoryId: 42 }], selections: ['issues'], rules: [{ event: 'push', actions: '*' }],
+      commentFilters: { excludeConnectedUser: true, ignoreBots: false }, paused: false,
+      settings: { intervalS: 300, mergeWindowS: 60, budgetPerHour: 20, filters: ghFilters },
+    };
     const evCalls: Array<{ method: string; path: string; body?: unknown }> = [];
     let createdBox = '';
     const msgId = 'a'.repeat(64);
@@ -870,8 +830,7 @@ test('模型预设与推理强度、MCP 与 Cua Android ARC 真实增删改、�
         json: {
           sources: [stdSrc('gmail', '100', ['INBOX']), stdSrc('outlook', true), ghSource], watch: { topic: 'projects/p/topics/t', expiration: now + 3600_000 }, outlook: { address: 'me@example.test', reauth: false },
           github: {
-            configured: true, revision: '1', count: 2052, capacity: 5000, pendingCapacity: 200,
-            value: { repositoryIds: [{ installationId: 456, repositoryId: 42 }], selections: ['issues'], rules: [{ event: 'push', actions: '*' }], commentFilters: { excludeConnectedUser: true, ignoreBots: false }, paused: false, settings: { intervalS: 300, mergeWindowS: 60, budgetPerHour: 20, filters: ghFilters } },
+            configured: true, revision: '1', count: 2052, capacity: 5000, pendingCapacity: 200, value: ghValue,
             connections: { slug: 'test-app', installations: [{ installationId: 456, user: { id: 7, login: 'owner' }, repositories: [{ id: 42, name: 'SPCDTS/joule' }] }], identities: [{ id: 7, login: 'owner' }] },
             receipts: [{ delivery_id: 'del-01', received_at: now, repository: 'SPCDTS/joule', event: 'push', action: '', state: 'done', reason: null, outcome: 'silent' }],
           },
@@ -879,7 +838,13 @@ test('模型预设与推理强度、MCP 与 Cua Android ARC 真实增删改、�
         },
       });
     });
-    await browser.route('**/admin/github/**', async route => { evCalls.push({ method: route.request.method, path: new URL(route.request.url).pathname, body: route.request.postData ? JSON.parse(route.request.postData) : undefined }); await route.fulfill({ status: 200, json: { ok: true } }); });
+    await browser.route('**/admin/github/**', async route => {
+      const parsed: unknown = route.request.postData ? JSON.parse(route.request.postData) : undefined;
+      const path = new URL(route.request.url).pathname;
+      if (path === '/admin/github/config' && route.request.method === 'PUT' && isRecord(parsed) && isRecord(parsed.value)) ghValue = parsed.value;
+      evCalls.push({ method: route.request.method, path, body: parsed });
+      await route.fulfill({ status: 200, json: { ok: true } });
+    });
     await browser.route('**/admin/outlook/start', async route => { evCalls.push({ method: route.request.method, path: '/admin/outlook/start' }); await route.fulfill({ status: 200, json: { url: 'https://auth.example.test/outlook?state=st1' } }); });
     await browser.route('**/admin/mailboxes', async route => {
       if (route.request.method === 'POST') {
@@ -898,23 +863,47 @@ test('模型预设与推理强度、MCP 与 Cua Android ARC 真实增删改、�
     });
     await app.open('/admin/#v=events/sources');
     await waitForModuleReady(browser, 'events');
+    await expect(browser.locator('[data-es-sel="github"]')).toHaveCount(0);
+    await browser.locator('[data-es-sel="gh"]').click();
+    await expect(browser).toHaveClass(browser.locator('[data-es-sel="gh"]'), /is-on/);
     await expect(browser.locator('[data-es-sel="gh"]')).toContainText('25 / 60');
     assert.doesNotMatch(await browser.evaluate(() => document.querySelector('[data-es-sel="gh"]')?.textContent ?? ''), /2052 \/ 5000|\b200\b/);
     await expect(browser.locator('[data-es-sel="gh"] .hw-chip')).toHaveText('合并队列 0');
-    Object.assign(ghSource, { held: 2, degraded: true, failures: 3, lastErrorCode: 'github_rate_limited' });
+    assert.equal(await browser.evaluate(() => document.querySelector('[data-es-sel="gh"] .hw-chip')?.classList.contains('is-warn')), false);
+    await expect(browser.locator('.hd-spec-v:has-text("暂存")')).toHaveText('0 暂存 · 0 失败');
+    assert.equal(await browser.evaluate(() => [...document.querySelectorAll('.hd-spec-v')].find(el => el.textContent?.includes('暂存'))?.matches('.amber, .err')), false);
+
+    ghSource.held = 2;
+    await app.open('/admin/?r=ev-held#v=events/sources');
+    await waitForModuleReady(browser, 'events');
+    await browser.locator('[data-es-sel="gh"]').click();
+    await expect(browser.locator('[data-es-sel="gh"] .hw-chip.is-warn')).toHaveText('合并队列 2');
+    await expect(browser.locator('.hd-spec-v.amber')).toHaveText('2 暂存 · 0 失败');
+
+    Object.assign(ghSource, { degraded: true, failures: 3, lastErrorCode: 'github_rate_limited' });
     await app.open('/admin/?r=ev2#v=events/sources');
     await waitForModuleReady(browser, 'events');
-    await expect(browser.locator('[data-es-sel="gh"] .hw-chip.is-warn')).toHaveText('合并队列 2');
-    await expect(browser.locator('[data-es-sel="gh"]')).toContainText('github_rate_limited');
-
     await browser.locator('[data-es-sel="gh"]').click();
+    await expect(browser.locator('[data-es-sel="gh"] .hw-sub-pill')).toHaveText('降级');
+    await expect(browser.locator('[data-es-sel="gh"]')).toContainText('失败 3');
+    await expect(browser.locator('[data-es-sel="gh"]')).toContainText('github_rate_limited');
+    await expect(browser.locator('.hd-spec-v.err')).toHaveText('2 暂存 · 3 失败');
+
     await openDrawerFor(browser, '#ev-gh-drawer');
     await clickWait(browser, '#ev-gh-cap-refresh', 'POST', '**/admin/github/capabilities/refresh');
-    await browser.locator('[data-gh-rule="issues"]').click();
+    await Promise.all([browser.waitForResponse({ method: 'PUT', url: '**/admin/github/config' }), browser.waitForResponse({ method: 'GET', url: '**/admin/event-sources*' }), browser.locator('[data-gh-rule="issues"]').click()]);
+    const rulePut = evCalls.filter(c => c.path === '/admin/github/config' && c.method === 'PUT').at(-1);
+    assert.ok(rulePut && isRecord(rulePut.body) && isRecord(rulePut.body.value) && Array.isArray(rulePut.body.value.rules));
+    assert.ok(rulePut.body.value.rules.some(r => isRecord(r) && r.event === 'issues'));
+    assert.ok(rulePut.body.value.rules.some(r => isRecord(r) && r.event === 'push'));
+
     await Promise.all([browser.waitForResponse({ method: 'PUT', url: '**/admin/github/config' }), browser.waitForResponse({ method: 'GET', url: '**/admin/event-sources*' }), submitForm(browser, '#ev-gh-cfg-form')]);
     const cfgPut = evCalls.filter(c => c.path === '/admin/github/config' && c.method === 'PUT').at(-1);
-    assert.ok(cfgPut && isRecord(cfgPut.body) && isRecord(cfgPut.body.value) && isRecord(cfgPut.body.value.settings));
+    assert.ok(cfgPut && isRecord(cfgPut.body) && isRecord(cfgPut.body.value) && isRecord(cfgPut.body.value.settings) && Array.isArray(cfgPut.body.value.rules));
+    assert.ok(cfgPut.body.value.rules.some(r => isRecord(r) && r.event === 'issues'));
+    assert.ok(cfgPut.body.value.rules.some(r => isRecord(r) && r.event === 'push'));
     assert.deepEqual(cfgPut.body.value.settings.filters, ghFilters);
+
     await browser.locator('[data-es-sel="gmail"]').click();
     await submitWait(browser, '#ev-src-settings-form', 'PUT', '**/admin/event-sources/gmail/settings');
     await browser.locator('[data-es-sel="outlook"]').click();
@@ -937,15 +926,12 @@ test('模型预设与推理强度、MCP 与 Cua Android ARC 真实增删改、�
 test('降级态下故障主题色与就绪健康态指示色解耦', { session: 'console-admin' }, async ({ app, browser }) => {
   try {
     await browser.route('**/admin/health', async route => {
-      const res = await route.fetch();
-      const raw: unknown = await res.json();
-      const base = isRecord(raw) ? raw : {};
-      const comps = isRecord(base.components) ? base.components : {};
+      const res = await route.fetch(), raw: unknown = await res.json();
+      const base = isRecord(raw) ? raw : {}, comps = isRecord(base.components) ? base.components : {};
       await route.fulfill({ status: 200, json: { ...base, overall: 'degraded', commit, components: { ...comps, worker: 'ready', bridge: 'degraded', model: 'ready', requests: 'ready', r2: 'ready', events: 'ready', schedule: 'ready', sandbox: 'ready', mcp: 'degraded' } } });
     });
     await browser.route('**/admin/overview', async route => {
-      const res = await route.fetch();
-      const raw: unknown = await res.json();
+      const res = await route.fetch(), raw: unknown = await res.json();
       await route.fulfill({ status: 200, json: { ...(isRecord(raw) ? raw : {}), commit, bridge: { connected: false, selfId: '10001', ignored: 0 } } });
     });
     await browser.route('**/admin/alerts*', async route => route.fulfill({ status: 200, json: { alerts: [] } }));

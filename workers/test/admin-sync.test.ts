@@ -213,7 +213,8 @@ describe("admin d7-sync and api session state machine", () => {
   });
 
   it("会话、健康或总览任一先返回完整 SHA 即锁定显示，对话加载不等待慢请求", async () => {
-    for (const first of ["session", "health", "overview", "probe", "slow-probe"] as const) {
+    const firstOrder: Array<"session" | "health" | "overview" | "probe" | "slow-probe"> = ["session", "health", "overview", "probe", "slow-probe"];
+    for (const first of firstOrder) {
       writeToken("synthetic-admin-live");
       const sha = "b".repeat(40), isLogin = first.endsWith("probe");
       const probe = Promise.withResolvers<Response>(), health = Promise.withResolvers<Response>(), overview = Promise.withResolvers<Response>();
