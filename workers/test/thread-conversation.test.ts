@@ -1,5 +1,7 @@
 import { abortAllDurableObjects, env, evictDurableObject, reset, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { LiveDoc, type CompactionStatus } from "@earendil-works/pi-durable";
 import { DurableObjectSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall, type FauxResponseFactory } from "@earendil-works/pi-ai/providers/faux";
@@ -25,12 +27,15 @@ import {
 } from "./helpers";
 import { MESSAGE_SCHEMA, recall, recordMessage, withReplyContext } from "../src/context";
 import { BridgeDO } from "../src/bridge";
+import { EventsDO } from "../src/events/do";
 import { MediaRepository } from "../src/media/repository";
 import { ModelAlarm } from "../src/models";
 import { PI_SAFETY_RULE } from "../src/prompt";
 import { SandboxDO } from "../src/sandbox/do";
 import { defaultSandboxLifecyclePolicy } from "../src/sandbox/lifecycle";
 import { ThreadDO } from "../src/thread";
+import { AGENT_WAKE, RUNTIME_WAKE } from "../src/thread/model";
+import type { Runtime } from "../src/thread/runtime";
 import worker from "../src/index";
 
 const sockets: WebSocket[] = [];
@@ -876,6 +881,112 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
     } finally {
       childHold.open();
     }
+  });
+
+  it("wakes a trailing report after two batches and background compaction without another web input", async () => {
+    const t = thread("owner"), children = Array.from({ length: 4 }, gate), previous = gate();
+    const { seen } = twoModels([
+      ...children.map((_, i) => spawn(`保密任务${i}`)), { text: "" }, { text: "" }, { text: "", after: previous.promise },
+      { tool: "send_message", args: { text: "唯一汇总", final: true } },
+    ], children.map((g, i) => ({ text: `保密结果${i}`, after: g.promise })));
+    const waitReports = (count: number, filter: string) => vi.waitFor(async () => {
+      expect(await rows("owner", `SELECT 1 FROM inbound WHERE kind='subagent' AND ${filter}`)).toHaveLength(count);
+    }, { timeout: 5_000 });
+    const expireWindow = () => runInDurableObject(t, async (inst, { storage }) => {
+      const host = inst as unknown as { rearmAlarm(): Promise<void> };
+      const until = await storage.get<number>("subagent_coalesce_until");
+      expect(until).toBeGreaterThan(Date.now());
+      await host.rearmAlarm();
+      expect(await storage.getAlarm()).toBe(until);
+      await storage.put("subagent_coalesce_until", Date.now());
+      await storage.setAlarm(Date.now());
+    });
+    const compacting = (active: boolean) => runInDurableObject(t, async (inst, { storage }) => {
+      const host = inst as unknown as { runtime: Promise<Runtime>; runtimeWake(wake: { active: boolean }): Promise<void>; switchCompacting?: Promise<void> };
+      const { harness, root } = await host.runtime;
+      await harness.commit(async tx => {
+        const live = await tx.doc(LiveDoc, root.id);
+        if (active) live.compactions = [{ taskId: 999 as CompactionStatus["taskId"], trigger: "threshold", blocking: false, attempt: 1 }];
+        else delete live.compactions;
+      }, BACKGROUND_CONTEXT);
+      if (!active) {
+        expect(await storage.get(AGENT_WAKE)).toBeUndefined();
+        host.switchCompacting = Promise.resolve();
+        await host.runtimeWake({ active: false });
+        expect(await storage.getAlarm()).toBeGreaterThan(Date.now());
+        host.switchCompacting = undefined;
+        await host.runtimeWake({ active: false });
+        expect(await storage.get(RUNTIME_WAKE)).toBeUndefined();
+        expect(await storage.getAlarm()).toBeLessThanOrEqual(Date.now());
+      }
+    });
+    try {
+      await runInDurableObject(t, inst => { (inst as unknown as { subagentCoalesceMs: number }).subagentCoalesceMs = 2_000; });
+      await t.submitWeb("owner", crypto.randomUUID(), "等待全部结果");
+      await vi.waitFor(() => expect(seen.child).toHaveLength(4), { timeout: 5_000 });
+      await vi.waitFor(async () => expect((await t.chatView("owner")).active).toBe(0));
+      await runInDurableObject(t, (_, { storage }) => { storage.sql.exec("DELETE FROM extract_queue"); });
+      children[0]!.open();
+      children[1]!.open();
+      await waitReports(2, "when_busy IS NULL");
+      await expireWindow();
+      await waitReports(2, "status='done'");
+      children[2]!.open();
+      await waitReports(1, "when_busy IS NULL");
+      await expireWindow();
+      await vi.waitFor(() => expect(seen.parent.at(-1)?.user).toContain("保密结果2"));
+      await compacting(true);
+      children[3]!.open();
+      await waitReports(1, "when_busy IS NULL");
+      previous.open();
+      await waitReports(3, "status='done'");
+      await runInDurableObject(t, async (inst, { storage }) => {
+        const host = inst as unknown as { runtime: Promise<Runtime>; idleWait?: Promise<void> };
+        await host.idleWait;
+        const wait = vi.spyOn((await host.runtime).harness, "waitForIdle").mockRejectedValueOnce(new Error("closed"));
+        await storage.put(AGENT_WAKE, true);
+        await inst.alarm();
+        expect(wait).toHaveBeenCalled();
+        expect(host.idleWait).toBeUndefined();
+        expect(await storage.getAlarm()).toBeGreaterThan(Date.now());
+      });
+      await compacting(false);
+      await waitReports(4, "status='done'");
+      expect(await t.chatView("owner")).toMatchObject({ queued: 0, active: 0, compacting: false });
+      expect(await rows("owner", "SELECT text FROM web_outputs")).toEqual([{ text: "唯一汇总" }]);
+      expect(await rows("owner", "SELECT json_extract(record,'$.model[0].toolName') tool, COUNT(*) n FROM pi_entries WHERE json_extract(record,'$.kind')='pi.tool-result' GROUP BY tool ORDER BY tool")).toEqual([{ tool: "send_message", n: 1 }, { tool: "subagent", n: 4 }]);
+      expect(seen.child).toHaveLength(4);
+      expect(seen.parent.at(-1)?.user).toContain("保密结果3");
+      const { events } = await runInDurableObject(t, inst => inst.events({ kind: "subagent_wake", limit: 20 }));
+      const details = events.reverse().map(e => e.detail as { phase: string; alarmAt?: number; coalesceAt?: number | null; size?: number });
+      const queued = details.filter(d => d.phase === "enqueue");
+      expect(queued).toHaveLength(4);
+      expect(queued[0]!.coalesceAt).toBe(queued[1]!.coalesceAt);
+      expect(queued.slice(0, 3).every(d => d.alarmAt === d.coalesceAt)).toBe(true);
+      expect(queued[3]!.coalesceAt).toBeNull();
+      expect(details.filter(d => d.phase === "release")).toHaveLength(2);
+      expect(details.filter(d => d.phase === "admit").map(d => d.size)).toEqual([2, 1, 1]);
+      expect(details.some(d => d.phase === "rearm" && d.alarmAt! >= queued[3]!.alarmAt!)).toBe(true);
+      for (const { phase, ...timing } of details) {
+        expect(["enqueue", "release", "rearm", "admit"]).toContain(phase);
+        expect(Object.entries(timing).every(([k, v]) => ["coalesceAt", "alarmAt", "size"].includes(k) && (v === null || Number.isInteger(v)))).toBe(true);
+      }
+    } finally {
+      previous.open();
+      children.forEach(g => g.open());
+    }
+  });
+
+  it("does not immediately rearm for a GitHub permit wait", async () => {
+    const claim = vi.spyOn(EventsDO.prototype, "claimGitHubRun").mockReturnValue("wait");
+    const t = thread("owner");
+    await t.chatView("owner");
+    await runInDurableObject(t, async (inst, { storage }) => {
+      storage.sql.exec("INSERT INTO inbound(message_id,user_id,text,received_at,status,kind) VALUES('evt_github_wait','','',?,'queued','event')", Date.now());
+      await inst.alarm();
+      expect(claim).toHaveBeenCalledTimes(1);
+      expect(await storage.getAlarm()).toBeNull();
+    });
   });
 
   it("coalesces sibling subagent reports into one parent turn and annotates still-running siblings after coalesce deadline", async () => {
