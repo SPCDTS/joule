@@ -148,25 +148,31 @@ test('事件源和提案沿水平中线展开与收起，桌面正文避让停�
     ['proposals', 'right-center', '→', '[data-port-dock="proposals"]'],
   ]) {
     await browser.evaluate(id => {
-      const motion = { opening: 0, closing: 0, maxDrift: 0, worst: '' };
+      const motion = { opening: 0, closing: 0, maxDrift: 0, maxScroll: 0, worst: '' };
       Reflect.set(window, '__dockMotion', motion);
+      const viewport = document.getElementById('viewport')!;
       const stage = document.getElementById('module-stage')!;
       const node = document.querySelector(`.node[data-id="${id}"] .obj-stage`)!;
       const joule = document.getElementById('joule-wrap')!;
       const sample = () => {
         const dock = stage.querySelector('[data-port-dock]');
         const scale = stage.getBoundingClientRect().width / stage.offsetWidth;
-        if (dock && scale > 0.35 && scale < 0.9) {
+        motion.maxScroll = Math.max(motion.maxScroll, Math.abs(viewport.scrollLeft), Math.abs(viewport.scrollTop));
+        if (dock && scale > 0.24 && scale < 0.995) {
           for (const [name, el] of [['joule', joule], ['node', node], ['stage', stage], ['dock', dock]] as const) {
             const rect = el.getBoundingClientRect();
             const drift = Math.abs(rect.top + rect.height / 2 - innerHeight / 2);
             if (drift > motion.maxDrift) {
               motion.maxDrift = drift;
-              motion.worst = JSON.stringify({ name, phase: document.body.classList.contains('in-module') ? 'open' : 'close', top: rect.top, h: rect.height, ih: innerHeight, scale, port: stage.dataset.port, dockTop: (dock as HTMLElement).style.top });
+              motion.worst = JSON.stringify({
+                name, phase: document.body.classList.contains('in-module') ? 'open' : 'close',
+                top: rect.top, h: rect.height, ih: innerHeight, scale, port: stage.dataset.port,
+                dockTop: (dock as HTMLElement).style.top, vpScroll: [viewport.scrollLeft, viewport.scrollTop],
+              });
             }
           }
           motion[document.body.classList.contains('in-module') ? 'opening' : 'closing']++;
-        } else if (!dock && motion.opening) return;
+        } else if (!dock && (motion.opening || motion.closing)) return;
         requestAnimationFrame(sample);
       };
       return requestAnimationFrame(sample);
@@ -196,10 +202,11 @@ test('事件源和提案沿水平中线展开与收起，桌面正文避让停�
       }
     }
     await browser.setViewport({ width: 1457, height: 839 });
+    await browser.evaluate(() => new Promise(requestAnimationFrame));
     await browser.locator(close).click();
     await expect(browser.locator('body:not(.in-module) #module-stage:not([data-module])')).toHaveCount(1);
     const motion = await browser.evaluate(() => Reflect.get(window, '__dockMotion'));
-    assert.ok(motion.opening && motion.closing && motion.maxDrift <= 40, `${id} ${JSON.stringify(motion)}`);
+    assert.ok(motion.opening && motion.closing && motion.maxDrift <= 40 && motion.maxScroll === 0, `${id} ${JSON.stringify(motion)}`);
   }
   await browser.setViewport({ width: 390, height: 844 });
   for (const [id, port] of [['events', 'top-right'], ['proposals', 'top-left']]) {
