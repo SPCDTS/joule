@@ -23,6 +23,7 @@ import {
   episodeIdleDeadline,
   evaluateKeepalive,
   evaluatePrewarmEligibility,
+  recordContainerStart,
   recordPrewarmFailure,
   recordWorkspaceOpBegin,
   recordWorkspaceOpEnd,
@@ -813,23 +814,25 @@ export class SandboxDO extends DurableObject<Env> {
         const { result: transition } = await this.mutateLifecycleState(s => recordWorkspaceOpBegin(s, {
           now,
           coldBoot: boot.coldBoot,
+          containerRunning: Boolean(this.ctx.container?.running),
           keepalive,
           turnId: boot.turnId,
           turnFirst: boot.turnFirst,
         }));
         if (transition.wasPrewarmHit || transition.wasColdStart) this.prewarmLease = null;
         await this.reconcileAlarm().catch(() => {});
-        return { transition };
+        return { transition, turnId: boot.turnId };
       },
       finish: async (handle, outcome) => {
         this.nextIdleTimeoutMs = null;
-        const { transition } = handle as { transition: WorkspaceOpTransition };
+        const { transition, turnId } = handle as { transition: WorkspaceOpTransition; turnId?: string };
         const finishedAt = Date.now();
         this.touchContainerIdle(finishedAt);
         let appliedIdleMs = SANDBOX_BASE_IDLE_MS;
         await this.mutateLifecycleState(s => {
           recordWorkspaceOpEnd(s, {
             finishedAt,
+            turnId,
             durationMs: outcome.durationMs,
             isFirstOp: transition.isFirstOp,
             failed: outcome.failed,
@@ -1366,6 +1369,7 @@ export class SandboxDO extends DurableObject<Env> {
   }
   private async startRuntimeImpl(idleTimeoutMsOverride?: number): Promise<Container> {
     const container = this.container(), booting = !container.running, bootStarted = booting ? Date.now() : 0, scope = this.alertScope();
+    const idleMs = idleTimeoutMsOverride ?? this.nextIdleTimeoutMs ?? SandboxDO.IDLE_MS;
     if (booting) {
       this.storeCredsExpiresAt = null;
       this.daemonCredsExpiresAt = null;
@@ -1376,10 +1380,16 @@ export class SandboxDO extends DurableObject<Env> {
       for (const sub of this.subMounts.values()) sub.workspace.clearHydrated();
       const images = container.images as Record<string, Container["images"]["sandbox"]>;
       const image = (this.currentStorage === "layerfs" ? images.sandbox_layerfs : images.sandbox) ?? container.images.sandbox;
+      const bootedAt = Date.now();
       container.start({ image, enableInternet: true, instance });
       this.observeContainerMonitor(container, generation);
+      await Promise.all([
+        this.mutateLifecycleState(s => recordContainerStart(s, idleMs, bootedAt)),
+        container.setInactivityTimeout(idleMs),
+      ]);
+    } else {
+      await container.setInactivityTimeout(idleMs);
     }
-    await container.setInactivityTimeout(idleTimeoutMsOverride ?? this.nextIdleTimeoutMs ?? SandboxDO.IDLE_MS);
     this.ready = true; this.lastActivityAt = Date.now();
     if (booting) {
       const now = Date.now();
