@@ -10,7 +10,7 @@ import type { SubagentCapabilityHost, SubagentCodingOperation } from "../mcp/del
 import type { MindDomain } from "../mind/types";
 import { isOwnerActor } from "../identity";
 import { ownerIds, scopeOf } from "../policy";
-import { commitFailureDiagDetail, decodeFileRead, extractCommitFailure, extractLayerfsCliFailure, extractWorkspaceSetupFailure, formatSandboxFailure, isLoggableSandboxFailure, normalizeToolPath, sandboxFailure, WORKSPACE_ROOT, workspaceRootFor, workspaceSetupDiagDetail, type ReadResult, type SandboxFailure, type WorkspaceCancelSummary } from "../sandbox/client";
+import { assertSharedSubmountCapacity, commitFailureDiagDetail, decodeFileRead, extractCommitFailure, extractLayerfsCliFailure, extractWorkspaceSetupFailure, formatSandboxFailure, isLoggableSandboxFailure, normalizeToolPath, sandboxFailure, WORKSPACE_ROOT, workspaceRootFor, workspaceSetupDiagDetail, type ReadResult, type SandboxFailure, type WorkspaceCancelSummary } from "../sandbox/client";
 import { layerfsConfigured } from "../sandbox/layerfs-gateway";
 import { isValidLayerfsBranchName, isValidLayerfsCommitRef, snapshotBranchName, subagentBranchName } from "../sandbox/layerfs-identity";
 import { resourceSandboxName } from "../sandbox/resources";
@@ -405,6 +405,15 @@ export class ThreadSubagentRuntime {
         const parentResource = await resources.get(scope, parentSandboxId);
         if (!parentResource) throw new Error("sandbox_not_assigned");
         if (parentResource.storage !== "layerfs") throw new Error("layerfs_required");
+        if (placement === "shared") {
+          const usage = await this.deps.database.get<{ count: number }>(
+            `SELECT COUNT(*) AS count FROM subagent_workspaces
+             WHERE parent_sandbox_id=? AND subagent_id!=? AND placement='shared'
+               AND mode IN ('branch','snapshot') AND reclaim_status!='reclaimed'`,
+            parentResource.id, subagentId ?? "",
+          );
+          assertSharedSubmountCapacity(usage?.count ?? 0);
+        }
         const parentSbx = this.deps.env.SANDBOX.getByName(parentResource.name);
         const sameParentSource = sourceAccess?.capabilities.sandboxId === parentResource.id;
         const baseline = await parentSbx.branchBaseline({

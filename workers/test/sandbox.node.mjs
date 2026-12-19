@@ -468,7 +468,7 @@ test("layerfsMount reports sanitized sub-stage failures without leaking secrets 
     // 6. Verify mount timing, invalidMountBranch, bundled launch, and commit failure
     writeScenario({
       "home init": { code: 0, stdout: {} },
-      "machine update": { code: 0, stdout: {} },
+      "machine update": { code: 1, stderr: { code: "InUse" } },
       "store connect": { code: 0, stdout: { projects: ["workspace"] } },
       "store attach": { code: 0, stdout: {} },
       "branch fork": { code: 0, stdout: forkReply },
@@ -478,13 +478,17 @@ test("layerfsMount reports sanitized sub-stage failures without leaking secrets 
       "workspace mount": { code: 0, stdout: {} },
       "workspace commit": { code: 125, stderr: JSON.stringify({ code: "Unavailable" }) },
     });
-    assert.deepEqual(layerfsLaunch(true), { identity: { LAYERFS_CALLER: "agent" }, setup: null });
+    assert.deepEqual(layerfsLaunch(true), {
+      identity: { LAYERFS_CALLER: "agent" },
+      setup: ["machine", "update", "linux-host", "--workspaces", "17", "--json"],
+    });
     assert.deepEqual(layerfsLaunch(false, "/custom/daemon"), {
       identity: { LAYERFS_AUTHOR: "agent" },
-      setup: ["machine", "update", "linux-host", "--daemon", "/custom/daemon", "--json"],
+      setup: ["machine", "update", "linux-host", "--daemon", "/custom/daemon", "--workspaces", "17", "--json"],
     });
     await assert.rejects(rt.layerfsMount({ ...mountCfg, timing: true, invalidMountBranch: true }), err => {
       assert.equal(err.message, "workspace_setup_failed");
+      assert.equal(err.issues.steps.find(s => s.step === "machine").status, "skipped");
       assert.equal(err.issues.failedStep, "mount");
       assert.equal(err.issues.lastCompletedStep, "branch");
       assert.equal(err.issues.exitCode, 125);
@@ -492,8 +496,9 @@ test("layerfsMount reports sanitized sub-stage failures without leaking secrets 
       return true;
     });
     let checks = 0;
-    const timed = await makeRuntime({ isWorkspaceMounted: () => ++checks > 1, probePath: path.join(base, "probe-mount") }).layerfsMount({ ...mountCfg, timing: true });
+    const timed = await makeRuntime({ layerfs: true, layerfsBundled: true, isWorkspaceMounted: () => ++checks > 1, probePath: path.join(base, "probe-mount") }).layerfsMount({ ...mountCfg, timing: true });
     assert.equal(timed.mounted, true);
+    assert.deepEqual(readCalls().filter(args => args[0] === "machine"), [layerfsLaunch(false).setup, layerfsLaunch(true).setup]);
     assert.deepEqual(timed.timing.steps.map(s => s.name), ["home", "machine", "connect", "attach", "branch", "mount"]);
 
     mountedNow = true;

@@ -12,7 +12,7 @@ import { ResourceIdSchema, WorkspaceStorageSchema, type WorkspaceStorageKind } f
 import { ownerIds, scopeOf, type InboundInput, type Target } from "../policy";
 import { ModelSelectionSchema, type ModelSelection } from "../settings";
 import { formatBeijingTime } from "../memory/types";
-import type { WorkspaceCancelSummary } from "../sandbox/client";
+import { formatSandboxFailure, sandboxFailure, type WorkspaceCancelSummary } from "../sandbox/client";
 import { notifyAdmin } from "../requests/live-hub";
 import { logDiag } from "../shared/diagnostics";
 import {
@@ -242,7 +242,7 @@ const PARAMETERS = Type.Object({
     description: "spawn 可选：shared（默认，沿用当前或指定 sandboxId 工作区）；isolated（新建全新独立隔离工作区）；branch（基于当前 LayerFS Store 派生独立可写子分支）；snapshot（基于当前或指定提交挂载只读固定快照）",
   })),
   sandboxPlacement: Type.Optional(Type.Union([Type.Literal("shared"), Type.Literal("isolated")], {
-    description: "spawn 且 sandbox 为 branch 或 snapshot 时可选：shared（默认，共享容器多挂载点并发运行）或 isolated（独立容器绑定同一 Store 分支运行）",
+    description: 'branch 和 snapshot 默认用 shared。每容器保留 1 个父挂载，未回收的共享分支和快照合计最多 16 个。满额请先 reclaim，或传 sandboxPlacement="isolated" 在独立容器中使用同一 Store。',
   })),
   sandboxStorage: Type.Optional(Type.Union([WorkspaceStorageSchema.anyOf[0], WorkspaceStorageSchema.anyOf[1]], { description: "spawn 且 sandbox='isolated' 时可选：scratch（默认，48h 暂存 /scratch）或 layerfs（持久化 /workspace）" })),
   commit: Type.Optional(COMMIT_REF_SCHEMA),
@@ -262,7 +262,7 @@ const PARAMETERS = Type.Object({
   expectedTargetCommit: Type.Optional(COMMIT_REF_SCHEMA),
   force: Type.Optional(Type.Boolean({ description: "reclaim 可选：强制回收未合并分支或 blocked_unknown / blocked_pinned 工作区（运行中子 agent 仍需先 cancel）" })),
 }, { additionalProperties: false });
-const DESCRIPTION = "管理后台独立上下文子 agent（spawn 派出 / message 追问 / set_model 切换模型 / list 查看 / cancel 取消 / diff 查看分支变更 / merge 合并分支到父分支 / reclaim 卸载并回收分支或快照）。多个独立子任务可在同一轮内并行多次调用 spawn；spawn 立即返回，结果以“[子 agent 完成]”自动唤醒父回合，勿轮询 list，本轮无后续工具时用 send_message(final:true) 结束等待。运行中紧急纠偏或同步契约变更用 message(mode=\"steer\")。同一 sandboxId 的共享非分支工作区按队列串行执行；多子任务并行修改同一 LayerFS 仓库请传 sandbox=\"branch\"（支持 sandboxPlacement=\"shared\" 同容器多挂载并发或 \"isolated\" 独立容器绑定同 Store），只读代码审查/对照请传 sandbox=\"snapshot\"，完成后分别用 diff / merge / reclaim 校验、合并并回收。完全独立的 scratch/layerfs 工作区可传 sandbox=\"isolated\"。跨子任务共享只读定稿产物可用 r2://（不进容器队列）。子 agent 不能发 QQ、改权限/模型或发布技能。";
+const DESCRIPTION = "管理后台独立上下文子 agent（spawn 派出 / message 追问 / set_model 切换模型 / list 查看 / cancel 取消 / diff 查看分支变更 / merge 合并分支到父分支 / reclaim 卸载并回收分支或快照）。多个独立子任务可在同一轮内并行多次调用 spawn；spawn 立即返回，结果以“[子 agent 完成]”自动唤醒父回合，勿轮询 list，本轮无后续工具时用 send_message(final:true) 结束等待。运行中紧急纠偏或同步契约变更用 message(mode=\"steer\")。同一 sandboxId 的共享非分支工作区按队列串行执行；多子任务并行修改同一 LayerFS 仓库请传 sandbox=\"branch\"，只读审查或对照请传 sandbox=\"snapshot\"。默认 sandboxPlacement=\"shared\"，每容器 1 个父挂载，未回收的共享分支和快照合计最多 16 个。满额请先 reclaim 或显式传 sandboxPlacement=\"isolated\"。完成后分别用 diff / merge / reclaim 校验、合并并回收。完全独立的 scratch/layerfs 工作区可传 sandbox=\"isolated\"。跨子任务共享只读定稿产物可用 r2://（不进容器队列）。子 agent 不能发 QQ、改权限/模型或发布技能。";
 
 export class ParentSubagents {
   private readonly cancellingTools = new Set<string>();
@@ -887,6 +887,7 @@ export class ParentSubagents {
             mcpTools: args.mcpTools,
           });
         } catch (error) {
+          if (sandboxFailure(error) === "shared_submount_capacity") return reply(formatSandboxFailure("shared_submount_capacity", error), true);
           const code = error instanceof Error ? error.message : "sandbox_error";
           if (code === "permission_denied") return reply("当前回合无权新建或指定该工作区。", true);
           if (code === "sandbox_not_assigned") return reply("指定的 sandboxId 不存在或无权访问；请先用 sandbox_list 查看可用工作区。", true);

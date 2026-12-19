@@ -2310,18 +2310,8 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
     }
   });
 
-  it("reclaims pre-execution failed shared empty branches cleanly after container restart, and drives isolated 2-write-1-read through real gateway ACLs", async () => {
+  async function setupLayerfsBranchPool(sharedCount = 0) {
     const { handleLayerfsGateway } = await import("../src/sandbox/layerfs-gateway");
-    const { deriveLayerfsBranchId } = await import("../src/sandbox/layerfs-identity");
-    const hold = gate();
-    fakeRemote();
-    twoModels([], [
-      { text: "shared empty fail", after: hold.promise },
-      { text: "shared writer ok", after: hold.promise },
-      { text: "iso w1 ok", after: hold.promise },
-      { text: "iso w2 ok", after: hold.promise },
-      { text: "iso ro ok", after: hold.promise },
-    ]);
     await login();
     await seedThreadInput("owner", 10000001, 903);
 
@@ -2550,6 +2540,13 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
     });
     await parentSbx.setStorageMode("layerfs");
     mounts.set("ws", { branch: "work", readOnly: false, path: "/workspace" });
+    if (sharedCount) {
+      await runInDurableObject(parentSbx, async sbx => {
+        await Promise.all(Array.from({ length: sharedCount }, (_, i) => sbx.forkChildBranch({
+          branch: `seed-${i}`, mountKey: `sub:seed-${i}`, registerSubMount: true, readOnly: i % 2 === 1,
+        })));
+      });
+    }
 
     const wireIso = async (taskId: string, readOnly: boolean, gwOpHex: string) => {
       const isoSeed = `conv:p0-unblock:${taskId}`;
@@ -2569,6 +2566,104 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
         internal.workspace.deps.resetRuntime = async () => true;
       });
     };
+    return {
+      parentSbx, parentResource, lfsEnv, C_BASE, branchHeads, failBranches, dirtyBranches, activeGatewayIntents, wireIso,
+      get childSubMountAttempts() { return childSubMountAttempts; },
+      stopParent() { parentContainerUp = false; mounts.clear(); },
+    };
+  }
+
+  it("同容器共享分支和快照共用 16 个名额，满额时派发前拒绝，普通回收后逐个复用", async () => {
+    fakeRemote();
+    vi.spyOn(SubagentDO.prototype, "start").mockResolvedValue({ status: "done", version: 1 });
+    const { parentResource, branchHeads, lfsEnv, wireIso } = await setupLayerfsBranchPool(14);
+    await wireIso("isolated", false, "c1".repeat(16));
+    const baseline = vi.spyOn(SandboxDO.prototype, "branchBaseline");
+    await runInDurableObject(thread("owner"), async (inst, state) => {
+      const { subagents, subagentHost } = inst as unknown as { subagents: ParentSubagents; subagentHost: ThreadSubagentRuntime };
+      Object.assign((subagentHost as unknown as { deps: { env: object } }).deps.env, lfsEnv);
+      const sql = state.storage.sql;
+      const parentSbx = env.SANDBOX.getByName(parentResource.name);
+      for (const sub of await parentSbx.subMountSummary()) {
+        sql.exec(`INSERT INTO subagent_workspaces(subagent_id,parent_sandbox_id,mode,placement,storage_kind,project,branch,mount_key,reclaim_status,created_at,updated_at)
+          VALUES (?,?,?,'shared','layerfs','workspace',?,?,?,0,0)`,
+          sub.branch, parentResource.id, sub.readOnly ? "snapshot" : "branch", sub.branch, sub.mountKey, sub.readOnly ? "blocked_pinned" : "active");
+      }
+      const inbound = sql.exec("SELECT * FROM inbound ORDER BY rowid DESC LIMIT 1").one();
+      const tool = subagents.tool((_api, _ctx, sel) => subagentHost.subagentCaller(inbound as never, sel), async () => ({ provider: "faux", id: "test" }));
+      const api = (taskId: string) => ({ conversationId: "conv:p0-unblock", taskId } as unknown as Parameters<typeof tool.execute>[1]);
+      const ctx = {} as Parameters<typeof tool.execute>[2];
+      const dispatch = (task: string, sandbox: "branch" | "snapshot", sandboxPlacement: "shared" | "isolated" = "shared") =>
+        tool.execute({ action: "spawn", task, sandbox, sandboxId: parentResource.id, sandboxPlacement, autoCommit: true }, api(task), ctx);
+      expect((await dispatch("writer", "branch")).isError).not.toBe(true);
+      const readers = await Promise.all([dispatch("reader-1", "snapshot"), dispatch("reader-2", "snapshot")]);
+      expect(readers.filter(result => !result.isError)).toHaveLength(1);
+      expect(readers.find(result => result.isError)?.output?.[0]).toMatchObject({ text: expect.stringContaining("shared_submount_capacity") });
+      expect(await parentSbx.subMountSummary()).toHaveLength(16);
+      baseline.mockClear();
+      const before = Object.keys(branchHeads);
+      expect(before).toHaveLength(17);
+      const children = sql.exec<{ id: string; mode: "branch" | "snapshot" }>(
+        "SELECT s.id, w.mode FROM subagents s JOIN subagent_workspaces w ON s.id=w.subagent_id ORDER BY w.mode",
+      ).toArray();
+      expect(children.map(child => child.mode)).toEqual(["branch", "snapshot"]);
+      for (const { mode } of children) {
+        const result = await dispatch(`overflow-${mode}`, mode);
+        expect(result.isError).toBe(true);
+        const text = (result.output?.[0] as { text: string }).text;
+        for (const token of ["shared_submount_capacity", "17/17", "父挂载 1", "16/16", "未创建分支或子任务", "reclaim", 'sandboxPlacement="isolated"']) {
+          expect(text).toContain(token);
+        }
+      }
+      expect(baseline).not.toHaveBeenCalled();
+      expect(Object.keys(branchHeads)).toEqual(before);
+      expect(sql.exec("SELECT COUNT(*) AS n FROM subagents").one().n).toBe(2);
+      expect(sql.exec("SELECT COUNT(*) AS n FROM subagent_workspaces").one().n).toBe(16);
+      expect((await dispatch("isolated", "branch", "isolated")).isError).not.toBe(true);
+      expect(await parentSbx.subMountSummary()).toHaveLength(16);
+      for (const { id, mode } of children) {
+        const result = await tool.execute({ action: "reclaim", id }, api(`release-${mode}`), ctx);
+        expect(result.details).toMatchObject({ status: "reclaimed" });
+        expect(await parentSbx.subMountSummary()).toHaveLength(15);
+        expect((await dispatch(`reuse-${mode}`, mode)).isError).not.toBe(true);
+        expect(await parentSbx.subMountSummary()).toHaveLength(16);
+      }
+    });
+  });
+
+  it("并发 forkChildBranch 争用最后一个名额只创建一个分支，满额仍允许重放", async () => {
+    fakeRemote();
+    const { parentSbx, branchHeads } = await setupLayerfsBranchPool(15);
+    await runInDurableObject(parentSbx, async sbx => {
+      const requests = [
+        { branch: "writer", mountKey: "sub:writer", registerSubMount: true },
+        { branch: "reader", mountKey: "sub:reader", registerSubMount: true, readOnly: true, forkFrom: "seed-0" },
+      ];
+      const results = await Promise.allSettled(requests.map(request => sbx.forkChildBranch(request)));
+      const winner = results.findIndex(result => result.status === "fulfilled");
+      expect(winner).toBeGreaterThanOrEqual(0);
+      expect(results[1 - winner]).toMatchObject({ status: "rejected", reason: { message: expect.stringContaining("shared_submount_capacity:") } });
+      expect(branchHeads).not.toHaveProperty(requests[1 - winner].branch);
+      const ready = vi.spyOn(WorkspaceManager.prototype, "serialReady");
+      await expect(sbx.forkChildBranch(requests[1 - winner])).rejects.toThrow("shared_submount_capacity:");
+      expect(ready).not.toHaveBeenCalled();
+      await expect(sbx.forkChildBranch(requests[winner])).resolves.toMatchObject({ branch: requests[winner].branch });
+      expect(await sbx.subMountSummary()).toHaveLength(16);
+    });
+  });
+
+  it("reclaims pre-execution failed shared empty branches cleanly after container restart, and drives isolated 2-write-1-read through real gateway ACLs", async () => {
+    const hold = gate();
+    fakeRemote();
+    twoModels([], [
+      { text: "shared empty fail", after: hold.promise },
+      { text: "shared writer ok", after: hold.promise },
+      { text: "iso w1 ok", after: hold.promise },
+      { text: "iso w2 ok", after: hold.promise },
+      { text: "iso ro ok", after: hold.promise },
+    ]);
+    const pool = await setupLayerfsBranchPool();
+    const { parentResource, lfsEnv, C_BASE, failBranches, dirtyBranches, activeGatewayIntents, wireIso } = pool;
     await wireIso("iso-w1", false, "c1".repeat(16));
     await wireIso("iso-w2", false, "c2".repeat(16));
     await wireIso("iso-ro", true, "c3".repeat(16));
@@ -2626,10 +2721,9 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
     }
 
     // Simulate container restart + dirty parent `/workspace` before reclaiming empty shared branch
-    parentContainerUp = false;
-    mounts.clear();
+    pool.stopParent();
     dirtyBranches.add("work");
-    const subAttemptsBeforeReclaim = childSubMountAttempts;
+    const subAttemptsBeforeReclaim = pool.childSubMountAttempts;
 
     await runInDurableObject(thread("owner"), async (inst, state) => {
       const host = inst as unknown as { subagents: ParentSubagents; subagentHost: ThreadSubagentRuntime };
@@ -2658,7 +2752,7 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
       expect(reclaimEmpty.details).toMatchObject({ timing: { historyQueueWaitMs: 15 } });
       const audit = state.storage.sql.exec<{ detail: string }>("SELECT detail FROM events WHERE kind='subagent_reclaim' AND json_extract(detail,'$.id')=?", sharedEmptyId).one();
       expect(JSON.parse(audit.detail).timing).toEqual((reclaimEmpty.details as { timing: unknown }).timing);
-      expect(childSubMountAttempts).toBe(subAttemptsBeforeReclaim);
+      expect(pool.childSubMountAttempts).toBe(subAttemptsBeforeReclaim);
       expect((await host.subagents.workspaceOf(sharedEmptyId))?.mergeStatus).toBe("skipped");
       expect((await host.subagents.workspaceOf(sharedEmptyId))?.reclaimStatus).toBe("reclaimed");
 

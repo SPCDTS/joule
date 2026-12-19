@@ -9,7 +9,7 @@ import { TokenVault } from "../shared/crypto";
 import { publicOrigin } from "../mcp/config";
 import { logDiag } from "../shared/diagnostics";
 import { SkillStateManager, type SkillBashInput, type SkillRunOutcome, type SkillStateSummary } from "../skill-runtime/state";
-import { classifyContainerExit, formatSandboxFailure, SandboxError, sandboxFailure, WORKSPACE_ROOT, workspaceRootFor, type ExecResult, type ExportedOutput, type FileEdit, type LayerfsBranchDiffResult, type LayerfsBranchForkResult, type LayerfsBranchInspectResult, type LayerfsBranchMergeResult, type LayerfsBranchPublishResult, type LayerfsBranchStatus, type LayerfsCommitInBranchResult, type LayerfsMountHolderRecord, type LayerfsSnapshotReadResult, type ReadResult, type SandboxClient, type SandboxDaemonStats, type SandboxResourceSnapshot, type WorkspaceCancelSummary, type WorkspaceOperationCancellation, type WorkspaceStorageKind } from "./client";
+import { assertSharedSubmountCapacity, classifyContainerExit, formatSandboxFailure, SandboxError, sandboxFailure, WORKSPACE_ROOT, workspaceRootFor, type ExecResult, type ExportedOutput, type FileEdit, type LayerfsBranchDiffResult, type LayerfsBranchForkResult, type LayerfsBranchInspectResult, type LayerfsBranchMergeResult, type LayerfsBranchPublishResult, type LayerfsBranchStatus, type LayerfsCommitInBranchResult, type LayerfsMountHolderRecord, type LayerfsSnapshotReadResult, type ReadResult, type SandboxClient, type SandboxDaemonStats, type SandboxResourceSnapshot, type WorkspaceCancelSummary, type WorkspaceOperationCancellation, type WorkspaceStorageKind } from "./client";
 import { computeLayerfsUsage, deleteLayerfsObjectsWithStats, inspectLayerfsStoreState, LAYERFS_STORE_KEY_PATTERN, layerfsConfigured, layerfsMaxBytes, layerfsStoreFetch, layerfsStoreKey, mintLayerfsCredentials, resolveLayerfsProjectStack, type LayerfsStoreGcIntentRecord } from "./layerfs-gateway";
 import { deriveLayerfsBranchId, isValidLayerfsBranchName, isValidLayerfsCommitOrBranchRef, isValidLayerfsCommitRef, LAYERFS_BRANCH_ID_RE, LAYERFS_INODE_SCOPE_RE, LAYERFS_STACK_ID_RE } from "./layerfs-identity";
 import type { LayerfsLedgerStatus, LayerfsStoreMetrics } from "./layerfs-quota-ledger";
@@ -1714,8 +1714,15 @@ export class SandboxDO extends DurableObject<Env> {
       throw new Error("invalid_request");
     }
     this.assertLayerfsCapable("layerfsBranchFork");
+    const checkCapacity = () => {
+      if (input.registerSubMount && input.mountKey && !this.subMounts.has(input.mountKey)) {
+        assertSharedSubmountCapacity(this.subMounts.size);
+      }
+    };
+    checkCapacity();
     return this.withBranchesLock(project, [input.branch, forkFrom], () =>
       this.trackActivity(() => this.workspace.serialReady(async () => {
+        checkCapacity();
         this.assertAccessible(project, input.branch);
         this.assertAccessible(project, forkFrom);
         if (input.mountKey) {

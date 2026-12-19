@@ -8,6 +8,8 @@ import { pathToFileURL } from "node:url";
 import { CACHE_DIR_NAMES, FILE_LIMIT, isBareGitDir, relativePath, setTreeOwner, workspaceControl } from "./workspace.mjs";
 
 export const OUTPUT_CAP = 64 * 1024;
+export const LAYERFS_MAX_SHARED_SUBMOUNTS = 16;
+export const LAYERFS_HOST_MAX_WORKSPACES = 17;
 const INVALID_PROBE_MOUNT_BRANCH = "invalid!probe";
 const WORKSPACE_LIST_MAX_PAGES = 10;
 export const WORKSPACE_SETUP_STEPS = ["prepare", "home", "machine", "connect", "attach", "project", "branch", "mount", "verify"];
@@ -365,10 +367,11 @@ const roundMs = value => Math.max(0, Math.round(value * 100) / 100);
 const finiteMs = value => (typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 600_000 ? roundMs(value) : undefined);
 
 // 新版通过安装目录内的 bundle 定位 daemon，旧版显式登记可执行文件。
-export function layerfsLaunch(bundled, daemonBin = "/usr/local/bin/layerfs-daemon") {
-  return bundled
-    ? { identity: { LAYERFS_CALLER: "agent" }, setup: null }
-    : { identity: { LAYERFS_AUTHOR: "agent" }, setup: ["machine", "update", "linux-host", "--daemon", daemonBin, "--json"] };
+export function layerfsLaunch(bundled, daemonBin = "/usr/local/bin/layerfs-daemon", maxWorkspaces = LAYERFS_HOST_MAX_WORKSPACES) {
+  return {
+    identity: bundled ? { LAYERFS_CALLER: "agent" } : { LAYERFS_AUTHOR: "agent" },
+    setup: ["machine", "update", "linux-host", ...(bundled ? [] : ["--daemon", daemonBin]), "--workspaces", String(maxWorkspaces), "--json"],
+  };
 }
 
 // 只在挂载或已打补丁的提交阶段由 Joule 独占创建；CLI 和 daemon 只追加固定标签和微秒数。
@@ -1575,12 +1578,11 @@ export function createSandboxRuntime({
       return homeRes.ok ? "ok" : "skipped";
     });
     await runStep("machine", async () => {
-      if (!launch.setup) return "skipped";
       const machRes = await run("machine", launch.setup, { allowFail: true, failCode: "workspace_setup_failed", timeoutMs: stepTimeout() });
       if (machRes.ok) return "ok";
       if (machRes.spawnErrorCode) throw setupExecFailure(machRes);
       const detail = `${JSON.stringify(machRes.data)} ${machRes.stderr}`.toLowerCase();
-      if (detail.includes("exist")) return "skipped";
+      if (machRes.cliCode === "InUse" || detail.includes("exist")) return "skipped";
       throw setupExecFailure(machRes);
     });
     let connected;
