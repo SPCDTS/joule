@@ -65,6 +65,10 @@ const lastMorphChecked = new WeakMap<Element, boolean>();
 const lastMorphOpen = new WeakMap<Element, boolean>();
 let composingEl: Element | null = null;
 
+export function isMorphComposing(el: Element): boolean {
+  return composingEl === el;
+}
+
 function ensureMorphHooks(el: Element): void {
   const doc = el.ownerDocument;
   if (doc && !(doc as unknown as Record<symbol, boolean>)[IME_PATCHED]) {
@@ -279,19 +283,17 @@ function morphAttributes(oldEl: Element, newEl: Element): { skipChildren: boolea
   } else if (tag === "TEXTAREA") {
     const nextVal = newEl.textContent ?? "";
     const prevVal = lastMorphVal.get(oldEl);
-    const liveVal = (oldEl as HTMLTextAreaElement).value;
     const explicitClear = nextVal === "" && prevVal !== undefined && prevVal !== "" && !isComposing;
-    const emptyFocusedRestore = !isComposing && liveVal === "" && nextVal !== "" && nextVal !== prevVal;
-    if ((isFocused || isComposing) && !explicitClear && !emptyFocusedRestore) {
+    if ((isFocused || isComposing) && !explicitClear) {
       preserveTextarea = true;
-    } else if (prevVal === undefined || nextVal !== prevVal || (!isFocused && liveVal !== nextVal)) {
-      if (liveVal !== nextVal) {
+    } else if (prevVal === undefined || nextVal !== prevVal || (!isFocused && (oldEl as HTMLTextAreaElement).value !== nextVal)) {
+      if ((oldEl as HTMLTextAreaElement).value !== nextVal) {
         (oldEl as HTMLTextAreaElement).value = nextVal;
       }
     } else {
       preserveTextarea = true;
     }
-    lastMorphVal.set(oldEl, preserveTextarea ? (oldEl as HTMLTextAreaElement).value : nextVal);
+    lastMorphVal.set(oldEl, nextVal);
   } else if (tag === "SELECT") {
     nextSelectVal = getControlKey(newEl);
     liveSelectVal = (oldEl as HTMLSelectElement).value;

@@ -702,6 +702,36 @@ test('记忆 409 冲突提示与服务端分页、联系人增改、农历任务
     await waitForModuleReady(browser, 'memory');
     await expect(browser.locator('#module-stage')).toContainText(`待恢复冲突-${tag}`);
 
+    await openDrawerFor(browser, '#mem-add-in');
+    await browser.locator('#mem-add-in').click();
+    await browser.locator('#mem-add-in').fill('跨刷新保留的新建记忆草稿');
+    for (const vis of ['owner_private', '']) {
+      await Promise.all([
+        browser.waitForResponse({ method: 'GET', url: '**/admin/mind/memories*' }),
+        setField(browser, '#mem-vis', vis, 'change'),
+      ]);
+      await browser.evaluate(() => new Promise(requestAnimationFrame));
+    }
+    assert.deepEqual(await browser.evaluate(() => {
+      const el = document.getElementById('mem-add-in');
+      return el instanceof HTMLTextAreaElement ? { focused: document.activeElement === el, val: el.value } : null;
+    }), { focused: true, val: '跨刷新保留的新建记忆草稿' });
+
+    await browser.locator('#mem-edit-txt').click();
+    assert.ok((await controlVal(browser, 'mem-edit-txt')).includes(`待恢复冲突-${tag}`));
+    await browser.locator('#mem-edit-txt').fill('');
+    for (const vis of ['owner_private', '']) {
+      await Promise.all([
+        browser.waitForResponse({ method: 'GET', url: '**/admin/mind/memories*' }),
+        setField(browser, '#mem-vis', vis, 'change'),
+      ]);
+      await browser.evaluate(() => new Promise(requestAnimationFrame));
+    }
+    assert.deepEqual(await browser.evaluate(() => {
+      const el = document.getElementById('mem-edit-txt');
+      return el instanceof HTMLTextAreaElement ? { focused: document.activeElement === el, val: el.value } : null;
+    }), { focused: true, val: '' });
+
     await browser.locator('#mem-edit-txt').fill(dupTargetText);
     await clickWait(browser, '#mem-edit-save', 'PUT', '**/admin/mind/memories/*');
     await expect(browser.locator('body')).toContainText('已存在相同内容的有效记忆');

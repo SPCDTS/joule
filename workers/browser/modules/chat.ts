@@ -22,6 +22,7 @@ import {
   escapeHtml,
   formatSubagentWorkspaceTag,
   isChatStreamNearBottom,
+  isMorphComposing,
   pinChatStreamToBottom,
   setHtml,
   stageHeaderHTML,
@@ -60,7 +61,8 @@ let brbClearTimer: ReturnType<typeof setTimeout> | null = null;
 let typingGlowTimer: ReturnType<typeof setTimeout> | null = null;
 let typingUntilMs = 0;
 let subPopOutsideBound = false;
-let lastAppliedDraftRestoreSeq = 0;
+const appliedDraftRestoreSeq = new WeakMap<D7State["chat"], number>();
+let lastRenderedChatState: D7State["chat"] | null = null;
 
 function disconnectChatStreamObserver(): void {
   streamResizeObserver?.disconnect();
@@ -898,14 +900,9 @@ function adjustTextareaHeight(fieldEl: HTMLTextAreaElement): void {
 export function renderChat(el: HTMLElement, state: D7State, ctx: ModCtx): void {
   ensureSubagentOutsideDismiss();
   const ch = state.chat;
-  if (
-    !state.authenticated ||
-    (ch.revision === 0 && Object.keys(ch.loadedThreads).length === 0 && Object.keys(ch.loadFailedThreads).length === 0)
-  ) {
+  if (lastRenderedChatState !== ch || !state.authenticated) {
+    lastRenderedChatState = state.authenticated ? ch : null;
     seenIdsByThread.clear();
-    if (!state.authenticated || ch.draftRestoreSeq < lastAppliedDraftRestoreSeq) {
-      lastAppliedDraftRestoreSeq = ch.draftRestoreSeq;
-    }
   }
   const activeThread = ch.threads.find((t) => t.key === ch.activeThread) || ch.threads[0]!;
   const isOwnerThread = activeThread.kind === "owner" || activeThread.key === "owner";
@@ -1239,11 +1236,18 @@ export function renderChat(el: HTMLElement, state: D7State, ctx: ModCtx): void {
 
   const formEl = el.querySelector<HTMLFormElement>("#chat-send-form");
   const fieldEl = el.querySelector<HTMLTextAreaElement>("#chat-input");
-  if (ch.draftRestoreSeq !== lastAppliedDraftRestoreSeq) {
-    lastAppliedDraftRestoreSeq = ch.draftRestoreSeq;
+  const prevRestoreSeq = appliedDraftRestoreSeq.get(ch) ?? 0;
+  if (ch.draftRestoreSeq !== prevRestoreSeq) {
     const restoredDraft = ch.drafts[activeThread.key];
-    if (fieldEl && isOwnerThread && fieldEl.value === "" && restoredDraft) {
-      fieldEl.value = restoredDraft;
+    if (fieldEl && isOwnerThread) {
+      if (!isMorphComposing(fieldEl)) {
+        appliedDraftRestoreSeq.set(ch, ch.draftRestoreSeq);
+        if (fieldEl.value === "" && restoredDraft) {
+          fieldEl.value = restoredDraft;
+        }
+      }
+    } else {
+      appliedDraftRestoreSeq.set(ch, ch.draftRestoreSeq);
     }
   }
   if (fieldEl) {
