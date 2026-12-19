@@ -2035,11 +2035,17 @@ export function createSandboxRuntime({
       : (typeof branchData.base === "string" && branchData.base
         ? branchData.base
         : (typeof wsData.base_layer === "string" && wsData.base_layer ? wsData.base_layer : null));
+    const branchId = typeof branchData.id === "string" ? branchData.id.toLowerCase() : (typeof branchData.branch_id === "string" ? branchData.branch_id.toLowerCase() : null);
+    const forkedFrom = typeof branchData.forked_from === "string" && branchData.forked_from ? branchData.forked_from.toLowerCase() : null;
+    const root = typeof branchData.root === "string" && branchData.root ? branchData.root.toLowerCase() : null;
     return {
       project,
       branch,
       headCommit,
       baseLayer,
+      branchId,
+      forkedFrom,
+      root,
       mounted: wsActive && mounted,
       dirty: changesCount > 0 || changes.length > 0 || statusInfo.unhealthy,
       changesCount,
@@ -2333,20 +2339,19 @@ export function createSandboxRuntime({
       if (res.cliDetailCode !== "NoSuchBranch") fail("not_found", cliFailureIssues(res, "branch remove"));
       const rem = deadline - Date.now();
       if (rem <= 1_000) fail("persistence_failed", { command: "branch remove", errorClass: "timeout" });
-      const [projRes, branchGet] = await Promise.all([
-        verifyProjectPresent(project, Math.min(9_000, rem)),
-        runWithOptionalDetail(["branch", "get", `ws/${project}`, branch], { allowFail: true, requireJson: true, timeoutMs: Math.min(9_000, rem) }),
-      ]);
-      if (
-        projRes.ok
-        && !branchGet.ok
-        && branchGet.errorClass === "cli_not_found"
-        && branchGet.cliDetailCode === "NoSuchBranch"
-      ) {
-        return { removed: true, branch, alreadyMissing: true };
-      }
+      const projRes = await verifyProjectPresent(project, Math.min(9_000, rem));
       if (!projRes.ok && projRes.errorClass === "cli_not_found") {
         fail("not_found", cliFailureIssues(projRes, "project get"));
+      }
+      if (projRes.ok) {
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) fail("persistence_failed", { command: "branch remove", errorClass: "timeout" });
+        const branchGet = await runWithOptionalDetail(["branch", "get", `ws/${project}`, branch], {
+          allowFail: true, requireJson: true, timeoutMs: Math.min(9_000, remaining),
+        });
+        if (!branchGet.ok && branchGet.errorClass === "cli_not_found" && branchGet.cliDetailCode === "NoSuchBranch") {
+          return { removed: true, branch, alreadyMissing: true };
+        }
       }
       fail("persistence_failed", cliFailureIssues(res, "branch remove"));
     }

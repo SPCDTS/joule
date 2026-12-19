@@ -945,41 +945,15 @@ export class ThreadSubagentRuntime {
       }
 
       timer.enter("verifyMs");
-      if (!opts.force) {
-        if (childSbx) {
-          let childRunning;
-          try {
-            childRunning = await childSbx.isContainerRunning();
-          } catch (error) {
-            return rejectPreflight(`无法回收：检查独立子容器运行状态失败（${describeLayerfsRpcError(error)}）。`);
-          }
-          if (childRunning) {
-            let liveChild;
-            try {
-              liveChild = await childSbx.branchHead({ project: ws.project, branch: ws.branch });
-            } catch (error) {
-              return rejectPreflight(`无法回收：检查独立子工作区状态失败（${describeLayerfsRpcError(error)}）。`);
-            }
-            if (liveChild.dirty || liveChild.unhealthy || liveChild.changesCount > 0 || liveChild.branchMoved) {
-              return rejectPreflight(`无法回收：独立子工作区仍有未提交修改（${liveChild.changesCount} 项）或异常挂载状态，请先提交/合并或传 force=true。`);
-            }
-          }
-        } else if (ws.placement === "shared") {
-          let liveShared;
-          try {
-            liveShared = await parentSbx!.branchHead({
-              project: ws.project,
-              branch: ws.branch,
-              ...(ws.mountKey ? { mountKey: ws.mountKey } : {}),
-            });
-          } catch (error) {
-            if (extractLayerfsCliFailure(error)?.cliDetailCode !== "NoSuchBranch") {
-              return rejectPreflight(`无法回收：检查共享工作区挂载状态失败（${describeLayerfsRpcError(error)}）。`);
-            }
-          }
-          if (liveShared && (liveShared.dirty || liveShared.unhealthy || liveShared.changesCount > 0 || liveShared.branchMoved)) {
-            return rejectPreflight(`无法回收：子工作区仍有未提交修改（${liveShared.changesCount} 项）或异常挂载状态，请先提交/合并或传 force=true。`);
-          }
+      if (!opts.force && childSbx) {
+        let liveChild;
+        try {
+          liveChild = await childSbx.isolatedBranchHeadIfRunning({ project: ws.project, branch: ws.branch });
+        } catch (error) {
+          return rejectPreflight(`无法回收：检查独立子工作区状态失败（${describeLayerfsRpcError(error)}）。`);
+        }
+        if (liveChild && (liveChild.dirty || liveChild.unhealthy || liveChild.changesCount > 0 || liveChild.branchMoved)) {
+          return rejectPreflight(`无法回收：独立子工作区仍有未提交修改（${liveChild.changesCount} 项）或异常挂载状态，请先提交/合并或传 force=true。`);
         }
       }
 
@@ -989,33 +963,37 @@ export class ThreadSubagentRuntime {
         | { mode: "absent_verified" }
         | { mode: "force" };
 
-      if (recovery.retirement || recovery.branchRemoved) {
-        verifyPreRemove = { mode: "absent_verified" };
-      } else if (opts.force === true) {
-        verifyPreRemove = { mode: "force" };
-      } else if (ws.mode === "branch") {
-        if (ws.mergeStatus === "conflict") {
-          return rejectPreflight(`分支 ${ws.branch} 存在未解决合并冲突（mergeStatus=conflict），请先解决冲突并合并。`);
-        }
+      const replay = recovery.retirement || recovery.branchRemoved;
+      if (opts.force || (childSbx && replay)) {
+        verifyPreRemove = replay ? { mode: "absent_verified" } : { mode: "force" };
+      } else {
+        const conflict = ws.mode === "branch" && ws.mergeStatus === "conflict";
+        const missingSnapshotBase = ws.mode === "snapshot" && !ws.baselineCommit;
         const intoBranch = ws.mergeTargetBranch ?? ws.parentBranch ?? "work";
         let verify;
         try {
-          verify = await parentSbx!.verifyBranchMergedInto({
-            project: ws.project,
-            fromBranch: ws.branch,
-            intoBranch,
-            ...(ws.baselineCommit ? { baselineCommit: ws.baselineCommit } : {}),
+          verify = await parentSbx!.verifyBranchForReclaim({
+            project: ws.project, branch: ws.branch, shared: ws.placement === "shared", mountKey: ws.mountKey,
+            intoBranch: ws.mode === "branch" ? intoBranch : undefined, baselineCommit: ws.baselineCommit ?? undefined,
+            mountOnly: Boolean(replay || conflict || missingSnapshotBase),
           });
           timer.addHistoryQueueWait(verify.historyQueueWaitMs);
         } catch (error) {
-          return rejectPreflight(`无法回收：核验分支 ${ws.branch} 合并历史失败（${describeLayerfsRpcError(error)}）。`);
+          return rejectPreflight(`无法回收：核验分支 ${ws.branch} 挂载状态或历史失败（${describeLayerfsRpcError(error)}）。`);
         }
-        if (verify.probeUnavailable || verify.movedConcurrently || verify.intoMissing) {
+        if (verify.kind === "dirty") {
+          return rejectPreflight(`无法回收：子工作区仍有未提交修改（${verify.changesCount} 项）或异常挂载状态，请先提交/合并或传 force=true。`);
+        }
+        if (verify.kind === "unavailable") {
           return rejectPreflight(`无法回收：分支 ${ws.branch} 与目标分支 ${intoBranch} 的历史状态不可核验或发生并发变更，请重试。`);
         }
-        if (verify.branchMissing) {
+        if (replay || verify.kind === "absent") {
           verifyPreRemove = { mode: "absent_verified" };
-        } else if (verify.merged) {
+        } else if (conflict) {
+          return rejectPreflight(`分支 ${ws.branch} 存在未解决合并冲突（mergeStatus=conflict），请先解决冲突并合并。`);
+        } else if (missingSnapshotBase) {
+          return { text: `无法回收：只读快照分支 ${ws.branch} 缺失基线提交记录，无法核验未修改；请核实或传 force=true 强制回收。`, error: true };
+        } else if (verify.kind === "merged") {
           if (!verify.childHead || !verify.intoHead) {
             return { text: `无法回收：分支 ${ws.branch} 合并校验缺少完整提交证明（childHead/intoHead）。`, error: true };
           }
@@ -1053,50 +1031,21 @@ export class ThreadSubagentRuntime {
           }
           verifyPreRemove = { mode: "merged_into", intoBranch, expectedHead: verify.childHead };
         } else {
-          let emptyCheck;
-          try {
-            emptyCheck = await parentSbx!.verifyBranchUnmodifiedFromBaseline({
-              project: ws.project,
-              branch: ws.branch,
-              baselineCommit: ws.baselineCommit ?? null,
-            });
-            timer.addHistoryQueueWait(emptyCheck.historyQueueWaitMs);
-          } catch (error) {
-            return rejectPreflight(`无法回收：核验分支 ${ws.branch} 基线差异失败（${describeLayerfsRpcError(error)}）。`);
-          }
-          if (!emptyCheck.exists) {
-            verifyPreRemove = { mode: "absent_verified" };
-          } else if (emptyCheck.baselineMissing || !ws.baselineCommit) {
+          if (verify.kind !== "baseline" || !ws.baselineCommit) {
             return { text: `分支 ${ws.branch} 缺失基线提交记录，无法核验未合并状态。`, error: true };
-          } else if (!emptyCheck.clean) {
-            return rejectPreflight(`分支 ${ws.branch} 有未合并改动（${emptyCheck.diffCount} 项差异）。请先合并，或传 force=true 丢弃改动后回收。`);
-          } else {
-            if (ws.mergeStatus === "pending" || ws.mergeStatus === "none") {
-              await this.deps.subagents.updateWorkspace(id, { mergeStatus: "skipped" });
-              await this.deps.subagents.updateWorkspaceRecovery(id, { verifiedEmpty: true });
-            }
-            verifyPreRemove = { mode: "unmodified", baselineCommit: ws.baselineCommit };
           }
+          if (!verify.clean) {
+            const count = verify.diffCount ? `（${verify.diffCount} 项差异）` : "";
+            return rejectPreflight(ws.mode === "snapshot"
+              ? `只读快照分支 ${ws.branch} 发现基线偏移或变更${count}，请先核查。`
+              : `分支 ${ws.branch} 有未合并改动${count}。请先合并，或传 force=true 丢弃改动后回收。`);
+          }
+          if (ws.mode === "branch" && (ws.mergeStatus === "pending" || ws.mergeStatus === "none")) {
+            await this.deps.subagents.updateWorkspace(id, { mergeStatus: "skipped" });
+            await this.deps.subagents.updateWorkspaceRecovery(id, { verifiedEmpty: true });
+          }
+          verifyPreRemove = { mode: "unmodified", baselineCommit: ws.baselineCommit };
         }
-      } else {
-        if (!ws.baselineCommit) {
-          return { text: `无法回收：只读快照分支 ${ws.branch} 缺失基线提交记录，无法核验未修改；请核实或传 force=true 强制回收。`, error: true };
-        }
-        let snapCheck;
-        try {
-          snapCheck = await parentSbx!.verifyBranchUnmodifiedFromBaseline({
-            project: ws.project,
-            branch: ws.branch,
-            baselineCommit: ws.baselineCommit,
-          });
-          timer.addHistoryQueueWait(snapCheck.historyQueueWaitMs);
-        } catch (error) {
-          return rejectPreflight(`无法回收：核验只读快照 ${ws.branch} 基线失败（${describeLayerfsRpcError(error)}）。`);
-        }
-        if (snapCheck.exists && !snapCheck.clean) {
-          return rejectPreflight(`只读快照分支 ${ws.branch} 发现基线偏移或变更（${snapCheck.diffCount} 项），请先核查。`);
-        }
-        verifyPreRemove = snapCheck.exists ? { mode: "unmodified", baselineCommit: ws.baselineCommit } : { mode: "absent_verified" };
       }
 
       const discard = opts.force === true || (ws.mode === "snapshot" && ws.branch.startsWith("sn-"));

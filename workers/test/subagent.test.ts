@@ -2813,9 +2813,11 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
     const repairOps: Array<{ branch: string; action: string; op?: string }> = [];
     const mergeCalls: Array<{ from: string; into: string }> = [];
 
+    const storeReads: string[] = [];
     const mockStore = {
       async fetch(req: RequestInfo | URL, init?: RequestInit) {
         const u = new URL(typeof req === "string" ? req : req instanceof URL ? req.href : req.url);
+        if (u.pathname.endsWith("/v1/open") || u.pathname.endsWith("/v1/sync")) storeReads.push(u.pathname.split("/").at(-1)!);
         const bodyTxt = req instanceof Request ? await req.clone().text() : typeof init?.body === "string" ? init.body : "";
         const body = bodyTxt ? JSON.parse(bodyTxt) as { discover?: boolean } : {};
         if (u.pathname.endsWith("/v1/open")) {
@@ -2886,8 +2888,11 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
         return {
           project: "workspace",
           branch: sOpts.branch,
+          branchId: deriveLayerfsBranchId(stackId, sOpts.branch),
           headCommit: st?.head ?? (sOpts.branch === "work" ? C_WORK_CUR : C_BASE),
           baseLayer: LAYER_0,
+          forkedFrom: sOpts.branch === "work" || sOpts.branch === "alt-target" ? null : C_BASE,
+          root: null,
           mounted,
           dirty,
           changesCount: dirty ? 1 : 0,
@@ -2897,7 +2902,7 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
       },
       async layerfsBranchInspect(iOpts: { branch: string }) {
         if (iOpts.branch === "work" || iOpts.branch === "alt-target") {
-          return { exists: true, project: "workspace", branch: iOpts.branch, branchId: deriveLayerfsBranchId(stackId, iOpts.branch), headCommit: C_WORK_CUR, baseLayer: LAYER_0 };
+          return { exists: true, project: "workspace", branch: iOpts.branch, branchId: deriveLayerfsBranchId(stackId, iOpts.branch), headCommit: C_WORK_CUR, baseLayer: LAYER_0, root: null };
         }
         const st = branches.get(iOpts.branch);
         if (!st || !st.exists) return { exists: false, project: "workspace", branch: iOpts.branch };
@@ -2909,6 +2914,7 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
           headCommit: st.head,
           baseLayer: LAYER_0,
           forkedFrom: C_BASE,
+          root: null,
         };
       },
       async layerfsCommitInBranch(cOpts: { commit: string; branch: string }) {
@@ -3013,6 +3019,7 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
     });
     await parentSbx.setStorageMode("layerfs");
     const realStoreKey = (await parentSbx.layerfsStoreIdentity()).storeKey;
+    await parentSbx.inspectBranch({ branch: "work" });
     const isoBlockedRes = await resourcesDo.create("owner", "iso-keep-on-fail", { label: "keep", storage: "layerfs", parentSandboxId: parentResource.id, branch: "sa-iso-keep" });
     const runningChildren = new Set(["ret-merged-2"]);
     for (const id of ["ret-merged-2", "ret-merged-3", "ret-snap-1", "ret-empty-2", "red-iso-keep"]) {
@@ -3062,6 +3069,81 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
           now,
         );
       };
+
+      const reclaimIds = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()];
+      const mergedHead = "12" + "de".repeat(32);
+      for (const [index, id] of reclaimIds.entries()) {
+        const branch = index === 3 ? "sn-count" : `sa-count-${index}`;
+        const merged = index === 1;
+        setBranch(branch, { exists: true, head: merged ? mergedHead : C_BASE, ancestors: merged ? { work: new Set([mergedHead]) } : {}, diffs: [] });
+        await seedTask({ id, branch, mode: index === 3 ? "snapshot" : "branch", placement: "shared", mergeStatus: index === 3 ? "none" : "pending" });
+      }
+      const preflight = vi.spyOn(SandboxDO.prototype, "verifyBranchForReclaim");
+      const retire = vi.spyOn(SandboxDO.prototype, "recoverDeadMountHoldersAndRemoveBranch");
+      const inspect = vi.spyOn(mockClient, "layerfsBranchInspect");
+      const status = vi.spyOn(mockClient, "layerfsBranchStatus");
+      const diff = vi.spyOn(mockClient, "layerfsBranchDiff");
+      const ancestor = vi.spyOn(mockClient, "layerfsCommitInBranch");
+      const remove = vi.spyOn(mockClient, "layerfsBranchRemove");
+      const checkCounts = (items: number, inspections: number, diffs: number, ancestors: number) => {
+        expect(preflight).toHaveBeenCalledTimes(items);
+        expect(retire).toHaveBeenCalledTimes(items);
+        expect(status).toHaveBeenCalledTimes(items);
+        expect(inspect).toHaveBeenCalledTimes(inspections);
+        expect(diff).toHaveBeenCalledTimes(diffs);
+        expect(ancestor).toHaveBeenCalledTimes(ancestors);
+        expect(remove).toHaveBeenCalledTimes(items);
+        expect(storeReads).toEqual(Array.from({ length: items }, () => ["open", "sync", "open", "sync"]).flat());
+        for (const spy of [preflight, retire, inspect, status, diff, ancestor, remove]) spy.mockClear();
+        storeReads.length = 0;
+      };
+      const [single, ...ids] = reclaimIds;
+      const tool = host.subagents.tool(async () => ({
+        identity: { turn: "message", as: { userId: "10000001", owner: true, nickname: "" } },
+        origin: { target: { kind: "private", userId: "10000001" }, selfId: "1", scopeName: "", domain: "owner" },
+      }), async () => ({ provider: "faux", id: "test" }));
+      const api = { conversationId: "conv:counts", taskId: "counts" } as unknown as Parameters<typeof tool.execute>[1];
+      const ctx = {} as Parameters<typeof tool.execute>[2];
+      storeReads.length = 0;
+      expect((await tool.execute({ action: "reclaim", id: single }, api, ctx)).details).toMatchObject({ status: "reclaimed" });
+      checkCounts(1, 4, 1, 0);
+      expect(await host.subagents.workspaceRecoveryOf(single)).toMatchObject({ verifiedEmpty: true, branchRemoved: true });
+      const batch = await tool.execute({ action: "reclaim", ids }, api, ctx);
+      expect(batch.details).toMatchObject({ total: 3, succeeded: 3, failed: 0 });
+      checkCounts(3, 6 + 4 + 3, 2, 1);
+      expect(await host.subagents.workspaceRecoveryOf(ids[0])).toMatchObject({
+        mergedProof: { sourceHead: mergedHead, targetHead: C_WORK_CUR, targetBranch: "work", storeKey: realStoreKey, branchId: deriveLayerfsBranchId(stackId, "sa-count-1") },
+      });
+      expect((await host.subagents.workspaceOf(ids[0]))?.mergeStatus).toBe("skipped");
+      expect((await host.subagents.workspaceRecoveryOf(ids[1])).verifiedEmpty).toBe(true);
+      expect((await host.subagents.workspaceRecoveryOf(ids[2])).verifiedEmpty).toBeUndefined();
+      const absentId = crypto.randomUUID();
+      await seedTask({ id: absentId, branch: "sa-absent", mode: "branch", placement: "shared", mergeStatus: "pending" });
+      status.mockRejectedValueOnce(new SandboxError("not_found", {
+        command: "branch get", cliCode: "NotFound", cliDetailCode: "NoSuchBranch", errorClass: "cli_not_found",
+      }));
+      expect((await host.subagentHost.reclaimSubagentWorkspace(absentId)).status).toBe("reclaimed");
+      expect(inspect.mock.calls.map(([args]) => args.branch)).toEqual(["sa-absent", "sa-absent"]);
+      expect(remove).not.toHaveBeenCalled();
+      expect(storeReads).toEqual(["open", "sync", "open", "sync"]);
+      for (const spy of [preflight, retire, inspect, status, diff, ancestor, remove]) spy.mockRestore();
+
+      const changed = "sa-changed-during-preflight";
+      setBranch(changed, { exists: true, head: C_BASE, ancestors: {}, diffs: [] });
+      await seedTask({ id: changed, branch: changed, mode: "branch", placement: "shared", mergeStatus: "pending" });
+      const changedDiff = vi.spyOn(mockClient, "layerfsBranchDiff").mockImplementationOnce(async () => {
+        branches.get(changed)!.head = mergedHead;
+        return { from: C_BASE, to: C_BASE, items: [], nextCursor: null };
+      });
+      const refused = await host.subagentHost.reclaimSubagentWorkspace(changed);
+      changedDiff.mockRestore();
+      expect(refused.error).toBe(true);
+      expect(refused.text).toContain("并发变更");
+      expect((await host.subagents.workspaceOf(changed))?.reclaimPhase ?? "none").toBe("none");
+      expect((await host.subagents.workspaceRecoveryOf(changed)).verifiedEmpty).toBeUndefined();
+      expect(branches.get(changed)?.exists).toBe(true);
+      branches.get(changed)!.head = C_BASE;
+      expect((await host.subagentHost.reclaimSubagentWorkspace(changed)).status).toBe("reclaimed");
 
       const mergeSplitId = "sa-merge-remount-split";
       const C_SPLIT_1 = "12" + "31".repeat(32);

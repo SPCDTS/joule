@@ -5204,6 +5204,11 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     let observedId: string | null = childBranchId;
     let observedFork: string | null = C_BASE;
     let incarnation = 1;
+    let storeReads = 0;
+    let mutateOnRelease = false;
+    let mutateOnUnmount = false;
+    let mutateOnRemove = false;
+    let reappear = false;
     let removeCalls = 0;
     let branchRemoved = false;
     let branchExists = true;
@@ -5240,6 +5245,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
         const bodyTxt = req instanceof Request ? await req.clone().text() : typeof init?.body === "string" ? init.body : "";
         const body = bodyTxt ? JSON.parse(bodyTxt) as { discover?: boolean } : {};
         if (u.pathname.endsWith("/v1/open")) {
+          storeReads++;
           if (body.discover !== true) return Response.json({ code: "invalid_input" }, { status: 400 });
           return Response.json({ ok: true, incarnation, head_seq: storeIntents.at(-1)?.seq ?? 1, snapshot_seq: null, compacted_seq: 0 });
         }
@@ -5275,6 +5281,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
             detail: "open file handle",
           };
         }
+        if (mutateOnUnmount) incarnation++;
         return { unmounted: true, stillMounted: false };
       },
       async layerfsBranchStatus(sOpts: { branch: string; mountName?: string }) {
@@ -5317,7 +5324,8 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
             exitCode: 125,
           });
         }
-        branchExists = false;
+        if (mutateOnRemove) incarnation++;
+        branchExists = reappear;
         return { removed: true, branch: rOpts.branch };
       },
       async layerfsRepairMountHolders(rOpts: { project?: string; branch?: string; action: "preview" | "settle" | "release"; operation?: string; force?: boolean }) {
@@ -5360,6 +5368,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
         }
         const opId = rOpts.operation ?? opLive;
         storeIntents.push({ seq: storeIntents.length + 1, kind: "gc_release_done", payload: { op_id: opId } });
+        if (mutateOnRelease) incarnation++;
         branchRemoved = true;
         return { action: "release" as const, project: "workspace", branch: branchName, holders: [], nextCursor: null, applied: true, operation: opId, status: "done" as const };
       },
@@ -5415,6 +5424,14 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     const registrations = () => runInDurableObject(parentSbx, (_inst, state) =>
       state.storage.sql.exec<{ detached: number }>("SELECT detached FROM workspace_submounts WHERE mount_key='sub:rec'").toArray(),
     );
+    for (const [patch, failure] of [
+      [{ ownerDeadProof: { taskNotRunning: false, noSiblingRefs: true } }, "invalid_request"],
+      [{ ownerDeadProof: { taskNotRunning: true, noSiblingRefs: false } }, "invalid_request"],
+      [{ expectedStoreKey: "00".repeat(32) }, "workspace_conflict"],
+      [{ expectedBranchId: deriveLayerfsBranchId(stackId, "work") }, "workspace_conflict"],
+    ] as const) {
+      await expect((async () => await parentSbx.recoverDeadMountHoldersAndRemoveBranch({ ...input, ...patch }))()).rejects.toThrow(failure);
+    }
     await expect(reclaim()).rejects.toThrow("workspace_conflict");
     expect(await registrations()).toEqual([{ detached: 0 }]);
     unmountShouldFail = false;
@@ -5442,6 +5459,54 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     observedFork = null;
     await expect(reclaim()).rejects.toThrow("workspace_conflict");
     observedFork = C_BASE;
+    await runInDurableObject(parentSbx, async inst => {
+      const { client } = inst as unknown as { client: SandboxClient };
+      const baseline = { ...input, verifyPreRemove: { mode: "unmodified" as const, baselineCommit: C_BASE } };
+      nextHead = C_BASE;
+      const diff = vi.fn().mockResolvedValueOnce({ items: [{ path: "pending", change: "added" }] })
+        .mockResolvedValueOnce({ items: [], nextCursor: "incomplete" })
+        .mockImplementationOnce(async () => { nextHead = C_HEAD; return { items: [] }; });
+      Object.assign(client, { layerfsBranchDiff: diff });
+      await expect(inst.recoverDeadMountHoldersAndRemoveBranch(baseline)).rejects.toThrow("unmerged_changes");
+      await expect(inst.recoverDeadMountHoldersAndRemoveBranch(baseline)).rejects.toThrow("unmerged_changes");
+      await expect(inst.recoverDeadMountHoldersAndRemoveBranch(baseline)).rejects.toThrow("head_moved");
+      const original = client.layerfsBranchInspect!.bind(client);
+      let targetReads = 0;
+      let inFlight = 0;
+      const inspections = vi.spyOn(client, "layerfsBranchInspect").mockImplementation(async args => {
+        expect(++inFlight).toBe(1);
+        const result = await original(args);
+        inFlight--;
+        return args.branch === "work" && ++targetReads === 2 ? { ...result, headCommit: C_BASE } : result;
+      });
+      const probe = await inst.verifyBranchMergedInto({ fromBranch: branchName, baselineCommit: C_BASE });
+      expect(probe).toMatchObject({ movedConcurrently: true, merged: false });
+      expect(inspections).toHaveBeenCalledTimes(4);
+      expect(diff).toHaveBeenCalledTimes(3);
+      inspections.mockRestore();
+
+      nextHead = C_HEAD;
+      const ancestorSpy = vi.spyOn(client, "layerfsCommitInBranch");
+      const verifyTargetMoved = vi.spyOn(client, "layerfsBranchInspect");
+      const preTargetMoved = await inst.verifyBranchForReclaim({
+        project: "workspace", branch: branchName, shared: true, mountOnly: false, intoBranch: "work", baselineCommit: C_BASE,
+      });
+      expect(preTargetMoved.kind).toBe("merged");
+      ancestorSpy.mockClear();
+      verifyTargetMoved.mockClear();
+      const origInspectMoved = verifyTargetMoved.getMockImplementation() ?? original;
+      let workMovedCalls = 0;
+      verifyTargetMoved.mockImplementation(async args => {
+        const res = await origInspectMoved(args);
+        if (args.branch === "work") return { ...res, headCommit: "12" + "aa".repeat(32) };
+        if (args.branch === branchName && ++workMovedCalls === 2) return { ...res, root: "55".repeat(32) };
+        return res;
+      });
+      await expect(inst.recoverDeadMountHoldersAndRemoveBranch(input)).rejects.toThrow("workspace_conflict");
+      expect(ancestorSpy).toHaveBeenCalledTimes(1);
+      ancestorSpy.mockRestore();
+      verifyTargetMoved.mockRestore();
+    });
     expect(removeCalls).toBe(0);
 
     holderUncertain = true;
@@ -5496,10 +5561,28 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     expect(await registrations()).toEqual([{ detached: 1 }]);
     holderStatus = "live";
     storeIntents.push({ seq: storeIntents.length + 1, kind: "gc_register", payload: liveIntent });
+    const callsBeforeRepair = removeCalls;
+    mutateOnRelease = true;
+    await expect(reclaim()).rejects.toThrow("workspace_conflict");
+    expect(removeCalls).toBe(callsBeforeRepair + 1);
+    expect(branchExists).toBe(true);
+    mutateOnRelease = false;
+    incarnation = 1;
+    branchRemoved = false;
+    holderStatus = "live";
+    storeIntents.push({ seq: storeIntents.length + 1, kind: "gc_register", payload: liveIntent });
+    storeReads = 0;
     const result = await reclaim();
+    expect(storeReads).toBe(5);
+    expect(removeCalls).toBe(callsBeforeRepair + 3);
     expect(result.releasedOps).toEqual([opLive]);
     expect(await registrations()).toEqual([]);
     expect(result.retirement).toMatchObject({ storeKey: expectedStoreKey, incarnation: 1, branchId: childBranchId });
+    storeReads = 0;
+    const replay = await parentSbx.recoverDeadMountHoldersAndRemoveBranch({ ...input, retirement: result.retirement });
+    expect(replay).toMatchObject({ branchRemoved: true, alreadyMissing: true, unmountMs: 0 });
+    expect(storeReads).toBe(2);
+    expect(removeCalls).toBe(callsBeforeRepair + 3);
     incarnation = 2;
     await expect(reclaim()).rejects.toThrow("workspace_conflict");
     incarnation = 1;
@@ -5559,6 +5642,31 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
 
     containerUp = true;
     branchRemoved = true;
+    await parentSbx.forkChildBranch({
+      mountKey: "sub:guard", branch: "sa-guard", baselineCommit: C_BASE, registerSubMount: true,
+    });
+    const raceInput = {
+      ...input, mountKey: "sub:guard", branch: "sa-guard", expectedBranchId: deriveLayerfsBranchId(stackId, "sa-guard"),
+      verifyPreRemove: { mode: "force" as const }, discard: true,
+    };
+    const race = async () => await parentSbx.recoverDeadMountHoldersAndRemoveBranch(raceInput);
+    const initialCalls = removeCalls;
+    mutateOnUnmount = true;
+    await expect(race()).rejects.toThrow("workspace_conflict");
+    expect(removeCalls).toBe(initialCalls);
+    mutateOnUnmount = false;
+    incarnation = 1;
+    mutateOnRemove = true;
+    await expect(race()).rejects.toThrow("workspace_conflict");
+    expect(removeCalls).toBe(initialCalls + 1);
+    mutateOnRemove = false;
+    incarnation = 1;
+    branchExists = true;
+    reappear = true;
+    await expect(race()).rejects.toThrow("branch_reappeared");
+    reappear = false;
+    await race();
+    branchExists = true;
     await parentSbx.forkChildBranch({
       mountKey: "sub:race",
       project: "workspace",

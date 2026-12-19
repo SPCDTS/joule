@@ -2185,6 +2185,10 @@ test("runtime fail-closed unmount, remount safety, strict JSON, mount identity c
         process.exit(0);
       }
       if (cmd === "project get") {
+        if (st.projectBusy) {
+          process.stderr.write(JSON.stringify({ code: "Busy" }));
+          process.exit(125);
+        }
         if (st.projectMissing) {
           process.stderr.write(JSON.stringify({ code: "NotFound", detail: { code: "NoSuchProject" } }));
           process.exit(125);
@@ -2440,6 +2444,31 @@ test("runtime fail-closed unmount, remount safety, strict JSON, mount identity c
     await assert.rejects(() => rt.layerfsBranchRemove({ project: "workspace", branch: "sa-child" }), /persistence_failed/);
     writeFileSync(statePath, JSON.stringify({ removeNotFound: true, projectMissing: true }));
     await assert.rejects(() => rt.layerfsBranchRemove({ project: "workspace", branch: "sa-child" }), /not_found/);
+
+    const childProcesses = channel("child_process");
+    const events = [];
+    const trackRemoval = ({ process: child }) => child.once("spawn", () => {
+      const [bin, command, action] = child.spawnargs;
+      if (bin !== fakeBin) return;
+      events.push(`${command} ${action}`);
+      child.once("close", () => events.push(`${command} closed`));
+    });
+    childProcesses.subscribe(trackRemoval);
+    try {
+      const remove = () => rt.layerfsBranchRemove({ branch: "sa-child" });
+      writeFileSync(statePath, JSON.stringify({ removeNotFound: true, branchMissing: true }));
+      assert.deepEqual(await remove(), { removed: true, branch: "sa-child", alreadyMissing: true });
+      const projectOnly = ["branch remove", "branch closed", "project get", "project closed"];
+      assert.deepEqual(events, [...projectOnly, "branch get", "branch closed"]);
+      for (const [scenario, error] of [[{ projectMissing: true }, /not_found/], [{ projectBusy: true }, /persistence_failed/]]) {
+        events.length = 0;
+        writeFileSync(statePath, JSON.stringify({ removeNotFound: true, ...scenario }));
+        await assert.rejects(remove, error);
+        assert.deepEqual(events, projectOnly);
+      }
+    } finally {
+      childProcesses.unsubscribe(trackRemoval);
+    }
 
     writeFileSync(statePath, JSON.stringify({}));
     const verifiedFork = await rt.layerfsBranchFork({ branch: "sa-child", forkFrom: "work", expectedBranchId: "11" + "aa".repeat(16) });

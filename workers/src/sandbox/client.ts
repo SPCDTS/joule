@@ -72,6 +72,9 @@ export type LayerfsBranchStatus = {
   branch: string;
   headCommit: string | null;
   baseLayer?: string | null;
+  branchId?: string | null;
+  forkedFrom?: string | null;
+  root?: string | null;
   mounted: boolean;
   dirty: boolean;
   changesCount: number;
