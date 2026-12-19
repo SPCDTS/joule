@@ -6,7 +6,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, symlinkSyn
 import path from "node:path";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
-import { classifyLayerfsCommit, classifyLayerfsCommitFailure, collectDaemonProcStats, collectResourceSnapshot, createSandboxRuntime, extractLayerfsCommitTiming, layerfsLaunch, parseLayerfsTraceSteps, parseSandboxDaemonStats, resolveInside, resolveLayerfsHome, tailCollector, OUTPUT_CAP } from "../sandbox/runtime.mjs";
+import { classifyLayerfsCommit, classifyLayerfsCommitFailure, collectDaemonProcStats, collectResourceSnapshot, createSandboxRuntime, extractLayerfsCommitTiming, layerfsLaunch, parseLayerfsTraceSteps, parseSandboxDaemonStats, resolveInside, resolveLayerfsHome, tailCollector, timedLayerfsMount, OUTPUT_CAP } from "../sandbox/runtime.mjs";
 import { workspaceControl } from "../sandbox/workspace.mjs";
 
 const base = realpathSync(mkdtempSync(path.join(tmpdir(), "sandbox-node-")));
@@ -239,6 +239,15 @@ test("runtime 基于 cgroup oom_kill 计数增量识别子进程 OOM 且不误�
     makeWritable(oomBase);
     await fs.rm(oomBase, { recursive: true, force: true }).catch(() => {});
   }
+});
+
+test("timedLayerfsMount 只记录前 16 步并继续执行挂载", async () => {
+  const timed = await timedLayerfsMount(async run => {
+    for (let i = 0; i < 16; i++) await run("project");
+    return run("mount", { mounted: true, path: "/workspace" });
+  }, async result => result, async () => {}, path.join(base, "probe-retries"));
+  assert.equal(timed.mounted, true);
+  assert.deepEqual(timed.timing.steps.map(s => s.name), Array(16).fill("project"));
 });
 
 test("layerfsMount reports sanitized sub-stage failures without leaking secrets or paths, and keeps layerfsCommit as persistence_failed", async () => {
@@ -544,6 +553,14 @@ test("layerfsMount reports sanitized sub-stage failures without leaking secrets 
       return true;
     });
     assert.equal(readCalls().some(c => c[0] === "project" && c[1] === "init"), false);
+
+    const cold = await makeRuntime({
+      layerfsBundled: true,
+      isWorkspaceMounted: () => readCalls().some(c => c[0] === "workspace" && c[1] === "mount"),
+      probePath: path.join(base, "probe-mount"),
+    }).layerfsMount({ ...mountCfg, timing: true });
+    assert.equal(cold.mounted, true);
+    assert.deepEqual(cold.timing.steps.map(s => s.name), ["home", "machine", "connect", "attach", "project", "project", "branch", "mount"]);
 
     // 8. store connect returning { ok: true, outcome: "updated", projects: null } probes read-only `project get` before deciding
     writeScenario({

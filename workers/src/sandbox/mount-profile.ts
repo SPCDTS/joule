@@ -19,7 +19,7 @@ const step = Type.Object({
 const mountTimingSchema = Type.Object({
   ms,
   startupMs: Type.Optional(ms),
-  steps: Type.Array(step, { maxItems: 7 }),
+  steps: Type.Array(step, { maxItems: 16 }),
 }, strict);
 
 export const MountProfile = Type.Object({

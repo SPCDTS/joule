@@ -809,7 +809,7 @@ export async function timedLayerfsMount(mount, run, own, probePath = PROBE_PATH)
       const ms = roundMs(performance.now() - before);
       const buf = Buffer.alloc(4096);
       const bytes = file ? await file.read(buf).then(r => r.bytesRead, () => 0) : 0;
-      steps.push({ name, ms, spans: parseLayerfsSpans(buf.toString("ascii", 0, bytes)) });
+      if (steps.length < 16) steps.push({ name, ms, spans: parseLayerfsSpans(buf.toString("ascii", 0, bytes)) });
       return value;
     });
     return { ...result, timing: { ms: roundMs(performance.now() - start), steps } };
