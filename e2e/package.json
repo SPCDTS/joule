@@ -3,7 +3,11 @@
   "private": true,
   "type": "module",
   "engines": { "node": ">=24.8" },
-  "scripts": { "test": "e2e run" },
+  "scripts": {
+    "test": "e2e run",
+    "test:staging": "node ./run-tier.mjs staging",
+    "test:prod": "node ./run-tier.mjs prod"
+  },
   "devDependencies": {
     "@e2e-dev/web": "0.17.2",
     "e2e": "0.26.1",

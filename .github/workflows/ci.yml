@@ -56,8 +56,6 @@ jobs:
       - name: Exercise agent evaluation and reporting
         run: npm run eval -- run --case web-invoice
       - run: npm --prefix workers run test:node
-      - name: Check admin keyboard and focus in Chrome
-        run: node workers/scripts/check-admin-ui.mjs
       - run: npm --prefix workers run build
       - if: needs.native-changes.outputs.changed == 'true'
         run: npm --prefix runner run typecheck && npm --prefix runner test && npm --prefix runner run build
@@ -91,6 +89,43 @@ jobs:
             node scripts/ci-vitest-summary.mjs "$RUNNER_TEMP/vitest-report.json" --label "workers shard ${{ matrix.shard }}/2"
           fi
 
+  browser-e2e:
+    name: browser e2e on local workerd
+    needs: native-changes
+    if: needs.native-changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            workers/package-lock.json
+            e2e/package-lock.json
+      - run: npm --prefix workers ci
+      - run: npm --prefix e2e ci --no-audit --no-fund
+      - working-directory: e2e
+        run: npx --no-install playwright install --with-deps --only-shell chromium
+      - name: Run local browser E2E and read-only guard suites
+        run: |
+          npm run e2e:local
+          JOULE_E2E_READONLY=1 node workers/scripts/e2e-local.mjs --output .e2e-readonly
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: local-e2e
+          path: |
+            e2e/.e2e/junit.xml
+            e2e/.e2e/summary.md
+            e2e/.e2e-readonly/junit.xml
+            e2e/.e2e-readonly/summary.md
+          include-hidden-files: true
+          retention-days: 7
+
   runner-native:
     name: windows WSB runner
     needs: native-changes
@@ -111,7 +146,7 @@ jobs:
 
   check:
     name: workers check
-    needs: [workers-checks, workers-tests, native-changes, runner-native]
+    needs: [workers-checks, workers-tests, browser-e2e, native-changes, runner-native]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -119,6 +154,7 @@ jobs:
         env:
           CHECKS_RESULT: ${{ needs.workers-checks.result }}
           WORKERS_RESULT: ${{ needs.workers-tests.result }}
+          BROWSER_RESULT: ${{ needs.browser-e2e.result }}
           CODE_CHANGED: ${{ needs.native-changes.outputs.code }}
           CHANGES_RESULT: ${{ needs.native-changes.result }}
           NATIVE_RESULT: ${{ needs.runner-native.result }}
@@ -128,9 +164,11 @@ jobs:
           if [ "$CODE_CHANGED" = true ]; then
             test "$CHECKS_RESULT" = success
             test "$WORKERS_RESULT" = success
+            test "$BROWSER_RESULT" = success
           else
             test "$CHECKS_RESULT" = skipped
             test "$WORKERS_RESULT" = skipped
+            test "$BROWSER_RESULT" = skipped
           fi
           if [ "$NATIVE_CHANGED" = true ]; then
             test "$NATIVE_RESULT" = success
@@ -281,3 +319,37 @@ jobs:
             -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile="$staging/known_hosts" -o HostKeyAlias=cua-vps \
             -o ConnectTimeout=12 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 \
             -i "$staging/key" -p "$VPS_PORT" "cua-deploy@$VPS_HOST" "deploy $ARTIFACT_ID" < "$staging/bridge.zip"
+
+  verify-production:
+    name: verify production (read-only)
+    needs: [deploy-workers, deploy-vps]
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: workers
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: e2e/package-lock.json
+      - run: npm --prefix e2e ci --no-audit --no-fund
+      - working-directory: e2e
+        run: npx --no-install playwright install --with-deps --only-shell chromium
+      - name: Verify production deployment without mutations
+        env:
+          JOULE_E2E_COMMIT: ${{ github.sha }}
+          PROD_ADMIN_TOKEN: ${{ secrets.PROD_ADMIN_TOKEN || secrets.ADMIN_TOKEN }}
+        run: npm run e2e:prod
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: prod-verify-e2e
+          path: |
+            e2e/.e2e/junit.xml
+            e2e/.e2e/summary.md
+          include-hidden-files: true
+          retention-days: 7

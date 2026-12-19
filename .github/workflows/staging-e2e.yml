@@ -32,6 +32,7 @@ permissions:
 jobs:
   browser:
     name: Browser journeys on local workerd
+    if: github.event_name != 'pull_request' && !inputs.promotion
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -149,7 +150,13 @@ jobs:
 
   staging:
     name: Deploy and verify staging
-    if: github.event_name == 'workflow_dispatch' && github.ref_type == 'branch'
+    if: >-
+      always() &&
+      github.event_name == 'workflow_dispatch' &&
+      github.ref_type == 'branch' &&
+      (needs.browser.result == 'success' || (inputs.promotion && needs.browser.result == 'skipped')) &&
+      needs.evaluations.result == 'success' &&
+      needs.layerfs.result == 'success'
     outputs:
       verified: ${{ steps.verify.outputs.commit }}
     needs: [browser, evaluations, layerfs]

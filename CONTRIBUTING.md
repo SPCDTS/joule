@@ -17,7 +17,7 @@ npm run check
 
 完整检查将测试拆分为轻量 `node` 池（`workers/test/projects.mjs` 中的 `NODE_TESTS`）与按文件隔离（`isolate: true`）的 `workers` 池，在 `workers` 池内通过全局 `workers/test/setup-workers.ts` 与每用例清理隔离 DO 状态，本机最多并发 2 个测试文件、CI 最多 3 个；排查时可以用 `npm test -- --maxWorkers=1` 或 `--sequence.shuffle` 验证隔离。
 
-管理台的 Web Components 使用项目锁定的 UI SDK。组件接口见安装包内的 `workers/node_modules/@ui-sdk/web/docs/llms.txt`。修改导航、标签或弹出菜单后，运行 `npm --prefix workers run test:admin-ui`，通过本机 Chrome / Chromium 验证键盘、焦点、窄屏和组件关联。可用 `CHROME_BIN` 指定浏览器可执行文件。
+管理台的 Web Components 使用项目锁定的 UI SDK。组件接口见安装包内的 `workers/node_modules/@ui-sdk/web/docs/llms.txt`。修改导航、标签、弹出菜单或管理台交互后，运行 `npm --prefix workers run test:admin-ui`（或完整 `npm run e2e:local`），通过本地真实 `workerd` 与 Chromium Headless Shell 验证 11 个模块、键盘焦点、窄屏零横向溢出与实时 WebSocket 推送。
 
 #### DO 后台任务与跨用例竞态规避
 
@@ -29,7 +29,7 @@ npm run check
 
 `npm run test:ci` 自动执行测试卫生门禁，包括：禁止过程命名文件、禁止超过 12 秒超时、纯逻辑分流至 `NODE_TESTS`、`workers` 池 36 文件上限，以及 `afterEach` 清理顺序校验；CI 还会输出 Vitest 耗时摘要并校验耗时预算。仅修改 `docs/` 或根目录 5 个说明文档（`README.md`、`AGENTS.md`、`CLAUDE.md`、`CONTRIBUTING.md`、`SECURITY.md`）时跳过 `workers` 检查与 `deploy-workers`，也不会触发 VPS 发布。修改 `workers/README.md` 会触发完整检查。主干代码合并进入 [10 分钟发布窗口](docs/DEPLOY.md#发布)，候选提交通过完整 CI 和真实 staging 验收后自动发布生产。
 
-PR 的「staging e2e」并行验证本地 workerd 的无头浏览器操作和合成渠道场景。改动该工作流、部署脚本或 LayerFS 镜像构建文件时，还会从预构建产物组装测试镜像并检查客户端版本，全程不部署。运行入口为 `npm run e2e:local`，依赖安装见[浏览器端到端验证](docs/EVAL.md#浏览器端到端验证)。
+PR 的 `ci` 工作流并行运行静态与单测检查、2 分片 `workers` 测试以及本地 `workerd` 无头浏览器端到端套件（`npm run e2e:local` 与只读守卫自检），共同汇总至合并必需的 `workers check`；「staging e2e」工作流并行运行完整的合成渠道评测，并在改动该工作流、部署脚本或 LayerFS 镜像构建文件时从预构建产物组装测试镜像并检查客户端版本，全程不部署。主干发布在 `staging` 真实验收与生产部署后，自动运行零写副作用的 `npm run e2e:prod` 只读核验。依赖安装见[浏览器端到端验证](docs/EVAL.md#浏览器端到端验证)。
 
 ## 测试取舍
 
