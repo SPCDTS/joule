@@ -1,5 +1,5 @@
 import { LAYERFS_COMMIT_STATUSES, parseCommitFailure, parseWorkspaceSetupFailure, type CliSteps, type CommitFailure, type LayerfsCommitStatus, type LayerfsCommitTiming, type SandboxOpTiming, type SandboxResourceSnapshot, type WorkspaceSetupFailure } from "./client";
-import type { MountTiming } from "./mount-profile";
+import type { MountLockTiming, MountTiming } from "./mount-profile";
 
 export const layerfsMountProbeEnabled = (env: { PUBLIC_ORIGIN?: string; SANDBOX_COLD_TIMING?: string }) =>
   env.PUBLIC_ORIGIN === "https://joule-staging.spcdts.dev" && env.SANDBOX_COLD_TIMING === "1";
@@ -14,7 +14,7 @@ export type WarmOperationGroup = "read" | "exec" | "mutate";
 export type LayerfsTimingPhase = "reset" | "credentials" | "mount" | "execute" | "commit";
 export type WorkspaceCommitMode = "inline" | "separate" | "skipped";
 
-export type ColdStart = {
+export type ColdStart = Partial<MountLockTiming> & {
   startedAt: number;
   operation: LayerfsOperationKind;
   totalMs: number;
@@ -451,6 +451,7 @@ export class LayerfsOpTimer {
   readonly startedAt: number;
   readonly operation: LayerfsOperationKind;
   readonly phases: Partial<Record<LayerfsTimingPhase, number>> = {};
+  mountLock?: MountLockTiming;
   helper?: MountTiming;
   executeDetail?: SandboxOpTiming;
   commitDetail?: LayerfsCommitTiming;
@@ -485,6 +486,7 @@ export class LayerfsOpTimer {
       operation: this.operation,
       totalMs: roundMs(Math.max(0, Date.now() - this.startedAt)),
       phases: this.phases,
+      ...this.mountLock,
       ...(this.helper ? { helper: this.helper } : {}),
       ...(this.executeDetail ? { executeDetail: this.executeDetail } : {}),
       ...(this.commitDetail ? { commitDetail: this.commitDetail } : {}),

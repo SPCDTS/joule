@@ -6,7 +6,7 @@ import { sha256Hex } from "../shared/hash";
 import { safeClip } from "../shared/redact";
 import { commitFailureDiagDetail, extractCommitFailure, extractLayerfsCliFailure, extractWorkspaceSetupFailure, isLoggableSandboxFailure, isUnexpectedSandboxFailure, OUT_ROOT, relativeSandboxPath, SandboxError, sandboxFailure, sandboxPath, SCRATCH_ROOT, WORKSPACE_ROOT, workspaceRootFor, workspaceSetupDiagDetail, type AbortExecResult, type CancelConfirmation, type CommitFailure, type ExecResult, type ExportedOutput, type FileEdit, type InlineLayerfsCommit, type LayerfsMountConfig, type ReadResult, type SandboxClient, type SandboxFailure, type SandboxResourceSnapshot, type ScratchStamp, type SkillDirPackage, type WorkspaceCancelStage, type WorkspaceCancelStatus, type WorkspaceCancelSummary, type WorkspaceOperationCancellation, type WorkspaceStorageKind } from "./client";
 import { LayerfsOpTimer, parseLayerfsTimingState, recordColdSample, recordWarmSample, summarizeWarmTiming, type ColdStart, type LayerfsTimingState, type LayerfsWarmSummary, type WarmOperationSample } from "./startup";
-import { workspaceQueueWaitMs, WorkspaceTimingTracker, type WorkspaceRunTiming, type WorkspaceTimingSummary } from "./timing";
+import { workspaceQueueWaitMs, WorkspaceTimingTracker, type WorkspaceMountTiming, type WorkspaceRunTiming, type WorkspaceTimingSummary } from "./timing";
 
 export const SCRATCH_TTL_MS = 48 * 3600_000;
 const SCRATCH_MAX_BYTES = 32 * 1024 * 1024, SCRATCH_MAX_FILES = 5000, OUT_MAX_FILES = 10, OUT_MAX_TOTAL_BYTES = 20 * 1024 * 1024;
@@ -563,7 +563,7 @@ export class WorkspaceManager {
     this.cleanContainerOnly = false;
     this.mountedCredsExpiresAt = null;
   }
-  private async ensureRuntime(timer?: LayerfsOpTimer): Promise<{ coldBoot: boolean; containerOnlyReused: boolean }> {
+  private async ensureRuntime(timer?: LayerfsOpTimer, mount?: WorkspaceMountTiming): Promise<{ coldBoot: boolean; containerOnlyReused: boolean }> {
     if (this.hydrated && this.deps.runtimeReady() && !this.credsExpiringSoon()) {
       return { coldBoot: false, containerOnlyReused: false };
     }
@@ -578,17 +578,24 @@ export class WorkspaceManager {
       if (this.mode() === "layerfs") {
         if (!this.deps.layerfsConfig || !this.deps.runtime.layerfsMount) throw new Error("layerfs_unconfigured");
         const freshDaemon = reuseCleanContainer || !this.deps.runtimeRunning?.();
-        let mountedExpiry: number | null = null;
-        if (timer) {
-          const { expiresAt, ...mountConfig } = await timer.measure("credentials", () => this.deps.layerfsConfig!());
-          const result = await timer.measure("mount", () => this.deps.runtime.layerfsMount!({ ...mountConfig, timing: true }));
-          if (result.timing) timer.helper = result.timing;
-          mountedExpiry = typeof expiresAt === "number" ? expiresAt : null;
-        } else {
-          const { expiresAt, ...mountConfig } = await this.deps.layerfsConfig();
-          await this.deps.runtime.layerfsMount(mountConfig);
-          mountedExpiry = typeof expiresAt === "number" ? expiresAt : null;
+        const { expiresAt, ...mountConfig } = timer
+          ? await timer.measure("credentials", () => this.deps.layerfsConfig!())
+          : await this.deps.layerfsConfig();
+        const runMount = () => this.deps.runtime.layerfsMount!(timer ? { ...mountConfig, timing: true } : mountConfig, {
+          onMountLockTiming: lock => {
+            if (timer) timer.mountLock = lock;
+            if (mount) Object.assign(mount, lock);
+          },
+        });
+        const result = timer ? await timer.measure("mount", runMount) : await runMount();
+        if (timer && result.timing) {
+          timer.helper = result.timing;
+          if (mount) {
+            mount.helperMs = result.timing.ms;
+            mount.steps = result.timing.steps;
+          }
         }
+        const mountedExpiry = typeof expiresAt === "number" ? expiresAt : null;
         if (mountedExpiry !== null) {
           const resolved = this.deps.onStoreConnected?.(mountedExpiry, { freshDaemon });
           this.mountedCredsExpiresAt = resolved === undefined ? mountedExpiry : resolved;
@@ -864,6 +871,7 @@ export class WorkspaceManager {
       let cold = false;
       let replayed = false;
       let setupMs = 0;
+      const mount: WorkspaceMountTiming = {};
       let executeMs = 0;
       let commitMs = 0;
       let status: WorkspaceRunTiming["status"] = "error";
@@ -873,7 +881,7 @@ export class WorkspaceManager {
         opStartedAt = started;
         const prep = hooks?.prepare ? await hooks.prepare({ op: input.operation.kind, turnId: input.turnId, turnFirst: input.turnFirst }) : undefined;
         try {
-          const boot = await this.ensureRuntime(activeTimer);
+          const boot = await this.ensureRuntime(activeTimer, mount);
           opHandle = hooks?.ready ? await hooks.ready(prep, { ...boot, turnId: input.turnId, turnFirst: input.turnFirst }) : undefined;
         } catch (err) {
           opHandle = hooks?.ready ? await hooks.ready(prep, { coldBoot: true, containerOnlyReused: false, turnId: input.turnId, turnFirst: input.turnFirst }) : undefined;
@@ -914,6 +922,7 @@ export class WorkspaceManager {
           queuedAhead,
           queueMs,
           setupMs,
+          ...mount,
           executeMs,
           commitMs,
           totalMs: Math.max(0, Date.now() - enqueuedAt),
@@ -1197,6 +1206,7 @@ export class WorkspaceManager {
           queuedAhead,
           queueMs,
           setupMs,
+          ...mount,
           executeMs,
           commitMs,
           totalMs: Math.max(0, Date.now() - enqueuedAt),

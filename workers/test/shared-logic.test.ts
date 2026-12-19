@@ -599,6 +599,25 @@ describe("layerfs cold/warm timing aggregation and bounded storage", () => {
 });
 
 describe("workspace timing tracker", () => {
+  it("只按实际挂载和助手样本统计，保留热调用前的步骤", () => {
+    const tracker = new WorkspaceTimingTracker();
+    const run = {
+      mode: "layerfs", op: "exec", status: "committed", cold: false, replayed: false,
+      queuedAhead: 0, queueMs: 0, setupMs: 0, executeMs: 2, commitMs: 0, totalMs: 2,
+    } as const;
+    const steps = [{ name: "connect" as const, ms: 4, spans: [] }];
+    tracker.record({ ...run, cold: true, status: "error", mountLockQueuedAhead: 1, mountLockWaitMs: 0, mountLockHoldMs: 3 });
+    tracker.record({ ...run, cold: true, mountLockQueuedAhead: 2, mountLockWaitMs: 8, mountLockHoldMs: 11, helperMs: 7, steps });
+    tracker.record(run);
+    const stats = {
+      mountLockCount: 2, mountLockContendedCount: 2, maxMountLockWaitMs: 8, avgMountLockWaitMs: 4,
+      avgMountLockHoldMs: 7, helperCount: 1, avgHelperMs: 7, avgStepMs: { connect: 4 },
+    };
+    expect(tracker.summary()).toMatchObject({ ...stats, contendedOps: 0, lastRun: run, lastMount: { steps }, byOp: { exec: stats } });
+    tracker.reset();
+    expect(tracker.summary().lastMount).toBeUndefined();
+  });
+
   it("空队列跨毫秒不记竞争，真实排队即使不足一毫秒也记一次", () => {
     const tracker = new WorkspaceTimingTracker();
     for (const [queuedAhead, elapsed] of [[0, 1], [0, 55], [1, 0], [2, 12]] as const) {

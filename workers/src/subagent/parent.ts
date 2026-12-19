@@ -16,7 +16,9 @@ import type { WorkspaceCancelSummary } from "../sandbox/client";
 import { notifyAdmin } from "../requests/live-hub";
 import { logDiag } from "../shared/diagnostics";
 import {
+  MAX_RECLAIM_IDS,
   MIN_TIMEOUT_MS,
+  ReclaimTimer,
   SUBAGENT_ID,
   WATCH_INTERVAL_MS,
   clip,
@@ -31,8 +33,10 @@ import {
   stableId,
   subagentName,
   summarizeSubagentCancellation,
+  validReclaimIds,
   watchReportText,
   type ParentSubagentStatus,
+  type ReclaimTiming,
   type SubagentCancellation,
   type SubagentCapabilities,
   type SubagentIdentity,
@@ -141,6 +145,7 @@ type WorkspaceRow = {
 };
 type Dispatch = { actor: string; inputId: string };
 export type SubagentReply = { text: string; error?: true; dispatch?: Dispatch };
+export type ReclaimReply = SubagentReply & { status: "reclaimed" | "already_reclaimed" | "skipped" | "failed"; timing: ReclaimTiming };
 type Reply = SubagentReply;
 type Host = {
   db: DurableObjectSqliteDatabase;
@@ -155,12 +160,14 @@ type Host = {
   cleanupWorkspaceOnFailedSpawn?(id: string, capabilities: SubagentCapabilities, workspaceInit?: SubagentWorkspaceInit): Promise<boolean>;
   diffWorkspace?(id: string): Promise<SubagentReply>;
   mergeWorkspace?(id: string, opts: { targetBranch?: string; expectedTargetCommit?: string; message?: string }): Promise<SubagentReply>;
-  reclaimWorkspace?(id: string, opts: { force?: boolean }): Promise<SubagentReply>;
+  reclaimWorkspace?(id: string, opts: { force?: boolean }): Promise<ReclaimReply>;
 };
 
 const STATUS_TEXT: Record<ParentSubagentStatus, string> = { running: "运行中", done: "已完成", failed: "失败", cancelled: "已取消", timeout: "已超时" };
 const ENDED = "('cancelled', 'timeout')", span = (ms: number) => ms < 60_000 ? `${Math.round(ms / 1000)} 秒` : `${Math.round(ms / 60_000)} 分钟`;
 const reply = (text: string, error = false, dispatch?: Dispatch) => ({ ...(dispatch ? { details: { dispatch } } : {}), ...(error ? { isError: true } : {}), output: [{ type: "text" as const, text }] });
+const reclaimText = ({ text, timing: t }: ReclaimReply) =>
+  `${text} 耗时 ${t.totalMs} ms（预检 ${t.preflightMs}，核验 ${t.verifyMs}，卸载 ${t.detachMs}，移除分支 ${t.removeBranchMs}，清理资源 ${t.cleanupResourceMs}）。`;
 const validSpawnTimeout = (timeoutMs: number | undefined, now = Date.now()) =>
   timeoutMs === undefined || (Number.isSafeInteger(timeoutMs) && timeoutMs >= MIN_TIMEOUT_MS && Number.isSafeInteger(now + timeoutMs));
 const stripSandboxCapability = (origin: SubagentOrigin): SubagentOrigin => {
@@ -244,7 +251,10 @@ const PARAMETERS = Type.Object({
   model: Type.Optional(Type.Object({ ...ModelSelectionSchema.properties }, { additionalProperties: false, description: "仅主人交互会话可用：为 spawn / message / set_model 显式指定或切换该子 agent 的模型（省略时沿用子任务默认模型或主模型）" })),
   task: Type.Optional(Type.String({ minLength: 1, maxLength: 20000, description: "spawn 必填：自包含的任务目标、上下文与验收标准；若涉及已启用技能须写明技能名，便于子 agent 用 read_skill 读取" })),
   summary: Type.Optional(Type.String({ minLength: 1, maxLength: 80, description: "spawn 必填：15–30 字中文任务简介（供管理台展示，不含凭据或原始参数）" })),
-  id: Type.Optional(Type.String({ pattern: `^${SUBAGENT_ID}$`, description: "message / set_model / cancel / diff / merge / reclaim 必填：spawn 或 list 返回的子 agent ID" })),
+  id: Type.Optional(Type.String({ pattern: `^${SUBAGENT_ID}$`, description: "message / set_model / cancel / diff / merge 必填，reclaim 与 ids 二选一，使用 spawn 或 list 返回的子 agent ID" })),
+  ids: Type.Optional(Type.Array(Type.String({ pattern: `^${SUBAGENT_ID}$` }), {
+    minItems: 1, maxItems: MAX_RECLAIM_IDS, uniqueItems: true, description: "仅 reclaim 可用，按顺序逐项回收，ID 不可重复，单项失败仍继续。force 对所有项生效。",
+  })),
   text: Type.Optional(Type.String({ minLength: 1, maxLength: 20000, description: "message 必填：追加给该子 agent 的说明" })),
   mode: Type.Optional(Type.Union([Type.Literal("followUp"), Type.Literal("steer")], { description: "message 可选：followUp（默认，当前步骤完成后再处理）或 steer（若子 agent 正在运行，在下一工具边界立即注入纠偏；不可与 model 同用）" })),
   timeoutMs: Type.Optional(Type.Integer({ minimum: MIN_TIMEOUT_MS, description: "spawn 可选：明确截止时长（毫秒）；无硬期限请省略" })),
@@ -771,6 +781,33 @@ export class ParentSubagents {
     const thread = await this.host.thread(), c = await this.child(thread, id).status();
     if (c) { await this.apply(id, { status: c.meta.status, version: c.meta.version }); notifyAdmin(this.host.env, this.host.ctx, { topics: ["subagents", "chat"], thread, actor: id }); }
   }
+  private async reclaim(target: string | string[], force?: boolean) {
+    const start = Date.now();
+    const items = [];
+    const lines = [];
+    for (const id of typeof target === "string" ? [target] : target) {
+      const timer = new ReclaimTimer();
+      let result: ReclaimReply;
+      try {
+        result = this.host.reclaimWorkspace
+          ? await this.host.reclaimWorkspace(id, { force })
+          : { text: "当前运行环境不支持工作区 reclaim。", error: true, status: "failed", timing: timer.finish() };
+      } catch {
+        result = { text: "回收工作区异常，请核实当前状态。", error: true, status: "failed", timing: timer.finish() };
+      }
+      const item = { id, ok: !result.error, status: result.status, text: result.text, error: Boolean(result.error), timing: result.timing };
+      const text = reclaimText(result);
+      if (typeof target === "string") return { ...reply(text, item.error), details: item };
+      items.push(item);
+      lines.push(`${item.ok ? "成功" : "失败"} · ${text.includes(id) ? text : `${id} ${text}`}`);
+    }
+    const total = items.length;
+    const succeeded = items.filter(item => item.ok).length;
+    const failed = total - succeeded;
+    const totalMs = Math.max(0, Date.now() - start);
+    const summary = `批量回收 ${total} 项，成功 ${succeeded} 项，失败 ${failed} 项，耗时 ${totalMs} ms。`;
+    return { ...reply([summary, ...lines].join("\n"), failed > 0), details: { total, succeeded, failed, totalMs, items } };
+  }
   tool(caller: (api: ToolExecutionApi, context: Context, selection: SubagentCallerSelection) => Promise<SubagentCaller | undefined>, model: () => Promise<ModelSelection>) {
     return defineTool({
       name: "subagent", description: DESCRIPTION, parameters: PARAMETERS, replay: "safe",
@@ -789,6 +826,11 @@ export class ParentSubagents {
         if (args.force !== undefined && args.action !== "reclaim") {
           return reply("force 仅可与 action='reclaim' 同用。", true);
         }
+        if (args.ids !== undefined && args.action !== "reclaim") return reply("ids 仅可与 action='reclaim' 同用。", true);
+        if (args.action === "reclaim") {
+          if ((args.id === undefined) === (args.ids === undefined)) return reply("reclaim 必须且只能传 id 或 ids 之一。", true);
+          if (!validReclaimIds(args.ids ?? [args.id])) return reply(`reclaim 需要 1 至 ${MAX_RECLAIM_IDS} 个有效且不重复的子 agent ID。`, true);
+        }
         if (args.model && !["spawn", "message", "set_model"].includes(args.action)) return reply("model 只用于 spawn、message 或 set_model。", true);
         if (args.mode && args.action !== "message") return reply("mode 只用于 message。", true);
         if (args.mode === "steer" && args.model) return reply("mode='steer' 不能与 model 切换同用；需要切换模型请省略 mode。", true);
@@ -796,7 +838,7 @@ export class ParentSubagents {
         if (args.action === "spawn" && !validSpawnTimeout(args.timeoutMs)) return reply("timeoutMs 必须为至少 1000 的安全整数，且截止时间不能溢出。", true);
         if (args.action === "set_model" && (!args.id || !args.model)) return reply("set_model 需要 id 与 model", true);
         if (args.action === "message" && (!args.id || !args.text)) return reply("message 需要 id 与 text", true);
-        if ((args.action === "cancel" || args.action === "diff" || args.action === "merge" || args.action === "reclaim") && !args.id) {
+        if ((args.action === "cancel" || args.action === "diff" || args.action === "merge") && !args.id) {
           return reply(`${args.action} 需要 id`, true);
         }
         const seed = `${api.conversationId}:${api.taskId}`;
@@ -901,10 +943,7 @@ export class ParentSubagents {
               : { text: "当前运行环境不支持分支 merge。", error: true as const };
             return reply(res.text, res.error);
           }
-          const res = this.host.reclaimWorkspace
-            ? await this.host.reclaimWorkspace(args.id!, { ...(args.force !== undefined ? { force: args.force } : {}) })
-            : { text: "当前运行环境不支持工作区 reclaim。", error: true as const };
-          return reply(res.text, res.error);
+          return this.reclaim(args.ids ?? args.id!, args.force);
         }
         const items = await this.list(), running = items.filter(v => v.status === "running");
         const liveMap = new Map<string, SubagentWatchChild>();

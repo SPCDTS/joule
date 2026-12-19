@@ -1,17 +1,51 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   PROGRESS_NUDGE_MS,
+  ReclaimTimer,
   STALL_THRESHOLD_MS,
   WATCH_ALERT_COOLDOWN_MS,
   evaluateSubagentWatch,
   formatDurationBrief,
   formatSubagentLiveSummary,
+  validReclaimIds,
   watchReportText,
 } from "../src/subagent/model";
 import { CODEMODE_ROUTING_RULE, DELEGATION_RULE, SEND_RULE } from "../src/prompt";
 import { canCoalesceSubagentRows, isLifecycleSubagentReport, subagentIdOfReport } from "../src/thread/model";
 
 const BASE = 1_700_000_000_000;
+
+describe("subagent reclaim", () => {
+  it("接受 1 到 16 个不重复的有效 ID", () => {
+    const ids = Array.from({ length: 16 }, () => crypto.randomUUID());
+    expect(validReclaimIds(ids)).toBe(true);
+    expect(validReclaimIds(ids.slice(0, 1))).toBe(true);
+    for (const invalid of [[], ids[0], [ids[0], ids[0]], ["bad"], [null], [...ids, crypto.randomUUID()]]) {
+      expect(validReclaimIds(invalid)).toBe(false);
+    }
+  });
+
+  it("累计重复预检并从移除耗时中扣除共享卸载时间", () => {
+    let now = BASE;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+    try {
+      const timer = new ReclaimTimer();
+      now += 2;
+      timer.enter("verifyMs");
+      now += 3;
+      timer.enter("preflightMs");
+      now += 4;
+      timer.enter("removeBranchMs");
+      now += 15;
+      timer.unmountMs = 5;
+      timer.enter("cleanupResourceMs");
+      now += 7;
+      expect(timer.finish()).toEqual({ preflightMs: 6, verifyMs: 3, detachMs: 5, removeBranchMs: 10, cleanupResourceMs: 7, totalMs: 31 });
+    } finally {
+      clock.mockRestore();
+    }
+  });
+});
 
 describe("evaluateSubagentWatch", () => {
   it("stays silent while active and within the progress nudge window", () => {

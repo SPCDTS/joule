@@ -2,7 +2,7 @@ import type { DirectoryBackupRecord } from "@cloudflare/sandbox";
 import { Buffer } from "node:buffer";
 import { Type, type Static } from "typebox";
 import { Check } from "typebox/value";
-import type { CliSteps, CommitHelperTiming, MountSpan, MountTiming, SandboxDaemonStats, SandboxResourceSnapshot } from "./mount-profile";
+import type { CliSteps, CommitHelperTiming, MountLockTiming, MountSpan, MountTiming, SandboxDaemonStats, SandboxResourceSnapshot } from "./mount-profile";
 import { imageMime } from "../media/model";
 import { classifyError } from "../shared/diagnostics";
 import { containsSecret } from "../shared/redact";
@@ -771,7 +771,7 @@ export interface SandboxClient {
   readSkillOutBlob?(path: string): Promise<Uint8Array>;
   clearSkillOut?(): Promise<void>;
   layerfsRefreshStoreCredentials?(config: LayerfsStoreConfig): Promise<void>;
-  layerfsMount?(config: LayerfsMountConfig, options?: { signal?: AbortSignal }): Promise<{ mounted: boolean; path: string; timing?: MountTiming }>;
+  layerfsMount?(config: LayerfsMountConfig, options?: { signal?: AbortSignal; onMountLockTiming?: (timing: MountLockTiming) => void }): Promise<{ mounted: boolean; path: string; timing?: MountTiming }>;
   layerfsCommit?(message: string, options?: { timing?: boolean; mountName?: string; readOnly?: boolean }): Promise<LayerfsCommitResult>;
   layerfsUnmount?(options?: { mountName?: string; mountPath?: string; discard?: boolean; timeoutMs?: number; signal?: AbortSignal }): Promise<LayerfsUnmountResult>;
   layerfsBranchStatus?(options: { project?: string; branch: string; mountName?: string; mountPath?: string; skipWorkspaceStatus?: boolean }): Promise<LayerfsBranchStatus>;

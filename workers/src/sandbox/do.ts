@@ -35,10 +35,11 @@ import {
   type SandboxScratchInstance,
   type WorkspaceOpTransition,
 } from "./lifecycle";
+import type { MountLockTiming, MountTiming } from "./mount-profile";
 import { nativeSandboxClient } from "./native";
 import { ObjectFiles, persistentFileKey, temporaryFileRef } from "./object-files";
 import { layerfsMountProbeEnabled, layerfsTimingEnabled, type ColdStart, type LayerfsWarmSummary } from "./startup";
-import { isWorkspaceRunContended, type WorkspaceRunTiming, type WorkspaceTimingSummary } from "./timing";
+import { isWorkspaceRunContended, MountTimingTracker, workspaceQueueWaitMs, type WorkspaceRunTiming, type WorkspaceTimingSummary } from "./timing";
 import { isRetainedClose, isRetainedDetach, sandboxIssueDiagDetail, WorkspaceManager, type RuntimeResetOptions, type ScratchStatus, type WorkspaceCancelInput, type WorkspaceOperation, type WorkspaceOperationResult, type WorkspacePrewarmOutcome, type WorkspaceRunResult } from "./workspace";
 
 export type SandboxRunWithTimingResult =
@@ -262,6 +263,8 @@ export class SandboxDO extends DurableObject<Env> {
   private stopInFlight: Promise<boolean> | null = null;
   private stopping = false;
   private mountQueue: Promise<void> = Promise.resolve();
+  private mountPending = 0;
+  private readonly mountStats = { mount: new MountTimingTracker(), remount: new MountTimingTracker(), unmount: new MountTimingTracker() };
   private readonly branchQueues = new Map<string, Promise<void>>();
   private readonly subMounts = new Map<string, SubMountEntry>();
   private readonly stackInfoCache = new Map<string, { stackId: string; scopeId: string | null }>();
@@ -400,8 +403,24 @@ export class SandboxDO extends DurableObject<Env> {
   private readonly objects = new ObjectFiles(this.env.ASSETS, this.ctx.id.toString());
   // 仅管理台在测试环境创建测试资源时可设置，只影响首次挂载，不写入持久化状态。
   private mountProbeUntil = 0;
-  private withMountLock<T>(work: () => Promise<T>): Promise<T> {
-    const run = this.mountQueue.then(work, work);
+  private withMountLock<T>(work: () => Promise<T>, finish?: (lock: MountLockTiming, result?: T) => void): Promise<T> {
+    const mountLockQueuedAhead = this.mountPending++;
+    const enqueued = Date.now();
+    const run = this.mountQueue.then(async () => {
+      const acquired = Date.now();
+      let result: T | undefined;
+      try {
+        result = await work();
+        return result;
+      } finally {
+        this.mountPending--;
+        finish?.({
+          mountLockQueuedAhead,
+          mountLockWaitMs: workspaceQueueWaitMs(mountLockQueuedAhead, acquired - enqueued),
+          mountLockHoldMs: Math.max(0, Date.now() - acquired),
+        }, result);
+      }
+    });
     this.mountQueue = run.then(() => undefined, () => undefined);
     return run;
   }
@@ -461,12 +480,19 @@ export class SandboxDO extends DurableObject<Env> {
     const origMount = raw.layerfsMount?.bind(raw);
     const origRemount = raw.layerfsRemount?.bind(raw);
     const origUnmount = raw.layerfsUnmount?.bind(raw);
-    const mount = <T>(config: Parameters<NonNullable<SandboxClient["layerfsMount"]>>[0], run: () => Promise<T>) =>
+    const mount = <T extends { timing?: MountTiming }>(
+      kind: "mount" | "remount", config: Parameters<NonNullable<SandboxClient["layerfsMount"]>>[0],
+      run: () => Promise<T>, onTiming?: (lock: MountLockTiming) => void,
+    ) =>
       this.withMountLock(() => {
         this.assertAccessible(config.project ?? "workspace", config.branch ?? "work", config.storeKey);
         if (this.stopping) throw new Error("operation_conflict");
         ++this.mountActivitySeq;
         return run();
+      }, (lock, result) => {
+        this.mountStats[kind].record({ ...lock, helperMs: result?.timing?.ms, steps: result?.timing?.steps });
+        if (result?.timing) result.timing = { ...result.timing, ...lock };
+        onTiming?.(lock);
       });
     const read = <T, R>(fn: (input: T) => Promise<R>) => (input: T) => this.readStore(() => fn.call(raw, input));
     return {
@@ -476,12 +502,12 @@ export class SandboxDO extends DurableObject<Env> {
       layerfsCommitInBranch: raw.layerfsCommitInBranch && read(raw.layerfsCommitInBranch),
       layerfsBranchDiff: raw.layerfsBranchDiff && read(raw.layerfsBranchDiff),
       layerfsSnapshotRead: raw.layerfsSnapshotRead && read(raw.layerfsSnapshotRead),
-      ...(origMount ? { layerfsMount: (config, options) => mount(config, () => origMount(config, options)) } : {}),
-      ...(origRemount ? { layerfsRemount: config => mount(config, () => origRemount(config)) } : {}),
+      ...(origMount ? { layerfsMount: (config, options) => mount("mount", config, () => origMount(config, options), options?.onMountLockTiming) } : {}),
+      ...(origRemount ? { layerfsRemount: config => mount("remount", config, () => origRemount({ timing: layerfsTimingEnabled(this.env), ...config })) } : {}),
       ...(origUnmount ? { layerfsUnmount: options => this.withMountLock(() => {
         if (options?.signal?.aborted || (this.stopping && !this.destroyUnmountContext.getStore())) throw new Error("operation_conflict");
         return origUnmount(options);
-      }) } : {}),
+      }, lock => this.mountStats.unmount.record(lock)) } : {}),
     };
   }
   private readonly client = this.wrapClientMountLock(nativeSandboxClient({
@@ -1401,7 +1427,15 @@ export class SandboxDO extends DurableObject<Env> {
     }
     return { outcome, timing };
   }
-  async timingSummary(mountKey?: string): Promise<WorkspaceTimingSummary> { return this.resolveManager(mountKey).timingSummary(); }
+  private containerMountLockSummary() {
+    const { mount, remount, unmount } = this.mountStats;
+    return { mount: mount.summary(), remount: remount.summary(), unmount: unmount.summary() };
+  }
+  async timingSummary(mountKey?: string): Promise<WorkspaceTimingSummary> {
+    const timing = this.resolveManager(mountKey).timingSummary();
+    if (!mountKey || mountKey === "default") timing.containerMountLock = this.containerMountLockSummary();
+    return timing;
+  }
   async subMountSummary(): Promise<Array<{ mountKey: string; mountPath: string; branch: string; readOnly: boolean }>> {
     return [...this.subMounts.values()].map(entry => ({
       mountKey: entry.mountKey,
@@ -2516,7 +2550,9 @@ export class SandboxDO extends DurableObject<Env> {
         this.ctx.storage.sql.exec("UPDATE layerfs_fences SET proof=? WHERE store_key=? AND project=? AND branch=?", serialized, storeKey, project, branch);
         const verification: RemovalCheck = bound.retired || input.retirement ? { mode: "absent_verified" } : check;
         if (verification.mode === "absent_verified") await this.verifyRemoval(retirement, verification);
+        const unmountStart = Date.now();
         const unmounted = bound.retired ? false : await this.unmountSubMountsForBranch(project, branch, input.mountKey, input.discard === true);
+        const unmountMs = bound.retired ? 0 : Math.max(0, Date.now() - unmountStart);
         const ownerStopped = async () => {
           if (input.ownerKind === "isolated") {
             if (!input.childSandboxName) return false;
@@ -2555,7 +2591,7 @@ export class SandboxDO extends DurableObject<Env> {
         await this.verifyRemoval(retirement, { mode: "absent_verified" });
         this.ctx.storage.sql.exec("UPDATE layerfs_fences SET retired=1 WHERE store_key=? AND project=? AND branch=?", storeKey, project, branch);
         this.forgetDetachedBranch(project, branch);
-        return { unmounted, branchRemoved: true, retirement, alreadyMissing, newlySettleRequestedOps: releasedOps, newlySettledOps: releasedOps, releasedOps };
+        return { unmounted, unmountMs, branchRemoved: true, retirement, alreadyMissing, newlySettleRequestedOps: releasedOps, newlySettledOps: releasedOps, releasedOps };
       }), { touchContainerIdle: true });
     }));
   }
@@ -2599,7 +2635,7 @@ export class SandboxDO extends DurableObject<Env> {
       ...EMPTY_TELEMETRY,
       ...(stored ?? EMPTY_TELEMETRY),
       lifecycle,
-      timing: this.workspace.timingSummary(),
+      timing: { ...this.workspace.timingSummary(), containerMountLock: this.containerMountLockSummary() },
       instance,
       ...(resources ? { resources } : {}),
     };

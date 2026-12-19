@@ -6,13 +6,13 @@ const SPAN_NAMES = ["probe", "health", "discover", "r2", "open", "catalog", "lea
 const STEP_NAMES = ["home", "machine", "connect", "attach", "project", "branch", "mount"] as const;
 
 export const MountSpanSchema = Type.Object({
-  name: Type.Union(SPAN_NAMES.map(s => Type.Literal(s))),
+  name: Type.Enum(SPAN_NAMES),
   us: Type.Integer({ minimum: 0, maximum: 999_999_999 }),
 }, strict);
 export type MountSpan = Static<typeof MountSpanSchema>;
 
 const step = Type.Object({
-  name: Type.Union(STEP_NAMES.map(s => Type.Literal(s))),
+  name: Type.Enum(STEP_NAMES),
   ms,
   spans: Type.Array(MountSpanSchema, { maxItems: 24 }),
 }, strict);
@@ -27,7 +27,8 @@ export const MountProfile = Type.Object({
   path: Type.String(),
   timing: Type.Optional(mountTimingSchema),
 }, strict);
-export type MountTiming = Static<typeof mountTimingSchema> & { containerMs?: number; execRequestMs?: number; ipcMs?: number };
+export type MountLockTiming = { mountLockQueuedAhead: number; mountLockWaitMs: number; mountLockHoldMs: number };
+export type MountTiming = Static<typeof mountTimingSchema> & Partial<MountLockTiming> & { containerMs?: number; execRequestMs?: number; ipcMs?: number };
 
 export const CliStepsSchema = Type.Object({
   dispatchMs: Type.Optional(ms),

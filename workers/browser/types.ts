@@ -232,6 +232,7 @@ export interface LayerfsOpDetailView { containerMs?: number; execRequestMs?: num
 export interface LayerfsCommitFailureView { stage: string; errorClass: string; cliCode?: string; cliPhase?: string; attempted?: boolean; oomKilled?: boolean; exitCode?: number; signal?: string; quotaRejected?: number; ms: number }
 export interface LayerfsColdStartView {
   startedAt: number; operation: string; totalMs: number; phases: Record<string, number>;
+  mountLockWaitMs?: number; mountLockHoldMs?: number;
   helper?: { ms: number; startupMs?: number; containerMs?: number; execRequestMs?: number; ipcMs?: number; steps: { name: string; ms: number; spans: { name: string; us: number }[] }[] };
   executeDetail?: LayerfsOpDetailView; commitDetail?: LayerfsOpDetailView;
   setupFailure?: { failedStep: string; lastCompletedStep: string; errorClass: string; connectionStep?: string; exitCode?: number; signal?: string; ms: number };

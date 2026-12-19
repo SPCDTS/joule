@@ -2,7 +2,7 @@ import { createHash, createHmac } from "node:crypto";
 import { abortAllDurableObjects, createExecutionContext, env, evictDurableObject, reset, runDurableObjectAlarm, runInDurableObject, waitOnExecutionContext } from "cloudflare:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { extractLayerfsCliFailure, normalizeToolPath, parseCommitFailure, parseWorkspaceSetupFailure, SandboxError, sandboxPath } from "../src/sandbox/client";
+import { extractLayerfsCliFailure, normalizeToolPath, parseCommitFailure, parseWorkspaceSetupFailure, SandboxError, sandboxPath, type LayerfsMountConfig, type SandboxClient } from "../src/sandbox/client";
 import { handleLayerfsGateway, inspectLayerfsStoreGcIntents, LAYERFS_BUCKET_NAME, layerfsR2Prefix, layerfsStoreKey, mintLayerfsCredentials } from "../src/sandbox/layerfs-gateway";
 import { deriveLayerfsBranchId } from "../src/sandbox/layerfs-identity";
 import type { LayerfsQuotaLedger } from "../src/sandbox/layerfs-quota-ledger";
@@ -27,12 +27,64 @@ afterEach(async () => {
 });
 
 const encoder = new TextEncoder();
+type MountLockHost = { wrapClientMountLock(client: SandboxClient): SandboxClient };
 const adminFetch = (method: string, path: string, body?: unknown) => worker.fetch(new Request(`https://test${path}`, {
   method, headers: { Authorization: `Bearer ${TOKEN}`, ...(body ? { "Content-Type": "application/json" } : {}) },
   body: body === undefined ? undefined : JSON.stringify(body),
 }), { ...env, ADMIN_TOKEN: TOKEN });
 
 describe("sandbox native client, workspace persistence, r2:// and admin API", () => {
+  it("区分挂载锁排队和执行耗时，失败后仍计时并释放锁", async () => {
+    const sbx = env.SANDBOX.getByName("mount-timing");
+    await runInDurableObject(sbx, async (inst, state) => {
+      let now = Date.now();
+      vi.spyOn(Date, "now").mockImplementation(() => now);
+      const config = { storeKey: "private-store", timing: true } as LayerfsMountConfig;
+      const steps = [{ name: "attach" as const, ms: 2, spans: [] }];
+      const client = (inst as unknown as MountLockHost).wrapClientMountLock({
+        ...sandboxRuntimeFixture().client,
+        async layerfsMount() {
+          now += 7;
+          return { mounted: true, path: "/private", timing: { ms: 5, steps } };
+        },
+        async layerfsRemount() {
+          now += 4;
+          return { mounted: true, path: "/private", timing: { ms: 3, steps } };
+        },
+        async layerfsUnmount() {
+          now += 6;
+          throw new Error("busy");
+        },
+      });
+      const first = client.layerfsMount!(config);
+      const failed = expect(client.layerfsUnmount!()).rejects.toThrow("busy");
+      const next = client.layerfsRemount!(config);
+      now += 10;
+      expect((await first).timing).toMatchObject({ mountLockQueuedAhead: 0, mountLockWaitMs: 0, mountLockHoldMs: 7, ms: 5, steps });
+      await failed;
+      expect((await next).timing).toMatchObject({ mountLockQueuedAhead: 2, mountLockWaitMs: 23, mountLockHoldMs: 4, ms: 3, steps });
+      const reads = await Promise.all(Array.from({ length: 4 }, (_, index) => {
+        const branch = `sa-${index}`;
+        const workspace = new WorkspaceManager({
+          workspace: branch, opNamespace: branch, runtime: client, bucket: env.ASSETS, storage: state.storage,
+          storageMode: () => "layerfs", runtimeReady: () => false, resetRuntime: async () => false,
+          layerfsConfig: async () => ({ ...config, branch }), timingTableEnabled: false,
+        });
+        return workspace.runWithTiming({ operationId: branch, operation: { kind: "read", path: "file.txt" } });
+      }));
+      expect(reads.map(r => r.timing.queueMs)).toEqual([0, 0, 0, 0]);
+      expect(reads.map(r => r.timing.mountLockWaitMs)).toEqual([0, 7, 14, 21]);
+      expect(reads[3].timing).toMatchObject({ mountLockQueuedAhead: 3, mountLockHoldMs: 7, helperMs: 5, steps });
+      const stats = (await inst.timingSummary()).containerMountLock;
+      expect(stats).toMatchObject({
+        mount: { mountLockCount: 5, mountLockContendedCount: 3, maxMountLockWaitMs: 21, avgMountLockHoldMs: 7 },
+        unmount: { mountLockCount: 1, mountLockContendedCount: 1, maxMountLockWaitMs: 17, avgMountLockHoldMs: 6 },
+        remount: { mountLockCount: 1, mountLockContendedCount: 1, maxMountLockWaitMs: 23, avgHelperMs: 3, avgStepMs: { attach: 2 } },
+      });
+      expect(JSON.stringify(stats)).not.toContain("private");
+    });
+  });
+
   it("validates sandboxPath boundaries and native Container/Files UTF-8 + editFile BOM/CRLF semantics", async () => {
     expect(sandboxPath("a/b.py")).toBe("/scratch/a/b.py");
     expect(sandboxPath("/scratch/../out/a.py")).toBe("/out/a.py");
@@ -530,6 +582,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
         resetRuntime: async () => { const prev = fakeReady; fakeReady = false; return prev; },
         runtimeReady: () => fakeReady,
       });
+      wsDeps.runtime = (inst as unknown as MountLockHost).wrapClientMountLock(wsDeps.runtime as SandboxClient);
       expect(state).toBeDefined();
     });
 
@@ -565,10 +618,12 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
       operation: "write",
       commitStatus: "committed",
       committed: true,
-      helper: { ms: 42, startupMs: 3 },
+      mountLockWaitMs: 0, mountLockHoldMs: expect.any(Number),
+      helper: { ms: 42, startupMs: 3, mountLockWaitMs: 0, mountLockHoldMs: expect.any(Number) },
       executeDetail: { resolveMs: 4, ioMs: 2, startupMs: 1, helperMs: 3 },
       commitDetail: { helperMs: 8, startupMs: 2, cliMs: 5, daemonMs: 4 },
     });
+    expect(summary.timing?.lastMount).toMatchObject({ mountLockWaitMs: 0, mountLockHoldMs: expect.any(Number), helperMs: 42, steps: [] });
     expect(summary.layerfs?.lastColdStart?.phases).toEqual(expect.objectContaining({
       reset: expect.any(Number),
       credentials: expect.any(Number),
@@ -3096,7 +3151,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
           branch: cfg.branch ?? "work",
           readOnly: Boolean(cfg.readOnly),
         });
-        return { mounted: true as const, path: cfg.mountPath ?? opts.rootPath };
+        return { mounted: true as const, path: cfg.mountPath ?? opts.rootPath, timing: { ms: 9, steps: [{ name: "mount" as const, ms: 6, spans: [] }] } };
       },
       async layerfsCommit(msg: string, cOpts?: { mountName?: string; readOnly?: boolean }) {
         if (cOpts?.readOnly || opts.readOnly) return { status: "skipped" as const, committed: false, commit: null };
@@ -3209,7 +3264,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
       const defaultClient = makeMockClient({ mountKey: "default", mountName: "ws", rootPath: "/workspace", readOnly: false });
       internal.client = defaultClient;
       internal.isContainerReady = () => mounts.has("ws");
-      internal.createSubClient = rec => makeMockClient({ mountKey: rec.mountKey, mountName: rec.mountName, rootPath: rec.mountPath, readOnly: rec.readOnly });
+      internal.createSubClient = rec => (inst as unknown as MountLockHost).wrapClientMountLock(makeMockClient({ mountKey: rec.mountKey, mountName: rec.mountName, rootPath: rec.mountPath, readOnly: rec.readOnly }));
       internal.workspace.deps.runtime = defaultClient;
       internal.workspace.deps.runtimeReady = () => mounts.has("ws");
       internal.workspace.deps.resetRuntime = async () => {
@@ -3276,6 +3331,10 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
       mountKey: "sub:b",
     });
     expect(readB).toEqual({ status: "committed", result: { text: `default:${forkB.mountPath}/file.txt`, startLine: 1, endLine: 1, totalLines: 1 } });
+    expect((await parentSbx.subMountTimings())["sub:b"]).toMatchObject({
+      lastRun: { queueMs: 0, mountLockWaitMs: 0, mountLockHoldMs: expect.any(Number), helperMs: 9, steps: [{ name: "mount", ms: 6 }] },
+      byOp: { read: { mountLockCount: 1, avgHelperMs: 9, avgStepMs: { mount: 6 } } },
+    });
 
     // Read-only sub:b blocks writes immediately
     await expect((async () => await parentSbx.writeFile("blocked.txt", "nope", "sub:b:w1", { mountKey: "sub:b" }))()).rejects.toThrow("readonly_workspace");

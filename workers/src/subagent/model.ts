@@ -151,6 +151,39 @@ export type SubagentWorkspacePlacement = "shared" | "isolated";
 export type SubagentMergeStatus = "none" | "pending" | "merged" | "fast_forward" | "conflict" | "skipped";
 export type SubagentReclaimStatus = "active" | "reclaimed" | "blocked_unknown" | "blocked_pinned" | "failed";
 export type SubagentReclaimPhase = "none" | "fencing" | "detached" | "removing_branch" | "cleaning_resource" | "reclaimed";
+export type ReclaimTiming = {
+  preflightMs: number;
+  verifyMs: number;
+  detachMs: number;
+  removeBranchMs: number;
+  cleanupResourceMs: number;
+  totalMs: number;
+};
+type ReclaimStep = Exclude<keyof ReclaimTiming, "totalMs">;
+
+export class ReclaimTimer {
+  unmountMs = 0;
+  private phase: ReclaimStep = "preflightMs";
+  private readonly timing: ReclaimTiming = { preflightMs: 0, verifyMs: 0, detachMs: 0, removeBranchMs: 0, cleanupResourceMs: 0, totalMs: 0 };
+  private since = Date.now();
+
+  enter(next: ReclaimStep): void {
+    const now = Date.now();
+    const elapsed = Math.max(0, now - this.since);
+    this.timing[this.phase] += elapsed;
+    this.timing.totalMs += elapsed;
+    this.since = now;
+    this.phase = next;
+  }
+
+  finish(): ReclaimTiming {
+    this.enter(this.phase);
+    const { detachMs, removeBranchMs } = this.timing;
+    const unmount = Math.min(removeBranchMs, this.unmountMs);
+    return { ...this.timing, detachMs: detachMs + unmount, removeBranchMs: removeBranchMs - unmount };
+  }
+}
+
 export type SubagentWorkspaceInfo = {
   parentSandboxId: string;
   mode: SubagentWorkspaceMode;
@@ -206,6 +239,13 @@ export type SubagentWatchDecision =
   | { action: "progress"; idleMs: number; lastEventAt: number };
 
 export const MIN_TIMEOUT_MS = 1000, RETENTION_MS = 14 * 86400_000, SUBAGENT_ID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+export const MAX_RECLAIM_IDS = 16;
+const subagentIdPattern = new RegExp(`^${SUBAGENT_ID}$`);
+export function validReclaimIds(ids: unknown): ids is string[] {
+  if (!Array.isArray(ids) || !ids.length || ids.length > MAX_RECLAIM_IDS) return false;
+  for (const id of ids) if (typeof id !== "string" || !subagentIdPattern.test(id)) return false;
+  return new Set(ids).size === ids.length;
+}
 export const WATCH_INTERVAL_MS = 3 * 60_000, STALL_THRESHOLD_MS = 5 * 60_000, PROGRESS_NUDGE_MS = 6 * 60_000, WATCH_ALERT_COOLDOWN_MS = 10 * 60_000;
 export const subagentName = (parent: string, id: string) => `sub:${parent}:${id}`, reportKey = (id: string, requestId: string) => `subagent-report:${id}:${requestId}`;
 export const clip = (text: string, max: number) => text.length > max ? text.slice(0, max) + `…（截断，共 ${text.length} 字）` : text;
