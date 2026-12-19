@@ -7,6 +7,7 @@ import { abortAllDurableObjects, env, evictDurableObject, reset, runInDurableObj
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { isMemoryExtractPrompt } from "../src/memory/extractor";
+import { isOutboundPrivacyGuardPrompt } from "../src/mind/privacy-guard";
 import * as models from "../src/models";
 import { ModelAlarm, MODEL_PROVIDERS, remoteCredentials } from "../src/models";
 import { CODEX_BASE_URL, CODEX_CLIENT_ID, CODEX_MODELS_URL, CODEX_SPEC, OAuthRefreshError, codexFetch, codexModel, isChatGPTCredential, isCloudflareEdgeBlock403 } from "../src/models/providers/codex";
@@ -99,6 +100,7 @@ function setupRoleModels(parentSteps: Step[], childSteps: Step[]) {
   const respond: FauxResponseFactory = transcript => {
     faux.setResponses([respond]);
     if (transcript.messages.some(m => m.role === "user" && typeof m.content === "string" && isMemoryExtractPrompt(m.content))) return fauxAssistantMessage("[]");
+    if (transcript.messages.some(m => m.role === "user" && typeof m.content === "string" && isOutboundPrivacyGuardPrompt(m.content))) return fauxAssistantMessage('{"allow":true}');
     const role = transcript.messages.some(m => m.role === "system" && m.sections?.subagent) ? "child" : "parent";
     const lastUser = transcript.messages.findLast(m => m.role === "user");
     const lastText = typeof lastUser?.content === "string" ? lastUser.content : lastUser?.content.map(b => b.type === "text" ? b.text : "").join("") ?? "";

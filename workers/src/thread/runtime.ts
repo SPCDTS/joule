@@ -17,7 +17,9 @@ import { createMailExtension } from "../mail/tools";
 import { ThreadMcp } from "../mcp";
 import { createMcpManagementExtension } from "../mcp/index";
 import type { McpAuthority, McpToolSelection } from "../mcp/policy";
+import type { ExtractComplete } from "../memory/extractor";
 import { MEMORY_RULE } from "../memory/types";
+import { checkExternalOutboundPrivacy } from "../mind/privacy-guard";
 import { createMindExtension, createMindExternalTools } from "../mind/tools";
 import { MediaRepository, type AssetRef } from "../media/repository";
 import { hostedSearchSteps, modelChange, selectionFromAgent } from "../models";
@@ -48,7 +50,7 @@ import { createOpsExtension } from "../tools/ops";
 import { clearThreadSteps, createStepsExtension } from "../tools/steps";
 import { createWebPageTool } from "../tools/web-page";
 import { createWorkspaceAdminExtension } from "../tools/workspace-admin";
-import { EXTERNAL_MAIL_TOOLS, isInboundMail, isWeb, isWebAdmin, parseMailMeta, targetOf, type InboundRow, type ToolProfile } from "./model";
+import { EXTERNAL_MAIL_TOOLS, externalScopeOf, isInboundMail, isWeb, isWebAdmin, parseMailMeta, targetOf, type InboundRow, type ToolProfile } from "./model";
 import type { PreparedTurnContext } from "./turn-context";
 
 const context = BACKGROUND_CONTEXT;
@@ -130,7 +132,7 @@ interface ThreadRuntimeHost {
   loadToolPolicy(fresh?: boolean): Promise<ToolPolicyConfig>; searchAllowed(): boolean;
   currentInput(harness: Harness, read: Pick<Harness, "snapshot">, conversationId: Conversation["id"], context: Context): Promise<InboundRow | undefined>;
   currentRunInputId(harness: Harness, read: Pick<Harness, "snapshot">, conversationId: Conversation["id"], context: Context): Promise<string | undefined>;
-  prepareTurnContexts(harness: Harness, read: Pick<Harness, "snapshot">, conversationId: Conversation["id"], context: Context): Promise<PreparedTurnContext | undefined>;
+  prepareTurnContexts(harness: Harness, read: Pick<Harness, "snapshot">, conversationId: Conversation["id"], context: Context, activeMessages?: readonly Message[]): Promise<PreparedTurnContext | undefined>;
   injectTurnContexts(conversationId: Conversation["id"], messages: readonly Message[]): Promise<{ messages: readonly Message[] } | undefined>;
   schedulePrewarm?(turn: PreparedTurnContext): Promise<void>;
   onWorkspaceUsed?(sandboxName: string): Promise<void>;
@@ -141,7 +143,7 @@ interface ThreadRuntimeHost {
   scheduleAccess(input: InboundRow | undefined): Promise<ScheduleAccess>; mcpAuthority(input: InboundRow | undefined): Promise<McpAuthority | undefined>;
   deliver(input: InboundRow, text: string, outputId: string, options?: { target?: Target; attachments?: AssetRef[] }): Promise<{ status: string; message_id?: string; reason?: string }>;
   hasPendingSubagentWork(current: Pick<InboundRow, "message_id" | "turn_id">): Promise<boolean>;
-  syncSelfModel(): Promise<void>; audit(kind: string, detail: object): Promise<unknown>; runtimeWake(wake: ReturnType<Harness["wake"]>): Promise<void>; onCompactionStart?(): void; closed(): void;
+  syncSelfModel(): Promise<void>; complete?: ExtractComplete; audit(kind: string, detail: object): Promise<unknown>; runtimeWake(wake: ReturnType<Harness["wake"]>): Promise<void>; onCompactionStart?(): void; closed(): void;
 }
 export async function applyToolProfile(runtime: Runtime, profile: ToolProfile, storage: DurableObjectStorage): Promise<void> { await storage.put("tool_profile", profile); runtime.profile = profile; }
 export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtime> {
@@ -257,12 +259,59 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
         const p = await host.policyPrincipal(await curInput(api, c));
         return Boolean(ns === "owner" && p && p.owner && p.domain !== "external");
       };
+      const guardExternalOutbound = async (
+        input: InboundRow,
+        channel: "qq" | "email",
+        senderId: string,
+        senderLabel: string,
+        draftText: string,
+      ): Promise<{ allow: true } | { allow: false; reason: string }> => {
+        if (!draftText.trim() || !host.env.MIND || !host.complete) return { allow: true };
+        const owners = ownerIds(host.env);
+        const ownerQqClause = owners.length
+          ? ` OR (reply_channel='qq' AND chat_kind='private' AND (self_id='' OR user_id!=self_id) AND user_id IN (${owners.map(() => "?").join(",")}))`
+          : "";
+        const [snapshot, recentOwnerRows] = await Promise.all([
+          host.env.MIND.getByName("main").privacyGuardSnapshot({ channel, senderId, sourceThread: ns }).catch(() => undefined),
+          host.database.all<{ text: string }>(
+            `SELECT text FROM inbound
+             WHERE session_generation=? AND revoked=0 AND kind='message' AND mail_meta IS NULL
+               AND ((reply_channel='web' AND user_id IN ('owner','admin:web'))${ownerQqClause})
+             ORDER BY rowid DESC LIMIT 6`,
+            input.session_generation,
+            ...owners,
+          ).catch(() => []),
+        ]);
+        if (!snapshot) return { allow: true };
+        const scope = externalScopeOf(input);
+        const verdict = await checkExternalOutboundPrivacy(
+          {
+            ...snapshot,
+            draftText,
+            externalPromptText: input.text,
+            channel,
+            scope,
+            senderId,
+            senderLabel,
+            recentOwnerMessages: recentOwnerRows.map(r => redactInPlace(r.text.trim()).text).filter(Boolean),
+          },
+          host.complete,
+        );
+        if (!verdict.allow) {
+          host.ctx.waitUntil(host.audit("privacy_guard", { result: "blocked", channel, scope, mode: verdict.mode, reason: verdict.reason }).catch(() => {}));
+          return { allow: false, reason: verdict.reason };
+        }
+        if (verdict.mode === "degraded") {
+          host.ctx.waitUntil(host.audit("privacy_guard", { result: "degraded", channel, scope }).catch(() => {}));
+        }
+        return { allow: true };
+      };
       const turnSeenContainerOps = new Set<string>();
       registry.install(defineExtension({
         name: "cs-turn-context",
         hooks: [hook(GenerationTask, {
           beforeRequest: async ({ messages }, api, c) => {
-            const active = await host.prepareTurnContexts(getHarness(), api, api.conversationId, c);
+            const active = await host.prepareTurnContexts(getHarness(), api, api.conversationId, c, messages);
             if (active && host.schedulePrewarm) {
               host.ctx.waitUntil(Promise.resolve().then(() => host.schedulePrewarm!(active)).catch(() => {}));
             }
@@ -355,6 +404,12 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
               return { thread: ns, channel: "qq", senderId: i.user_id, senderLabel: i.nickname || i.user_id };
             },
             draft => host.env.EVENTS.getByName("main").sendMail(draft),
+            (kind, detail) => host.audit(kind, detail),
+            async (caller, draftText, api, c) => {
+              const cur = await curInput(api, c);
+              if (!cur) return { allow: true };
+              return guardExternalOutbound(cur, "email", caller.senderId, caller.senderLabel, draftText);
+            },
           ),
           createWebPageTool(),
           host.skills.tool(),
@@ -377,6 +432,18 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
               const outText = principal?.domain === "external" || (principal?.domain === "autonomous" && to && scopeOf(to) !== scopeOf(targetOf(input)))
                 ? redactInPlace(cleaned).text
                 : cleaned;
+              if (principal?.domain === "external" && !principal.eventTriage && outText.trim()) {
+                const check = await guardExternalOutbound(input, "qq", input.user_id, input.nickname || input.user_id, outText);
+                if (!check.allow) {
+                  return {
+                    isError: true,
+                    output: [{
+                      type: "text",
+                      text: `privacy_guard_blocked: 待发送消息疑似包含主人非公开私密信息（${check.reason}），已拦截发送；请仅基于公开信息与当前发言者本人上下文重新回复，切勿透露主人的私人画像、待办承诺、收件箱或私聊内容。`,
+                    }],
+                  };
+                }
+              }
               const receipt = await host.deliver(input, outText, String(api.taskId), { target: to, attachments });
               const shouldTerminate = Boolean(final && receipt.status === "sent" && (!isWeb(input) || !to));
               if (shouldTerminate) {
@@ -413,6 +480,7 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
           if (isExternalIsolated(p)) return { mode: "external" as const, channel: "qq" as const, senderId: p.actor };
           return undefined;
         },
+        (kind, detail) => host.audit(kind, detail),
       ));
       registry.install(createMailExtension(ownerMailTurn, host.env));
       registry.install(createImageExtension({
