@@ -204,6 +204,31 @@ describe("observability, requests ledger, diagnostics and tail worker", () => {
     expect((await store.toolDetail("t-b"))?.status).toBe("running");
   });
 
+  it("uses the same provider/model key for usage, request filtering and trace labels", async () => {
+    const store = env.REQUESTS.getByName("main");
+    await store.record(makeDetail("bare"));
+    const prefixed = makeDetail("prefixed");
+    prefixed.request.model = "faux/test";
+    await store.record(prefixed);
+    const other = makeDetail("other");
+    other.request.provider = "other";
+    await store.record(other);
+
+    const filter = new URLSearchParams({ model: "faux/test" });
+    const usage = await adminReq("GET", `/admin/usage?${filter}`);
+    expect(await usage.json()).toMatchObject({
+      choices: ["faux/test", "other/test"],
+      summary: { requests: 2, inputTokens: 28 },
+      models: [{ model: "faux/test", requests: 2 }],
+    });
+    const page = await adminReq("GET", `/admin/requests?${filter}`);
+    expect(await page.json()).toMatchObject({ requests: [
+      { id: "prefixed", provider: "faux", model: "faux/test" },
+      { id: "bare", provider: "faux", model: "faux/test" },
+    ] });
+    expect((await store.turnTrace("owner", "turn:prefixed")).observations).toMatchObject([{ label: "faux/test" }]);
+  });
+
   it("captures stream/complete usage once, records update_steps progress, distinguishes 0 vs null on failure, and redacts secrets", async () => {
     const faux = fauxProvider({ models: [{ id: "test" }] }), base = createModels();
     const message = {

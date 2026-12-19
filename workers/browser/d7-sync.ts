@@ -1,3 +1,4 @@
+import { requestModelKey } from "../src/shared/model-key";
 import {
   adminDownload,
   adminFetch,
@@ -1156,6 +1157,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     state.usage.p95Ms = Math.round(u.summary.durationP95 ?? 0);
     state.usage.failedCount = u.summary.failed ?? 0;
     state.usage.detailUtilization = state.diag.detailUtilization;
+    state.usage.choices = [...new Set(u.choices.filter(Boolean))];
     state.usage.models = u.models.map((m) => ({
       model: m.model,
       requests: m.requests,
@@ -1225,7 +1227,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         thread: r.thread || "owner",
         actor: r.actor || "thread",
         purpose: r.purpose || "conversation",
-        model: r.model || "—",
+        model: requestModelKey(r.provider, r.model) || "—",
         status: r.status || "done",
         ttftMs: r.ttftMs ?? 0,
         alarmWaitMs: r.alarmWaitMs ?? 0,

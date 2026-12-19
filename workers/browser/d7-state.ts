@@ -561,6 +561,7 @@ export interface D7State {
     costValue: number | null;
     costMeasured: number;
     costRequests: number;
+    choices: string[];
     models: UsageModelStat[];
     requests: RequestItem[];
   };
@@ -966,6 +967,7 @@ export function createInitialState(): D7State {
       costValue: null,
       costMeasured: 0,
       costRequests: 0,
+      choices: [],
       models: [],
       requests: [],
     },

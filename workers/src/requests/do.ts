@@ -1,6 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "../env";
 import type { DiagQuery, DiagRecord } from "../shared/diagnostics";
+import { requestModelKey } from "../shared/model-key";
 import { AdminLiveHub } from "./live-hub";
 import type { AdminLiveNoticeInput, AdminLiveTicket, MessagePart, RequestDetail, RequestFilters, RequestQuery, RequestRecord, ToolCancellationInfo, ToolSummary, ToolTrace, TraceObservation, TurnProgress, TurnTiming, TurnTrace } from "./types";
 
@@ -114,10 +115,10 @@ export class RequestsDO extends DurableObject<Env> {
     let delta = 0;
     this.ctx.storage.transactionSync(() => {
       sql.exec(`INSERT INTO requests(id,started,thread,model,purpose,status,input_tokens,output_tokens,cache_read,duration,record,turn_id,ttft_ms,reasoning_tokens,cost_usd)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET status=excluded.status, input_tokens=excluded.input_tokens,
+        VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET model=excluded.model, status=excluded.status, input_tokens=excluded.input_tokens,
         output_tokens=excluded.output_tokens,cache_read=excluded.cache_read,duration=excluded.duration,record=excluded.record,turn_id=excluded.turn_id,
         ttft_ms=excluded.ttft_ms,reasoning_tokens=excluded.reasoning_tokens,cost_usd=excluded.cost_usd`,
-        r.id, r.startedAt, r.thread, r.provider + "/" + r.model, r.purpose, r.status, r.inputTokens, r.outputTokens, r.cacheRead, r.durationMs, JSON.stringify(r), r.binding?.turnId ?? null, r.ttftMs ?? null, r.reasoningTokens ?? null, r.costUsd ?? null);
+        r.id, r.startedAt, r.thread, requestModelKey(r.provider, r.model), r.purpose, r.status, r.inputTokens, r.outputTokens, r.cacheRead, r.durationMs, JSON.stringify(r), r.binding?.turnId ?? null, r.ttftMs ?? null, r.reasoningTokens ?? null, r.costUsd ?? null);
       if (r.startedAt >= now - DETAILS_MS) {
         delta = writeDetail(sql);
       } else {
@@ -359,12 +360,16 @@ export class RequestsDO extends DurableObject<Env> {
   list(q: RequestQuery) {
     this.ensureMainSchema();
     const { where, args } = this.filter(q);
-    const rows = this.ctx.storage.sql.exec<{ seq: number; record: string; available: number }>(
-      `SELECT seq, record, EXISTS(SELECT 1 FROM request_details d WHERE d.id=requests.id) AS available FROM requests WHERE ${where}${q.before ? " AND seq < ?" : ""} ORDER BY seq DESC LIMIT ?`,
+    const rows = this.ctx.storage.sql.exec<{ seq: number; model: string; record: string; available: number }>(
+      `SELECT seq, model, record, EXISTS(SELECT 1 FROM request_details d WHERE d.id=requests.id) AS available FROM requests WHERE ${where}${q.before ? " AND seq < ?" : ""} ORDER BY seq DESC LIMIT ?`,
       ...args, ...(q.before ? [q.before] : []), q.limit + 1,
     ).toArray();
     const page = rows.slice(0, q.limit);
-    return { requests: page.map(r => ({ ...JSON.parse(r.record) as RequestRecord, seq: r.seq, detailAvailable: !!r.available })), ...(rows.length > q.limit ? { next: page.at(-1)!.seq } : {}) };
+    const requests = page.map(row => {
+      const rec = JSON.parse(row.record) as RequestRecord;
+      return { ...rec, model: requestModelKey(rec.provider, row.model || rec.model), seq: row.seq, detailAvailable: !!row.available };
+    });
+    return { requests, ...(rows.length > q.limit ? { next: page.at(-1)!.seq } : {}) };
   }
 
   usage(q: RequestFilters) {
@@ -454,7 +459,7 @@ export class RequestsDO extends DurableObject<Env> {
       if (seenReq.has(r.id)) return; seenReq.add(r.id);
       pushObs({
         id: r.id, kind: "model", actor: r.actor, turn: r.binding?.turnId ?? "request:" + r.id,
-        inputId: r.binding?.runInputId || r.binding?.inputId || "", label: r.provider ? `${r.provider}/${r.model}` : r.model, status: r.status,
+        inputId: r.binding?.runInputId || r.binding?.inputId || "", label: requestModelKey(r.provider, r.model), status: r.status,
         started: r.startedAt, ended: r.endedAt, input: r.inputTokens, output: r.outputTokens, cached: r.cacheRead, written: r.cacheWrite,
         reasoning: r.reasoningTokens, cost: r.costUsd ?? null, firstEvent: r.firstEventMs ?? r.ttftMs ?? null, firstToken: r.ttftMs ?? null,
         alarmWait: r.alarmWaitMs ?? null, ...(r.stopReason ? { stopReason: r.stopReason } : {}), ...(r.error ? { error: r.error } : {}),
