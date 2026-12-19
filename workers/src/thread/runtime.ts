@@ -336,7 +336,7 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
             if (remindedInputs.size >= 200) remindedInputs.delete(remindedInputs.values().next().value!);
             remindedInputs.add(input.message_id);
             host.ctx.waitUntil(host.audit("reply_guard", { inputId: input.message_id, model: `${answer.provider}/${answer.model}` }).catch(() => {}));
-            return { continue: REPLY_GUARD_PROMPT };
+            return { kind: "continue", continue: REPLY_GUARD_PROMPT };
           },
         })],
         sections: [

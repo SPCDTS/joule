@@ -1,11 +1,12 @@
 import { abortAllDurableObjects, env, reset, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createAssistantMessageEventStream, type AssistantMessage, type StreamOptions } from "@earendil-works/pi-ai";
-import { createModels } from "@earendil-works/pi-ai/models";
+import { calculateCost, createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
 import tailConsumer from "../tail-consumer/src/index";
 import { classifyError, logDiag, resetDiagRateLimiterForTest, type DiagRecord } from "../src/shared/diagnostics";
 import { healthReport } from "../src/admin/health";
+import { codexModel } from "../src/models/providers/codex";
 import { RequestsDO } from "../src/requests/do";
 import { captureModels, requestTrace, snapshot, withTraceInput } from "../src/requests/capture";
 import type { RequestDetail, RequestQuery, ToolTrace } from "../src/requests/types";
@@ -572,6 +573,36 @@ describe("observability, requests ledger, diagnostics and tail worker", () => {
     const ep3Body = await (await adminReq("GET", "/admin/threads/owner/trace?turn=turn:ep3")).json<{ observations: { id: string; dispatchActor?: string; dispatch: string }[] }>();
     expect(ep3Body.observations.find(o => o.id === ep3Tool)?.dispatchActor).toBe(subB);
     expect(ep3Body.observations.find(o => o.id === to3Tool)?.dispatch).toBe(`subagent-report:${subB}:timeout@2000`);
+  });
+
+  it("captures base and long-context costs for gpt-6.3-astra from the dynamic Codex catalog", async () => {
+    const model = codexModel({
+      slug: "gpt-6.3-astra", display_name: "GPT-6.3 Astra", visibility: "list", input_modalities: ["text", "image"],
+      context_window: 272_000, max_output_tokens: 128_000, supported_reasoning_levels: [{ effort: "low" }, { effort: "medium" }, { effort: "high" }],
+    });
+    expect(model.cost).toMatchObject({
+      input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10,
+      tiers: [{ inputTokensAbove: 272_000, input: 16, output: 60, cacheRead: 0.8, cacheWrite: 20 }],
+    });
+    const store = env.REQUESTS.getByName("main"), base = createModels(), pending: Promise<unknown>[] = [];
+    const { provider } = fauxProvider({ provider: model.provider, api: model.api, models: [model] });
+    const models = captureModels(base, env, { waitUntil: p => { pending.push(p); } }, { thread: "owner", actor: "thread", purpose: "conversation" });
+    for (const [input, cacheRead] of [[100_000, 50_000], [200_000, 100_000]]) {
+      const usage = { input, cacheRead, output: 1_000, cacheWrite: 0, totalTokens: input + cacheRead + 1_000, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
+      calculateCost(model, usage);
+      const stream = createAssistantMessageEventStream();
+      stream.push({ type: "done", reason: "stop", message: { ...fauxAssistantMessage("ok"), api: model.api, provider: model.provider, model: model.id, usage } });
+      base.setProvider({ ...provider, stream: () => stream });
+      await models.complete(model, { messages: [] });
+    }
+    await Promise.all(pending);
+    const key = "openai-codex/gpt-6.3-astra", expected = { requests: 2, costMeasured: 2, costUsd: 4.2 };
+    const response = await adminReq("GET", `/admin/usage?model=${key}`);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ summary: expected, models: [{ model: key, ...expected }] });
+    expect((await store.list({ ...query(), model: key })).requests).toMatchObject([
+      { inputTokens: 300_000, costUsd: 3.34 }, { inputTokens: 150_000, costUsd: 0.86 },
+    ]);
   });
 
   it("distinguishes unpriced, partially priced and zero-cost usage by model", async () => {

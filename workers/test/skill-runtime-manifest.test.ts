@@ -68,7 +68,7 @@ describe("skill-runtime helpers & crypto", () => {
     const tool = catalog.tool();
     const runTool = async (args: { name: string; path?: string }) => {
       const res = await tool.execute(args, {} as never, {} as never);
-      if (res.sleep !== undefined || res.wait !== undefined) throw new Error("unexpected park");
+      if (res.kind !== undefined) throw new Error("unexpected park");
       return res;
     };
     const textOf = (res: Awaited<ReturnType<typeof catalog.read>>) => res.output?.map(p => p.type === "text" ? p.text : "").join("\n") ?? "";
