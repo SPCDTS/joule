@@ -73,10 +73,10 @@ NapCat 独立运行，在其反向 WebSocket 客户端中配置 `wss://<Worker �
 
 仅在用户明确授权发布时执行。GitHub 仓库配置 `CLOUDFLARE_API_TOKEN`、`CLOUDFLARE_ACCOUNT_ID`，部署 job 使用 `workers` environment。
 
-- 代码变更时，PR 和 main 的 CI 拆分为并行 `workers checks`（含 `typecheck`、`deploy/cua/ci` Python 单测、`test:ci`、Vitest `node` 池、`eval` 冒烟、`test:node`、Chrome 管理台 UI 校验及 `build`）与 2-shard `workers tests`（含耗时预算汇总）；runner 或 CI 改动还会在 Windows 上运行 WSB runner 测试；纯文档改动（`docs/` 与根目录 5 个说明文件）跳过 `workers` 检查。合并必需的 `workers check` 汇总相关检查结果。
+- 代码变更时，PR 和 main 的 CI 拆分为并行 `workers checks`（含 `typecheck`、`deploy/cua/ci` Python 单测、`test:ci`、Vitest `node` 池、`eval` 冒烟、`test:node` 及 `build`）、`browser e2e on local workerd`（运行 `npm run e2e:local` 与生产只读守卫自检）与 2-shard `workers tests`（含耗时预算汇总）；runner 或 CI 改动还会在 Windows 上运行 WSB runner 测试；纯文档改动（`docs/` 与根目录 5 个说明文件）跳过 `workers` 与浏览器检查。合并必需的 `workers check` 汇总相关检查结果。
 - 合并涉及代码的 PR 到 `main` 会启动 [release window](../.github/workflows/release-window.yml)。首个推送从工作流创建时起计时 10 分钟，期间的合并不延长窗口。纯文档推送不开窗，也不单独发布 VPS。窗口任务只在 `main` 运行，通过临时 `GITHUB_TOKEN` 的 `actions: write` 权限派发 [ci](../.github/workflows/ci.yml)，无需额外令牌。
 - 到期由 GitHub 在派发时固定当时的 `main` SHA。队列延迟可能推迟实际派发。已包含在此前候选中的推送直接跳过，包括候选检查失败的情况。新推送进入下一批。同一时间只运行一条主干发布流程，繁忙时保留最新待发布批次。
-- 每批运行完整 CI，包括 Windows 检查。`workers check` 通过后调用 [staging e2e](../.github/workflows/staging-e2e.yml)，并行运行本地浏览器、合成评测和 LayerFS 预构建。三项均成功后才部署至独立的测试环境。远端验收成功且回传的提交号与候选一致，才会先发布 Tail Consumer、再发布生产 Worker 和沙箱，最后核对 [Cua VPS](../deploy/cua/README.md#通过-github-actions-发布反向桥)。两个环境按同一 Joule 提交分别构建，资源和 LayerFS 版本按各自档案选择。
+- 每批运行完整 CI，包括 Windows 检查。`workers check`（已含本地 `workerd` 浏览器验收）通过后调用 [staging e2e](../.github/workflows/staging-e2e.yml)，并行运行合成评测和 LayerFS 预构建，两项均成功后部署至独立的测试环境并执行 `npm run e2e:staging`。远端测试环境验收成功且回传的提交号与候选一致，才会先发布 Tail Consumer、再发布生产 Worker 和沙箱、核对 [Cua VPS](../deploy/cua/README.md#通过-github-actions-发布反向桥)，最后运行零写副作用的 `npm run e2e:prod` 只读生产验收。两个环境按同一 Joule 提交分别构建，资源和 LayerFS 版本按各自档案选择。
 - **紧急发布或失败重试**。在「Actions」选择「ci」和 `main`，点击「Run workflow」。只跳过等待，保留所有检查。自动窗口会识别已经派发的提交。失败时查看「ci」里的失败步骤和验收报告，修复后合并新 PR 或在 `main` 重新派发。禁止直推主干，合并 PR 仍需发布授权。
 - 手动发布在 `workers/` 运行 `npm run deploy -- deployments/my.local.json --var JOULE_COMMIT:<已批准的提交号>`；检查待发布差异和目标账号，不上传私有本机目录。
 
@@ -150,4 +150,4 @@ Joule 工作流只构建沙箱客户端。升级测试环境时，先从[构建�
 
 测试环境默认不接入 QQ。`NAPCAT_TOKEN` 和 `QQ_OWNER` 均为空且无连接时，健康报告中的 `components.bridge` 为 `unconfigured`。邮箱、设备和 GitHub App 的真实账户接入另行配置。恢复旧版本时，可在专用分支用常规回退提交重新发布，再核对浏览器报告。若在测试环境验证新版 LayerFS 镜像与存储服务，须遵循 [LayerFS 存储服务与升级条件](#layerfs-存储服务与升级条件) 中的新建对象隔离与回滚边界。
 
-已有部署可独立复验。把要核对的部署 SHA 写入 `JOULE_E2E_COMMIT`，在本机环境提供 `STAGING_ADMIN_TOKEN`，然后运行 `npm run e2e:staging`。浏览器依赖与覆盖范围见[端到端验证](EVAL.md#浏览器端到端验证)。
+已有部署可独立复验。把要核对的部署 SHA 写入 `JOULE_E2E_COMMIT`，在本机环境提供 `STAGING_ADMIN_TOKEN` 后运行 `npm run e2e:staging` 复验测试环境；或提供可选的 `PROD_ADMIN_TOKEN`（要求必须通过受保护探针时加 `JOULE_E2E_REQUIRE_AUTH=1`）运行 `npm run e2e:prod` 对生产环境执行只读核验。浏览器依赖与覆盖范围见[端到端验证](EVAL.md#浏览器端到端验证)。

@@ -7,6 +7,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parse } from "jsonc-parser";
 import { delegate, inSandbox, verifyLayerfs as verifyLayerfsSmoke } from "../../e2e/staging-smoke.mjs";
+import { assertAllowedE2ERequest, isAllowedReadOnlyRequest, resolveE2ETarget } from "../../e2e/env.mjs";
 import { ensureCloudflareClient } from "../scripts/cloudflare-client.mjs";
 import { deploymentConfig, stagingLayerfsSecrets } from "../scripts/deploy.mjs";
 import { bundleModule } from "./browser-harness.mjs";
@@ -320,3 +321,80 @@ for (const status of ["ready", "catalog_pending"]) {
     await assert.rejects(fetch(redirectUri));
   });
 }
+
+test("E2E 三环境配置解析隔离 local/staging/prod 并对 prod 启用强制只读守卫", () => {
+  const sha = "a".repeat(40);
+  const local = resolveE2ETarget({
+    JOULE_E2E_LOCAL_ORIGIN: "http://127.0.0.1:8787",
+    STAGING_ADMIN_TOKEN: "local-secret-token",
+    JOULE_E2E_COMMIT: sha,
+  });
+  assert.equal(local.tier, "local");
+  assert.equal(local.readOnly, false);
+  assert.equal(local.workers, 1);
+  assert.deepEqual(local.tests, ["tests/joule.e2e.ts", "tests/admin-console.e2e.ts"]);
+
+  assert.throws(() => resolveE2ETarget({
+    JOULE_E2E_ENV: "local",
+    JOULE_E2E_LOCAL_ORIGIN: "https://joule-staging.spcdts.dev",
+    STAGING_ADMIN_TOKEN: "local-secret-token",
+    JOULE_E2E_COMMIT: sha,
+  }), /127\.0\.0\.1/);
+
+  const staging = resolveE2ETarget({
+    STAGING_ADMIN_TOKEN: "staging-secret-token",
+    JOULE_E2E_COMMIT: sha,
+  });
+  assert.equal(staging.tier, "staging");
+  assert.equal(staging.origin, "https://joule-staging.spcdts.dev");
+  assert.equal(staging.readOnly, false);
+  assert.deepEqual(staging.tests, ["tests/joule.e2e.ts", "tests/staging.e2e.ts"]);
+
+  assert.throws(() => resolveE2ETarget({
+    JOULE_E2E_ENV: "staging",
+    JOULE_E2E_LOCAL_ORIGIN: "http://127.0.0.1:8787",
+    STAGING_ADMIN_TOKEN: "staging-secret-token",
+    JOULE_E2E_COMMIT: sha,
+  }), /禁止传入本地回环地址/);
+
+  const prodPublicOnly = resolveE2ETarget({
+    JOULE_E2E_ENV: "prod",
+    JOULE_E2E_COMMIT: sha,
+  });
+  assert.equal(prodPublicOnly.tier, "prod");
+  assert.equal(prodPublicOnly.origin, "https://agent.spcdts.dev");
+  assert.equal(prodPublicOnly.readOnly, true);
+  assert.equal(prodPublicOnly.hasAdminToken, false);
+  assert.deepEqual(prodPublicOnly.tests, ["tests/prod-verify.e2e.ts"]);
+
+  assert.throws(() => resolveE2ETarget({
+    JOULE_E2E_ENV: "prod",
+    JOULE_E2E_REQUIRE_AUTH: "1",
+    JOULE_E2E_COMMIT: sha,
+  }), /PROD_ADMIN_TOKEN/);
+
+  const prodAuthed = resolveE2ETarget({
+    JOULE_E2E_ENV: "prod",
+    PROD_ADMIN_TOKEN: "prod-readonly-token",
+    JOULE_E2E_COMMIT: sha,
+  });
+  assert.equal(prodAuthed.hasAdminToken, true);
+  assert.equal(prodAuthed.readOnly, true);
+
+  assert.equal(isAllowedReadOnlyRequest("GET", "/admin/health"), true);
+  assert.equal(isAllowedReadOnlyRequest("HEAD", "/healthz"), true);
+  assert.equal(isAllowedReadOnlyRequest("POST", "/admin/session"), true);
+  assert.equal(isAllowedReadOnlyRequest("DELETE", "/admin/session"), true);
+  assert.equal(isAllowedReadOnlyRequest("POST", "/admin/live/ticket"), true);
+  assert.equal(isAllowedReadOnlyRequest("POST", "/admin/threads/owner/chat"), false);
+  assert.equal(isAllowedReadOnlyRequest("PUT", "/admin/tool-policy"), false);
+  assert.equal(isAllowedReadOnlyRequest("DELETE", "/admin/mind/memories/11111111-1111-4111-8111-111111111111"), false);
+  assert.equal(isAllowedReadOnlyRequest("GET", "https://evil.example/admin/health", "https://agent.spcdts.dev"), false);
+  assert.equal(isAllowedReadOnlyRequest("POST", "https://evil.example/admin/session", "https://agent.spcdts.dev"), false);
+
+  assert.doesNotThrow(() => assertAllowedE2ERequest("POST", "/admin/threads/owner/chat", { readOnly: false }));
+  assert.doesNotThrow(() => assertAllowedE2ERequest("POST", "/admin/live/ticket", { readOnly: true }));
+  assert.throws(() => assertAllowedE2ERequest("GET", "https://evil.example/admin/health", { readOnly: true, origin: "https://agent.spcdts.dev" }), /生产只读验收禁止写请求/);
+  assert.throws(() => assertAllowedE2ERequest("POST", "/admin/threads/owner/chat", { readOnly: true }), /生产只读验收禁止写请求/);
+  assert.throws(() => assertAllowedE2ERequest("PUT", "/admin/settings", { readOnly: true }), /生产只读验收禁止写请求/);
+});

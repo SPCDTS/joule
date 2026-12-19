@@ -12,7 +12,7 @@
     "pretest": "npm run build:admin",
     "test:related": "vitest related --run",
     "pretest:related": "npm run build:admin",
-    "test:admin-ui": "npm run build:admin && node scripts/check-admin-ui.mjs",
+    "test:admin-ui": "npm run build:admin && node scripts/e2e-local.mjs tests/admin-console.e2e.ts",
     "build:admin": "node scripts/build-admin.mjs",
     "types": "wrangler types",
     "build": "wrangler deploy --dry-run --containers-rollout=none && wrangler deploy --dry-run --config tail-consumer/wrangler.jsonc",

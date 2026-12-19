@@ -22,4 +22,5 @@ workers/public/
 
 # 浏览器端到端运行报告与本地 Wrangler 临时配置
 /e2e/.e2e/
-/workers/.wrangler-e2e-*.json
+/e2e/.e2e-readonly/
+/workers/.wrangler-e2e-*
