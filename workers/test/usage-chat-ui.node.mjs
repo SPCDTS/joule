@@ -154,6 +154,53 @@ test("usage 模块加载统计、波形图、请求明细、异常筛选与按�
   assert.equal(stage.querySelectorAll(".u-req-item").length, 1);
 });
 
+test("用量页的模型图例和下拉框使用同一完整模型键筛选统计与明细", async () => {
+  const { window, document, click, settle } = mountDom(ADMIN_PAGE_HTML, { token: "synthetic-admin-test" });
+  const models = [
+    { model: "faux/test", requests: 1, inputTokens: 800, outputTokens: 200 },
+    { model: "other/test", requests: 1, inputTokens: 200, outputTokens: 50 },
+    { model: "", requests: 1, inputTokens: 0, outputTokens: 0 },
+  ];
+  const calls = [];
+  globalThis.fetch = async path => {
+    const { pathname, searchParams } = new URL(path, "https://test");
+    const key = searchParams.get("model");
+    if (pathname === "/admin/requests/one") return Response.json({ request: { id: "one" }, detailAvailable: false });
+    calls.push([pathname, key]);
+    if (pathname === "/admin/usage") {
+      const matches = models.filter(m => !key || m.model === key);
+      return Response.json({
+        summary: { requests: matches.length, inputTokens: matches.reduce((sum, m) => sum + m.inputTokens, 0) },
+        models: matches, choices: ["faux/test", "", "other/test", "faux/test", "extra/model"], series: [], bucket: 3600_000,
+      });
+    }
+    if (pathname === "/admin/requests") return Response.json({ requests: [
+      { id: "one", startedAt: Date.now(), provider: "faux", model: "test" },
+      { id: "two", startedAt: Date.now(), provider: "other", model: "other/test" },
+      { id: "unknown", startedAt: Date.now(), provider: "faux", model: "" },
+    ] });
+    throw new Error("unexpected " + path);
+  };
+  const { stage, state, sync } = setupStage(document, d7Bundle.renderUsage);
+  await sync.loadModuleData("usage");
+  const select = () => stage.querySelector("#u-f-model");
+  const checkFilter = (key, input, id) => {
+    assert.deepEqual(calls.slice(-2), [["/admin/usage", key], ["/admin/requests", key]]);
+    assert.equal(select().value, key);
+    assert.equal(stage.querySelector("#u-in").textContent, input);
+    assert.deepEqual([...stage.querySelectorAll("[data-req-id]")].map(el => el.dataset.reqId), [id]);
+  };
+  assert.deepEqual(state.usage.choices, ["faux/test", "other/test", "extra/model"]);
+  assert.deepEqual([...select().options].map(o => o.value), ["", ...state.usage.choices]);
+  assert.deepEqual([...stage.querySelectorAll("[data-model-pick]")].map(el => el.dataset.modelPick), ["faux/test", "other/test"]);
+  await click(stage.querySelector('[data-model-pick="faux/test"]'));
+  checkFilter("faux/test", "800", "one");
+  select().value = "other/test";
+  select().dispatchEvent(new window.Event("change"));
+  await settle();
+  checkFilter("other/test", "200", "two");
+});
+
 test("chat 模块渲染对话、IM 徽章、步骤卡、附件下载、执行轨迹、非主人只读及归档历史分页", async () => {
   const { window, document, click, settle } = mountDom(ADMIN_PAGE_HTML, { token: "synthetic-admin-test" });
   const calls = [];

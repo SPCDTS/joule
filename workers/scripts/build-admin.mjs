@@ -21,6 +21,7 @@ async function collectFiles(dir, out) {
 
 async function computeManifestHash() {
   const inputFiles = [
+    join(rootDir, "src/shared/model-key.ts"),
     join(rootDir, "src/shared/page-size.ts"),
     join(rootDir, "scripts/build-admin.mjs"),
   ];

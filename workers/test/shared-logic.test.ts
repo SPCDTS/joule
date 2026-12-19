@@ -23,8 +23,17 @@ import { createEmptyTimingState, MAX_WARM_BUCKET_SAMPLES, parseLayerfsTimingStat
 import { isWorkspaceRunContended, workspaceQueueWaitMs, WorkspaceTimingTracker } from "../src/sandbox/timing";
 import { classifyError } from "../src/shared/diagnostics";
 import { beijingUtcMsToLunar, formatLunarRuleZh, lunarDateLabelAt, lunarToBeijingUtcMs, missedLunarFires, nextLunarFireAt, validateLunarRule } from "../src/shared/lunar";
+import { requestModelKey } from "../src/shared/model-key";
 import { renderQrPng } from "../src/shared/qrcode-png";
 import { containsSecret, redactInPlace, safeClip } from "../src/shared/redact";
+
+it("trims model keys and adds only a missing provider prefix", () => {
+  expect(requestModelKey("faux", "  ")).toBe("");
+  expect(requestModelKey(" ", " test ")).toBe("test");
+  expect(requestModelKey(" faux ", " test ")).toBe("faux/test");
+  expect(requestModelKey(" faux ", " faux/test ")).toBe("faux/test");
+  expect(requestModelKey("openrouter", "anthropic/claude-sonnet-4")).toBe("openrouter/anthropic/claude-sonnet-4");
+});
 
 describe("shared redact engine", () => {
   it("detects and redacts PEM keys, tokens, JWTs, headers, URL userinfo, and numeric secrets without false positives", () => {

@@ -10,6 +10,8 @@
 
 `GET /admin/session` 与 `POST /admin/session` 验证成功后返回 `ok`、`session` 和 `commit`。管理台立即显示完整提交哈希，并行加载健康、总览与当前路由对应的模块。其他模块在打开时加载。401 响应不含版本信息。
 
+`GET /admin/usage` 和 `GET /admin/requests` 的 `model` 参数均按 `provider/model` 精确匹配。用量汇总的 `choices[]`、`models[].model` 和请求列表的 `requests[].model` 使用同一标识。请求列表保留独立的 `provider` 字段。
+
 当 `NAPCAT_TOKEN` 和 `QQ_OWNER` 均为空且无连接时，`GET /admin/health` 的 `components.bridge` 返回 `unconfigured`（界面显示「IM 未配置」）。此状态不影响整体健康。配置了接入信息后断线仍会降级（显示「IM 断线」）。
 
 登录后进入空间拓扑总览（Hub），共包含 11 个模块：

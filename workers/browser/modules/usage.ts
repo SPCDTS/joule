@@ -14,6 +14,7 @@ import {
 } from "./shared";
 
 const SEG_COLORS = ["#07bbd1", "#a8feff", "#fcdf00", "#e0489a", "#6b7a94"] as const;
+const isSelectableModel = (model: string) => !!model && model !== "—";
 
 const PURPOSE_META: Record<string, { label: string; tone: string }> = {
   conversation: { label: "主会话", tone: "conv" },
@@ -315,11 +316,12 @@ export function renderUsage(
   ];
   const uniqueModels = [
     ...new Set([
+      ...u.choices,
       ...u.models.map((m) => m.model),
       ...u.requests.map((r) => r.model),
-      ...(f.model ? [f.model] : []),
+      f.model,
     ]),
-  ];
+  ].filter(isSelectableModel);
 
   const waveHitsHTML = bars
     .map((b) => {
@@ -358,9 +360,10 @@ export function renderUsage(
             const mTok = m.inputTokens + m.outputTokens;
             const sharePct = Math.round((mTok / totalModelTokens) * 100);
             const color = SEG_COLORS[idx % SEG_COLORS.length]!;
-            return `<button type="button" class="u-seg-item ${f.model === m.model ? "is-on" : ""}" data-model-pick="${escapeHtml(m.model)}" style="--seg-c:${color}">
+            const pick = isSelectableModel(m.model) ? `data-model-pick="${escapeHtml(m.model)}"` : "disabled";
+            return `<button type="button" class="u-seg-item ${f.model && f.model === m.model ? "is-on" : ""}" ${pick} style="--seg-c:${color}">
               <span class="u-seg-swatch"></span>
-              <span class="u-seg-name">${escapeHtml(m.model)}</span>
+              <span class="u-seg-name">${escapeHtml(m.model || "—")}</span>
               <span>${sharePct}% · ${fmtCompact(mTok)}</span>
             </button>`;
           })
