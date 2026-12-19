@@ -53,6 +53,7 @@ type IdleSweep = { expired: boolean; settled: boolean; failed?: boolean };
 export type { SandboxLifecycleSnapshot };
 export type LayerfsSummary = {
   lastColdStart?: ColdStart;
+  lastColdStartFailure?: ColdStart;
   warm?: LayerfsWarmSummary;
   configured: boolean;
   storeKey: string;
@@ -89,7 +90,7 @@ export type WorkspaceSummary = {
   resources?: SandboxResourceSnapshot;
   daemonStats?: SandboxDaemonStats;
   layerfs?: LayerfsSummary | null;
-  scratch: ScratchStatus & { lastColdStart?: ColdStart; warm?: LayerfsWarmSummary };
+  scratch: ScratchStatus & { lastColdStart?: ColdStart; lastColdStartFailure?: ColdStart; warm?: LayerfsWarmSummary };
   timing?: WorkspaceTimingSummary;
   subMounts?: Array<{ mountKey: string; mountPath: string; branch: string; readOnly: boolean }>;
   subMountTimings?: Record<string, WorkspaceTimingSummary>;
@@ -99,7 +100,7 @@ export type WorkspaceSummary = {
 type AdminSandboxHandle = Pick<SandboxDO, "status" | "storageMode" | "setStorageMode" | "layerfsSummary" | "scratchStatus" | "listObjects" | "readObject" | "writeObject" | "deleteObject" | "resetRuntime" | "clearScratch" | "resetLayerfs" | "purge" | "gc"> & {
   lifecycleStatus?: SandboxDO["lifecycleStatus"];
   instanceSummary?(): Promise<WorkspaceInstanceInfo>;
-  scratchTimingSummary?(): Promise<{ lastColdStart?: ColdStart; warm?: LayerfsWarmSummary } | null>;
+  scratchTimingSummary?(): Promise<{ lastColdStart?: ColdStart; lastColdStartFailure?: ColdStart; warm?: LayerfsWarmSummary } | null>;
   workspaceResources?(): Promise<SandboxResourceSnapshot | null>;
   sandboxStats?(): Promise<{ stats?: SandboxDaemonStats; resources?: SandboxResourceSnapshot } | null>;
   timingSummary?(): Promise<WorkspaceTimingSummary>;
@@ -1225,10 +1226,10 @@ export class SandboxDO extends DurableObject<Env> {
       restartRequired: Boolean(running && active && active !== configured),
     };
   }
-  async scratchTimingSummary(): Promise<{ lastColdStart?: ColdStart; warm?: LayerfsWarmSummary } | null> {
+  async scratchTimingSummary(): Promise<{ lastColdStart?: ColdStart; lastColdStartFailure?: ColdStart; warm?: LayerfsWarmSummary } | null> {
     if (this.currentStorage !== "scratch") return null;
     const t = this.workspace.workspaceTiming();
-    return t.lastColdStart || t.warm ? t : null;
+    return t.lastColdStart || t.lastColdStartFailure || t.warm ? t : null;
   }
   async workspaceResources(): Promise<SandboxResourceSnapshot | null> {
     return this.workspace.latestResources() ?? null;

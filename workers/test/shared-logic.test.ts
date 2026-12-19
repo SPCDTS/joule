@@ -312,6 +312,17 @@ describe("lunar calendar schedule helpers", () => {
 });
 
 describe("workspace setup failure schema & formatting", () => {
+  it("仅允许四种分支子步骤，并保留在诊断与工具错误中", () => {
+    const failure = { failedStep: "branch", lastCompletedStep: "attach", errorClass: "cli_busy", cliCode: "Busy", ms: 12, steps: [] } as const;
+    for (const subStep of ["branch_fork", "branch_get", "branch_baseline_get", "commit_get"]) {
+      const setup = parseWorkspaceSetupFailure({ ...failure, subStep });
+      expect(setup).toEqual({ ...failure, subStep });
+      expect(workspaceSetupDiagDetail(setup!)).toMatchObject({ subStep, cliCode: "Busy" });
+      expect(formatSandboxFailure("workspace_setup_failed", undefined, setup)).toContain(`步骤=branch，子步骤=${subStep}，最后完成=attach`);
+    }
+    expect(parseWorkspaceSetupFailure({ ...failure, subStep: "arbitrary" })).toBeUndefined();
+  });
+
   it("validates closed-enum WorkspaceSetupFailure and strips untrusted keys or malformed payloads", () => {
     const valid: WorkspaceSetupFailure = {
       failedStep: "connect",
@@ -463,6 +474,29 @@ describe("workspace setup failure schema & formatting", () => {
 });
 
 describe("layerfs cold/warm timing aggregation and bounded storage", () => {
+  it("冷启动成功后保留最近失败，读取持久化样本时清除非法诊断", () => {
+    const success = { startedAt: 2000, operation: "read", totalMs: 10, phases: { mount: 5 }, commitStatus: "skipped", committed: false } as const;
+    const setupFailure: WorkspaceSetupFailure = {
+      failedStep: "branch", subStep: "branch_get", lastCompletedStep: "attach", errorClass: "cli_busy", cliCode: "Busy", ms: 5, steps: [],
+    };
+    for (const cause of [
+      { failedAt: "mount" }, { setupFailure }, { commitFailure: { stage: "commit_cli", errorClass: "cli_rejected", ms: 3 } },
+      { commitStatus: "failed" }, { commitStatus: "unknown" },
+    ] as const) {
+      const state = createEmptyTimingState();
+      const failure = { ...success, startedAt: 1000, ...cause };
+      recordColdSample(state, failure);
+      recordColdSample(state, success);
+      const restored = parseLayerfsTimingState(JSON.stringify(state));
+      expect(restored.lastColdStart).toEqual(success);
+      expect(restored.lastColdStartFailure).toEqual(failure);
+    }
+    const invalid = { ...success, setupFailure: { ...setupFailure, subStep: "arbitrary" }, commitFailure: { stderr: "private" } };
+    const restored = parseLayerfsTimingState(JSON.stringify({ ...createEmptyTimingState(), lastColdStart: invalid, lastColdStartFailure: invalid }));
+    expect(restored.lastColdStart).toEqual(success);
+    expect(restored.lastColdStartFailure).toEqual(success);
+  });
+
   it("tracks 5-state commitCounts, coldStart details, per-group bounded P50/P95 without cross-eviction, and recovers from corrupt storage", () => {
     const state = createEmptyTimingState();
     recordColdSample(state, {

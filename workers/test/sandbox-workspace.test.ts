@@ -3463,6 +3463,10 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
 
   it("rotates store_epoch on resetLayerfs() and owning purge() while preserving r2:// and /scratch and blocking borrowed/in-use sandboxes", async () => {
     const sbx = env.SANDBOX.getByName("owner");
+    const setupFailure = {
+      failedStep: "branch", subStep: "branch_get", lastCompletedStep: "attach", errorClass: "cli_busy", cliCode: "Busy",
+      exitCode: 125, ms: 12, steps: [{ step: "branch", status: "failed", ms: 12 }],
+    };
     const mountedStoreKeys: string[] = [];
     const storeOpenKeys: string[] = [];
     const unmountEvents: Array<{ discard?: boolean }> = [];
@@ -3500,12 +3504,12 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
       };
       const fakeClient = {
         ...sandboxRuntimeFixture().client,
-        layerfsMount: async (cfg: { storeKey: string }) => {
+        layerfsMount: vi.fn(async (cfg: { storeKey: string }) => {
           mountedStoreKeys.push(cfg.storeKey);
           containerRunning = true;
           internal.ready = true;
           return { mounted: true as const, path: "/workspace" };
-        },
+        }).mockRejectedValueOnce(new SandboxError("workspace_setup_failed", setupFailure)),
         layerfsUnmount: async (opts?: { discard?: boolean }) => {
           unmountEvents.push(opts ?? {});
           return { unmounted: true, stillMounted: false };
@@ -3571,8 +3575,18 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     expect(await sbx.layerfsSummary()).toMatchObject({ storeKey: epoch0Key, storeEpoch: 0 });
     expect((await sbx.layerfsSummary())?.borrowed).toBeUndefined();
 
+    const adminApi = createWorkspaceAdminApi({ sandbox: () => sbx });
+    await expect((async () => await sbx.writeFile("app.ts", "v1", "op-mount-busy"))()).rejects.toThrow("workspace_setup_failed");
+    const failed = (await adminApi.summary()).layerfs;
+    expect(failed?.lastColdStart).toMatchObject({ failedAt: "mount", setupFailure });
+    expect(failed?.lastColdStartFailure).toEqual(failed?.lastColdStart);
+
     // Initialize epoch 0 store, seed stackIdCache, seed R2 pack + quota ledger, and cancel an op
     await sbx.writeFile("app.ts", "v1", "op-reset-reuse");
+    const recovered = (await adminApi.summary()).layerfs;
+    expect(recovered?.lastColdStart).toMatchObject({ operation: "write", commitStatus: "committed" });
+    expect(recovered?.lastColdStart?.setupFailure).toBeUndefined();
+    expect(recovered?.lastColdStartFailure).toEqual(failed?.lastColdStart);
     await runInDurableObject(sbx, inst => {
       (inst as unknown as { stackInfoCache: Map<string, { stackId: string; scopeId: string | null }> }).stackInfoCache.set(`${epoch0Key}:workspace`, {
         stackId: "31" + "cc".repeat(16),
@@ -3615,6 +3629,10 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     const destroyBefore = destroyCount;
     const resetRes = await adminLfs("POST", "/admin/threads/owner/workspace/reset-layerfs", {});
     expect(resetRes.status).toBe(200);
+    const cleared = (await adminApi.summary()).layerfs;
+    expect(cleared?.storeEpoch).toBe(1);
+    expect(cleared?.lastColdStart).toBeUndefined();
+    expect(cleared?.lastColdStartFailure).toBeUndefined();
     const epoch1Key = layerfsStoreKey(`workspace:${sbxId}:epoch:1`);
     expect(epoch1Key).not.toBe(epoch0Key);
     expect(await resetRes.json()).toEqual({

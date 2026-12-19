@@ -1715,8 +1715,10 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     state.sandbox.layerfsBytes = summary.layerfs?.bytes ?? 0;
     state.sandbox.layerfsMaxBytes = summary.layerfs?.maxBytes ?? 0;
     state.sandbox.layerfsLastColdStart = summary.layerfs?.lastColdStart ?? null;
+    state.sandbox.layerfsLastColdStartFailure = summary.layerfs?.lastColdStartFailure ?? null;
     state.sandbox.layerfsWarm = summary.layerfs?.warm ?? null;
     state.sandbox.scratchLastColdStart = summary.scratch.lastColdStart ?? null;
+    state.sandbox.scratchLastColdStartFailure = summary.scratch.lastColdStartFailure ?? null;
     state.sandbox.scratchWarm = summary.scratch.warm ?? null;
     state.sandbox.instanceInfo = summary.instance ?? null;
     state.sandbox.resourceSnapshot = summary.resources ?? null;

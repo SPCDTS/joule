@@ -1387,6 +1387,16 @@ export function createSandboxRuntime({
       || (res?.errorClass === "cli_conflict" && res?.cliCode === "Conflict" && res?.cliDetailCode === "AlreadyExists");
   }
 
+  async function runBranchSubStep(subStep, run) {
+    if (!subStep) return run();
+    try {
+      return await run();
+    } catch (error) {
+      const info = error?.message === "sandbox_unavailable" ? { errorClass: "timeout" } : classifySetupError(error);
+      throw setupExecFailure({ ...info, subStep });
+    }
+  }
+
   async function verifyExistingForkedBranch({ project, branch, forkFrom, baselineCommit, expectedBranchId, deadline, failCode = "workspace_conflict", asSetup = false }) {
     const budget = () => {
       const rem = deadline - Date.now();
@@ -1396,12 +1406,10 @@ export function createSandboxRuntime({
       }
       return Math.min(20_000, rem);
     };
-    const [got, expected] = await Promise.all([
-      runWithOptionalDetail(["branch", "get", `ws/${project}`, branch], { allowFail: true, requireJson: true, timeoutMs: budget() }),
-      resolveForkBaselineNodeId({ project, forkFrom, baselineCommit, deadline }),
-    ]);
+    const got = await runBranchSubStep(asSetup && "branch_get", () =>
+      runWithOptionalDetail(["branch", "get", `ws/${project}`, branch], { allowFail: true, requireJson: true, timeoutMs: budget() }));
     if (!got.ok) {
-      if (asSetup) throw setupExecFailure(got);
+      if (asSetup) throw setupExecFailure({ ...got, subStep: "branch_get" });
       fail(got.errorClass === "cli_not_found" ? "workspace_conflict" : "persistence_failed", cliFailureIssues(got, "branch get"));
     }
     const gotCommit = typeof got.data?.commit === "string" && got.data.commit ? got.data.commit.toLowerCase() : null;
@@ -1415,36 +1423,32 @@ export function createSandboxRuntime({
       ? got.data.forked_from.toLowerCase()
       : null;
     if (got.data?.branch !== branch || !gotBranchId || !/^11[0-9a-f]{32}$/.test(gotBranchId)) {
-      if (asSetup) throw setupExecFailure({ errorClass: "invalid_json", detail: `branch ${branch} inspect missing valid 11-prefixed branch id` });
+      if (asSetup) throw setupExecFailure({ subStep: "branch_get", errorClass: "invalid_json", detail: `branch ${branch} inspect missing valid 11-prefixed branch id` });
       fail(failCode, { command: "branch get", errorClass: "invalid_json", detail: `branch ${branch} inspect missing valid 11-prefixed branch id` });
     }
-    if (expectedBranchId && gotBranchId !== expectedBranchId.toLowerCase()) {
-      const reason = `branch_id:${gotBranchId}!=${expectedBranchId.toLowerCase()}`;
+    const forkMismatch = reason => {
       if (asSetup) {
-        throw setupExecFailure({ errorClass: "cli_conflict", cliCode: "Conflict", detail: reason });
+        throw setupExecFailure({ subStep: "branch_get", errorClass: "cli_conflict", cliCode: "Conflict", detail: reason });
       }
       fail(failCode, {
         command: "branch fork",
         errorClass: "cli_conflict",
         conflict: { kind: "fork_mismatch", target: branch, reason },
       });
+    };
+    if (expectedBranchId && gotBranchId !== expectedBranchId.toLowerCase()) {
+      forkMismatch(`branch_id:${gotBranchId}!=${expectedBranchId.toLowerCase()}`);
     }
+    if (!gotForkedFrom) forkMismatch("missing forked_from");
+    const baselineSubStep = baselineCommit || isCommitRef(forkFrom) ? "commit_get" : "branch_baseline_get";
+    const expected = await runBranchSubStep(asSetup && baselineSubStep, () =>
+      resolveForkBaselineNodeId({ project, forkFrom, baselineCommit, deadline }));
     if (expected.errorRes) {
-      if (asSetup) throw setupExecFailure(expected.errorRes);
+      if (asSetup) throw setupExecFailure({ ...expected.errorRes, subStep: baselineSubStep });
       fail(expected.errorRes.errorClass === "cli_not_found" ? "not_found" : "persistence_failed", cliFailureIssues(expected.errorRes, "commit get"));
     }
-    if (!gotForkedFrom || !expected.fullId || gotForkedFrom !== expected.fullId) {
-      const reason = gotForkedFrom
-        ? `forked_from:${gotForkedFrom}!=${expected.fullId ?? "unknown"}`
-        : "missing forked_from";
-      if (asSetup) {
-        throw setupExecFailure({ errorClass: "cli_conflict", cliCode: "Conflict", detail: reason });
-      }
-      fail(failCode, {
-        command: "branch fork",
-        errorClass: "cli_conflict",
-        conflict: { kind: "fork_mismatch", target: branch, reason },
-      });
+    if (!expected.fullId || gotForkedFrom !== expected.fullId) {
+      forkMismatch(`forked_from:${gotForkedFrom}!=${expected.fullId ?? "unknown"}`);
     }
     return {
       branch: typeof got.data?.branch === "string" ? got.data.branch : branch,
@@ -1543,6 +1547,7 @@ export function createSandboxRuntime({
         const info = classifySetupError(err);
         fail("workspace_setup_failed", {
           failedStep: step,
+          ...(info.subStep ? { subStep: info.subStep } : {}),
           lastCompletedStep,
           errorClass: info.errorClass ?? "unknown",
           ...(info.cliCode ? { cliCode: info.cliCode } : {}),
@@ -1638,19 +1643,19 @@ export function createSandboxRuntime({
     await runStep("branch", async () => {
       if (existingOnly || skipFork) return "skipped";
       const forkArgs = ["branch", "fork", `ws/${project}`, branch, forkFrom || "main", ...(baselineCommit ? ["--at", baselineCommit] : [])];
-      const forkRes = await runDetail("branch", forkArgs, { allowFail: true, timeoutMs: stepTimeout() });
+      const forkRes = await runBranchSubStep("branch_fork", () =>
+        runDetail("branch", forkArgs, { allowFail: true, timeoutMs: stepTimeout() }));
       if (forkRes.ok) {
         if (expectedBranchId || forkRes.data?.outcome === "existing") {
           await verifyExistingForkedBranch({ project, branch, forkFrom, baselineCommit, expectedBranchId, deadline: mountDeadline, asSetup: true });
         }
         return "ok";
       }
-      if (forkRes.spawnErrorCode) throw setupExecFailure(forkRes);
-      if (isBranchExistsConflict(forkRes)) {
+      if (!forkRes.spawnErrorCode && isBranchExistsConflict(forkRes)) {
         await verifyExistingForkedBranch({ project, branch, forkFrom: forkFrom || "main", baselineCommit, expectedBranchId, deadline: mountDeadline, asSetup: true });
         return "ok";
       }
-      throw setupExecFailure(forkRes);
+      throw setupExecFailure({ ...forkRes, subStep: "branch_fork" });
     });
     try {
       await runStep("mount", async () => {

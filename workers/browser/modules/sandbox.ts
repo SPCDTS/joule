@@ -156,7 +156,7 @@ function formatOpDetailTokens(detail?: LayerfsOpDetailView): string {
   return parts.join(" · ");
 }
 
-function renderColdStartBlock(cold: LayerfsColdStartView | null): string {
+function renderColdStartBlock(cold: LayerfsColdStartView | null, title = "最近冷启动"): string {
   if (!cold) return `<div class="sb-diag-col"><div class="sb-diag-sub">最近冷启动</div><div class="muted mono">暂无冷启动记录</div></div>`;
   const meta = COMMIT_STATUS_META[cold.commitStatus] ?? COMMIT_STATUS_META.unknown;
   const phases = (["reset", "credentials", "mount", "execute", "commit"] as const)
@@ -173,8 +173,9 @@ function renderColdStartBlock(cold: LayerfsColdStartView | null): string {
     ...(cold.helper?.ipcMs !== undefined ? [`IPC ${fmtMs(cold.helper.ipcMs)}`] : []),
     ...(cold.helper?.steps ?? []).map(step => `${step.name} ${fmtMs(step.ms)}`),
   ].join(" · ");
-  const failure = cold.setupFailure
-    ? `<div class="sb-diag-err mono">挂载失败：${escapeHtml(cold.setupFailure.failedStep)}（上一步 ${escapeHtml(cold.setupFailure.lastCompletedStep)} · ${escapeHtml(cold.setupFailure.errorClass)}）</div>`
+  const setup = cold.setupFailure;
+  const failure = setup
+    ? `<div class="sb-diag-err mono">挂载失败：${escapeHtml(setup.failedStep)}${setup.subStep ? ` · 子步骤 ${escapeHtml(setup.subStep)}` : ""}（上一步 ${escapeHtml(setup.lastCompletedStep)} · ${escapeHtml(setup.errorClass)}${setup.cliCode ? ` · ${escapeHtml(setup.cliCode)}` : ""}）</div>`
     : cold.commitFailure
       ? `<div class="sb-diag-err mono">提交异常：${escapeHtml(cold.commitFailure.stage)}（${escapeHtml(cold.commitFailure.errorClass)}${cold.commitFailure.cliCode ? ` · ${escapeHtml(cold.commitFailure.cliCode)}` : ""}${cold.commitFailure.oomKilled ? " · OOM" : ""}）</div>`
       : cold.failedAt
@@ -183,7 +184,7 @@ function renderColdStartBlock(cold: LayerfsColdStartView | null): string {
   return `
     <div class="sb-diag-col">
       <div class="sb-diag-sub">
-        <span>最近冷启动</span>
+        <span>${escapeHtml(title)}</span>
         <span class="sb-diag-badge is-${meta.tone}">${escapeHtml(meta.label)}</span>
         <span class="mono muted">${escapeHtml(cold.operation)} · ${escapeHtml(fmtMs(cold.totalMs))}</span>
       </div>
@@ -275,6 +276,7 @@ function formatResourceLine(res: import("../types").SandboxResourceSnapshotView 
 function renderWorkspaceDiagnosticsHTML(
   storageMode: "scratch" | "layerfs",
   cold: LayerfsColdStartView | null,
+  lastColdStartFailure: LayerfsColdStartView | null,
   warm: LayerfsWarmSummaryView | null,
   subMounts: readonly { mountKey: string; mountPath: string; branch: string; readOnly: boolean }[] = [],
   instanceInfo: import("../types").WorkspaceInstanceView | null = null,
@@ -282,7 +284,8 @@ function renderWorkspaceDiagnosticsHTML(
   daemonStats: import("../types").SandboxDaemonStatsView | null = null,
 ): string {
   const res = resourceSnapshot ?? warm?.lastResources ?? null;
-  if (!cold && !warm && !subMounts.length && !res && !daemonStats && !instanceInfo?.restartRequired) return "";
+  if (!cold && !lastColdStartFailure && !warm && !subMounts.length && !res && !daemonStats && !instanceInfo?.restartRequired) return "";
+  const showFailure = lastColdStartFailure && JSON.stringify(lastColdStartFailure) !== JSON.stringify(cold);
   const counts: Record<LayerfsCommitStatus, number> = { committed: 0, unchanged: 0, skipped: 0, failed: 0, unknown: 0 };
   if (warm) {
     for (const key of Object.keys(counts) as LayerfsCommitStatus[]) {
@@ -318,6 +321,7 @@ function renderWorkspaceDiagnosticsHTML(
       ${resLine ? `<div class="sb-diag-line mono muted">容器资源：${escapeHtml(resLine)}</div>` : ""}
       ${subMountPills ? `<div class="sb-diag-line mono">活跃子分支挂载 (${subMounts.length})：${subMountPills}</div>` : ""}
       ${cold || warm ? `<div class="sb-diag-grid">${renderColdStartBlock(cold)}${renderWarmBlock(warm)}</div>` : ""}
+      ${showFailure ? renderColdStartBlock(lastColdStartFailure, "最近冷启动失败") : ""}
     </section>`;
 }
 
@@ -564,6 +568,7 @@ export function renderSandbox(el: HTMLElement, state: D7State, ctx: ModCtx): voi
     ${renderWorkspaceDiagnosticsHTML(
       storageMode,
       storageMode === "layerfs" ? sb.layerfsLastColdStart : sb.scratchLastColdStart,
+      storageMode === "layerfs" ? sb.layerfsLastColdStartFailure : sb.scratchLastColdStartFailure,
       storageMode === "layerfs" ? sb.layerfsWarm : sb.scratchWarm,
       storageMode === "layerfs" ? sb.subMounts : [],
       sb.instanceInfo,

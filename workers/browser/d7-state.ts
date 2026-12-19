@@ -671,8 +671,10 @@ export interface D7State {
     layerfsBytes: number;
     layerfsMaxBytes: number;
     layerfsLastColdStart: LayerfsColdStartView | null;
+    layerfsLastColdStartFailure: LayerfsColdStartView | null;
     layerfsWarm: LayerfsWarmSummaryView | null;
     scratchLastColdStart: LayerfsColdStartView | null;
+    scratchLastColdStartFailure: LayerfsColdStartView | null;
     scratchWarm: LayerfsWarmSummaryView | null;
     instanceInfo: import("./types").WorkspaceInstanceView | null;
     resourceSnapshot: import("./types").SandboxResourceSnapshotView | null;
@@ -1092,8 +1094,10 @@ export function createInitialState(): D7State {
       layerfsBytes: 0,
       layerfsMaxBytes: 0,
       layerfsLastColdStart: null,
+      layerfsLastColdStartFailure: null,
       layerfsWarm: null,
       scratchLastColdStart: null,
+      scratchLastColdStartFailure: null,
       scratchWarm: null,
       instanceInfo: null,
       resourceSnapshot: null,

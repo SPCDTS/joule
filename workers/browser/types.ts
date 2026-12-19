@@ -235,7 +235,7 @@ export interface LayerfsColdStartView {
   mountLockWaitMs?: number; mountLockHoldMs?: number;
   helper?: { ms: number; startupMs?: number; containerMs?: number; execRequestMs?: number; ipcMs?: number; steps: { name: string; ms: number; spans: { name: string; us: number }[] }[] };
   executeDetail?: LayerfsOpDetailView; commitDetail?: LayerfsOpDetailView;
-  setupFailure?: { failedStep: string; lastCompletedStep: string; errorClass: string; connectionStep?: string; exitCode?: number; signal?: string; ms: number };
+  setupFailure?: { failedStep: string; subStep?: string; lastCompletedStep: string; errorClass: string; cliCode?: string; cliDetailCode?: string; cliPhase?: string; connectionStep?: string; exitCode?: number; signal?: string; ms: number };
   commitFailure?: LayerfsCommitFailureView;
   failedAt?: string; commitStatus: LayerfsCommitStatus; committed: boolean; commitMode?: "inline" | "separate" | "skipped"; samplingOverheadMs?: number;
 }
@@ -272,6 +272,7 @@ export interface LayerfsSummary {
   reconciledAt?: number | null;
   driftBytes?: number;
   lastColdStart?: LayerfsColdStartView | null;
+  lastColdStartFailure?: LayerfsColdStartView | null;
   warm?: LayerfsWarmSummaryView | null;
 }
 export interface WorkspaceSubMountView { mountKey: string; mountPath: string; branch: string; readOnly: boolean }
@@ -282,7 +283,7 @@ export interface WorkspaceSummary {
   resources?: SandboxResourceSnapshotView;
   daemonStats?: SandboxDaemonStatsView;
   layerfs?: LayerfsSummary | null;
-  scratch: { hasBackup: boolean; sizeBytes: number; updatedAt: number | null; expiresAt: number | null; lastColdStart?: LayerfsColdStartView | null; warm?: LayerfsWarmSummaryView | null };
+  scratch: { hasBackup: boolean; sizeBytes: number; updatedAt: number | null; expiresAt: number | null; lastColdStart?: LayerfsColdStartView | null; lastColdStartFailure?: LayerfsColdStartView | null; warm?: LayerfsWarmSummaryView | null };
   subMounts?: WorkspaceSubMountView[];
   objects: { files: WorkspaceObject[]; totalBytes: number; truncated: boolean };
   lifecycle?: SandboxLifecycleSnapshot;
