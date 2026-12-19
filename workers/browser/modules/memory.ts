@@ -22,11 +22,39 @@ const VIS_LABEL: Record<string, string> = {
   public_self: "公开自我",
 };
 
+const KIND_OPTIONS = [
+  ["fact", "事实 (fact)"],
+  ["preference", "偏好 (preference)"],
+  ["rule", "规则 (rule)"],
+  ["episode", "经历 (episode)"],
+] as const;
+
+const KIND_LABEL: Record<string, string> = {
+  fact: "事实",
+  preference: "偏好",
+  rule: "规则",
+  episode: "经历",
+};
+
 const STATUS_LABEL: Record<string, string> = {
   active: "活跃",
   done: "完成",
   forgotten: "遗忘",
 };
+
+const FORGOTTEN_REASON_LABEL: Record<string, string> = {
+  manual: "手动遗忘 · 禁重抽",
+  superseded: "演进替代",
+  merged: "语义合并",
+  duplicate: "去重归档",
+};
+
+const SELF_PERSONA_BUDGET = 2400;
+const SELF_BOUNDARIES_BUDGET = 1000;
+const SELF_STYLE_BUDGET = 600;
+const OWNER_SUMMARY_BUDGET = 2500;
+const OWNER_PREFS_BUDGET = 1500;
+const MEMORY_TEXT_BUDGET = 2000;
 
 const NEW_SKILL_TEMPLATE = `---
 name: new-skill
@@ -55,6 +83,13 @@ function parseBytesLabel(label: string | undefined): number {
   if (!Number.isFinite(val)) return 0;
   const unit = matched[2]!.toUpperCase();
   return unit === "MB" ? val * 1024 * 1024 : unit === "KB" ? val * 1024 : val;
+}
+
+function formatBudgetHint(len: number, max: number, note?: string): string {
+  const over = len > max;
+  const color = over ? "color:var(--amber)" : "";
+  const extra = over ? " · 超出投影上限将截断" : note ? ` · ${note}` : "";
+  return `<span class="mono muted" style="font-size:10px;${color}">${len}/${max} 字${escapeHtml(extra)}</span>`;
 }
 
 function formatBeijingClock(shiftedMs: number): string {
@@ -148,8 +183,27 @@ function parseSkillFrontmatter(md: string): { name: string; desc: string } {
 
 function getDomainCount(state: D7State, domainId: string): number {
   const meta = state.memory.domains.find((d) => d.id === domainId);
-  const loadedActive = state.memory.items.filter((x) => x.domain === domainId && x.status === "active").length;
-  return meta && meta.count > 0 ? meta.count : loadedActive;
+  if (meta && (meta.count > 0 || state.memory.overview.counts.memories > 0)) return meta.count;
+  return state.memory.items.filter((x) => x.domain === domainId && x.status === "active").length;
+}
+
+function getVisibilityCounts(state: D7State): { owner_private: number; shared_with_person: number; public_self: number } {
+  const byVis = state.memory.overview.byVisibility;
+  const sum = byVis.owner_private + byVis.shared_with_person + byVis.public_self;
+  if (sum > 0 || state.memory.overview.counts.memories > 0) return byVis;
+  const activeItems = state.memory.items.filter((m) => m.status === "active");
+  return {
+    owner_private: activeItems.filter((m) => m.visibility === "owner_private").length,
+    shared_with_person: activeItems.filter((m) => m.visibility === "shared_with_person").length,
+    public_self: activeItems.filter((m) => m.visibility === "public_self").length,
+  };
+}
+
+function formatMemoryStatusBadge(m: Pick<MemoryItemView, "status" | "forgottenReason">): string {
+  if (m.status === "forgotten" && m.forgottenReason) {
+    return FORGOTTEN_REASON_LABEL[m.forgottenReason] || STATUS_LABEL.forgotten!;
+  }
+  return STATUS_LABEL[m.status] || m.status;
 }
 
 export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): ModuleCommandMutator {
@@ -158,19 +212,11 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
   let bodyHTML = "";
 
   if (tab === "entries") {
-    const queryLower = mem.query.trim().toLowerCase();
-    const filtered = mem.items.filter((it) => {
-      if (mem.statusFilter !== "all" && it.status !== mem.statusFilter) return false;
-      if (mem.domainFilter && it.domain !== mem.domainFilter) return false;
-      if (mem.visFilter && it.visibility !== mem.visFilter) return false;
-      if (queryLower && !it.text.toLowerCase().includes(queryLower)) return false;
-      return true;
-    });
-    const totalMatching = Math.max(mem.total || 0, filtered.length);
+    const totalMatching = Math.max(mem.total || 0, mem.items.length);
     const pages = Math.max(1, Math.ceil(totalMatching / PAGE_SIZE));
     if (mem.page > pages) mem.page = pages;
     const pageRows =
-      mem.items.length > PAGE_SIZE ? filtered.slice((mem.page - 1) * PAGE_SIZE, mem.page * PAGE_SIZE) : filtered;
+      mem.items.length > PAGE_SIZE ? mem.items.slice((mem.page - 1) * PAGE_SIZE, mem.page * PAGE_SIZE) : mem.items;
     const selectedEntry =
       pageRows.find((it) => it.id === mem.selectedEntryId) || pageRows[0] || null;
     if (selectedEntry && mem.selectedEntryId !== selectedEntry.id) {
@@ -183,22 +229,26 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
       ...d,
       liveCount: getDomainCount(state, d.id),
     }));
-    const totalIndexed = mem.overview.counts.memories || domCounts.reduce((acc, d) => acc + d.liveCount, 0);
-    const activeCount = mem.overview.counts.memories || mem.items.filter((m) => m.status === "active").length;
+    const domSum = domCounts.reduce((acc, d) => acc + d.liveCount, 0);
+    const activeCount = mem.overview.counts.memories || domSum;
     const subjectName = selectedEntry?.subject
       ? mem.people.find((p) => p.id === selectedEntry.subject)?.name || selectedEntry.subject
       : "";
+    const isUnverifiedShared = selectedEntry?.trust === "external_unverified";
+    const sharedRuleLabel = isUnverifiedShared
+      ? `owner 检索可见 · 被动投影屏蔽 · ${subjectName || "同源主体"} ✓`
+      : `owner ✓ · auto ✓ · ${subjectName || "绑定联系人"} ✓`;
 
     const visTiers: [MemoryItemView["visibility"], string, string, string][] = [
       ["owner_private", "仅主人", "owner ✓ · auto ✓ · ext ✕", "is-err"],
-      ["shared_with_person", "共享联系人", `owner ✓ · auto ✓ · ${subjectName || "主体"} ✓`, "is-warn"],
+      ["shared_with_person", "共享联系人", sharedRuleLabel, "is-warn"],
       ["public_self", "公开自我", "owner ✓ · auto ✓ · ext ✓", "is-on"],
     ];
 
     const segHTML = domCounts
       .map((d) => {
         const dim = mem.domainFilter && mem.domainFilter !== d.id ? "is-dim" : "";
-        const weight = totalIndexed > 0 ? Math.max(d.liveCount > 0 ? 1 : 0, d.liveCount) : 1;
+        const weight = domSum > 0 ? Math.max(d.liveCount > 0 ? 1 : 0, d.liveCount) : 1;
         return `<button type="button" class="mem-spectrum-seg ${dim}" style="flex:${weight} 1 0;--dom-c:${d.color}" data-mdom="${d.id}" title="${escapeHtml(d.name)}: ${d.liveCount}"></button>`;
       })
       .join("");
@@ -215,18 +265,26 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
       })
       .join("");
 
+    const selectedKind = KIND_OPTIONS.some(([k]) => k === selectedEntry?.kind) ? selectedEntry!.kind : "fact";
+    const peopleOptionsHTML = (selectedId: string) =>
+      `<option value="">— 未绑定联系人 —</option>` +
+      mem.people
+        .map((p) => `<option value="${escapeHtml(p.id)}" ${p.id === selectedId ? "selected" : ""}>${escapeHtml(p.name)}${p.rel ? ` (${escapeHtml(p.rel)})` : ""}</option>`)
+        .join("");
+
     bodyHTML = `
       <div class="fs-canvas is-fill m-stagger" style="--row-i:2">
         <div class="fs-hero mem-hero-wrap">
           <div class="hw-slot-top" style="flex-wrap:wrap;gap:12px">
             <div class="fs-hero-metrics">
-              ${fsHeroMetricHTML("活跃记忆", String(activeCount), `当前筛选 ${totalMatching} 条`, "accent")}
+              ${fsHeroMetricHTML("活跃记忆", String(activeCount), `当前匹配 ${totalMatching} 条`, "accent")}
               ${fsHeroMetricHTML("当前视图", String(totalMatching), mem.domainFilter ? `${domainNameMap.get(mem.domainFilter) || mem.domainFilter}域` : "全 6 域")}
-              ${fsHeroMetricHTML("索引总量", String(totalIndexed), `${mem.people.length} 位联系人`)}
+              ${fsHeroMetricHTML("联系人图谱", String(mem.people.length || mem.overview.counts.people), mem.overview.counts.inboxUnread > 0 ? `未读收件箱 ${mem.overview.counts.inboxUnread}` : "跨通道身份")}
             </div>
             <div class="mem-hero-controls">
-              <input type="search" class="px-input" style="max-width:170px" id="mem-q" value="${escapeHtml(mem.query)}" placeholder="搜索记忆…">
-              <select class="px-select" id="mem-st">${([["active", "活跃"], ["all", "全部"], ["done", "完成"], ["forgotten", "遗忘"]] as const).map(([v, l]) => `<option value="${v}" ${mem.statusFilter === v ? "selected" : ""}>${l}</option>`).join("")}</select>
+              <input type="search" class="px-input" style="max-width:170px" id="mem-q" value="${escapeHtml(mem.query)}" placeholder="搜正文/类型/联系人…">
+              <select class="px-select" id="mem-st">${([["active", "活跃"], ["all", "全部"], ["forgotten", "已遗忘/替代"], ["done", "完成"]] as const).map(([v, l]) => `<option value="${v}" ${mem.statusFilter === v ? "selected" : ""}>${l}</option>`).join("")}</select>
+              <select class="px-select" id="mem-kind">${([["", "全部类型"], ...KIND_OPTIONS] as const).map(([v, l]) => `<option value="${v}" ${mem.kindFilter === v ? "selected" : ""}>${l}</option>`).join("")}</select>
               <select class="px-select" id="mem-vis">${([["", "全部可见性"], ["owner_private", "仅主人"], ["shared_with_person", "共享联系人"], ["public_self", "公开自我"]] as const).map(([v, l]) => `<option value="${v}" ${mem.visFilter === v ? "selected" : ""}>${l}</option>`).join("")}</select>
               <button type="button" class="px-btn sm accent" id="mem-consolidate">去重整理</button>
             </div>
@@ -242,27 +300,29 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
                 const domColor = domainColorMap.get(m.domain) || "var(--accent)";
                 const domName = domainNameMap.get(m.domain) || m.domain;
                 const isSelected = selectedEntry?.id === m.id;
+                const personLabel = m.subject ? mem.people.find((p) => p.id === m.subject)?.name || m.subject.slice(0, 8) : "";
                 return `
               <div class="fs-card mem-card ${isSelected ? "is-on" : ""} ${m.status === "forgotten" ? "is-forgotten" : ""}" style="--dom-c:${domColor}" data-mem-pick="${escapeHtml(m.id)}">
                 <div class="fs-card-head">
-                  <div class="m-row-main" style="gap:7px">
+                  <div class="m-row-main" style="gap:7px;flex-wrap:wrap">
                     <span class="mem-dom-dot" style="background:${domColor}"></span>
                     <span class="fs-card-title">${escapeHtml(domName)}</span>
+                    <span class="hw-sub-pill">${escapeHtml(KIND_LABEL[m.kind] || m.kind || "事实")}</span>
                     <span class="hw-sub-pill">${escapeHtml(VIS_LABEL[m.visibility] || m.visibility)}</span>
-                    <span class="px-badge ${m.status === "active" ? "ok" : ""}">${escapeHtml(STATUS_LABEL[m.status] || m.status)}</span>
+                    <span class="px-badge ${m.status === "active" ? "ok" : ""}">${escapeHtml(formatMemoryStatusBadge(m))}</span>
                   </div>
                   <button type="button" class="px-btn sm" data-mem-tog="${escapeHtml(m.id)}">${m.status === "forgotten" ? "恢复" : "遗忘"}</button>
                 </div>
                 <div class="mem-card-excerpt">${escapeHtml(m.text)}</div>
                 <div class="mem-card-foot">
-                  <span>类型 · ${escapeHtml(m.kind || "fact")}</span>
                   <span>来源 · ${escapeHtml(m.sourceThread || "owner")}</span>
                   <span>写入 · ${escapeHtml(m.author || "explicit")}</span>
+                  ${personLabel ? `<span>联系人 · ${escapeHtml(personLabel)}</span>` : ""}
                   ${m.updatedAt ? `<span>更新 · ${escapeHtml(m.updatedAt)}</span>` : ""}
                 </div>
               </div>`;
               })
-              .join("") || emptyPlateHTML("MEM_EMPTY", "暂无匹配记忆", "调整域过滤或展开右侧「+ 新建记忆」添加条目")}
+              .join("") || emptyPlateHTML("MEM_EMPTY", "暂无匹配记忆", "调整过滤条件或展开右侧「+ 新建记忆」添加条目")}
             ${pagerHTML("mem-pg", mem.page, totalMatching, PAGE_SIZE)}
           </div>
           <div class="fs-stream m-scroll-pane" data-scroll-key="mem-inspector">
@@ -280,18 +340,29 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
               </div>
               ${
                 selectedEntry
-                  ? `<textarea class="px-textarea mem-reader-ta" id="mem-edit-txt" placeholder="记忆正文…">${escapeHtml(selectedEntry.text)}</textarea>
+                  ? `<label class="mem-field-lbl">
+                      <span class="hw-slot-top"><span>记忆正文</span>${formatBudgetHint(selectedEntry.text.length, MEMORY_TEXT_BUDGET, "投影预览前 360 字")}</span>
+                      <textarea class="px-textarea mem-reader-ta" id="mem-edit-txt" maxlength="${MEMORY_TEXT_BUDGET}" placeholder="记忆正文…">${escapeHtml(selectedEntry.text)}</textarea>
+                    </label>
                     <div class="hw-grid-2">
                       <label class="mem-field-lbl">所属领域
                         <select class="px-select" id="mem-edit-dom">${mem.domains.map((d) => `<option value="${escapeHtml(d.id)}" ${selectedEntry.domain === d.id ? "selected" : ""}>${escapeHtml(d.name)}</option>`).join("")}</select>
                       </label>
+                      <label class="mem-field-lbl">记忆类型
+                        <select class="px-select" id="mem-edit-kind">${KIND_OPTIONS.map(([v, l]) => `<option value="${v}" ${selectedKind === v ? "selected" : ""}>${escapeHtml(l)}</option>`).join("")}</select>
+                      </label>
+                    </div>
+                    <div class="hw-grid-2">
                       <label class="mem-field-lbl">可见隔离级
                         <select class="px-select" id="mem-edit-vis">${([["owner_private", "仅主人"], ["shared_with_person", "共享联系人"], ["public_self", "公开自我"]] as const).map(([v, l]) => `<option value="${v}" ${selectedEntry.visibility === v ? "selected" : ""}>${l}</option>`).join("")}</select>
                       </label>
+                      <label class="mem-field-lbl">关联联系人（共享联系人必选）
+                        <select class="px-select" id="mem-edit-subj">${peopleOptionsHTML(selectedEntry.subject)}</select>
+                      </label>
                     </div>
                     ${specGridHTML([
-                      ["trust", selectedEntry.trust || "verified"],
-                      ["kind", selectedEntry.kind || "fact"],
+                      ["trust", selectedEntry.trust || "owner_direct"],
+                      ["status", formatMemoryStatusBadge(selectedEntry)],
                       ["sourceThread", selectedEntry.sourceThread || "owner"],
                       ["author", selectedEntry.author || "explicit"],
                       ["updatedAt", selectedEntry.updatedAt || "—"],
@@ -308,15 +379,22 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
                         })
                         .join("")}
                     </div>`
-                  : `<div class="mono muted" style="font-size:12px">从左侧点选一条记忆以阅读全文、修改分类或切换隔离等级。</div>`
+                  : `<div class="mono muted" style="font-size:12px">从左侧点选一条记忆以阅读全文、修改类型/联系人或切换隔离等级。</div>`
               }
             </div>
             <details class="fs-drawer" ${mem.items.length === 0 ? "open" : ""}>
-              <summary>+ 新建记忆条目（写入「${escapeHtml(domainNameMap.get(mem.domainFilter || "owner") || "主人")}」域）</summary>
+              <summary>+ 新建记忆条目（默认写入「${escapeHtml(domainNameMap.get(mem.domainFilter || "owner") || "主人")}」域）</summary>
               <form id="mem-add-form" class="fs-drawer-body">
-                <input type="text" class="px-input" id="mem-add-in" placeholder="输入事实、偏好或约定…" autocomplete="off">
-                <div class="m-row" style="padding:0;border:none;min-height:0">
+                <textarea class="px-textarea" id="mem-add-in" rows="2" maxlength="${MEMORY_TEXT_BUDGET}" placeholder="输入事实、偏好或长期规则…"></textarea>
+                <div class="hw-grid-2">
+                  <select class="px-select" id="mem-add-dom">${mem.domains.map((d) => `<option value="${escapeHtml(d.id)}" ${(mem.domainFilter || "owner") === d.id ? "selected" : ""}>${escapeHtml(d.name)}域</option>`).join("")}</select>
+                  <select class="px-select" id="mem-add-kind">${KIND_OPTIONS.map(([v, l]) => `<option value="${v}" ${(mem.kindFilter || "fact") === v ? "selected" : ""}>${escapeHtml(l)}</option>`).join("")}</select>
+                </div>
+                <div class="hw-grid-2">
                   <select class="px-select" id="mem-add-vis"><option value="owner_private">仅主人</option><option value="shared_with_person">共享联系人</option><option value="public_self">公开自我</option></select>
+                  <select class="px-select" id="mem-add-subj">${peopleOptionsHTML("")}</select>
+                </div>
+                <div class="m-row-right" style="justify-content:flex-end">
                   <button type="submit" class="px-btn sm accent">添加记忆</button>
                 </div>
               </form>
@@ -332,53 +410,81 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
     }));
     const maxDom = Math.max(1, ...domCounts.map((d) => d.liveCount));
     const totalDom = domCounts.reduce((acc, d) => acc + d.liveCount, 0);
+    const activeTotal = ov.counts.memories || totalDom;
 
     bodyHTML = `
       <div class="fs-canvas is-fill m-stagger" style="--row-i:2">
         <div class="fs-hero">
           <div class="fs-hero-metrics">
             ${fsHeroMetricHTML("自我主体", ov.selfName || "Joule", `表达风格 · ${ov.selfStyle || "默认"}`, "accent")}
-            ${fsHeroMetricHTML("记忆索引", String(ov.counts.memories), `6 域合计 ${totalDom} 条`)}
+            ${fsHeroMetricHTML("记忆索引", String(activeTotal), `6 域合计 ${totalDom} 条`)}
             ${fsHeroMetricHTML("人物档案", String(mem.people.length || ov.counts.people), "MindDO 身份图谱")}
-            ${fsHeroMetricHTML("全局人格", (ov.personaRevision || "absent").slice(0, 8), "Persona Revision")}
+            ${fsHeroMetricHTML("系统人设", (ov.personaRevision || "absent").slice(0, 8), "RegistryDO Persona")}
           </div>
-          <div class="m-row-right">
-            <span class="hw-sub-pill">活跃承诺 ${ov.counts.commitmentsActive}</span>
-            <span class="hw-sub-pill">工作态 · ${ov.counts.conversations} 主会话</span>
+          <div class="m-row-right" style="flex-wrap:wrap;gap:6px">
+            <button type="button" class="px-btn sm ${ov.counts.inboxUnread > 0 ? "accent" : ""}" id="mind-jump-inbox">外部收件箱 ${ov.counts.inboxUnread} →</button>
+            <button type="button" class="px-btn sm" id="mind-jump-com">活跃承诺 ${ov.counts.commitmentsActive}</button>
+            <span class="hw-sub-pill">${ov.counts.conversations} 会话</span>
           </div>
         </div>
         <div class="fs-split is-equal is-fill">
           <div class="fs-stream m-scroll-pane" data-scroll-key="mind-identity">
             <div class="fs-card">
               <div class="fs-card-head">
-                <span class="fs-card-title">自我认知与工作态 · Self</span>
+                <div>
+                  <span class="fs-card-title">自我认知与边界 · MindDO Self</span>
+                  <div class="mono muted" style="font-size:10.5px">全通道统一自我认知（窗口首轮锚定一次，请勿在此填写主人私密资料）</div>
+                </div>
                 <button type="button" class="px-btn sm accent" id="mind-self-save">保存自我</button>
               </div>
               <div class="hw-grid-2">
                 <label class="mem-field-lbl">名字<input class="px-input" id="mind-self-name" value="${escapeHtml(ov.selfName)}" placeholder="Joule"></label>
-                <label class="mem-field-lbl">风格<input class="px-input" id="mind-self-style" value="${escapeHtml(ov.selfStyle)}" placeholder="表达风格"></label>
+                <label class="mem-field-lbl">
+                  <span class="hw-slot-top"><span>表达风格</span>${formatBudgetHint(ov.selfStyle.length, SELF_STYLE_BUDGET)}</span>
+                  <input class="px-input" id="mind-self-style" value="${escapeHtml(ov.selfStyle)}" placeholder="简洁直接…">
+                </label>
               </div>
-              <label class="mem-field-lbl">自我人格<textarea class="px-textarea mem-mind-ta" id="mind-self-persona" placeholder="自我人格描述…">${escapeHtml(ov.selfPersona)}</textarea></label>
-              <label class="mem-field-lbl">行为边界<textarea class="px-textarea mem-mind-ta" id="mind-self-boundaries" placeholder="行为边界与禁止项…">${escapeHtml(ov.selfBoundaries)}</textarea></label>
+              <label class="mem-field-lbl">
+                <span class="hw-slot-top"><span>自我人格（全通道统一 Joule 设定）</span>${formatBudgetHint(ov.selfPersona.length, SELF_PERSONA_BUDGET)}</span>
+                <textarea class="px-textarea mem-mind-ta" id="mind-self-persona" placeholder="Joule 的自我定位与工作方法…">${escapeHtml(ov.selfPersona)}</textarea>
+              </label>
+              <label class="mem-field-lbl">
+                <span class="hw-slot-top"><span>行为边界（全通道信息墙约束）</span>${formatBudgetHint(ov.selfBoundaries.length, SELF_BOUNDARIES_BUDGET)}</span>
+                <textarea class="px-textarea mem-mind-ta" id="mind-self-boundaries" placeholder="对外禁止项与隐私边界…">${escapeHtml(ov.selfBoundaries)}</textarea>
+              </label>
             </div>
             <div class="fs-card">
               <div class="fs-card-head">
-                <span class="fs-card-title">主人画像 · Owner</span>
+                <div>
+                  <span class="fs-card-title">主人画像 · MindDO Owner</span>
+                  <div class="mono muted" style="font-size:10.5px">仅主人与后台自主回合可见；遗忘记忆后下次整理自动脱离旧摘要重算</div>
+                </div>
                 <button type="button" class="px-btn sm accent" id="mind-owner-save">保存画像</button>
               </div>
-              <label class="mem-field-lbl">主人摘要<textarea class="px-textarea mem-mind-ta" id="mind-owner-summary" placeholder="主人摘要…">${escapeHtml(ov.ownerSummary)}</textarea></label>
-              <label class="mem-field-lbl">偏好约束<textarea class="px-textarea mem-mind-ta" id="mind-owner-prefs" placeholder="偏好与习惯…">${escapeHtml(ov.ownerPrefs)}</textarea></label>
-              <div class="fs-card-head" style="padding-top:6px">
-                <span class="fs-card-title">全局人格 · ${escapeHtml((ov.personaRevision || "absent").slice(0, 8))}</span>
-                <button type="button" class="px-btn sm accent" id="mind-persona-save">保存人格</button>
+              <label class="mem-field-lbl">
+                <span class="hw-slot-top"><span>主人摘要（夜间自动合成）</span>${formatBudgetHint(ov.ownerSummary.length, OWNER_SUMMARY_BUDGET)}</span>
+                <textarea class="px-textarea mem-mind-ta" id="mind-owner-summary" placeholder="主人长期身份与关注领域摘要…">${escapeHtml(ov.ownerSummary)}</textarea>
+              </label>
+              <label class="mem-field-lbl">
+                <span class="hw-slot-top"><span>显式偏好约束（常驻保留，不被夜间合成覆盖）</span>${formatBudgetHint(ov.ownerPrefs.length, OWNER_PREFS_BUDGET)}</span>
+                <textarea class="px-textarea mem-mind-ta" id="mind-owner-prefs" placeholder="手工置顶的沟通偏好与硬性协作习惯…">${escapeHtml(ov.ownerPrefs)}</textarea>
+              </label>
+            </div>
+            <div class="fs-card">
+              <div class="fs-card-head">
+                <div>
+                  <span class="fs-card-title">全局系统人设 · RegistryDO (${escapeHtml((ov.personaRevision || "absent").slice(0, 8))})</span>
+                  <div class="mono muted" style="font-size:10.5px">静态注入会话 System Prompt persona 段（区别于 MindDO 动态自我认知）</div>
+                </div>
+                <button type="button" class="px-btn sm accent" id="mind-persona-save">保存人设</button>
               </div>
-              <textarea class="px-textarea mem-mind-ta" id="mind-persona-in" placeholder="SOUL / Persona 指令…">${escapeHtml(ov.persona)}</textarea>
+              <textarea class="px-textarea mem-mind-ta" id="mind-persona-in" placeholder="可选全局 System Prompt 人设指令…">${escapeHtml(ov.persona)}</textarea>
             </div>
           </div>
           <div class="fs-stream m-scroll-pane" data-scroll-key="mind-domains">
             <div class="fs-card">
               <div class="fs-card-head">
-                <span class="fs-card-title">记忆域分布摘要</span>
+                <span class="fs-card-title">记忆域精确分布</span>
                 <span class="hw-sub-pill">${totalDom} 条活跃索引</span>
               </div>
               <div style="display:flex;flex-direction:column;gap:8px">
@@ -397,11 +503,12 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
             <div class="fs-card" style="flex:1 1 auto">
               <div class="fs-card-head">
                 <span class="fs-card-title">联系人图谱 · ${mem.people.length}</span>
-                <span class="mono muted" style="font-size:10.5px">跨通道身份绑定</span>
+                <span class="mono muted" style="font-size:10.5px">跨通道绑定 · 解绑 · 合并</span>
               </div>
               <div style="display:flex;flex-direction:column;gap:8px">
                 ${(() => {
                   const editingPerson = mem.editingPersonId ? mem.people.find((p) => p.id === mem.editingPersonId) ?? null : null;
+                  const mergeTargets = editingPerson ? mem.people.filter((p) => p.id !== editingPerson.id) : [];
                   return (
                     (mem.people
                       .map((p) => {
@@ -411,17 +518,27 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
                             ? [{ channel: p.channel || "web", externalId: p.extId || "—" }]
                             : [];
                         const isEditing = editingPerson?.id === p.id;
+                        const isArmedDel = mem.armedDeletePersonId === p.id;
                         return `
                   <div class="mem-person-card" data-person-id="${escapeHtml(p.id)}">
-                    <div class="hw-slot-top">
+                    <div class="hw-slot-top" style="flex-wrap:wrap;gap:6px">
                       <strong class="mono" style="font-size:12.5px">${escapeHtml(p.name)}</strong>
-                      <div class="m-row-right" style="gap:6px">
+                      <div class="m-row-right" style="gap:5px">
                         <span class="hw-sub-pill">${escapeHtml(p.rel || "联系人")}</span>
+                        <button type="button" class="px-btn sm" data-person-mem="${escapeHtml(p.name)}">记忆</button>
                         <button type="button" class="px-btn sm" data-person-edit="${escapeHtml(p.id)}">${isEditing ? "编辑中" : "编辑"}</button>
+                        <button type="button" class="px-btn sm danger" data-person-del="${escapeHtml(p.id)}">${isArmedDel ? "确认" : "删"}</button>
                       </div>
                     </div>
                     <div class="hw-chip-list">
-                      ${ids.map((id) => `<span class="hw-chip is-on">${escapeHtml(id.channel)}:${escapeHtml(id.externalId)}</span>`).join("") || `<span class="hw-chip">无绑定标识</span>`}
+                      ${ids
+                        .map(
+                          (id) => `<span class="hw-chip is-on" style="display:inline-flex;align-items:center;gap:5px">
+                            <span>${escapeHtml(id.channel)}:${escapeHtml(id.externalId)}</span>
+                            ${p.identities?.length ? `<button type="button" class="mono muted" style="background:none;border:none;color:inherit;cursor:pointer;padding:0 2px" title="解绑该标识" data-person-unlink="${escapeHtml(p.id)}|${escapeHtml(id.channel)}|${escapeHtml(id.externalId)}">×</button>` : ""}
+                          </span>`,
+                        )
+                        .join("") || `<span class="hw-chip">无绑定标识</span>`}
                     </div>
                     ${p.notes ? `<div class="mono muted" style="font-size:11px">${escapeHtml(p.notes)}</div>` : ""}
                   </div>`;
@@ -436,12 +553,22 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
                     <input class="px-input" id="mp-name" placeholder="姓名…" value="${escapeHtml(editingPerson?.name ?? "")}">
                     <input class="px-input" id="mp-rel" placeholder="关系（如：朋友 / 同事）…" value="${escapeHtml(editingPerson?.rel ?? "")}">
                   </div>
-                  <input class="px-input" id="mp-ext" placeholder="${editingPerson ? "追加绑定通道（可选：email / qq: / github:）…" : "email / im: / github:…"}">
-                  <textarea class="px-textarea" id="mp-notes" rows="2" placeholder="人物画像与备注（经凭据脱敏后注入对话上下文）…">${escapeHtml(editingPerson?.notes ?? "")}</textarea>
-                  <div class="m-row-right" style="gap:8px;justify-content:flex-start">
+                  <input class="px-input" id="mp-ext" placeholder="${editingPerson ? "追加绑定通道（可选：email / qq:12345 / github:id）…" : "email / qq:12345 / github:id…"}">
+                  <textarea class="px-textarea" id="mp-notes" rows="2" placeholder="人物画像与备注（经凭据脱敏后注入该外部联系人对话上下文）…">${escapeHtml(editingPerson?.notes ?? "")}</textarea>
+                  <div class="m-row-right" style="gap:8px;justify-content:flex-start;flex-wrap:wrap">
                     <button type="submit" class="px-btn sm accent">${editingPerson ? "保存联系人" : "+ 添加联系人"}</button>
                     ${editingPerson ? `<button type="button" class="px-btn sm" id="mp-cancel">取消</button>` : ""}
                   </div>
+                  ${
+                    editingPerson && mergeTargets.length > 0
+                      ? `<div class="m-row" style="gap:8px;padding-top:6px;border-top:1px solid var(--line);min-height:0">
+                          <select class="px-select" id="mp-merge-target">
+                            ${mergeTargets.map((t) => `<option value="${escapeHtml(t.id)}">合并至 · ${escapeHtml(t.name)}</option>`).join("")}
+                          </select>
+                          <button type="button" class="px-btn sm" id="mp-merge-btn">合并档案</button>
+                        </div>`
+                      : ""
+                  }
                 </form>
               </details>`
                   );
@@ -460,10 +587,11 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
       if (a.status !== "active" && b.status === "active") return 1;
       return 0;
     });
-    const nextActive = sortedCommitments.find((c) => c.status === "active") || null;
+    const nextActive = sortedCommitments.find((c) => c.status === "active" && c.dueAt !== "—") || sortedCommitments.find((c) => c.status === "active") || null;
     const nextTTL = nextActive ? formatCommitmentTTL(nextActive.dueAt, nextActive.status) : null;
     const draft = mem.commitmentDraft;
-    const hasDraft = Boolean(draft.title || draft.dueAtRaw || draft.detail);
+    const editingCom = draft.editingId ? mem.commitments.find((c) => c.id === draft.editingId) ?? null : null;
+    const hasDraft = Boolean(draft.editingId || draft.title || draft.dueAtRaw || draft.detail);
     const drawerOpen = draft.open ?? (mem.commitments.length === 0 || hasDraft);
 
     bodyHTML = `
@@ -478,12 +606,13 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
           <span class="hw-sub-pill">owner 私域履约追踪</span>
         </div>
         <details class="fs-drawer" id="com-drawer" ${drawerOpen ? "open" : ""}>
-          <summary>+ 新建承诺 · 快捷设定截止时间</summary>
+          <summary>${editingCom ? `编辑承诺 · #${escapeHtml(editingCom.id.slice(0, 8))}` : "+ 新建承诺 · 快捷设定截止时间"}</summary>
           <div class="fs-drawer-body">
-            <div class="m-row-main" style="gap:6px">
+            <div class="m-row-main" style="gap:6px;flex-wrap:wrap">
               <button type="button" class="px-btn sm${draft.preset === "3h" ? " accent" : ""}" data-com-preset="3h">+3h</button>
               <button type="button" class="px-btn sm${draft.preset === "tomorrow9" ? " accent" : ""}" data-com-preset="tomorrow9">明早 09:00</button>
               <button type="button" class="px-btn sm${draft.preset === "friday18" ? " accent" : ""}" data-com-preset="friday18">本周五 18:00</button>
+              ${draft.dueAtRaw ? `<button type="button" class="px-btn sm" id="com-clear-due">清空截止</button>` : ""}
               <span class="mono muted" style="font-size:10.5px">北京时间 (+08:00)</span>
             </div>
             <div class="hw-grid-2">
@@ -491,8 +620,9 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
               <input type="text" class="px-input" id="com-detail-in" value="${escapeHtml(draft.detail)}" placeholder="补充详情 / 交付条件 (可选)" autocomplete="off">
             </div>
             <form id="com-add-form" class="m-row" style="gap:8px;min-height:0;padding:0;border:none">
-              <input type="text" class="px-input" id="com-add-in" value="${escapeHtml(draft.title)}" placeholder="输入新增承诺标题…" autocomplete="off">
-              <button type="submit" class="px-btn sm accent" id="com-save-btn">创建承诺</button>
+              <input type="text" class="px-input" id="com-add-in" value="${escapeHtml(draft.title)}" placeholder="输入承诺标题…" autocomplete="off">
+              <button type="submit" class="px-btn sm accent" id="com-save-btn">${editingCom ? "保存承诺" : "创建承诺"}</button>
+              ${editingCom ? `<button type="button" class="px-btn sm" id="com-cancel-edit">取消</button>` : ""}
             </form>
           </div>
         </details>
@@ -511,13 +641,15 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
                     <span class="${isAct ? (ttl.overdue ? "hw-pulse-dot red" : "hw-pulse-dot amber") : "p-pip"}"></span>
                     <span class="px-badge ${isAct ? (ttl.overdue ? "err" : "warn") : c.status === "done" ? "ok" : ""}">${statusText}</span>
                     <span class="mem-ttl-pill ${ttl.tone}">${escapeHtml(ttl.label)}</span>
+                    <span class="mono muted" style="font-size:10.5px">#${escapeHtml(c.id.slice(0, 8))}</span>
                   </div>
-                  <div class="m-row-right">
+                  <div class="m-row-right" style="gap:5px">
                     ${
                       isAct
-                        ? `<button type="button" class="px-btn sm accent" data-com-act="done:${escapeHtml(c.id)}">完成</button>
+                        ? `<button type="button" class="px-btn sm" data-com-edit="${escapeHtml(c.id)}">编辑</button>
+                           <button type="button" class="px-btn sm accent" data-com-act="done:${escapeHtml(c.id)}">完成</button>
                            <button type="button" class="px-btn sm" data-com-act="cancelled:${escapeHtml(c.id)}">取消</button>`
-                        : ""
+                        : `<button type="button" class="px-btn sm" data-com-act="reopen:${escapeHtml(c.id)}">重开</button>`
                     }
                   </div>
                 </div>
@@ -628,10 +760,12 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
     const ownerThread = state.chat.threads.find((t) => t.key === "owner") || state.chat.threads[0];
     const ownerKey = ownerThread?.key || "owner";
     const subagents = ownerThread?.subagents ?? [];
-    const activeItems = mem.items.filter((m) => m.status === "active");
-    const privateCount = activeItems.filter((m) => m.visibility === "owner_private").length;
-    const sharedCount = activeItems.filter((m) => m.visibility === "shared_with_person").length;
-    const publicCount = activeItems.filter((m) => m.visibility === "public_self").length;
+    const visCounts = getVisibilityCounts(state);
+    const privateCount = visCounts.owner_private;
+    const sharedCount = visCounts.shared_with_person;
+    const publicCount = visCounts.public_self;
+    const totalMemories = mem.overview.counts.memories || (privateCount + sharedCount + publicCount);
+    const ownerProfileBytes = new TextEncoder().encode((mem.overview.ownerSummary || "") + (mem.overview.ownerPrefs || "")).byteLength || ownerThread?.profileBytes || 0;
     const enabledSkills = mem.skills.filter((s) => s.enabled).length;
     const ownerCompacting = state.chat.activeThread === ownerKey ? (state.chat.switchCompacting ? "切换模型压缩中" : state.chat.compacting ? "压缩中" : "") : "";
     const ownerStatusText = ownerCompacting || (mem.activeTurnRunning ? "运行中" : "空闲");
@@ -643,7 +777,7 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
           <div class="fs-hero-metrics">
             ${fsHeroMetricHTML("主会话", ownerThread?.name || "主人会话", `THREAD_KEY = ${ownerKey}`, "accent")}
             ${fsHeroMetricHTML("对话回合", String(totalDone), `出站投递 ${totalOut}`)}
-            ${fsHeroMetricHTML("记忆作用域", String(ownerThread?.memCount ?? mem.overview.counts.memories), `画像 ${formatBytesShort(ownerThread?.profileBytes ?? 0)}`)}
+            ${fsHeroMetricHTML("统一记忆", String(totalMemories), `主人画像 ${formatBytesShort(ownerProfileBytes)}`)}
             ${fsHeroMetricHTML("运行状态", ownerStatusText, `子任务 ${ownerThread?.runningSubagents ?? 0}`, ownerStatusTone)}
           </div>
           <div class="m-row-right">
@@ -655,11 +789,11 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
         <div class="fs-split is-equal is-fill">
           <div class="fs-card">
             <div class="fs-card-head">
-              <span class="fs-card-title">三环作用域隔离图</span>
-              <span class="hw-sub-pill">Global / Group / Thread</span>
+              <span class="fs-card-title">三级信息墙隔离图</span>
+              <span class="hw-sub-pill">public_self / shared / owner_private</span>
             </div>
             <div class="mem-ring-wrap">
-              <svg viewBox="0 0 440 230" width="100%" style="max-width:460px;display:block" aria-label="Global Group Thread 三环隔离图">
+              <svg viewBox="0 0 440 230" width="100%" style="max-width:460px;display:block" aria-label="MindDO 三级可见性信息墙隔离图">
                 <circle cx="130" cy="115" r="98" fill="rgba(158, 107, 255, 0.05)" stroke="#9e6bff" stroke-width="1.5" stroke-dasharray="12 5"></circle>
                 <circle cx="130" cy="115" r="68" fill="rgba(56, 189, 248, 0.06)" stroke="#38bdf8" stroke-width="1.5" stroke-dasharray="8 4"></circle>
                 <circle cx="130" cy="115" r="38" fill="rgba(7, 187, 209, 0.14)" stroke="#07bbd1" stroke-width="1.75"></circle>
@@ -667,29 +801,29 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
                 <text x="130" y="106" text-anchor="middle" fill="#a8feff" font-family="var(--mono)" font-size="10" font-weight="600">OWNER</text>
                 <text x="130" y="132" text-anchor="middle" fill="#f2f5f9" font-family="var(--mono)" font-size="11" font-weight="700">${privateCount}</text>
                 <line x1="198" y1="45" x2="244" y2="45" stroke="#9e6bff" stroke-width="1"></line>
-                <text x="249" y="42" fill="#f2f5f9" font-family="var(--mono)" font-size="10.5" font-weight="600">GLOBAL · ${publicCount}</text>
+                <text x="249" y="42" fill="#f2f5f9" font-family="var(--mono)" font-size="10.5" font-weight="600">PUBLIC · ${publicCount}</text>
                 <text x="249" y="55" fill="#8894aa" font-family="var(--mono)" font-size="9.5">public_self / ${enabledSkills} 技能</text>
                 <line x1="192" y1="115" x2="244" y2="115" stroke="#38bdf8" stroke-width="1"></line>
-                <text x="249" y="112" fill="#f2f5f9" font-family="var(--mono)" font-size="10.5" font-weight="600">GROUP · ${sharedCount}</text>
-                <text x="249" y="125" fill="#8894aa" font-family="var(--mono)" font-size="9.5">shared_with_person / ${mem.people.length} 人</text>
+                <text x="249" y="112" fill="#f2f5f9" font-family="var(--mono)" font-size="10.5" font-weight="600">SHARED · ${sharedCount}</text>
+                <text x="249" y="125" fill="#8894aa" font-family="var(--mono)" font-size="9.5">shared_with_person / ${mem.people.length || mem.overview.counts.people} 人</text>
                 <line x1="168" y1="115" x2="210" y2="178" stroke="#07bbd1" stroke-width="1"></line>
                 <line x1="210" y1="178" x2="244" y2="178" stroke="#07bbd1" stroke-width="1"></line>
-                <text x="249" y="175" fill="#a8feff" font-family="var(--mono)" font-size="10.5" font-weight="600">THREAD · ${privateCount}</text>
-                <text x="249" y="188" fill="#8894aa" font-family="var(--mono)" font-size="9.5">owner_private / ${state.chat.threads.length} 线程</text>
+                <text x="249" y="175" fill="#a8feff" font-family="var(--mono)" font-size="10.5" font-weight="600">PRIVATE · ${privateCount}</text>
+                <text x="249" y="188" fill="#8894aa" font-family="var(--mono)" font-size="9.5">owner_private / 主人专享</text>
               </svg>
             </div>
             <div class="mem-ring-legend">
               <div class="mem-ring-row">
-                <span class="m-row-main" style="gap:7px"><span class="mem-dom-dot" style="background:#9e6bff"></span><span>Global · 公开自述 (public_self)</span></span>
-                <span class="hw-sub-pill">${publicCount} 记忆 · 全通道可读</span>
+                <span class="m-row-main" style="gap:7px"><span class="mem-dom-dot" style="background:#9e6bff"></span><span>Public · 公开自述 (public_self)</span></span>
+                <span class="hw-sub-pill">${publicCount} 条 · 全通道可读</span>
               </div>
               <div class="mem-ring-row">
-                <span class="m-row-main" style="gap:7px"><span class="mem-dom-dot" style="background:#38bdf8"></span><span>Group · 联系人共享 (shared_with_person)</span></span>
-                <span class="hw-sub-pill">${sharedCount} 记忆 · ${mem.people.length} 主体</span>
+                <span class="m-row-main" style="gap:7px"><span class="mem-dom-dot" style="background:#38bdf8"></span><span>Shared · 联系人共享 (shared_with_person)</span></span>
+                <span class="hw-sub-pill">${sharedCount} 条 · ${mem.people.length || mem.overview.counts.people} 联系人</span>
               </div>
               <div class="mem-ring-row" style="border-color:var(--accent-line)">
-                <span class="m-row-main" style="gap:7px"><span class="mem-dom-dot" style="background:#07bbd1"></span><span>Thread · 主人私域 (owner_private)</span></span>
-                <span class="hw-sub-pill">${privateCount} 记忆 · 严禁外泄</span>
+                <span class="m-row-main" style="gap:7px"><span class="mem-dom-dot" style="background:#07bbd1"></span><span>Private · 主人私域 (owner_private)</span></span>
+                <span class="hw-sub-pill">${privateCount} 条 · 外部回合禁投影</span>
               </div>
             </div>
           </div>
@@ -712,14 +846,14 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
                       </div>
                       <div class="m-row-right">
                         <button type="button" class="px-btn sm" data-th-enter="${escapeHtml(t.key)}">进入 →</button>
-                        <button type="button" class="px-btn sm" data-th-compact="${escapeHtml(t.key)}">压缩</button>
+                        ${t.kind === "owner" ? `<button type="button" class="px-btn sm" data-th-compact="${escapeHtml(t.key)}">压缩</button>` : ""}
                       </div>
                     </div>
                     ${specGridHTML([
                       ["回合", String(t.done)],
                       ["出站", String(t.outbound)],
-                      ["记忆", String(t.memCount), "accent"],
-                      ["画像", formatBytesShort(t.profileBytes)],
+                      ["统一记忆", String(t.kind === "owner" ? totalMemories : sharedCount + publicCount), "accent"],
+                      ["主人画像", formatBytesShort(t.kind === "owner" ? ownerProfileBytes : 0)],
                     ])}
                   </div>`,
                   )
@@ -735,7 +869,7 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
                 ["私域记忆 (owner_private)", `${privateCount} 条`, "accent"],
                 ["共享记忆 (shared_with_person)", `${sharedCount} 条`],
                 ["公开自述 (public_self)", `${publicCount} 条`],
-                ["活跃承诺 (commitments)", `${mem.overview.counts.commitmentsActive} 项`, mem.overview.counts.commitmentsActive ? "amber" : undefined],
+                ["活跃承诺 / 未读收件箱", `${mem.overview.counts.commitmentsActive} 项 / ${mem.overview.counts.inboxUnread} 条`, (mem.overview.counts.commitmentsActive || mem.overview.counts.inboxUnread) ? "amber" : undefined],
               ])}
               <div style="display:flex;flex-direction:column;gap:7px">
                 ${subagents
@@ -777,7 +911,7 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
       node.addEventListener("click", () => {
         mem.domainFilter = mem.domainFilter === node.dataset.mdom ? "" : node.dataset.mdom!;
         mem.page = 1;
-        void ctx.sync.loadMemory();
+        void ctx.sync.loadMemoryEntries();
       }),
     );
     el.querySelector<HTMLInputElement>("#mem-q")?.addEventListener("input", (e) => {
@@ -786,31 +920,36 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
       if (memSearchTimer) clearTimeout(memSearchTimer);
       memSearchTimer = setTimeout(() => {
         memSearchTimer = null;
-        void ctx.sync.loadMemory();
+        void ctx.sync.loadMemoryEntries();
       }, 220);
     });
     el.querySelector<HTMLSelectElement>("#mem-st")?.addEventListener("change", (e) => {
       mem.statusFilter = (e.target as HTMLSelectElement).value;
       mem.page = 1;
-      void ctx.sync.loadMemory();
+      void ctx.sync.loadMemoryEntries();
+    });
+    el.querySelector<HTMLSelectElement>("#mem-kind")?.addEventListener("change", (e) => {
+      mem.kindFilter = (e.target as HTMLSelectElement).value;
+      mem.page = 1;
+      void ctx.sync.loadMemoryEntries();
     });
     el.querySelector<HTMLSelectElement>("#mem-vis")?.addEventListener("change", (e) => {
       mem.visFilter = (e.target as HTMLSelectElement).value;
       mem.page = 1;
-      void ctx.sync.loadMemory();
+      void ctx.sync.loadMemoryEntries();
     });
     el.querySelector("#mem-pg-prev")?.addEventListener("click", () => {
       const nextPage = Math.max(1, mem.page - 1);
       if (nextPage === mem.page) return;
       mem.page = nextPage;
-      void ctx.sync.loadMemory();
+      void ctx.sync.loadMemoryEntries();
     });
     el.querySelector("#mem-pg-next")?.addEventListener("click", () => {
       const pages = Math.max(1, Math.ceil(Math.max(mem.total || 0, mem.items.length) / PAGE_SIZE));
       const nextPage = Math.min(pages, mem.page + 1);
       if (nextPage === mem.page) return;
       mem.page = nextPage;
-      void ctx.sync.loadMemory();
+      void ctx.sync.loadMemoryEntries();
     });
     el.querySelector("#mem-consolidate")?.addEventListener("click", (e) => {
       ctx.burst(e.currentTarget as Element);
@@ -837,9 +976,15 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
       if (!existing) return;
       const nextText = el.querySelector<HTMLTextAreaElement>("#mem-edit-txt")?.value.trim() ?? "";
       const nextDom = el.querySelector<HTMLSelectElement>("#mem-edit-dom")?.value || existing.domain;
+      const nextKind = el.querySelector<HTMLSelectElement>("#mem-edit-kind")?.value || existing.kind || "fact";
       const nextVis = el.querySelector<HTMLSelectElement>("#mem-edit-vis")?.value || existing.visibility;
+      const nextSubj = el.querySelector<HTMLSelectElement>("#mem-edit-subj")?.value || "";
       if (!nextText) {
         ctx.toast("记忆内容不能为空", true);
+        return;
+      }
+      if (nextVis === "shared_with_person" && !nextSubj) {
+        ctx.toast("共享联系人记忆需选择关联联系人", true);
         return;
       }
       ctx.burst(e.currentTarget as Element);
@@ -848,21 +993,39 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
           text: nextText,
           domain: nextDom,
           visibility: nextVis,
-          kind: existing.kind || "fact",
-          subjectPersonId: existing.subject || null,
+          kind: nextKind,
+          subjectPersonId: nextVis === "shared_with_person" ? nextSubj : (nextSubj || null),
         },
         existing.id,
       );
     });
     el.querySelector("#mem-add-form")?.addEventListener("submit", (e) => {
       e.preventDefault();
-      const txt = el.querySelector<HTMLInputElement>("#mem-add-in")?.value.trim() ?? "";
+      const txt = el.querySelector<HTMLTextAreaElement>("#mem-add-in")?.value.trim() ?? "";
+      const dom = el.querySelector<HTMLSelectElement>("#mem-add-dom")?.value || mem.domainFilter || "owner";
+      const kind = el.querySelector<HTMLSelectElement>("#mem-add-kind")?.value || "fact";
       const vis = el.querySelector<HTMLSelectElement>("#mem-add-vis")?.value || "owner_private";
-      const dom = mem.domainFilter || "owner";
+      const subj = el.querySelector<HTMLSelectElement>("#mem-add-subj")?.value || "";
       if (!txt) return;
-      void ctx.sync.saveMemoryItem({ text: txt, domain: dom, visibility: vis, kind: "fact" });
+      if (vis === "shared_with_person" && !subj) {
+        ctx.toast("共享联系人记忆需选择关联联系人", true);
+        return;
+      }
+      void ctx.sync.saveMemoryItem({
+        text: txt,
+        domain: dom,
+        visibility: vis,
+        kind,
+        ...(subj ? { subjectPersonId: subj } : {}),
+      });
     });
   } else if (tab === "mind") {
+    el.querySelector("#mind-jump-inbox")?.addEventListener("click", () => {
+      ctx.navigate("proposals", "inbox");
+    });
+    el.querySelector("#mind-jump-com")?.addEventListener("click", () => {
+      ctx.setSubtab("memory", "commitments");
+    });
     el.querySelector("#mind-self-save")?.addEventListener("click", (e) => {
       ctx.burst(e.currentTarget as Element);
       void ctx.sync.saveMindSelf({
@@ -883,17 +1046,59 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
       ctx.burst(e.currentTarget as Element);
       void ctx.sync.savePersona(el.querySelector<HTMLTextAreaElement>("#mind-persona-in")?.value || "");
     });
+    el.querySelectorAll<HTMLElement>("[data-person-mem]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const name = btn.dataset.personMem || "";
+        mem.query = name;
+        mem.domainFilter = "";
+        mem.visFilter = "";
+        mem.kindFilter = "";
+        mem.statusFilter = "active";
+        mem.page = 1;
+        ctx.setSubtab("memory", "entries");
+        void ctx.sync.loadMemoryEntries();
+      });
+    });
     el.querySelectorAll<HTMLElement>("[data-person-edit]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const id = btn.dataset.personEdit || "";
         if (!id) return;
-        mem.editingPersonId = id;
+        mem.editingPersonId = mem.editingPersonId === id ? null : id;
+        mem.armedDeletePersonId = null;
         ctx.refresh();
+      });
+    });
+    el.querySelectorAll<HTMLElement>("[data-person-del]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const id = btn.dataset.personDel || "";
+        if (!id) return;
+        if (mem.armedDeletePersonId !== id) {
+          mem.armedDeletePersonId = id;
+          ctx.refresh();
+          return;
+        }
+        void ctx.sync.deletePerson(id);
+      });
+    });
+    el.querySelectorAll<HTMLElement>("[data-person-unlink]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const raw = btn.dataset.personUnlink || "";
+        const [personId, channel, ...rest] = raw.split("|");
+        const externalId = rest.join("|");
+        if (!personId || !channel || !externalId) return;
+        void ctx.sync.unlinkPersonIdentity(personId, channel, externalId);
       });
     });
     el.querySelector("#mp-cancel")?.addEventListener("click", () => {
       mem.editingPersonId = null;
       ctx.refresh();
+    });
+    el.querySelector("#mp-merge-btn")?.addEventListener("click", () => {
+      const sourceId = mem.editingPersonId;
+      const targetId = el.querySelector<HTMLSelectElement>("#mp-merge-target")?.value || "";
+      if (!sourceId || !targetId || sourceId === targetId) return;
+      void ctx.sync.mergePerson(sourceId, targetId);
     });
     el.querySelector("#mind-people-add")?.addEventListener("submit", (e) => {
       e.preventDefault();
@@ -936,11 +1141,36 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
     el.querySelector<HTMLInputElement>("#com-detail-in")?.addEventListener("input", (e) => {
       mem.commitmentDraft.detail = (e.target as HTMLInputElement).value;
     });
+    el.querySelector("#com-clear-due")?.addEventListener("click", () => {
+      mem.commitmentDraft.dueAtRaw = "";
+      mem.commitmentDraft.preset = "";
+      ctx.refresh();
+    });
+    el.querySelector("#com-cancel-edit")?.addEventListener("click", () => {
+      mem.commitmentDraft = { open: false, editingId: null, title: "", dueAtRaw: "", detail: "", preset: "" };
+      ctx.refresh();
+    });
+    el.querySelectorAll<HTMLElement>("[data-com-edit]").forEach((node) =>
+      node.addEventListener("click", () => {
+        const item = mem.commitments.find((c) => c.id === node.dataset.comEdit);
+        if (!item) return;
+        mem.commitmentDraft = {
+          open: true,
+          editingId: item.id,
+          title: item.title,
+          detail: item.detail,
+          dueAtRaw: item.dueAt === "—" ? "" : item.dueAt,
+          preset: "",
+        };
+        ctx.refresh();
+      }),
+    );
     el.querySelectorAll<HTMLElement>("[data-com-act]").forEach((node) =>
       node.addEventListener("click", () => {
         const [st, id] = node.dataset.comAct!.split(":");
         if (!id) return;
         if (st === "done") void ctx.sync.completeCommitment(id);
+        else if (st === "reopen") void ctx.sync.reopenCommitment(id);
         else void ctx.sync.cancelCommitment(id);
       }),
     );
@@ -962,11 +1192,14 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
       const dueRaw = (el.querySelector<HTMLInputElement>("#com-due-in")?.value ?? mem.commitmentDraft.dueAtRaw).trim();
       const detail = (el.querySelector<HTMLInputElement>("#com-detail-in")?.value ?? mem.commitmentDraft.detail).trim();
       if (!txt) return;
-      void ctx.sync.addCommitment({
-        title: txt,
-        ...(detail ? { detail } : {}),
-        ...(dueRaw ? { dueAtRaw: dueRaw } : {}),
-      });
+      void ctx.sync.saveCommitment(
+        {
+          title: txt,
+          detail,
+          dueAtRaw: dueRaw,
+        },
+        mem.commitmentDraft.editingId ?? undefined,
+      );
     });
   } else if (tab === "skills") {
     el.querySelector("#sk-new-tpl")?.addEventListener("click", () => {
@@ -1022,8 +1255,8 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
     el.querySelectorAll<HTMLElement>("[data-th-enter]").forEach((node) =>
       node.addEventListener("click", () => ctx.navigate("chat", null, { thread: node.dataset.thEnter! })),
     );
-    el.querySelectorAll("[data-th-compact]").forEach((node) =>
-      node.addEventListener("click", () => void ctx.sync.compactChat()),
+    el.querySelectorAll<HTMLElement>("[data-th-compact]").forEach((node) =>
+      node.addEventListener("click", () => void ctx.sync.compactChat(node.dataset.thCompact || "owner")),
     );
     el.querySelectorAll("[data-th-stop]").forEach((node) =>
       node.addEventListener("click", () => {

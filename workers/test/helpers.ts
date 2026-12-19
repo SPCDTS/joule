@@ -12,6 +12,7 @@ import { GitHubConnections } from "../src/github/connections";
 import { GitHubInbox } from "../src/github/inbox";
 import worker from "../src/index";
 import { isMemoryExtractPrompt } from "../src/memory/extractor";
+import { isOutboundPrivacyGuardPrompt } from "../src/mind/privacy-guard";
 import * as models from "../src/models";
 import { inboundKey, normalizeMessage, type InboundInput } from "../src/policy";
 import { relativeSandboxPath, type SandboxClient } from "../src/sandbox/client";
@@ -182,6 +183,7 @@ export function twoModels(parentSteps: Step[], childSteps: Step[]) {
   const respond: FauxResponseFactory = async (transcript, options) => {
     faux.setResponses([respond]);
     if (transcript.messages.some(m => m.role === "user" && typeof m.content === "string" && isMemoryExtractPrompt(m.content))) return fauxAssistantMessage("[]");
+    if (transcript.messages.some(m => m.role === "user" && typeof m.content === "string" && isOutboundPrivacyGuardPrompt(m.content))) return fauxAssistantMessage('{"allow":true}');
     let role: "parent" | "child" = "parent";
     const tools = new Set<string>(), sections: Record<string, string | undefined> = {};
     for (const m of transcript.messages) {
@@ -331,6 +333,7 @@ export function scriptedModel(steps: { name: string; args: JsonObject }[]) {
   const respond: FauxResponseFactory = transcript => {
     faux.setResponses([respond]);
     if (transcript.messages.some(m => m.role === "user" && typeof m.content === "string" && isMemoryExtractPrompt(m.content))) return fauxAssistantMessage("[]");
+    if (transcript.messages.some(m => m.role === "user" && typeof m.content === "string" && isOutboundPrivacyGuardPrompt(m.content))) return fauxAssistantMessage('{"allow":true}');
     const tools = new Set<string>(), sections: Record<string, string | null> = {};
     for (const m of transcript.messages) if (m.role === "system") {
       Object.assign(sections, m.sections);

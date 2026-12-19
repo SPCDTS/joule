@@ -4,6 +4,14 @@ import { Type } from "typebox";
 import { parseMemoryTime } from "../memory/types";
 import { redactInPlace } from "../shared/redact";
 import type { MindDO } from "./do";
+import {
+  MIND_MEMORY_TEXT_MAX,
+  MIND_OWNER_PREFS_MAX,
+  MIND_OWNER_SUMMARY_MAX,
+  MIND_SELF_BOUNDARIES_MAX,
+  MIND_SELF_PERSONA_MAX,
+  MIND_SELF_STYLE_MAX,
+} from "./types";
 
 const strict = { additionalProperties: false } as const;
 const json = (v: unknown) => ({ output: [{ type: "text" as const, text: JSON.stringify(v) }] });
@@ -11,14 +19,27 @@ const err = (msg: string) => ({ isError: true as const, output: [{ type: "text" 
 
 export type MindOwnerCaller = { thread: string; actor: string; interactive: boolean };
 export type MindExternalCaller = { thread: string; channel: "qq" | "email"; senderId: string; senderLabel: string; mailbox?: string; mailId?: string; subject?: string };
-
 export type MindRecallCaller = { mode: "owner" } | { mode: "external"; channel: "qq" | "email"; senderId: string };
+export type MindAuditFn = (kind: "memory_recall" | "memory_write", detail: Record<string, unknown>) => Promise<unknown>;
+export type ExternalOutboundPrivacyGuard = (caller: MindExternalCaller, draftText: string, api: ToolExecutionApi, ctx: Context) => Promise<{ allow: true } | { allow: false; reason: string }>;
+
+const KindSchema = Type.Union([
+  Type.Literal("fact"),
+  Type.Literal("preference"),
+  Type.Literal("rule"),
+  Type.Literal("episode"),
+]);
 
 export function createMindOwnerTools(
   mind: () => DurableObjectStub<MindDO>,
   allowed: (api: ToolExecutionApi, ctx: Context) => Promise<MindOwnerCaller | undefined>,
   recallCaller?: (api: ToolExecutionApi, ctx: Context) => Promise<MindRecallCaller | undefined>,
+  audit?: MindAuditFn,
 ) {
+  const recordAudit = (kind: "memory_recall" | "memory_write", detail: Record<string, unknown>) => {
+    if (!audit) return;
+    void Promise.resolve(audit(kind, detail)).catch(() => {});
+  };
   const guard = async (api: ToolExecutionApi, ctx: Context) => {
     const c = await allowed(api, ctx);
     if (!c) throw new Error("mind_denied");
@@ -28,36 +49,63 @@ export function createMindOwnerTools(
     defineTool({
       name: "mind_remember",
       replay: "unsafe", callers: ["tools"] as const,
-      description: "向 Joule 统一大脑 MindDO 写入分级记忆（owner_private / shared_with_person / public_self）。",
+      description: "写入或更新 MindDO 分级记忆（支持 kind 分类、传 id 原地修改、或传 supersedesId 替代旧记忆且不触发永久禁抽墓碑）。",
       parameters: Type.Object({
-        text: Type.String({ minLength: 1, maxLength: 2000 }),
+        id: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
+        text: Type.String({ minLength: 1, maxLength: MIND_MEMORY_TEXT_MAX }),
         domain: Type.Union([Type.Literal("self"), Type.Literal("owner"), Type.Literal("person"), Type.Literal("world"), Type.Literal("project")]),
+        kind: Type.Optional(KindSchema),
         visibility: Type.Optional(Type.Union([Type.Literal("owner_private"), Type.Literal("shared_with_person"), Type.Literal("public_self")])),
         personId: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
+        supersedesId: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
       }, strict),
       execute: async (args, api, ctx) => {
         try {
           const caller = await guard(api, ctx);
-          return json(await mind().remember({
+          const visibility = args.visibility ?? (args.personId ? "shared_with_person" : "owner_private");
+          if (args.id) {
+            const updated = await mind().updateMemory(args.id, {
+              text: args.text,
+              domain: args.domain,
+              visibility,
+              ...(args.kind ? { kind: args.kind } : {}),
+              ...(args.personId !== undefined ? { subjectPersonId: args.personId } : {}),
+            });
+            if (!updated) throw new Error("mind_memory_not_found");
+            recordAudit("memory_write", { result: "ok", tool: "mind_remember", op: "update", domain: updated.domain, visibility: updated.visibility, kind: updated.kind });
+            return json(updated);
+          }
+          const created = await mind().remember({
             domain: args.domain,
-            visibility: args.visibility ?? (args.personId ? "shared_with_person" : "owner_private"),
+            visibility,
             trust: "owner_direct",
+            kind: args.kind ?? "fact",
             text: args.text,
             subjectPersonId: args.personId ?? null,
             sourceThread: caller.thread,
             author: caller.actor,
-          }));
-        } catch (e) { return err(e instanceof Error ? e.message : "mind_failed"); }
+            ...(args.supersedesId ? { supersedesId: args.supersedesId } : {}),
+          });
+          recordAudit("memory_write", { result: "ok", tool: "mind_remember", op: "create", domain: created.domain, visibility: created.visibility, kind: created.kind });
+          return json(created);
+        } catch (e) {
+          const msg = e instanceof Error ? e.message : "mind_failed";
+          recordAudit("memory_write", { result: "error", tool: "mind_remember", error: msg });
+          return err(msg);
+        }
       },
     }),
     defineTool({
       name: "mind_recall",
       replay: "safe", callers: ["model", "tools"] as const,
-      description: "在 Joule 统一大脑 MindDO 中检索记忆，可按 domain 或 personId 过滤。",
+      description: "在 MindDO 中检索记忆（支持按联系人姓名或渠道账号自动关联外部观察记忆，传 includeHistory=true 可一并检索已演进替代的历史事实）。",
       parameters: Type.Object({
         query: Type.Optional(Type.String({ maxLength: 500 })),
         domain: Type.Optional(Type.Union([Type.Literal("self"), Type.Literal("owner"), Type.Literal("person"), Type.Literal("world"), Type.Literal("project"), Type.Literal("commitment")])),
         personId: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
+        includeExternal: Type.Optional(Type.Boolean()),
+        includeHistory: Type.Optional(Type.Boolean()),
+        limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 50 })),
       }, strict),
       execute: async (args, api, ctx) => {
         try {
@@ -65,34 +113,99 @@ export function createMindOwnerTools(
             const rc = await recallCaller(api, ctx);
             if (!rc) throw new Error("mind_denied");
             if (rc.mode === "external") {
-              return json(await mind().searchExternalMemories({ channel: rc.channel, senderId: rc.senderId, query: args.query, domain: args.domain }));
+              const rows = await mind().searchExternalMemories({ channel: rc.channel, senderId: rc.senderId, query: args.query, domain: args.domain, limit: args.limit });
+              recordAudit("memory_recall", { result: "ok", tool: "mind_recall", mode: "external", count: rows.length });
+              return json(rows);
             }
           } else {
             await guard(api, ctx);
           }
-          return json(await mind().searchMemories({ query: args.query, domain: args.domain, personId: args.personId, includeExternalUnverified: Boolean(args.personId) }));
-        } catch (e) { return err(e instanceof Error ? e.message : "mind_failed"); }
+          const rows = await mind().searchMemories({
+            query: args.query,
+            domain: args.domain,
+            personId: args.personId,
+            includeExternalUnverified: args.includeExternal ?? true,
+            includeHistory: args.includeHistory,
+            limit: args.limit,
+          });
+          recordAudit("memory_recall", { result: "ok", tool: "mind_recall", mode: "owner", ...(args.domain ? { domain: args.domain } : {}), count: rows.length });
+          return json(rows);
+        } catch (e) {
+          const msg = e instanceof Error ? e.message : "mind_failed";
+          recordAudit("memory_recall", { result: "error", tool: "mind_recall", error: msg });
+          return err(msg);
+        }
       },
     }),
     defineTool({
       name: "mind_forget",
       replay: "unsafe", callers: ["tools"] as const,
-      description: "将 MindDO 中的某条记忆标记为 forgotten。",
+      description: "将 MindDO 中的记忆标记为手动遗忘（支持完整 UUID 或 8 位短 ID 前缀；自动阻止后台重抽并在下次整理时脱离旧画像重算）。",
       parameters: Type.Object({ id: Type.String({ minLength: 1, maxLength: 64 }) }, strict),
       execute: async (args, api, ctx) => {
         try {
           await guard(api, ctx);
-          return json({ ok: await mind().forgetMemory(args.id) });
-        } catch (e) { return err(e instanceof Error ? e.message : "mind_failed"); }
+          const ok = await mind().forgetMemory(args.id);
+          recordAudit("memory_write", { result: "ok", tool: "mind_forget", ok });
+          return json({ ok });
+        } catch (e) {
+          const msg = e instanceof Error ? e.message : "mind_failed";
+          recordAudit("memory_write", { result: "error", tool: "mind_forget", error: msg });
+          return err(msg);
+        }
+      },
+    }),
+    defineTool({
+      name: "mind_profile",
+      replay: "unsafe", callers: ["tools"] as const,
+      description: "读取或更新 MindDO 自我设定（self_identity）与主人画像偏好（owner_profile）；修改仅限主人交互回合。",
+      parameters: Type.Object({
+        action: Type.Union([Type.Literal("get"), Type.Literal("update_self"), Type.Literal("update_owner")]),
+        name: Type.Optional(Type.String({ maxLength: 80 })),
+        persona: Type.Optional(Type.String({ maxLength: MIND_SELF_PERSONA_MAX })),
+        boundaries: Type.Optional(Type.String({ maxLength: MIND_SELF_BOUNDARIES_MAX })),
+        style: Type.Optional(Type.String({ maxLength: MIND_SELF_STYLE_MAX })),
+        summary: Type.Optional(Type.String({ maxLength: MIND_OWNER_SUMMARY_MAX })),
+        preferences: Type.Optional(Type.String({ maxLength: MIND_OWNER_PREFS_MAX })),
+      }, strict),
+      execute: async (args, api, ctx) => {
+        try {
+          const caller = await guard(api, ctx);
+          if (args.action === "get") {
+            const [self, owner] = await Promise.all([mind().getSelf(), mind().getOwnerProfile()]);
+            return json({ self, owner });
+          }
+          if (!caller.interactive) throw new Error("mind_profile_requires_owner_interactive");
+          if (args.action === "update_self") {
+            const self = await mind().updateSelf({ name: args.name, persona: args.persona, boundaries: args.boundaries, style: args.style });
+            recordAudit("memory_write", { result: "ok", tool: "mind_profile", op: "update_self" });
+            return json(self);
+          }
+          const owner = await mind().updateOwnerProfile({ summary: args.summary, preferences: args.preferences });
+          recordAudit("memory_write", { result: "ok", tool: "mind_profile", op: "update_owner" });
+          return json(owner);
+        } catch (e) {
+          const msg = e instanceof Error ? e.message : "mind_failed";
+          recordAudit("memory_write", { result: "error", tool: "mind_profile", error: msg });
+          return err(msg);
+        }
       },
     }),
     defineTool({
       name: "mind_person",
       replay: "unsafe", callers: ["tools"] as const,
-      description: "管理 MindDO 联系人与跨渠道身份映射（QQ / 邮箱 / GitHub）。",
+      description: "管理 MindDO 联系人与跨渠道身份映射（list / upsert / link / unlink / merge / delete）。",
       parameters: Type.Object({
-        action: Type.Union([Type.Literal("list"), Type.Literal("upsert"), Type.Literal("link")]),
+        action: Type.Union([
+          Type.Literal("list"),
+          Type.Literal("upsert"),
+          Type.Literal("link"),
+          Type.Literal("unlink"),
+          Type.Literal("merge"),
+          Type.Literal("delete"),
+        ]),
         id: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
+        targetPersonId: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
         displayName: Type.Optional(Type.String({ minLength: 1, maxLength: 120 })),
         relationship: Type.Optional(Type.String({ maxLength: 120 })),
         notes: Type.Optional(Type.String({ maxLength: 2000 })),
@@ -105,45 +218,99 @@ export function createMindOwnerTools(
           if (args.action === "list") return json(await mind().listPeople());
           if (args.action === "link") {
             if (!args.id || !args.channel || !args.externalId) throw new Error("mind_invalid_person_link");
-            return json(await mind().linkIdentity(args.id, args.channel, args.externalId));
+            const res = await mind().linkIdentity(args.id, args.channel, args.externalId);
+            recordAudit("memory_write", { result: "ok", tool: "mind_person", op: "link" });
+            return json(res);
+          }
+          if (args.action === "unlink") {
+            if (!args.id || !args.channel || !args.externalId) throw new Error("mind_invalid_person_unlink");
+            const ok = await mind().unlinkIdentity(args.id, args.channel, args.externalId);
+            recordAudit("memory_write", { result: "ok", tool: "mind_person", op: "unlink", ok });
+            return json({ ok });
+          }
+          if (args.action === "delete") {
+            if (!args.id) throw new Error("mind_id_required");
+            const ok = await mind().deletePerson(args.id);
+            recordAudit("memory_write", { result: "ok", tool: "mind_person", op: "delete", ok });
+            return json({ ok });
+          }
+          if (args.action === "merge") {
+            if (!args.id || !args.targetPersonId) throw new Error("mind_invalid_person_merge");
+            const merged = await mind().mergePeople(args.id, args.targetPersonId);
+            recordAudit("memory_write", { result: "ok", tool: "mind_person", op: "merge" });
+            return json(merged);
           }
           if (!args.displayName) throw new Error("mind_display_name_required");
-          return json(await mind().upsertPerson({ id: args.id, displayName: args.displayName, relationship: args.relationship, notes: args.notes, channel: args.channel, externalId: args.externalId }));
-        } catch (e) { return err(e instanceof Error ? e.message : "mind_failed"); }
+          const saved = await mind().upsertPerson({ id: args.id, displayName: args.displayName, relationship: args.relationship, notes: args.notes, channel: args.channel, externalId: args.externalId });
+          recordAudit("memory_write", { result: "ok", tool: "mind_person", op: "upsert" });
+          return json(saved);
+        } catch (e) {
+          const msg = e instanceof Error ? e.message : "mind_failed";
+          recordAudit("memory_write", { result: "error", tool: "mind_person", error: msg });
+          return err(msg);
+        }
       },
     }),
     defineTool({
       name: "mind_commitment",
       replay: "unsafe", callers: ["tools"] as const,
-      description: "管理 MindDO 跨会话承诺/待办（创建、列表、完成、取消）。",
+      description: "管理 MindDO 承诺与待办（list / create / update / complete / cancel / reopen；id 支持完整 UUID 或上下文中的 #8位短ID）。",
       parameters: Type.Object({
-        action: Type.Union([Type.Literal("list"), Type.Literal("create"), Type.Literal("complete"), Type.Literal("cancel")]),
+        action: Type.Union([
+          Type.Literal("list"),
+          Type.Literal("create"),
+          Type.Literal("update"),
+          Type.Literal("complete"),
+          Type.Literal("cancel"),
+          Type.Literal("reopen"),
+        ]),
         id: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
         title: Type.Optional(Type.String({ minLength: 1, maxLength: 240 })),
         detail: Type.Optional(Type.String({ maxLength: 2000 })),
         dueAt: Type.Optional(Type.String({ maxLength: 64 })),
         personId: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
+        status: Type.Optional(Type.Union([Type.Literal("active"), Type.Literal("done"), Type.Literal("cancelled")])),
       }, strict),
       execute: async (args, api, ctx) => {
         try {
           const caller = await guard(api, ctx);
-          if (args.action === "list") return json(await mind().listCommitments("active"));
+          if (args.action === "list") return json(await mind().listCommitments(args.status ?? "active"));
           if (args.action === "create") {
             if (!args.title) throw new Error("mind_title_required");
             const dueMs = args.dueAt ? parseMemoryTime(args.dueAt, "dueAt") * 1000 : null;
-            return json(await mind().createCommitment({ title: args.title, detail: args.detail, dueAt: dueMs, thread: caller.thread, personId: args.personId ?? null }));
+            const created = await mind().createCommitment({ title: args.title, detail: args.detail, dueAt: dueMs, thread: caller.thread, personId: args.personId ?? null });
+            recordAudit("memory_write", { result: "ok", tool: "mind_commitment", op: "create" });
+            return json(created);
           }
           if (!args.id) throw new Error("mind_id_required");
-          const row = await mind().updateCommitmentStatus(args.id, args.action === "complete" ? "done" : "cancelled");
+          if (args.action === "update") {
+            const duePatch = args.dueAt === undefined ? undefined : args.dueAt === "" ? null : parseMemoryTime(args.dueAt, "dueAt") * 1000;
+            const row = await mind().updateCommitment(args.id, {
+              ...(args.title !== undefined ? { title: args.title } : {}),
+              ...(args.detail !== undefined ? { detail: args.detail } : {}),
+              ...(duePatch !== undefined ? { dueAt: duePatch } : {}),
+              ...(args.status !== undefined ? { status: args.status } : {}),
+            });
+            if (!row) throw new Error("mind_commitment_not_found");
+            recordAudit("memory_write", { result: "ok", tool: "mind_commitment", op: "update" });
+            return json(row);
+          }
+          const targetStatus = args.action === "complete" ? "done" : args.action === "reopen" ? "active" : "cancelled";
+          const row = await mind().updateCommitmentStatus(args.id, targetStatus);
           if (!row) throw new Error("mind_commitment_not_found");
+          recordAudit("memory_write", { result: "ok", tool: "mind_commitment", op: args.action });
           return json(row);
-        } catch (e) { return err(e instanceof Error ? e.message : "mind_failed"); }
+        } catch (e) {
+          const msg = e instanceof Error ? e.message : "mind_failed";
+          recordAudit("memory_write", { result: "error", tool: "mind_commitment", error: msg });
+          return err(msg);
+        }
       },
     }),
     defineTool({
       name: "mind_inbox",
       replay: "unsafe", callers: ["tools"] as const,
-      description: "查看并确认/忽略来自外部对话转达给主人的外部收件箱消息。",
+      description: "查看并确认/忽略外部对话转达给主人的外部收件箱消息（id 支持完整 UUID 或 #8位短ID）。",
       parameters: Type.Object({
         action: Type.Union([Type.Literal("list"), Type.Literal("ack"), Type.Literal("dismiss")]),
         id: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
@@ -155,8 +322,13 @@ export function createMindOwnerTools(
           if (!args.id) throw new Error("mind_id_required");
           const item = await mind().decideInbox(args.id, args.action === "ack" ? "acked" : "dismissed");
           if (!item) throw new Error("mind_inbox_not_found");
+          recordAudit("memory_write", { result: "ok", tool: "mind_inbox", op: args.action });
           return json(item);
-        } catch (e) { return err(e instanceof Error ? e.message : "mind_failed"); }
+        } catch (e) {
+          const msg = e instanceof Error ? e.message : "mind_failed";
+          recordAudit("memory_write", { result: "error", tool: "mind_inbox", error: msg });
+          return err(msg);
+        }
       },
     }),
     defineTool({
@@ -215,11 +387,12 @@ export function createMindExtension(
   mind: () => DurableObjectStub<MindDO>,
   allowed: (api: ToolExecutionApi, ctx: Context) => Promise<MindOwnerCaller | undefined>,
   recallCaller?: (api: ToolExecutionApi, ctx: Context) => Promise<MindRecallCaller | undefined>,
+  audit?: MindAuditFn,
 ) {
   return defineExtension({
     name: "cs.mind",
-    namespace: { name: "mind", description: "MindDO unified memory, people, commitments, inbox, and Tier 2 proposals" },
-    tools: createMindOwnerTools(mind, allowed, recallCaller),
+    namespace: { name: "mind", description: "MindDO unified memory, profile, people, commitments, inbox, and Tier 2 proposals" },
+    tools: createMindOwnerTools(mind, allowed, recallCaller, audit),
   });
 }
 
@@ -229,7 +402,13 @@ export function createMindExternalTools(
   mind: () => DurableObjectStub<MindDO>,
   externalCaller: (api: ToolExecutionApi, ctx: Context) => Promise<MindExternalCaller | undefined>,
   sendThreadMail?: MailReplySender,
+  audit?: MindAuditFn,
+  checkPrivacy?: ExternalOutboundPrivacyGuard,
 ) {
+  const recordAudit = (detail: Record<string, unknown>) => {
+    if (!audit) return;
+    void Promise.resolve(audit("memory_write", detail)).catch(() => {});
+  };
   return [
     defineTool({
       name: "external_action",
@@ -253,11 +432,13 @@ export function createMindExternalTools(
               domain: "person",
               visibility: "shared_with_person",
               trust: "external_unverified",
+              kind: "fact",
               text: args.text,
               subjectPersonId: person.id,
               sourceThread: caller.thread,
               author: `${caller.channel}:${caller.senderId}`,
             });
+            recordAudit({ result: "ok", tool: "external_action", op: "note" });
             return json({ status: "noted", id: rec.id, personId: person.id });
           }
           if (args.action === "relay") {
@@ -269,6 +450,7 @@ export function createMindExternalTools(
               senderLabel: caller.senderLabel,
               summary: args.summary,
             });
+            recordAudit({ result: "ok", tool: "external_action", op: "relay" });
             return json({ status: "queued_for_owner", id: item.id });
           }
           if (!sendThreadMail || caller.channel !== "email" || !caller.mailbox || !caller.senderId) throw new Error("mail_thread_reply_denied");
@@ -276,6 +458,12 @@ export function createMindExternalTools(
           const clean = redactInPlace(args.text).text;
           const rawSubj = args.subject?.trim() || (caller.subject ? `Re: ${caller.subject.replace(/^re:\s*/i, "")}` : "Re: 消息回复");
           const subj = redactInPlace(rawSubj).text.slice(0, 300);
+          if (checkPrivacy) {
+            const verdict = await checkPrivacy(caller, `${subj}\n${clean}`, api, ctx);
+            if (!verdict.allow) {
+              return err(`privacy_guard_blocked: 待发送邮件内容疑似包含主人非公开私密信息（${verdict.reason}），已拦截发送；请仅基于公开信息与来信人本人上下文重新组织得体回复。`);
+            }
+          }
           const res = await sendThreadMail({
             from: caller.mailbox,
             to: caller.senderId,
@@ -295,7 +483,9 @@ export function createMindExternalTools(
           } catch {}
           return json({ status: res.status, id: res.id });
         } catch (e) {
-          return err(e instanceof Error ? e.message : args.action === "mail_reply" ? "mail_reply_failed" : "mind_failed");
+          const msg = e instanceof Error ? e.message : args.action === "mail_reply" ? "mail_reply_failed" : "mind_failed";
+          if (args.action !== "mail_reply") recordAudit({ result: "error", tool: "external_action", op: args.action, error: msg });
+          return err(msg);
         }
       },
     }),

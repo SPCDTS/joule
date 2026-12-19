@@ -1,6 +1,7 @@
 import type { Provider } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall, type FauxResponseFactory } from "@earendil-works/pi-ai/providers/faux";
 import type { ProviderSpec } from "../../src/models";
+import { isOutboundPrivacyGuardPrompt } from "../../src/mind/privacy-guard";
 import { stripTurnContext } from "../../src/prompt";
 
 const shellQuote = (value: string): string => "'" + value.replaceAll("'", "'\\''") + "'";
@@ -27,6 +28,7 @@ function echoProvider(): Provider {
       }
     }
     const rawUser = lastUserIndex >= 0 ? extractText(messages[lastUserIndex]?.content) : "";
+    if (isOutboundPrivacyGuardPrompt(rawUser)) return fauxAssistantMessage('{"allow":true}');
     const text = stripTurnContext(rawUser);
     const turnTail = lastUserIndex >= 0 ? messages.slice(lastUserIndex + 1) : [];
     const lastAfterUser = turnTail.at(-1);

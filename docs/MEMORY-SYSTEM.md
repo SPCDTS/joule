@@ -1,23 +1,32 @@
 # 记忆系统设计
 
-Joule 采用全局单例 `MindDO` 作为唯一长期记忆与认知事实源；管理台与所有 `ThreadDO("owner")` 回合均直接读写 `MindDO`，不再保留独立会话的旧版分片记忆表。
+Joule 采用全局单例 `MindDO` 作为唯一长期记忆与认知事实源。管理台与所有 `ThreadDO("owner")` 回合均直接读写 `MindDO`，不再维护分会话的独立记忆表。
 
 ## 1. 统一大脑 MindDO 与存储检索
 
-- **数据结构**：`MindDO`（`workers/src/mind/`）维护 `self_identity`（自我名字、设定、边界与表达风格）、`owner_profile`（主人概况与偏好，含 4 KiB 核心画像正文）、`people` 与 `person_identities`（跨 QQ / 邮箱 / GitHub / Web 联系人图谱）、`memories`（按领域 `domain` 与可见性分类存储）、`commitments`（支持 `active` / `done` / `cancelled` 状态并可带 `due_at`）、`external_inbox`（外部来信与汇报分诊队列）以及 `action_proposals`（Tier 2 动作审批单）。
+- **数据结构**：`MindDO`（`workers/src/mind/`）维护以下核心表：
+  - `self_identity`：自我名字、统一自我人格（投影上限 `2,400` 字）、行为边界（`1,000` 字）与表达风格（`600` 字），全通道共用同一份自我认知。
+  - `owner_profile`：夜间合成的主人摘要（上限 `2,500` 字，UTF-8 `4 KiB`，仅保留协作角色、技术关注与工作习惯，排除具体住址、财务金额与私人账号细节）与独立常驻的显式偏好约束（上限 `1,500` 字，不被夜间合成覆盖）。
+  - `people` 与 `person_identities`：跨 QQ、邮箱、GitHub 与 Web 的联系人档案及多通道身份绑定，支持新增、修改、解绑通道标识、合并重复档案与删除清理。
+  - `memories`：统一存储四类标准 `kind`（`fact`、`preference`、`rule`、`episode`），按 6 个业务领域 `domain`（`self`、`owner`、`person`、`world`、`project`、`commitment`）与三级可见性隔离存储，并通过 `forgotten_reason` 区分手动遗忘墓碑（`manual`）、演进替代（`superseded`）、语义合并（`merged`）与去重归档（`duplicate`）。
+  - `commitments`：独立承诺与待办表，支持 `active`、`done`、`cancelled` 状态与可选截止时间 `due_at`，按归一化标题自动合并同作用域活跃待办，并支持完整 UUID 或上下文中的 8 位短 ID 前缀（`#1eb9dcab`）更新、办结、取消与重开。
+  - `external_inbox` 与 `action_proposals`：外部通道转达收件箱（同样支持 8 位短 ID 确认或忽略）与 Tier 2 高风险动作审批单。
+  - `mind_meta`：记录遗忘或订正 `owner_private` 记忆后的 `profile_rebuild_needed` 重算标记；`MindDO.overview()` 直接在 SQL 层聚合活跃记忆按 `domain`、`visibility` 与 `kind` 的精确分布。
 - **分级可见性与信任级别**：
-  - `visibility` 分为 `owner_private`（仅主人与自主工作回合可见）、`shared_with_person`（在与对应绑定联系人的外部对话及主人上下文中投影）与 `public_self`（Joule 对外公开的身份设定）。
+  - `visibility` 分为 `owner_private`（仅主人与后台自主回合可见）、`shared_with_person`（仅在与对应绑定联系人的外部对话及主人检索中可见）与 `public_self`（Joule 对外公开的身份设定）。
   - `trust` 分为 `owner_direct`、`joule_verified` 与 `external_unverified`（外部通道记录的未核实观察）。
-- **去重、取代与遗忘抑制**：按 `(domain, visibility, subject_person_id, 规整正文)` 对有效（`active`）记忆精确去重（折叠大小写、全半角、空白与句子标点差异，保留 `+`/`-`/`−` 正负号及数学、货币、单位等语义符号）。创建写入（`MindDO.remember`）遇到同范围有效条目时返回已有条目并按需合并 `author` 与 `supersedesId`；管理台编辑（`PUT /admin/mind/memories/:id`）与恢复（`POST /admin/mind/memories/:id/restore`）若会与同范围已有有效条目重复则返回 `409`（`mind_memory_conflict`）。被软删除（`forgotten`）的同指纹条目会阻止后台 `extractor` 再次写入，显式新建仍可创建新有效条目。
-- **中文分词检索与凭据拦截**：使用 `Intl.Segmenter` 结合虚词切分做字面与关键词混合打分（`segmentQueryTokens`），在 `MindDO` 中维护 NFKC 小写规整正文并在 SQL 层先过滤全库候选（结合精确短语优先、词频 IDF 加权与高频公共词溢出分项召回，避免超过 300 条后漏召回旧记录），同时给予显式来源加权；所有记忆与画像写入口均经 `containsSecret()` 拦截凭据与 Token。
+- **去重、演进替代与手动墓碑隔离**：按 `(domain, visibility, subject_person_id, 规整正文)` 对有效（`active`）记忆精确去重（折叠大小写、全半角、空白与句子标点差异，保留 `+`/`-`/`−` 正负号及数学、货币、单位等语义符号）。写入遇到同范围有效条目时返回已有条目并按需升级 `author`、应用 `supersedesId`。管理台编辑（`PUT /admin/mind/memories/:id`）与恢复（`POST /admin/mind/memories/:id/restore`）若与同范围有效条目冲突则返回 `409`（`mind_memory_conflict`）。仅手动遗忘（`forgotten_reason = 'manual'`）作为永久防重抽墓碑拦截后台 `extractor`；因状态演进替代（`superseded`）或语义合并（`merged`）退出的历史条目不会拉黑日后状态迁回时的合法抽取，且可通过 `mind_recall(includeHistory=true)` 追溯。
+- **中文分词、联系人姓名关联检索与凭据拦截**：使用 `Intl.Segmenter` 结合虚词切分做字面与关键词 IDF 加权打分（`segmentQueryTokens`），维护 NFKC 小写规整列 `text_norm` 并支持超过 300 条后的罕见词溢出分项召回。主人调用 `mind_recall` 时会自动匹配 `people` 姓名与渠道账号，将对应联系人的 `shared_with_person`（含 `external_unverified`）观察记忆纳入相关性排序，无需预先反查联系人 UUID。所有记忆、画像、联系人备注与承诺写入口均经 `containsSecret()` 拦截凭据与 Token。
 
-## 2. 上下文投影、工具与自动化维护
+## 2. 上下文差异投影、工具与自动化维护
 
-- **信息墙投影（Context Projection）**：`workers/src/mind/projection.ts` 按每轮来访者域构建隔离的 `<turn-context>` 段落：
-  - 主人交互与自主回合（`kind: "owner"`）注入 `mind-self`、`mind-owner`、`mind-memory`、`mind-commitments` 与待处理 `external-inbox`。
-  - 外部受限回合（非主人私聊、群聊与来信，`kind: "external"`）仅注入公开自我设定、当前联系人的 `<mind-person>`（含称呼、关系与经凭据脱敏的画像备注 `notes`）及该发送方的 `shared_with_person` 记忆，严禁投影 `commitments`、`owner_private` 记忆与主人敏感画像；管理台「记忆 → 大脑」的联系人图谱支持行内编辑联系人画像与备注。
-- **静态挂载与回合级权限**：所有会话均在 `ThreadDO("owner")` 内保持 11 个固定顶层工具以稳定前缀缓存：
-  - `owner` 与启用记忆权限的 `autonomous` 回合可直接调用 `mind_recall` 只读检索，并在 `codemode`（`mind` 命名空间）调用 `mind_remember`、`mind_forget`、`mind_person`、`mind_commitment`、`mind_inbox`、`propose_action`、`proposal_list` 与 `proposal_decide`（其中 `proposal_decide` 仅限 `owner` 交互；子 agent 通过父线程只读 `mind_recall`）；`self_identity` 与 `owner_profile` 通过管理台 `PUT /admin/mind/{self,owner}` 维护。
-  - `external` 外部回合永久锁定 `mind_write` 与 `mind_admin`：仅可通过 `external_action(action="note")` 记入 `external_unverified` 观察与 `external_action(action="relay")` 转交主人；白名单 QQ 启用 `mind_recall` 时由 `MindDO.searchExternalMemories` 在 SQL 层过滤仅返回 `public_self` 与对当前发送者可见的 `shared_with_person` 条目；外部邮箱来信回合额外允许 `external_action(action="mail_reply")`。
-- **后台自动抽取（主人直接消息与外部 QQ 联系人分轨）**：`ThreadDO("owner")` 回合 `settle()` 时将主人直接发送的消息（管理台 Web 或 `QQ_OWNER` 私聊）以及非主人 QQ 会话消息（排除外部邮箱来信与主人在群聊中的发言）入队 `extract_queue`（上限 50，共享每日 200 次预算）。`alarm()` 异步抽取时，主人直接消息校验来源与 `confidence >= 0.6` 后写入 `owner_private`（`joule_verified`）；外部 QQ 消息（有效正文满 6 字）仅提取 `preference` 与 `fact`，且必须满足 `confidence >= 0.7` 与逐字 `quote` 原文核验后方按发言者绑定联系人并写入 `domain="person"`、`visibility="shared_with_person"`、`trust="external_unverified"`（每回合最多 3 条，`supersedes` 仅限取代同一联系人的非显式自动抽取条目）。
-- **夜间整理与到期承诺闹钟**：每日 UTC 19:30（北京 03:30）由 `owner` 按三步执行整理，也支持通过管理台 `POST /admin/mind/consolidate` 手动触发并写入 `memory_consolidate` 审计事件。第一步执行 `dedupMemories()` 做精确规整去重。第二步执行 `semanticConsolidateMemories()` 开展语义整理：先核对有效记忆签名与水位并在无变化或无相似候选时零模型调用跳过，再按 `(domain, visibility, subject_person_id)` 分桶以词元与字符 n-gram 相似度构造限额候选簇（单次最多 12 簇、每簇至多 6 条、提示词上限 24,000 字节并优先覆盖近期变更条目）；模型输出经严格 JSON 与服务端规则校验，仅允许 `duplicate` 语义重复合并与 `supersede` 新事实替代旧事实（强制要求 `keepId` 更新时间不早于被替代条目），其余不确定或正负对比读数一律保留共存；所有非 `extractor` 来源记忆（包含管理台录入、编辑、恢复以及主人显式保存的条目，其中管理台恢复会将原 `extractor` 来源转为 `dashboard`）均受保护，不会被 `extractor` 条目替代或遗忘；淘汰条目统一软遗忘为 `status = 'forgotten'` 并在 `MindDO` 事务内二次校验有效性与同作用域约束，遇到超时或模型异常时仅记录 `semantic` 降级状态，不阻塞后续画像合成。第三步执行 `synthesizeMindProfile()` 按至少 5 条有效记忆合成更新 `MindDO` 主人画像并支持超长二次压缩。`MindDO.alarm()` 在 `commitments.due_at` 到期后自动向 `ThreadDO("owner")` 派发自主提醒或跟进回合。
+- **按人出场差异冻结、LLM 自主检索与出站隐私安检**：
+  - `MindDO.projectContext()` 与 `workers/src/mind/projection.ts` 不对用户原话做机械关键词硬塞：主人视图被动 `<mind-memory>` 仅选取常驻 `rule`、显式 `preference` 与上次画像合成（`owner.updatedAt`）后的当日新增非 `episode` 记忆，并附一行全库分域条数索引，历史事实、项目细节与情景日志全部交由模型按意图主动调用 `mind_recall` 检索。
+  - `workers/src/thread/turn-context.ts` 在单一 `ThreadDO("owner")` 连续会话内按发言者身份（`speakerKeyOfRow`）执行**只增不改差异冻结**：活跃窗口首轮锚定统一的 `mind-self`，主人首次发言锚定 `mind-owner`、`mind-commitments`、`external-inbox` 与上述基线 `mind-memory`，后续同窗口回合保持历史原文不动以 100% 命中提示词前缀缓存，仅在画像、承诺或收件箱变更时追加增量（清零时写入一次性清空提示）。
+  - 当切换到外部人员开启新回合时，系统按 `(channel, senderId)` 确定性识别联系人并注入该发言者的 `<mind-person>`（经脱敏）及其名下 `shared_with_person` 专属记忆（上限 6 条，超出提示按需调用 `mind_recall`），同一外部联系人连续发言不重复注入，绝不投影 `owner_private` 记忆、主人画像、活跃承诺或外部收件箱。
+  - 外部通道调用 `send_message` 或 `external_action(action="mail_reply")` 真正出站前，除执行 `redactInPlace` 凭据脱敏外，还经 `workers/src/mind/privacy-guard.ts` 执行**无历史上下文的出站隐私安检**（先做高特异私密原文重叠速查，再由独立背景模型对照主人私密红线与当前发言者白名单做语义判定，审计记录 `privacy_guard`），一旦检出透露主人非公开画像、待办、收件箱或近期私聊内容即返回 `privacy_guard_blocked` 拦截重回。
+- **静态挂载、回合级权限与审计**：所有会话均在 `ThreadDO("owner")` 内保持 11 个固定顶层工具以稳定前缀缓存，记忆检索与写入均记录 `memory_recall` 与 `memory_write` 线程审计事件：
+  - `owner` 与启用记忆权限的 `autonomous` 回合可直接调用顶层 `mind_recall`（支持 `includeExternal` 与 `includeHistory`），并在 `codemode`（`mind` 命名空间）调用 `mind_remember`（支持 `kind`、传 `id` 原地修改、或传 `supersedesId` 替代旧条目）、`mind_forget`、`mind_profile`（读取自我设定与主人画像，修改仅限主人交互回合）、`mind_person`（`list` / `upsert` / `link` / `unlink` / `merge` / `delete`）、`mind_commitment`（`list` / `create` / `update` / `complete` / `cancel` / `reopen`）、`mind_inbox`、`propose_action`、`proposal_list` 与 `proposal_decide`。
+  - `external` 外部回合永久锁定 `mind_write` 与 `mind_admin`：仅可通过 `external_action(action="note")` 记入 `external_unverified` 观察、`external_action(action="relay")` 转交主人收件箱，以及在外部邮箱来信回合调用 `external_action(action="mail_reply")` 原路回信。
+- **后台自动抽取（主人直连与外部 QQ 联系人分轨）**：`ThreadDO("owner")` 回合落定时将主人直连消息（管理台 Web 或 `QQ_OWNER` 私聊）以及非主人 QQ 会话消息（排除外部来信与主人在群聊中的发言）入队 `extract_queue`（上限 50，共享每日 200 次预算）。主人直连消息满足 `confidence >= 0.6` 写入 `owner_private`（`joule_verified`）；外部 QQ 消息（有效正文满 6 字）仅提取 `preference` 与 `fact`，满足 `confidence >= 0.7` 与逐字 `quote` 核验后绑定发言者写入 `domain="person"`、`visibility="shared_with_person"`、`trust="external_unverified"`。
+- **夜间语义整理、互补合并与脱离旧画像重算**：每日 UTC 19:30（北京 03:30）或通过管理台 `POST /admin/mind/consolidate` 按三步执行整理并记录 `memory_consolidate` 事件。第一步 `dedupMemories()` 做精确规整去重。第二步 `semanticConsolidateMemories()` 按 `(domain, visibility, subject_person_id)` 分桶构造相似候选簇（单次最多 12 簇、每簇至多 6 条、提示词上限 24,000 字节），支持 `duplicate`（等价去重）、`merge`（仅限纯 `extractor` 互补条目合成完整 `mergedText` 并归档冗余项）与 `supersede`（新事实替代旧事实），所有显式或管理台编辑恢复的记忆均受严格保护不被 `extractor` 覆盖或遗忘。第三步 `synthesizeMindProfile()` 按规则与偏好优先顺序选取有效 `owner_private` 记忆更新 `owner_profile.summary`（保留 `owner_profile.preferences` 独立不变）；若此前发生过 `owner_private` 记忆手动遗忘、正文订正或语义替代，`MindDO` 自动携带 `profile_rebuild_needed` 标记使本次合成脱离 `<当前画像>` 纯从现存有效记忆重算，彻底清除已遗忘旧事实。`MindDO.alarm()` 在 `commitments.due_at` 到期后自动唤醒 `ThreadDO("owner")` 自主回合推进或提醒主人。

@@ -374,4 +374,120 @@ describe("admin d7-sync and api session state machine", () => {
       sync.disconnectLive();
     }
   });
+
+  it("总览直接填充六域与可见性精确计数，记忆筛选仅请求单接口，支持跨年承诺编辑重开与联系人合并解绑", async () => {
+    const due2027 = Date.UTC(2027, 0, 15, 1, 30);
+    let savedCommitmentBody: Record<string, unknown> | null = null;
+    let mergeBody: Record<string, unknown> | null = null;
+    let unlinkBody: Record<string, unknown> | null = null;
+    const mindOverviewPayload = {
+      self: { name: "Joule", persona: "独立个人助手", boundaries: "信息墙", style: "克制" },
+      owner: { summary: "工程师画像", preferences: "结论先行" },
+      counts: { people: 2, memories: 245, commitmentsActive: 1, inboxUnread: 1, proposalsPending: 2, conversations: 3 },
+      byDomain: { self: 5, owner: 80, person: 20, world: 30, project: 105, commitment: 5 },
+      byVisibility: { owner_private: 215, shared_with_person: 25, public_self: 5 },
+      byKind: { fact: 160, preference: 40, rule: 25, episode: 20 },
+    };
+    const { sync, state, calls } = setupHarness("memory", (key, init, path) => {
+      if (key === "GET /admin/health") return healthJson("a".repeat(40));
+      if (key === "GET /admin/overview") {
+        return Response.json({
+          commit: "a".repeat(40),
+          bridge: { connected: true, selfId: "10000", ignored: 0 },
+          model: { provider: "faux", id: "test" },
+          threads: [{ key: "owner", kind: "owner", stats: {} }],
+          sendRules: [],
+          mcp: [],
+          configured: {},
+          schedule: { active: 0, paused: 0 },
+          events: { held: 0 },
+          mind: mindOverviewPayload,
+        });
+      }
+      if (key === "GET /admin/mind/overview") return Response.json(mindOverviewPayload);
+      if (path.startsWith("/admin/mind/memories")) {
+        return Response.json({
+          items: [{
+            id: "m-rule-1",
+            domain: "owner",
+            visibility: "owner_private",
+            trust: "owner_direct",
+            kind: "rule",
+            text: "源码禁止写注释",
+            subjectPersonId: null,
+            sourceThread: "owner",
+            author: "dashboard",
+            status: "forgotten",
+            forgottenReason: "superseded",
+            createdAt: 1000,
+            updatedAt: 2000,
+          }],
+          page: 1,
+          total: 1,
+          limit: 10,
+        });
+      }
+      if (key === "GET /admin/mind/people") {
+        return Response.json({
+          people: [
+            { id: "p-1", displayName: "木木", relationship: "同事", notes: "", identities: [{ id: "id-1", personId: "p-1", channel: "qq", externalId: "30001", createdAt: 1 }] },
+            { id: "p-2", displayName: "木木小号", relationship: "", notes: "", identities: [] },
+          ],
+        });
+      }
+      if (key === "GET /admin/mind/commitments") {
+        return Response.json({
+          commitments: [{ id: "c-2027", title: "跨年域名续费", detail: "核对账单", status: "done", dueAt: due2027 }],
+        });
+      }
+      if (key === "GET /admin/skills") return Response.json({ skills: [] });
+      if (key === "GET /admin/skill-runtime") return Response.json({ skills: [] });
+      if (key === "GET /admin/persona") return Response.json({ text: "", revision: "r1" });
+      if (key === "PUT /admin/mind/commitments/c-2027") {
+        savedCommitmentBody = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        return Response.json({ id: "c-2027", title: "跨年域名续费", detail: "核对账单", status: "done", dueAt: due2027 });
+      }
+      if (key === "POST /admin/mind/commitments/c-2027/reopen") return Response.json({ id: "c-2027", status: "active" });
+      if (key === "DELETE /admin/mind/people/p-1/identities") {
+        unlinkBody = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        return Response.json({ ok: true });
+      }
+      if (key === "POST /admin/mind/people/merge") {
+        mergeBody = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        return Response.json({ id: "p-1", displayName: "木木" });
+      }
+      if (key === "DELETE /admin/mind/people/p-2") return Response.json({ ok: true });
+    });
+
+    try {
+      await sync.bootSession();
+      await flushAsync();
+      expect(calls.some(c => c.url.includes("limit=100"))).toBe(false);
+      expect(state.memory.overview.counts.memories).toBe(245);
+      expect(state.memory.overview.byVisibility).toEqual({ owner_private: 215, shared_with_person: 25, public_self: 5 });
+      expect(state.memory.domains.find(d => d.id === "project")?.count).toBe(105);
+      expect(state.memory.commitments[0]?.dueAt).toBe("2027-01-15 09:30");
+
+      calls.length = 0;
+      state.memory.kindFilter = "rule";
+      state.memory.statusFilter = "forgotten";
+      await sync.loadMemoryEntries();
+      expect(calls.map(c => c.key)).toEqual(["GET /admin/mind/memories?status=forgotten&page=1&limit=10&kind=rule"]);
+      expect(state.memory.items[0]?.forgottenReason).toBe("superseded");
+
+      await sync.saveCommitment({ title: "跨年域名续费", detail: "核对账单", dueAtRaw: state.memory.commitments[0]!.dueAt }, "c-2027");
+      expect(savedCommitmentBody).toEqual({ title: "跨年域名续费", detail: "核对账单", dueAt: due2027 });
+      await sync.reopenCommitment("c-2027");
+      expect(calls.some(c => c.key === "POST /admin/mind/commitments/c-2027/reopen")).toBe(true);
+
+      await sync.unlinkPersonIdentity("p-1", "qq", "30001");
+      expect(unlinkBody).toEqual({ channel: "qq", externalId: "30001" });
+      await sync.mergePerson("p-2", "p-1");
+      expect(mergeBody).toEqual({ sourceId: "p-2", targetId: "p-1" });
+      await sync.deletePerson("p-2");
+      expect(calls.some(c => c.key === "DELETE /admin/mind/people/p-2")).toBe(true);
+    } finally {
+      await sync.performLogout();
+    }
+  });
 });

@@ -472,18 +472,19 @@ const ADMIN_ROUTES: AdminRoute[] = [
     const bridge = env.BRIDGE.getByName("napcat"), owner = threadView(env, "owner"), registry = env.REGISTRY.getByName("main");
     const unavailable = () => ({ error: "unavailable" as const });
     const bridgeFallback = { connected: false, selfId: null as string | null, ignored: 0, threads: [] as string[], sendRules: [] as { scope: string; until: number }[] };
-    const [status, model, accounts, counts, schedule, events, ownerStats, ownerSandbox] = await Promise.all([
+    const [status, model, accounts, counts, schedule, events, ownerStats, ownerSandbox, mind] = await Promise.all([
       overviewCall(bridge.status(), bridgeFallback),
       overviewCall(registry.modelStatus().catch(() => ({ unavailable: "status_unavailable" })), { unavailable: "status_unavailable" }),
       overviewCall(registry.status().catch(() => []), []), overviewCall(owner.mcpToolCounts(), null),
       overviewCall(env.SCHEDULE.getByName("main").status(), unavailable()), overviewCall(env.EVENTS.getByName("main").health(), unavailable()),
       overviewCall(owner.stats().catch(unavailable), unavailable()),
       overviewCall(env.SANDBOX.getByName("owner").status(), "unavailable" as const),
+      overviewCall(env.MIND.getByName("main").overview(), null),
     ]);
     const { threads: _keys, sendRules, ...connection } = status;
     return json({ commit: env.JOULE_COMMIT, bridge: connection, model, sendRules,
       threads: [{ key: "owner", name: "主人会话", kind: "owner", seenAt: 0, stats: ownerStats, sandbox: ownerSandbox }],
-      schedule, events,
+      schedule, events, mind,
       mcp: accounts.map(a => ({ ...a, tools: counts === null ? null : counts[a.server] ?? 0 })),
       configured: Object.fromEntries(SECRET_NAMES.map(n => [n, !!env[n]])) });
   } },
@@ -594,13 +595,44 @@ const ADMIN_ROUTES: AdminRoute[] = [
     const v = await body(request, Type.Object({ id: Type.Optional(Type.String({ maxLength: 64 })), displayName: Type.String({ minLength: 1, maxLength: 120 }), relationship: Type.Optional(Type.String({ maxLength: 120 })), notes: Type.Optional(Type.String({ maxLength: 2000 })), channel: Type.Optional(Type.Union([Type.Literal("qq"), Type.Literal("email"), Type.Literal("github"), Type.Literal("web")])), externalId: Type.Optional(Type.String({ maxLength: 256 })) }, strict));
     try { return json(await env.MIND.getByName("main").upsertPerson(v)); } catch (e) { throw new HttpError(400, e instanceof Error ? e.message : "mind_invalid"); }
   } },
+  { method: "DELETE", path: /^\/admin\/mind\/people\/(?<id>[0-9a-f-]{36})$/, handle: async ({ env, params }) => {
+    if (!await env.MIND.getByName("main").deletePerson(params.id!)) throw new HttpError(404, "not_found");
+    return json({ deleted: true });
+  } },
+  { method: "DELETE", path: /^\/admin\/mind\/people\/(?<id>[0-9a-f-]{36})\/identities$/, handle: async ({ env, params, request }) => {
+    const v = await body(request, Type.Object({ channel: Type.Union([Type.Literal("qq"), Type.Literal("email"), Type.Literal("github"), Type.Literal("web")]), externalId: Type.String({ minLength: 1, maxLength: 256 }) }, strict));
+    if (!await env.MIND.getByName("main").unlinkIdentity(params.id!, v.channel, v.externalId)) throw new HttpError(404, "not_found");
+    return json({ unlinked: true });
+  } },
+  { method: "POST", path: "/admin/mind/people/merge", handle: async ({ env, request }) => {
+    const v = await body(request, Type.Object({ sourceId: Type.String({ minLength: 1, maxLength: 64 }), targetId: Type.String({ minLength: 1, maxLength: 64 }) }, strict));
+    try { return json(await env.MIND.getByName("main").mergePeople(v.sourceId, v.targetId)); }
+    catch (e) { const msg = e instanceof Error ? e.message : "mind_invalid"; throw new HttpError(msg === "mind_person_not_found" ? 404 : 400, msg); }
+  } },
   { method: "GET", path: "/admin/mind/commitments", handle: async ({ env }) => json({ commitments: await env.MIND.getByName("main").listCommitments() }) },
   { method: "POST", path: "/admin/mind/commitments", handle: async ({ env, request }) => {
     const v = await body(request, Type.Object({ title: Type.String({ minLength: 1, maxLength: 240 }), detail: Type.Optional(Type.String({ maxLength: 2000 })), dueAt: Type.Optional(Type.Union([Type.Integer({ minimum: 0, maximum: 4_102_444_800_000 }), Type.Null()])), personId: Type.Optional(Type.Union([Type.String({ maxLength: 64 }), Type.Null()])) }, strict));
     try { return json(await env.MIND.getByName("main").createCommitment(v), 201); } catch (e) { throw new HttpError(400, e instanceof Error ? e.message : "mind_invalid"); }
   } },
-  { method: "POST", path: /^\/admin\/mind\/commitments\/(?<id>[0-9a-f-]{36})\/(?<decision>complete|cancel)$/, handle: async ({ env, params }) => {
-    const row = await env.MIND.getByName("main").updateCommitmentStatus(params.id!, params.decision === "complete" ? "done" : "cancelled");
+  { method: "PUT", path: /^\/admin\/mind\/commitments\/(?<id>[0-9a-f-]{36})$/, handle: async ({ env, params, request }) => {
+    const v = await body(request, Type.Object({
+      title: Type.Optional(Type.String({ minLength: 1, maxLength: 240 })),
+      detail: Type.Optional(Type.String({ maxLength: 2000 })),
+      dueAt: Type.Optional(Type.Union([Type.Integer({ minimum: 0, maximum: 4_102_444_800_000 }), Type.Null()])),
+      status: Type.Optional(Type.Union([Type.Literal("active"), Type.Literal("done"), Type.Literal("cancelled")])),
+    }, strict));
+    try {
+      const row = await env.MIND.getByName("main").updateCommitment(params.id!, v);
+      if (!row) throw new HttpError(404, "not_found");
+      return json(row);
+    } catch (e) {
+      if (e instanceof HttpError) throw e;
+      throw new HttpError(400, e instanceof Error ? e.message : "mind_invalid");
+    }
+  } },
+  { method: "POST", path: /^\/admin\/mind\/commitments\/(?<id>[0-9a-f-]{36})\/(?<decision>complete|cancel|reopen)$/, handle: async ({ env, params }) => {
+    const nextStatus = params.decision === "complete" ? "done" : params.decision === "reopen" ? "active" : "cancelled";
+    const row = await env.MIND.getByName("main").updateCommitmentStatus(params.id!, nextStatus);
     if (!row) throw new HttpError(404, "not_found");
     return json(row);
   } },
@@ -622,9 +654,9 @@ const ADMIN_ROUTES: AdminRoute[] = [
   } },
   { method: "GET", path: "/admin/mind/memories", handle: mindGuarded(async ({ env, url }) => {
     const p = url.searchParams, int = (k: string, min: number, max: number) => { const r = p.get(k); if (r === null) return undefined; const n = Number(r); if (!/^\d{1,16}$/.test(r) || !Number.isSafeInteger(n) || n < min || n > max) throw new HttpError(400, "invalid"); return n; };
-    const domain = p.get("domain") ?? undefined, visibility = p.get("visibility") ?? undefined, status = p.get("status") ?? undefined;
-    if ((domain && !MIND_DOMAINS.includes(domain as never)) || (visibility && !MIND_VISIBILITIES.includes(visibility as never)) || (status && !["active", "forgotten", "done", "all"].includes(status))) throw new HttpError(400, "invalid");
-    return json(await env.MIND.getByName("main").listMemories({ query: p.get("q") ?? undefined, domain: domain as never, visibility: visibility as never, status: status as never, page: int("page", 1, 1_000_000), limit: int("limit", 1, 100) ?? ADMIN_PAGE_SIZE }));
+    const domain = p.get("domain") ?? undefined, visibility = p.get("visibility") ?? undefined, status = p.get("status") ?? undefined, kind = p.get("kind") ?? undefined;
+    if ((domain && !MIND_DOMAINS.includes(domain as never)) || (visibility && !MIND_VISIBILITIES.includes(visibility as never)) || (status && !["active", "forgotten", "done", "all"].includes(status)) || (kind && !["fact", "preference", "rule", "episode"].includes(kind))) throw new HttpError(400, "invalid");
+    return json(await env.MIND.getByName("main").listMemories({ query: p.get("q") ?? undefined, domain: domain as never, visibility: visibility as never, kind, status: status as never, page: int("page", 1, 1_000_000), limit: int("limit", 1, 100) ?? ADMIN_PAGE_SIZE }));
   }) },
   { method: "POST", path: "/admin/mind/memories", handle: mindGuarded(async ({ env, request }) => {
     const v = await readAdminBody(request, MindMemoryCreateSchema);
