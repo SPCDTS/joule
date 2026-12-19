@@ -64,6 +64,8 @@
 - **回收诊断**。非外部来源的主人会话可用 `subagent(action="reclaim", ids=[...])` 顺序处理 1 至 16 个不同子任务。单项仍用 `id`。两者互斥，其他动作不接受 `ids`。非法参数整批拒绝。执行中任一项失败时工具标记 `isError=true`，继续处理后续项。`details` 提供 `total`、`succeeded`、`failed`、整批 `totalMs` 与有序 `items`。单项详情和每个 `items` 元素均含 `id`、`ok`、`status`、`text`、`error` 和 `timing`。已回收或无需回收的项计入成功。
 - **回收分段**。工具文本、详情和逐项审计事件 `subagent_reclaim` 记录毫秒数。`preflightMs` 包括读取、运行状态与引用检查和设置围栏。`verifyMs` 包括挂载状态、合并历史或基线核验。`detachMs` 包括隔离分支停机或共享挂载卸载。`removeBranchMs` 包括处理遗留占用、移除分支和核对移除凭据。`cleanupResourceMs` 包括清空隔离资源及删除登记。单项 `totalMs` 从回收开始计至写入审计前。整批耗时包含逐项审计，不含模型轮次间隔。
 - **父工作区历史队列等待**。`historyQueueWaitMs` 累计合并历史核验、基线核验和移除分支时在父工作区串行队列中的等待时间。入队时前方没有操作，等待记零。`verifyMs` 和 `removeBranchMs` 分别扣除本阶段的排队时间。共享挂载的卸载时间再从 `removeBranchMs` 转入 `detachMs`。各阶段最多扣除本阶段实测耗时。若请求异常退出或未返回相应读数，未拆分的时间保留在原阶段。各阶段耗时与 `historyQueueWaitMs` 之和等于单项 `totalMs`。
+- **LayerFS 读取量**。`GET /admin/threads/:thread/workspace` 的 `layerfs.metrics` 按 Store 返回整对象 GET 的请求数 `getRequests` 和字节数 `getBytes`，以及 Range GET 的请求数 `rangeGetRequests` 和响应范围字节数 `rangeGetBytes`。多个沙箱返回相同的 `storeKey` 时，只统计一份。
+- **容器运行时长**。工作区的 `lifecycle.totalContainerSeconds` 包含历次已结算和当前仍在运行的容器秒数。`lifecycle.extraContainerSeconds` 只统计其中的保温和预启动增量，汇总时无需再加到总时长上。
 - **生命周期状态与空闲停机结算**：`GET /admin/health`、`GET /admin/threads/:thread/workspace` 与管理台状态轮询只读观测容器生命周期，不会续延容器空闲窗口或阻碍 `SandboxDO` alarm 按 `idleExpiresAt` 准时卸载并停止容器。容器到达空闲期限停机或查询发现逾期且无在途操作时，即时回收并结算 `prewarmWasted` 与额外容器秒数；同一回合访问多个工作区时，每个工作区独立统计一次 `firstOp`。
 
 ### 在 staging 验证挂载失败

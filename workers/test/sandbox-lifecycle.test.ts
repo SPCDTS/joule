@@ -4,6 +4,7 @@ import { formatSandboxFailure } from "../src/sandbox/client";
 import {
   beginPrewarmEpisode,
   buildLifecycleSnapshot,
+  cloneLifecycleState,
   defaultSandboxLifecyclePolicy,
   effectiveSandboxInlineCommit,
   effectiveSandboxScratchInstance,
@@ -95,6 +96,33 @@ describe("sandbox lifecycle policy, keepalive, prewarm, and intent resolution", 
     expect(effectiveSandboxScratchInstance({})).toBe("lite");
   });
 
+  it("accumulates live and settled runtime across cold boots without charging stopped time", () => {
+    const policy = defaultSandboxLifecyclePolicy();
+    const state = emptyLifecycleState();
+    const keepalive = evaluateKeepalive(state, policy, "layerfs", 0);
+    const snapshot = (now: number) => buildLifecycleSnapshot(state, policy, { containerAvailable: true, containerRunning: !!state.episode, now });
+    recordWorkspaceOpBegin(state, { now: 0, coldBoot: true, keepalive });
+    expect(snapshot(2_350)).toMatchObject({ totalContainerSeconds: 2.4, extraContainerSeconds: 0 });
+    expect(state.metrics.containerActiveMs).toBe(0);
+    settleEpisodeOnStop(state, 5_000, "explicit_stop");
+    expect(snapshot(30_000)).toMatchObject({ phase: "stopped", totalContainerSeconds: 5, extraContainerSeconds: 0 });
+
+    recordWorkspaceOpBegin(state, { now: 60_000, coldBoot: true, keepalive });
+    recordWorkspaceOpEnd(state, { finishedAt: 62_000, durationMs: 2_000, isFirstOp: true, failed: false });
+    expect(snapshot(300_000).totalContainerSeconds).toBe(187);
+    recordWorkspaceOpBegin(state, { now: 300_000, coldBoot: true, keepalive });
+    expect(state.metrics.containerActiveMs).toBe(187_000);
+    settleEpisodeOnStop(state, 301_000, "observed_stopped");
+    expect(snapshot(302_000)).toMatchObject({ totalContainerSeconds: 188, extraContainerSeconds: 0 });
+  });
+
+  it("defaults missing runtime to zero when restoring older lifecycle metrics", () => {
+    const state = emptyLifecycleState();
+    state.metrics.coldStartCount = 3;
+    Reflect.deleteProperty(state.metrics, "containerActiveMs");
+    expect(cloneLifecycleState(state).metrics).toMatchObject({ coldStartCount: 3, containerActiveMs: 0 });
+  });
+
   it("activates keepalive only for active windows and enforces extension & budget caps", () => {
     const t0 = 1_700_000_000_000;
     const policy = defaultSandboxLifecyclePolicy({ SANDBOX_KEEPALIVE_ENABLED: "true" });
@@ -133,6 +161,7 @@ describe("sandbox lifecycle policy, keepalive, prewarm, and intent resolution", 
     expect(liveDuringKeepalive.phase).toBe("running_keepalive");
     expect(liveDuringKeepalive.keepaliveActive).toBe(true);
     expect(liveDuringKeepalive.keepaliveExtraSec).toBeCloseTo(120, 0);
+    expect(liveDuringKeepalive).toMatchObject({ totalContainerSeconds: 340, extraContainerSeconds: 119.6 });
 
     const d3 = evaluateKeepalive(state, policy, "layerfs", t2);
     expect(d3).toEqual({ idleMs: 600_000, extended: true, reason: "active" });
@@ -179,6 +208,7 @@ describe("sandbox lifecycle policy, keepalive, prewarm, and intent resolution", 
     expect(settleEpisodeOnStop(state, t0 + 90_000, "observed_stopped")).toBe(true);
     expect(state.metrics.prewarmWasted).toBe(1);
     expect(state.metrics.prewarmExtraMs).toBe(90_000);
+    expect(state.metrics.containerActiveMs).toBe(90_000);
 
     // During cooldown (< 30s after waste) -> denied
     expect(evaluatePrewarmEligibility(state, policy, "layerfs", t0 + 100_000)).toEqual({ allowed: false, reason: "cooldown" });
@@ -189,6 +219,7 @@ describe("sandbox lifecycle policy, keepalive, prewarm, and intent resolution", 
     beginPrewarmEpisode(state, 120_000, tFail);
     recordPrewarmFailure(state, tFail + 5_000);
     expect(state.metrics.prewarmFailures).toBe(1);
+    expect(state.metrics.containerActiveMs).toBe(95_000);
     expect(evaluatePrewarmEligibility(state, policy, "layerfs", tFail + 10_000)).toEqual({ allowed: false, reason: "cooldown" });
 
     // 3. After cooldown -> prewarm hit consumes prewarm episode cleanly
@@ -210,7 +241,10 @@ describe("sandbox lifecycle policy, keepalive, prewarm, and intent resolution", 
     expect(snap.prewarmFailures).toBe(1);
     expect(snap.prewarmHitRate).toBe(0.5);
     expect(snap.prewarmExtraSec).toBe(160);
+    expect(snap).toMatchObject({ totalContainerSeconds: 165, extraContainerSeconds: 160 });
     expect(snap.firstOpP50Ms).toBe(380);
+    settleEpisodeOnStop(state, tHit + 70_000, "explicit_stop");
+    expect(state.metrics.containerActiveMs).toBe(165_000);
   });
 
   it("targets only explicit or active workspaces and ignores plain chat, r2-only, and event turns", () => {
