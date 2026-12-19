@@ -583,12 +583,108 @@ describe("admin d7-sync and api session state machine", () => {
 
     shouldFailPost = true;
     state.chat.turnRunning = false;
+    const prevRestoreSeq = state.chat.draftRestoreSeq;
     await sync.sendChat("失败需恢复草稿");
     expect(state.chat.sending).toBe(false);
     expect(state.chat.drafts.owner).toBe("失败需恢复草稿");
+    expect(state.chat.draftRestoreSeq).toBe(prevRestoreSeq + 1);
     expect(state.chat.turnRunning).toBe(false);
     expect(state.chat.messagesByThread.owner?.some((m) => m.optimistic)).toBe(false);
     expect(toasts.some((t) => t.isErr)).toBe(true);
+  });
+
+  it("保护在途新输入草稿不被失败回滚覆盖，保留 POST 成功但跟进拉取失败的已发消息，并处理首屏失败重试与子任务归档互斥", async () => {
+    let failInitialChatGet = true;
+    let failFollowUpChatGet = false;
+    let pendingPost = Promise.withResolvers<Response>();
+    let authoritativeTexts = ["已有消息"];
+
+    const { sync, state } = setupHarness("chat", (key) => {
+      if (key.startsWith("GET /admin/threads/owner/chat")) {
+        if (failInitialChatGet || failFollowUpChatGet) {
+          return new Response(JSON.stringify({ error: "unavailable" }), {
+            status: 503,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        return Response.json({
+          active: 0,
+          delta: false,
+          messages: authoritativeTexts.map((txt, idx) => ({
+            id: `srv:${idx}`,
+            source: "web",
+            role: "user",
+            name: "主人 (Web)",
+            text: txt,
+            at: 1000 + idx * 100,
+            assets: [],
+            status: "done",
+            turnId: `t${idx}`,
+          })),
+        });
+      }
+      if (key === "POST /admin/threads/owner/chat") {
+        return pendingPost.promise;
+      }
+      if (key === "GET /admin/subagents/sub-12345678/history?thread=owner") {
+        return Response.json({
+          status: "done",
+          summary: "检查子任务",
+          syncedAt: Date.now(),
+          entries: [{ id: 1, kind: "pi.assistant", reset: false, messages: [{ role: "assistant", text: "子任务输出" }] }],
+        });
+      }
+    });
+
+    await sync.loadChatThread("owner");
+    expect(state.chat.loadedThreads.owner).toBeUndefined();
+    expect(state.chat.loadFailedThreads.owner).toBe(true);
+    expect(state.chat.loadingThread).toBeNull();
+
+    failInitialChatGet = false;
+    await sync.loadChatThread("owner");
+    expect(state.chat.loadedThreads.owner).toBe(true);
+    expect(state.chat.loadFailedThreads.owner).toBeUndefined();
+    expect(state.chat.messagesByThread.owner?.map((m) => m.text)).toEqual(["已有消息"]);
+
+    const seqBeforeInFlightEdit = state.chat.draftRestoreSeq;
+    const failedSendWithNewDraft = sync.sendChat("旧请求A");
+    expect(state.chat.drafts.owner).toBe("");
+    state.chat.drafts.owner = "在途新草稿B";
+    pendingPost.resolve(
+      new Response(JSON.stringify({ error: "unavailable" }), {
+        status: 500,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    await failedSendWithNewDraft;
+    expect(state.chat.drafts.owner).toBe("在途新草稿B");
+    expect(state.chat.draftRestoreSeq).toBe(seqBeforeInFlightEdit);
+    expect(state.chat.messagesByThread.owner?.some((m) => m.optimistic)).toBe(false);
+
+    pendingPost = Promise.withResolvers<Response>();
+    failFollowUpChatGet = true;
+    const postOkGetFail = sync.sendChat("已送达服务端消息");
+    pendingPost.resolve(Response.json({ accepted: true }, { status: 200 }));
+    await postOkGetFail;
+    const retainedOpt = state.chat.messagesByThread.owner?.find((m) => m.optimistic);
+    expect(retainedOpt).toMatchObject({
+      text: "已送达服务端消息",
+      status: "sent",
+      optimistic: true,
+    });
+    expect(state.chat.drafts.owner).toBe("");
+
+    failFollowUpChatGet = false;
+    authoritativeTexts = ["已有消息", "已送达服务端消息"];
+    await sync.loadChatThread("owner");
+    expect(state.chat.messagesByThread.owner?.some((m) => m.optimistic)).toBe(false);
+    expect(state.chat.messagesByThread.owner?.map((m) => m.text)).toEqual(["已有消息", "已送达服务端消息"]);
+
+    state.chat.historyOpen = true;
+    await sync.openSubagent("sub-12345678", "owner");
+    expect(state.chat.historyOpen).toBe(false);
+    expect(state.chat.viewingSubagentId).toBe("sub-12345678");
   });
 });
 

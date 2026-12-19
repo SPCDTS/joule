@@ -279,17 +279,19 @@ function morphAttributes(oldEl: Element, newEl: Element): { skipChildren: boolea
   } else if (tag === "TEXTAREA") {
     const nextVal = newEl.textContent ?? "";
     const prevVal = lastMorphVal.get(oldEl);
+    const liveVal = (oldEl as HTMLTextAreaElement).value;
     const explicitClear = nextVal === "" && prevVal !== undefined && prevVal !== "" && !isComposing;
-    if ((isFocused || isComposing) && !explicitClear) {
+    const emptyFocusedRestore = !isComposing && liveVal === "" && nextVal !== "" && nextVal !== prevVal;
+    if ((isFocused || isComposing) && !explicitClear && !emptyFocusedRestore) {
       preserveTextarea = true;
-    } else if (prevVal === undefined || nextVal !== prevVal || (!isFocused && (oldEl as HTMLTextAreaElement).value !== nextVal)) {
-      if ((oldEl as HTMLTextAreaElement).value !== nextVal) {
+    } else if (prevVal === undefined || nextVal !== prevVal || (!isFocused && liveVal !== nextVal)) {
+      if (liveVal !== nextVal) {
         (oldEl as HTMLTextAreaElement).value = nextVal;
       }
     } else {
       preserveTextarea = true;
     }
-    lastMorphVal.set(oldEl, nextVal);
+    lastMorphVal.set(oldEl, preserveTextarea ? (oldEl as HTMLTextAreaElement).value : nextVal);
   } else if (tag === "SELECT") {
     nextSelectVal = getControlKey(newEl);
     liveSelectVal = (oldEl as HTMLSelectElement).value;

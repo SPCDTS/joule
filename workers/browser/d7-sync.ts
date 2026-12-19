@@ -953,6 +953,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       }
       if (statusOnly) return;
       state.chat.loadedThreads[tKey] = true;
+      delete state.chat.loadFailedThreads[tKey];
       if (state.chat.loadingThread === tKey) {
         state.chat.loadingThread = null;
       }
@@ -1007,8 +1008,14 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         }
       }
     } catch (err) {
-      if (myEpoch === epoch && !statusOnly && !isCancelled(err) && state.chat.loadingThread === tKey) {
-        state.chat.loadingThread = null;
+      if (myEpoch === epoch && !statusOnly && !isCancelled(err)) {
+        if (state.chat.loadingThread === tKey) {
+          state.chat.loadingThread = null;
+        }
+        if (!state.chat.loadedThreads[tKey]) {
+          state.chat.loadFailedThreads[tKey] = true;
+          cb.renderOpenModule("chat");
+        }
       }
       throw err;
     }
@@ -2419,6 +2426,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
           text: trimmed,
         });
         postSucceeded = true;
+        optimisticMsg.status = "sent";
         inFlightOptimisticIds.delete(optId);
         abortChannel("chatThread");
         abortChannel("chatSubagents");
@@ -2435,9 +2443,12 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       } catch (err) {
         inFlightOptimisticIds.delete(optId);
         if (myEpoch === epoch) {
-          state.chat.messagesByThread.owner = (state.chat.messagesByThread.owner ?? []).filter((m) => m.id !== optId);
           if (!postSucceeded) {
-            state.chat.drafts.owner = trimmed;
+            state.chat.messagesByThread.owner = (state.chat.messagesByThread.owner ?? []).filter((m) => m.id !== optId);
+            if (!state.chat.drafts.owner) {
+              state.chat.drafts.owner = trimmed;
+              state.chat.draftRestoreSeq += 1;
+            }
             state.chat.turnRunning = wasTurnRunning;
           }
           notifyError(err);
@@ -2523,6 +2534,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
           }
         }
         state.chat.subagentHistories[id] = entries;
+        state.chat.historyOpen = false;
         state.chat.viewingSubagentId = id;
         cb.renderOpenModule("chat");
       } catch (err) {

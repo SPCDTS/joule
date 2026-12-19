@@ -3345,17 +3345,17 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
           scheduleActiveRefresh(true);
           return;
         }
-        if (state.chat.viewingSubagentId !== null) {
+        if (state.chat.historyOpen) {
           e.preventDefault();
-          state.chat.viewingSubagentId = null;
+          state.chat.historyOpen = false;
           state.chat._scrollToBottom = true;
           state.chat._followBottom = true;
           scheduleActiveRefresh(true);
           return;
         }
-        if (state.chat.historyOpen) {
+        if (state.chat.viewingSubagentId !== null) {
           e.preventDefault();
-          state.chat.historyOpen = false;
+          state.chat.viewingSubagentId = null;
           state.chat._scrollToBottom = true;
           state.chat._followBottom = true;
           scheduleActiveRefresh(true);

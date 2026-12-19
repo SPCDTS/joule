@@ -449,6 +449,57 @@ test('跨通道消息贴底与上翻发消息回底、子任务历史检视、�
     await expect(browser.locator('#trace-tree')).toHaveCount(0);
     assert.equal(await browser.evaluate(() => document.body.classList.contains('in-module')), true);
 
+    let postChatMode: 'pass' | 'fail' | 'hold' = 'fail';
+    let releaseHeldPost: (() => void) | null = null;
+    let markPostArrived: (() => void) | null = null;
+    const heldPostArrived = new Promise<void>(resolve => { markPostArrived = resolve; });
+    await browser.route('**/admin/threads/owner/chat', async route => {
+      if (route.request.method !== 'POST' || postChatMode === 'pass') return route.continue();
+      if (postChatMode === 'hold') {
+        markPostArrived?.();
+        await new Promise<void>(resolve => { releaseHeldPost = resolve; });
+      }
+      return route.fulfill({ status: 500, json: { error: 'unavailable' } });
+    });
+
+    await browser.locator('#chat-input').fill('');
+    const singleLineHeight = await browser.evaluate(() => document.getElementById('chat-input')?.getBoundingClientRect().height ?? 0);
+    const rollbackDraft = '第一行回滚草稿\n第二行补充参数\n第三行验收条件';
+    await browser.locator('#chat-input').click();
+    await browser.locator('#chat-input').fill(rollbackDraft);
+    const expandedHeight = await browser.evaluate(() => document.getElementById('chat-input')?.getBoundingClientRect().height ?? 0);
+    assert.ok(expandedHeight > singleLineHeight + 14);
+    await Promise.all([
+      browser.waitForResponse({ method: 'POST', url: '**/admin/threads/owner/chat' }),
+      browser.keyboard.press('Enter'),
+    ]);
+    await expect(async () => {
+      const snap = await browser.evaluate(() => {
+        const el = document.getElementById('chat-input');
+        return el instanceof HTMLTextAreaElement
+          ? { val: el.value, focused: document.activeElement === el, h: el.getBoundingClientRect().height }
+          : null;
+      });
+      assert.ok(snap && snap.focused && snap.val === rollbackDraft && snap.h > singleLineHeight + 14);
+    }).toPass();
+
+    postChatMode = 'hold';
+    const heldRespPromise = browser.waitForResponse({ method: 'POST', url: '**/admin/threads/owner/chat' });
+    await browser.locator('#chat-input').fill('待失败旧消息A');
+    await browser.keyboard.press('Enter');
+    await heldPostArrived;
+    await browser.keyboard.type('在途新草稿B');
+    assert.equal(await controlVal(browser, 'chat-input'), '在途新草稿B');
+    releaseHeldPost?.();
+    await heldRespPromise;
+    await expect(browser.locator('#chat-send')).toHaveText('发送');
+    assert.deepEqual(await browser.evaluate(() => {
+      const el = document.getElementById('chat-input');
+      return el instanceof HTMLTextAreaElement ? { val: el.value, focused: document.activeElement === el } : null;
+    }), { val: '在途新草稿B', focused: true });
+    await browser.locator('#chat-input').fill('');
+    postChatMode = 'pass';
+
     await browser.route('**/admin/threads/owner/history*', async route => {
       const isSecond = new URL(route.request.url).searchParams.get('cursor') === 'cur-2';
       await route.fulfill({ status: 200, json: { entries: [{ id: isSecond ? 9 : 10, kind: 'pi.user', reset: false, messages: [{ role: 'user', text: isSecond ? '第二页归档记录' : '第一页归档记录' }] }], next: isSecond ? null : 'cur-2' } });

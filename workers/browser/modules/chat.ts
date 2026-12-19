@@ -60,6 +60,7 @@ let brbClearTimer: ReturnType<typeof setTimeout> | null = null;
 let typingGlowTimer: ReturnType<typeof setTimeout> | null = null;
 let typingUntilMs = 0;
 let subPopOutsideBound = false;
+let lastAppliedDraftRestoreSeq = 0;
 
 function disconnectChatStreamObserver(): void {
   streamResizeObserver?.disconnect();
@@ -750,6 +751,16 @@ function renderLoadingSkeleton(): string {
     </div>`;
 }
 
+function renderLoadErrorPlate(): string {
+  return `
+    <div class="hw-empty-plate">
+      <span class="hw-empty-code">LINK_SYNC_ERR</span>
+      <span class="hw-empty-title">会话链路同步失败</span>
+      <span class="hw-empty-meta">网络或接口暂时不可用，点击重试重新拉取消息记录</span>
+      <button type="button" class="px-btn sm accent" id="chat-retry-load">重新同步</button>
+    </div>`;
+}
+
 function renderSubagentMenu(
   allSubs: readonly SubagentSummaryItem[],
   viewingSubagentId: string | null,
@@ -887,6 +898,15 @@ function adjustTextareaHeight(fieldEl: HTMLTextAreaElement): void {
 export function renderChat(el: HTMLElement, state: D7State, ctx: ModCtx): void {
   ensureSubagentOutsideDismiss();
   const ch = state.chat;
+  if (
+    !state.authenticated ||
+    (ch.revision === 0 && Object.keys(ch.loadedThreads).length === 0 && Object.keys(ch.loadFailedThreads).length === 0)
+  ) {
+    seenIdsByThread.clear();
+    if (!state.authenticated || ch.draftRestoreSeq < lastAppliedDraftRestoreSeq) {
+      lastAppliedDraftRestoreSeq = ch.draftRestoreSeq;
+    }
+  }
   const activeThread = ch.threads.find((t) => t.key === ch.activeThread) || ch.threads[0]!;
   const isOwnerThread = activeThread.kind === "owner" || activeThread.key === "owner";
   const msgs = ch.messagesByThread[activeThread.key] || [];
@@ -969,10 +989,13 @@ export function renderChat(el: HTMLElement, state: D7State, ctx: ModCtx): void {
         </div>
       </div>`;
   } else {
+    const isLoadFailed = Boolean(ch.loadFailedThreads?.[activeThread.key]);
     const streamContent = msgs.length
       ? renderMessageStreamItems(msgs, ch.activeTraceTurnId, ch.turnRunning, enteringIds)
       : !isThreadLoaded
-        ? renderLoadingSkeleton()
+        ? isLoadFailed
+          ? renderLoadErrorPlate()
+          : renderLoadingSkeleton()
         : emptyPlateHTML(
             "CHAT_STANDBY",
             "暂无对话消息",
@@ -1075,12 +1098,19 @@ export function renderChat(el: HTMLElement, state: D7State, ctx: ModCtx): void {
   el.querySelector("#chat-history-btn")?.addEventListener("click", () => {
     closeSubagentMenu(el);
     ch.historyOpen = !ch.historyOpen;
-    if (ch.historyOpen) void ctx.sync.loadThreadHistory(activeThread.key, false);
-    else {
+    if (ch.historyOpen) {
+      ch.viewingSubagentId = null;
+      void ctx.sync.loadThreadHistory(activeThread.key, false);
+    } else {
       ch._scrollToBottom = true;
       ch._followBottom = true;
       ctx.refresh();
     }
+  });
+  el.querySelector("#chat-retry-load")?.addEventListener("click", () => {
+    delete ch.loadFailedThreads[activeThread.key];
+    ctx.refresh();
+    void ctx.sync.loadChatThread(activeThread.key);
   });
   el.querySelector("#chat-history-close")?.addEventListener("click", () => {
     ch.historyOpen = false;
@@ -1209,8 +1239,19 @@ export function renderChat(el: HTMLElement, state: D7State, ctx: ModCtx): void {
 
   const formEl = el.querySelector<HTMLFormElement>("#chat-send-form");
   const fieldEl = el.querySelector<HTMLTextAreaElement>("#chat-input");
-  if (fieldEl && fieldEl.value) {
-    adjustTextareaHeight(fieldEl);
+  if (ch.draftRestoreSeq !== lastAppliedDraftRestoreSeq) {
+    lastAppliedDraftRestoreSeq = ch.draftRestoreSeq;
+    const restoredDraft = ch.drafts[activeThread.key];
+    if (fieldEl && isOwnerThread && fieldEl.value === "" && restoredDraft) {
+      fieldEl.value = restoredDraft;
+    }
+  }
+  if (fieldEl) {
+    if (fieldEl.value) {
+      adjustTextareaHeight(fieldEl);
+    } else {
+      fieldEl.style.height = "";
+    }
   }
 
   const submitCompose = (): void => {

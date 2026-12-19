@@ -516,8 +516,10 @@ export interface D7State {
     historyOpen: boolean;
     historyLoading: boolean;
     loadedThreads: Record<string, boolean>;
+    loadFailedThreads: Record<string, boolean>;
     loadingThread: string | null;
     sending: boolean;
+    draftRestoreSeq: number;
     resetArmedAt: number | null;
     brbFiringUntil: number | null;
     showAllSubagents: boolean;
@@ -920,8 +922,10 @@ export function createInitialState(): D7State {
       historyOpen: false,
       historyLoading: false,
       loadedThreads: {},
+      loadFailedThreads: {},
       loadingThread: null,
       sending: false,
+      draftRestoreSeq: 0,
       resetArmedAt: null,
       brbFiringUntil: null,
       showAllSubagents: false,
