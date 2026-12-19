@@ -80,7 +80,7 @@
 
 ## 4. 统计口径、保留与轮询边界
 
-- **Token 与性能口径**：输入 token = `input + cacheRead + cacheWrite`；输出已含 reasoning 不重复叠加（同时单独汇总 `reasoningTokens` 与估算 `costUsd`）。请求采集记录首字延迟 `ttftMs` 与 DO alarm 调度等待 `alarmWaitMs`，回合落定记录端到端耗时 `TurnTiming`（排队等待、投递延迟与总耗时）。缓存命中率仅对已上报 `cacheRead` 的请求按输入加权；未上报显示「—」。字符数仅反映归一化快照文本，不伪造逐段 token。
+- **Token 与性能口径**：输入 token = `input + cacheRead + cacheWrite`；输出已含 reasoning 不重复叠加（同时单独汇总 `reasoningTokens` 与估算 `costUsd`）。估算费用仅累加有单价的请求；全部未定价时显示「—」并注明「未定价」，部分计价时标明「仅已定价 X/Y」。请求采集记录首字延迟 `ttftMs` 与 DO alarm 调度等待 `alarmWaitMs`，回合落定记录端到端耗时 `TurnTiming`（排队等待、投递延迟与总耗时）。缓存命中率仅对已上报 `cacheRead` 的请求按输入加权；未上报显示「—」。字符数仅反映归一化快照文本，不伪造逐段 token。
 - **保留期与诊断日志**：请求元数据与回合耗时保留 30 天或最多 20,000 条，已结束子任务保留 14 天。分级诊断日志 `ops_logs` 分别保留最近 1,500 条 `error` 与 500 条 `warn`（最长 30 天），保证必含错误分类码、子系统与安全代码位置或指纹，并对同类错误 60 秒 5 次后聚合抑制，不保存自由异常正文。独立 Tail Consumer Worker `workers/tail-consumer/`（`cs-agent-tail`）通过 `tail_consumers` 绑定将平台级调用终态写入 `ops_logs`。
 - **请求快照配额与脱敏**：请求详情（`request_details`）与工具正文（`tool_traces`）共用 7 天或 128 MiB 预算。单次输入采用独立配额：`system ≤ 24,000` 字、`tools ≤ 32,000` 字、`messages ≤ 64,000` 字；输出上限 24,000 字，工具参数与结果各上限 12,000 字。正文中命中凭据模式按原地局部脱敏保留上下文，短元字段整值遮蔽；图片二进制、隐藏推理与认证选项不进入快照。
 - **Agent 自观测（仅主人权限）**：仅在 `owner` 命名空间注入 Code Mode `runtime-ops` 命名空间（`tools.ops_health`、`tools.ops_usage`、`tools.ops_requests`、`tools.ops_inspect`、`tools.ops_logs` 及沙箱资源工具）。SQL 层默认过滤当前回合自身请求以避免递归干扰；单次输出限 48 KB，跨会话记录强制仅返回摘要。

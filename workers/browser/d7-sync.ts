@@ -1161,9 +1161,15 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       requests: m.requests,
       inputTokens: m.inputTokens,
       outputTokens: m.outputTokens,
-      costUsd: m.costUsd ?? 0,
+      costUsd: typeof m.costUsd === "number" && Number.isFinite(m.costUsd) ? m.costUsd : null,
+      ...(typeof m.costMeasured === "number" ? { costMeasured: m.costMeasured } : {}),
     }));
-    state.usage.costUsd = typeof u.summary.costUsd === "number" ? `$${u.summary.costUsd.toFixed(2)}` : "$0.00";
+    const costValue = typeof u.summary.costUsd === "number" && Number.isFinite(u.summary.costUsd) ? u.summary.costUsd : null;
+    const costMeasured = typeof u.summary.costMeasured === "number" ? u.summary.costMeasured : (costValue !== null ? u.summary.requests ?? 0 : 0);
+    state.usage.costValue = costValue;
+    state.usage.costMeasured = costMeasured;
+    state.usage.costRequests = u.summary.requests ?? 0;
+    state.usage.costUsd = costValue !== null && costMeasured > 0 ? `$${costValue.toFixed(2)}` : "—";
     const is24h = state.usage.period === "24h";
     const currentBucket = bucketKey(Date.now());
     const seriesMap = new Map<string, { inTokens: number; outTokens: number }>();
@@ -1227,7 +1233,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         inTok: r.inputTokens ?? 0,
         outTok: r.outputTokens ?? 0,
         cacheRead: r.cacheRead ?? 0,
-        costUsd: r.costUsd ?? 0,
+        costUsd: typeof r.costUsd === "number" && Number.isFinite(r.costUsd) ? r.costUsd : null,
         turnId: r.binding?.turnId ?? null,
         tools: prev?.detailLoaded ? prev.tools : (r.toolCalls ?? []).map((t) => t.name),
         io: prev?.detailLoaded ? prev.io : "点击展开按需拉取 /admin/requests/{id}",
