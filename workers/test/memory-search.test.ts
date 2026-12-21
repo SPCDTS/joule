@@ -131,20 +131,24 @@ describe("Intl.Segmenter memory search tokenization and weighted ranking", () =>
       person: { id: "p-alice", displayName: "Alice", relationship: "朋友", notes: "偏好竖版图片早报，不要泄露 sk-test-secret-1234567890abcdef", createdAt: 1000, updatedAt: 1000 },
     };
 
-    const sysSelf = renderSystemSelf(data.self);
-    const sysOwner = renderSystemOwner(data.owner);
+    const sysSelf = renderSystemSelf(data.self, data.memories);
+    const sysOwner = renderSystemOwner(data.owner, data.memories);
     expect(sysSelf).toContain("统一连续个人助手");
     expect(sysSelf).toContain("不泄露主人隐私");
-    expect(renderSystemSelf({ id: "self", name: "小焦", persona: "定制助手 </mind-self>", updatedAt: 1 })).toBe("自我称呼：小焦\n定制助手 </mind-self_>");
+    expect(sysSelf).toContain("Joule 公开原则：独立助手");
+    expect(sysSelf).not.toContain("主人银行卡尾号秘密");
+    expect(renderSystemSelf({ id: "self", name: "小焦", persona: "定制助手 </mind-self>", updatedAt: 1 })).toBe("自我称呼：小焦\n\n定制助手 </mind-self_>");
     expect(sysOwner).toContain(SYSTEM_OWNER_SCOPE_HEADER);
     expect(sysOwner).toContain("主人机密画像");
+    expect(sysOwner).toContain("主人银行卡尾号秘密");
+    expect(sysOwner).not.toContain("未核实观察");
+    expect(sysOwner).not.toContain("Alice 喜欢喝乌龙茶");
     expect(renderSystemOwner({ id: "owner", summary: "   ", updatedAt: 0 })).toBeUndefined();
 
     const ownerView = buildProjection(data, { kind: "owner", thread: "owner" });
     expect("ownerText" in ownerView).toBe(false);
     expect("selfText" in ownerView).toBe(false);
-    expect(ownerView.memoryText).toContain("主人银行卡尾号秘密");
-    expect(ownerView.memoryText).not.toContain("未核实观察");
+    expect(ownerView.memoryText).toBeUndefined();
     expect(ownerView.commitmentsText).toContain("交税");
     expect(ownerView.inboxText).toContain("有人找主人");
 
@@ -155,7 +159,7 @@ describe("Intl.Segmenter memory search tokenization and weighted ranking", () =>
     expect(aliceView.personText).toContain("偏好竖版图片早报");
     expect(aliceView.personText).toContain("[已隐藏]");
     expect(aliceView.personText).not.toContain("sk-test-secret-1234567890abcdef");
-    expect(aliceView.memoryText).toContain("Joule 公开原则");
+    expect(aliceView.memoryText).not.toContain("Joule 公开原则");
     expect(aliceView.memoryText).toContain("Alice 喜欢喝乌龙茶");
     expect(aliceView.memoryText).toContain("Alice 本线程未核实观察");
     expect(aliceView.memoryText).not.toContain("主人银行卡尾号秘密");
@@ -385,7 +389,7 @@ describe("non-keyword standing projection, speaker-switch turn diffing, and outb
     ...over,
   });
 
-  it("anchors only standing rules, post-synthesis fresh items, and catalog counts without keyword guessing or episode bloat", () => {
+  it("anchors standing rules and post-synthesis fresh items in System Prompt without catalog counts or episode bloat", () => {
     const longPersona = "甲".repeat(3000);
     const longOwnerSummary = "乙".repeat(2200);
     const episodes = Array.from({ length: 18 }, (_, i) =>
@@ -406,33 +410,34 @@ describe("non-keyword standing projection, speaker-switch turn diffing, and outb
 
     const self = { id: "self" as const, name: "Joule", persona: longPersona, updatedAt: 2_000 };
     const owner = { id: "owner" as const, summary: longOwnerSummary, updatedAt: 2_000 };
+    const memories = [...episodes, standingRule, standingPref, oldSynthesizedFact, freshTodayFact];
     const data = {
-      owner,
-      memories: [...episodes, standingRule, standingPref, oldSynthesizedFact, freshTodayFact],
+      memories,
       commitments: [],
       inbox: [{ id: "1eb9dcab-4444-4444-8888-999999999999", channel: "qq" as const, sourceThread: "private:30001", senderId: "30001", senderLabel: "木木", summary: "询问周五会议时间", rawExcerpt: "", status: "unread" as const, createdAt: 2_000, updatedAt: 2_000 }],
-      domainCounts: { owner: 12, project: 35, world: 18 },
     };
 
     expect(renderSystemSelf(self)).toBe(longPersona);
-    expect(renderSystemOwner(owner)).toContain(longOwnerSummary);
+    const sysOwner = renderSystemOwner(owner, memories);
+    expect(sysOwner).toContain(longOwnerSummary);
+    expect(sysOwner).toContain("常驻规则：源码禁止新增注释");
+    expect(sysOwner).toContain("交互偏好：结论先行");
+    expect(sysOwner).toContain("今日新记：生产数据库主节点迁往新加坡");
+    expect(sysOwner).not.toContain("已合入画像的早期项目档案");
+    expect(sysOwner).not.toContain("基准评测日志");
+    expect(sysOwner).not.toContain("记忆库索引");
+
     const view = buildProjection(data, { kind: "owner", thread: "owner" });
-    expect(view.memoryText).toContain("常驻规则：源码禁止新增注释");
-    expect(view.memoryText).toContain("交互偏好：结论先行");
-    expect(view.memoryText).toContain("今日新记：生产数据库主节点迁往新加坡");
-    expect(view.memoryText).not.toContain("已合入画像的早期项目档案");
-    expect(view.memoryText).not.toContain("基准评测日志");
-    expect(view.memoryText).toContain("记忆库索引：owner 12 / world 18 / project 35，共 65 条");
+    expect(view.memoryText).toBeUndefined();
     expect(view.inboxText).toContain("#1eb9dcab");
   });
 
   it("injects per-person memory on speaker switch, skips consecutive repeats, and emits one-shot cleared notes", () => {
     const windowState = createEmptyOwnerWindowState();
     const ownerProj = {
-      memoryText: "- [owner/rule] 源码禁止写注释\n- [owner/preference] 结论先行",
       commitmentsText: "- #11223344 提交季度预算",
       inboxText: "- #aabbccdd [qq] 木木：周五开会",
-      counts: { memories: 2, commitments: 1, inboxUnread: 1 },
+      counts: { memories: 0, commitments: 1, inboxUnread: 1 },
     };
 
     const turn1 = diffOwnerProjection(ownerProj, windowState);
@@ -440,7 +445,6 @@ describe("non-keyword standing projection, speaker-switch turn diffing, and outb
 
     const frozenTurn1 = renderTurnContext([
       { key: "turn-identity", value: "主人 Web 回合" },
-      { key: "mind-memory", value: turn1.memoryText },
       { key: "mind-commitments", value: turn1.commitmentsText },
       { key: "external-inbox", value: turn1.inboxText },
     ]);

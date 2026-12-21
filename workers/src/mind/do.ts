@@ -146,28 +146,32 @@ export class MindDO extends DurableObject<Env> {
       this.sql.exec("DROP TABLE IF EXISTS backfill_state;");
       const selfCols = new Set(this.sql.exec<{ name: string }>("PRAGMA table_info(self_identity)").toArray().map(c => c.name));
       if (selfCols.has("boundaries") || selfCols.has("style")) {
-        const legacySelf = this.sql.exec<{ id: string; persona: string; boundaries?: string; style?: string }>("SELECT * FROM self_identity WHERE id='self'").toArray()[0];
-        if (legacySelf) {
-          const mergedPersona = [
-            legacySelf.persona.trim(),
-            legacySelf.boundaries?.trim() ? `边界：${legacySelf.boundaries.trim()}` : "",
-            legacySelf.style?.trim() ? `风格：${legacySelf.style.trim()}` : "",
-          ].filter(Boolean).join("\n");
-          if (mergedPersona !== legacySelf.persona) {
-            this.sql.exec("UPDATE self_identity SET persona=? WHERE id='self'", mergedPersona);
+        this.ctx.storage.transactionSync(() => {
+          const legacySelf = this.sql.exec<{ id: string; persona: string; boundaries?: string; style?: string }>("SELECT * FROM self_identity WHERE id='self'").toArray()[0];
+          if (legacySelf) {
+            const mergedPersona = [
+              legacySelf.persona.trim(),
+              legacySelf.boundaries?.trim() ? `边界：${legacySelf.boundaries.trim()}` : "",
+              legacySelf.style?.trim() ? `风格：${legacySelf.style.trim()}` : "",
+            ].filter(Boolean).join("\n");
+            if (mergedPersona !== legacySelf.persona) {
+              this.sql.exec("UPDATE self_identity SET persona=? WHERE id='self'", mergedPersona);
+            }
           }
-        }
-        if (selfCols.has("boundaries")) this.sql.exec("ALTER TABLE self_identity DROP COLUMN boundaries");
-        if (selfCols.has("style")) this.sql.exec("ALTER TABLE self_identity DROP COLUMN style");
+          if (selfCols.has("boundaries")) this.sql.exec("ALTER TABLE self_identity DROP COLUMN boundaries");
+          if (selfCols.has("style")) this.sql.exec("ALTER TABLE self_identity DROP COLUMN style");
+        });
       }
       const ownerCols = new Set(this.sql.exec<{ name: string }>("PRAGMA table_info(owner_profile)").toArray().map(c => c.name));
       if (ownerCols.has("preferences")) {
-        const legacyOwner = this.sql.exec<{ id: string; summary: string; preferences?: string }>("SELECT * FROM owner_profile WHERE id='owner'").toArray()[0];
-        if (legacyOwner?.preferences?.trim()) {
-          const mergedSummary = [legacyOwner.summary.trim(), `偏好：${legacyOwner.preferences.trim()}`].filter(Boolean).join("\n");
-          this.sql.exec("UPDATE owner_profile SET summary=? WHERE id='owner'", mergedSummary);
-        }
-        this.sql.exec("ALTER TABLE owner_profile DROP COLUMN preferences");
+        this.ctx.storage.transactionSync(() => {
+          const legacyOwner = this.sql.exec<{ id: string; summary: string; preferences?: string }>("SELECT * FROM owner_profile WHERE id='owner'").toArray()[0];
+          if (legacyOwner?.preferences?.trim()) {
+            const mergedSummary = [legacyOwner.summary.trim(), `偏好：${legacyOwner.preferences.trim()}`].filter(Boolean).join("\n");
+            this.sql.exec("UPDATE owner_profile SET summary=? WHERE id='owner'", mergedSummary);
+          }
+          this.sql.exec("ALTER TABLE owner_profile DROP COLUMN preferences");
+        });
       }
       const cols = this.sql.exec<{ name: string }>("PRAGMA table_info(memories)").toArray();
       if (!cols.some(c => c.name === "text_norm")) {
@@ -261,11 +265,21 @@ export class MindDO extends DurableObject<Env> {
     return next;
   }
 
-  async systemPromptSnapshot(): Promise<{ self: SelfIdentity; owner: OwnerProfile }> {
+  async systemPromptSnapshot(): Promise<{
+    self: SelfIdentity;
+    owner: OwnerProfile;
+    publicSelfMemories: MindMemoryRecord[];
+    ownerMemories: MindMemoryRecord[];
+  }> {
     await this.initialize();
+    const publicSelfMemories = this.sql.exec<MemoryRow>(
+      "SELECT * FROM memories WHERE status='active' AND visibility='public_self' AND trust IN ('owner_direct','joule_verified') ORDER BY updated_at DESC LIMIT 6",
+    ).toArray().map(toMemory);
     return {
       self: toSelf(this.sql.exec<SelfRow>("SELECT id, name, persona, updated_at FROM self_identity WHERE id='self'").toArray()[0]),
       owner: toOwner(this.sql.exec<OwnerRow>("SELECT id, summary, updated_at FROM owner_profile WHERE id='owner'").toArray()[0]),
+      publicSelfMemories,
+      ownerMemories: this.collectOwnerSystemMemories(),
     };
   }
 
@@ -1091,19 +1105,19 @@ export class MindDO extends DurableObject<Env> {
     return row ? toInbox(row) : undefined;
   }
 
-  private collectOwnerProjectionPool(): MindMemoryRecord[] {
+  private collectOwnerSystemMemories(): MindMemoryRecord[] {
     const byId = new Map<string, MindMemoryRecord>();
     const putAll = (items: readonly MindMemoryRecord[]) => {
       for (const item of items) if (!byId.has(item.id)) byId.set(item.id, item);
     };
 
     const standing = this.sql.exec<MemoryRow>(
-      "SELECT * FROM memories WHERE status='active' AND trust!='external_unverified' AND (kind='rule' OR (kind='preference' AND author!='extractor')) ORDER BY CASE WHEN author!='extractor' THEN 0 ELSE 1 END, updated_at DESC LIMIT 16",
+      "SELECT * FROM memories WHERE status='active' AND visibility='owner_private' AND trust!='external_unverified' AND (kind='rule' OR (kind='preference' AND author!='extractor')) ORDER BY CASE WHEN author!='extractor' THEN 0 ELSE 1 END, updated_at DESC LIMIT 16",
     ).toArray().map(toMemory);
     putAll(standing);
 
     const recentSemantic = this.sql.exec<MemoryRow>(
-      "SELECT * FROM memories WHERE status='active' AND trust!='external_unverified' AND kind!='episode' ORDER BY updated_at DESC LIMIT 20",
+      "SELECT * FROM memories WHERE status='active' AND visibility='owner_private' AND trust!='external_unverified' AND kind!='episode' ORDER BY updated_at DESC LIMIT 20",
     ).toArray().map(toMemory);
     putAll(recentSemantic);
 
@@ -1122,21 +1136,17 @@ export class MindDO extends DurableObject<Env> {
         const row = this.sql.exec<PersonRow>("SELECT * FROM people WHERE id=?", personId).toArray()[0];
         person = row ? toPerson(row) : undefined;
       }
-      const memories = this.sql.exec<MemoryRow>(
-        "SELECT * FROM memories WHERE status='active' AND (visibility='public_self' OR (visibility='shared_with_person' AND subject_person_id=?)) ORDER BY CASE WHEN kind IN ('rule','preference') THEN 0 ELSE 1 END, updated_at DESC LIMIT 40",
-        personId ?? "",
-      ).toArray().map(toMemory);
+      const memories = personId
+        ? this.sql.exec<MemoryRow>(
+            "SELECT * FROM memories WHERE status='active' AND visibility='shared_with_person' AND subject_person_id=? ORDER BY CASE WHEN kind IN ('rule','preference') THEN 0 ELSE 1 END, updated_at DESC LIMIT 40",
+            personId,
+          ).toArray().map(toMemory)
+        : [];
       return buildProjection({ memories, commitments: [], inbox: [], person }, { ...audience, personId });
-    }
-    const owner = await this.getOwnerProfile();
-    const memories = this.collectOwnerProjectionPool();
-    const domainCounts: Partial<Record<MindDomain, number>> = {};
-    for (const r of this.sql.exec<{ k: string; n: number }>("SELECT domain AS k, COUNT(*) AS n FROM memories WHERE status='active' AND trust!='external_unverified' GROUP BY domain").toArray()) {
-      if ((MIND_DOMAINS as readonly string[]).includes(r.k)) domainCounts[r.k as MindDomain] = r.n;
     }
     const commitments = await this.listCommitments("active");
     const inbox = await this.listInbox("unread");
-    return buildProjection({ owner, memories, commitments, inbox, domainCounts }, audience);
+    return buildProjection({ memories: [], commitments, inbox }, audience);
   }
 
   async privacyGuardSnapshot(opts: { channel: "qq" | "email"; senderId: string; sourceThread: string }): Promise<OutboundPrivacySnapshot> {
@@ -1145,7 +1155,7 @@ export class MindDO extends DurableObject<Env> {
     const commitments = await this.listCommitments("active");
     const inbox = await this.listInbox("unread");
     const ownerPrivateMemories = this.sql.exec<{ text: string }>(
-      "SELECT text FROM memories WHERE status='active' AND visibility='owner_private' ORDER BY updated_at DESC LIMIT 40",
+      "SELECT text FROM memories WHERE status='active' AND visibility='owner_private' ORDER BY CASE WHEN kind='rule' THEN 0 WHEN kind='preference' AND author!='extractor' THEN 1 ELSE 2 END, updated_at DESC LIMIT 40",
     ).toArray().map(r => r.text);
     const publicSelfMemories = this.sql.exec<{ text: string }>(
       "SELECT text FROM memories WHERE status='active' AND visibility='public_self' AND trust IN ('owner_direct','joule_verified') ORDER BY updated_at DESC LIMIT 10",

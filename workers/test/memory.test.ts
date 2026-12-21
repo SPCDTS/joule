@@ -245,7 +245,7 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
     expect("ownerText" in bobProj).toBe(false);
     expect(bobProj.commitmentsText).toBeUndefined();
     expect(bobProj.inboxText).toBeUndefined();
-    expect(bobProj.memoryText).toContain("Joule 喜欢帮助大家");
+    expect(bobProj.memoryText).not.toContain("Joule 喜欢帮助大家");
     expect(bobProj.memoryText).toContain("Bob 最近在学 Rust");
     expect(bobProj.memoryText).not.toContain("偏好深色模式");
 
@@ -253,8 +253,12 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
     expect(strangerProj.memoryText ?? "").not.toContain("Bob 最近在学 Rust");
 
     const ownerProj = await mind.projectContext({ kind: "owner", thread: "owner" });
+    expect(ownerProj.memoryText).toBeUndefined();
     expect(ownerProj.inboxText).toContain("Bob 问周六是否聚餐");
-    expect((await mind.systemPromptSnapshot()).owner.summary).toContain("主人画像：工程师");
+    const sysSnap = await mind.systemPromptSnapshot();
+    expect(sysSnap.owner.summary).toContain("主人画像：工程师");
+    expect(sysSnap.publicSelfMemories.some(m => m.text.includes("Joule 喜欢帮助大家"))).toBe(true);
+    expect(sysSnap.ownerMemories.some(m => m.text.includes("偏好深色模式"))).toBe(true);
 
     // Admin HTTP endpoints
     const ov = await worker.fetch(new Request("https://test/admin/mind/overview", { headers: auth }), { ...env, ADMIN_TOKEN: TOKEN });
@@ -1304,6 +1308,7 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
     const finalConv = snapshots.at(-1) as Array<{ role: string; content: unknown; sections?: Record<string, string | null> }>;
     const leadingSys = finalConv.find(m => m.role === "system");
     expect(leadingSys?.sections?.["mind-self"]).toContain("我是连续统一的 Joule 初版");
+    expect(leadingSys?.sections?.["mind-self"]).toContain("Joule 公开原则初版");
     expect(leadingSys?.sections?.["mind-owner"]).toContain("主人画像：独立全栈工程师");
     expect(leadingSys?.sections?.["mind-owner"]).toContain("严禁向外部人员透露");
     const userMsgs = finalConv.filter(m => m.role === "user");
@@ -1314,12 +1319,15 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
     const u4MumuSecond = JSON.stringify(userMsgs[4]?.content ?? "");
     expect(u1Text).not.toContain("<mind-owner>");
     expect(u1Text).not.toContain("<mind-self>");
+    expect(u1Text).not.toContain("<mind-memory>");
     expect(u1Text).toContain("<mind-commitments>");
     expect(u2Text).not.toContain("<mind-owner>");
     expect(u2Text).not.toContain("<mind-self>");
+    expect(u2Text).not.toContain("<mind-memory>");
     expect(u2Text).toContain("当前无待履约承诺");
     expect(u3MumuFirst).not.toContain("<mind-owner>");
     expect(u3MumuFirst).not.toContain("<mind-self>");
+    expect(u3MumuFirst).not.toContain("Joule 公开原则");
     expect(u3MumuFirst).toContain("<mind-person>");
     expect(u3MumuFirst).toContain("木木");
     expect(u3MumuFirst).toContain("偏好周五下午评审设计稿");
@@ -1333,7 +1341,9 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
     const afterIdleConv = snapshots.at(-1) as Array<{ role: string; sections?: Record<string, string | null> }>;
     const mergedIdleSections = Object.assign({}, ...afterIdleConv.filter(m => m.role === "system").map(m => m.sections ?? {}));
     expect(mergedIdleSections["mind-self"]).toContain("我是升级后的连续统一 Joule");
+    expect(mergedIdleSections["mind-self"]).toContain("Joule 公开原则修订版");
     expect(mergedIdleSections["mind-owner"]).toContain("主人画像：升级版架构师");
+    expect(mergedIdleSections["mind-owner"]).toContain("部署前必须核对回滚方案");
 
     await mind.updateOwnerProfile({ summary: "主人画像：压缩后最新摘要" });
     const compactRes = await owner().compactSession("owner");
