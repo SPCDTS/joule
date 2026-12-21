@@ -20,6 +20,8 @@ type Rgb = readonly [number, number, number];
 type HealthTone = "ready" | "unconfigured" | "degraded";
 type DockPort = "top-left" | "top-right" | "bottom-left" | "bottom-right" | "bottom-center" | "left-center" | "right-center";
 
+const isScrollableOverflow = (value: string): boolean => value === "auto" || value === "scroll" || value === "overlay";
+
 interface Point {
   x: number;
   y: number;
@@ -3125,13 +3127,22 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
   moduleBackdrop.addEventListener(
     "wheel",
     (e) => {
-      if (!activeModule) return;
+      if (!activeModule || e.ctrlKey || Math.abs(e.deltaX) > Math.abs(e.deltaY) || e.deltaY === 0) return;
       let cur: Element | null = e.target instanceof Element ? e.target : null;
       while (cur && cur !== moduleBackdrop) {
-        if (cur.matches(".chat-stream, .trace-tree, .trace-detail-pane, .hw-workbench-side, .hw-workbench-main, .m-scroll-pane, .policy-matrix, .m-split-side, .hw-bay, .hw-fill, .m-body, .hd-table-wrap, .hd-col, textarea, pre")) {
+        const style = getComputedStyle(cur);
+        const verticalScrollable = isScrollableOverflow(style.overflowY) && cur.scrollHeight > cur.clientHeight + 1;
+        const horizontalScrollable = isScrollableOverflow(style.overflowX) && cur.scrollWidth > cur.clientWidth + 1;
+        if (verticalScrollable) {
+          if (style.overscrollBehaviorY === "contain" || style.overscrollBehaviorY === "none") return;
           const canDown = e.deltaY > 0 && cur.scrollTop + cur.clientHeight < cur.scrollHeight - 1;
           const canUp = e.deltaY < 0 && cur.scrollTop > 1;
           if (canDown || canUp) return;
+        }
+        if (horizontalScrollable) {
+          const canRight = e.deltaX > 0 && cur.scrollLeft + cur.clientWidth < cur.scrollWidth - 1;
+          const canLeft = e.deltaX < 0 && cur.scrollLeft > 1;
+          if (canRight || canLeft) return;
         }
         cur = cur.parentElement;
       }

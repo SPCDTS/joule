@@ -1180,3 +1180,134 @@ test('降级态下故障主题色与就绪健康态指示色解耦', { session: 
     await browser.unrouteAll();
   }
 });
+
+test('子任务菜单滚轮仅滚动菜单且边界不穿透主消息流', { session: 'console-admin' }, async ({ app, browser }) => {
+  const subagents = Array.from({ length: 40 }, (_, index) => {
+    const suffix = String(index + 1).padStart(12, '0');
+    return {
+      id: `30300000-0000-4000-8000-${suffix}`,
+      task: `滚轮回归任务 ${index + 1}`,
+      summary: `滚轮回归子任务 ${index + 1}`,
+      status: 'done',
+      createdAt: Date.now() - index * 1000,
+      lastActiveAt: Date.now() - index * 1000,
+    };
+  });
+  const wheelAt = async (selector: string, deltaY: number) => {
+    const point = await browser.evaluate((sel: string) => {
+      const node = document.querySelector(sel);
+      if (!(node instanceof HTMLElement)) throw new Error('missing wheel target: ' + sel);
+      const rect = node.getBoundingClientRect();
+      return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+    }, selector);
+    await browser.mouse.move(point.x, point.y);
+    await browser.mouse.wheel(0, deltaY);
+    await delay(80);
+  };
+  try {
+    await browser.route('**/admin/threads/owner/subagents*', async route => {
+      if (route.request.method !== 'GET') return route.continue();
+      await route.fulfill({ status: 200, json: subagents });
+    });
+    await browser.setViewport({ width: 1440, height: 960 });
+    await app.open('/admin/#v=chat');
+    await waitForModuleReady(browser, 'chat');
+    await expect(async () => {
+      const dims = await browser.evaluate(() => {
+        const box = document.getElementById('chat-stream-box');
+        return box ? { clientHeight: box.clientHeight, scrollHeight: box.scrollHeight } : null;
+      });
+      assert.ok(dims && dims.scrollHeight > dims.clientHeight + 1, `主消息流不可滚动: ${JSON.stringify(dims)}`);
+    }).toPass();
+    await browser.locator('#chat-sub-pop > summary').click();
+    await expect(browser.locator('.chat-sub-menu')).toBeVisible();
+    const initial = await browser.evaluate(() => {
+      const menu = document.querySelector<HTMLElement>('.chat-sub-menu');
+      const stream = document.getElementById('chat-stream-box');
+      if (!menu || !stream) throw new Error('missing chat scroll containers');
+      stream.scrollTop = 0;
+      return { menuClient: menu.clientHeight, menuScroll: menu.scrollHeight, stream: stream.scrollTop };
+    });
+    assert.ok(initial.menuScroll > initial.menuClient + 1, `子任务菜单不可滚动: ${JSON.stringify(initial)}`);
+
+    await wheelAt('.chat-sub-menu', 180);
+    const afterDown = await browser.evaluate(() => ({ menu: document.querySelector<HTMLElement>('.chat-sub-menu')?.scrollTop ?? -1, stream: document.getElementById('chat-stream-box')?.scrollTop ?? -1 }));
+    assert.ok(afterDown.menu > 0, `向下滚轮未滚动菜单: ${JSON.stringify(afterDown)}`);
+    assert.equal(afterDown.stream, initial.stream);
+    await wheelAt('.chat-sub-menu', -90);
+    const afterUp = await browser.evaluate(() => ({ menu: document.querySelector<HTMLElement>('.chat-sub-menu')?.scrollTop ?? -1, stream: document.getElementById('chat-stream-box')?.scrollTop ?? -1 }));
+    assert.ok(afterUp.menu < afterDown.menu, `向上滚轮未回滚菜单: ${JSON.stringify(afterUp)}`);
+    assert.equal(afterUp.stream, initial.stream);
+
+    await browser.evaluate(() => {
+      const menu = document.querySelector<HTMLElement>('.chat-sub-menu');
+      if (!menu) throw new Error('missing chat sub menu');
+      menu.scrollTop = menu.scrollHeight;
+    });
+    const streamAtBottom = await browser.evaluate(() => document.getElementById('chat-stream-box')?.scrollTop ?? -1);
+    await wheelAt('.chat-sub-menu', 500);
+    assert.equal(await browser.evaluate(() => document.getElementById('chat-stream-box')?.scrollTop ?? -1), streamAtBottom);
+    await browser.evaluate(() => {
+      const menu = document.querySelector<HTMLElement>('.chat-sub-menu');
+      if (!menu) throw new Error('missing chat sub menu');
+      menu.scrollTop = 0;
+    });
+    const streamAtTop = await browser.evaluate(() => document.getElementById('chat-stream-box')?.scrollTop ?? -1);
+    await wheelAt('.chat-sub-menu', -500);
+    assert.equal(await browser.evaluate(() => document.getElementById('chat-stream-box')?.scrollTop ?? -1), streamAtTop);
+
+    await browser.locator('[data-sub-toggle-all]').click();
+    await expect(browser.locator('[data-sub-toggle-all]')).toHaveText('收起历史子任务');
+    await expect(browser.locator('.chat-sub-menu')).toBeVisible();
+    await expect(browser.locator('.chat-sub-menu-row')).toHaveCount(40);
+    await expect(async () => {
+      const dims = await browser.evaluate(() => {
+        const menu = document.querySelector<HTMLElement>('.chat-sub-menu');
+        return menu ? { clientHeight: menu.clientHeight, scrollHeight: menu.scrollHeight } : null;
+      });
+      assert.ok(dims && dims.scrollHeight > dims.clientHeight + 1, `展开后子任务菜单不可滚动: ${JSON.stringify(dims)}`);
+    }).toPass();
+    await browser.evaluate(() => {
+      const stream = document.getElementById('chat-stream-box');
+      const menu = document.querySelector<HTMLElement>('.chat-sub-menu');
+      if (!stream || !menu) throw new Error('missing chat scroll containers');
+      stream.scrollTop = 0;
+      menu.scrollTop = 0;
+    });
+    const expandedStream = await browser.evaluate(() => document.getElementById('chat-stream-box')?.scrollTop ?? -1);
+    await wheelAt('.chat-sub-menu', 5000);
+    const expandedEnd = await browser.evaluate(() => {
+      const menu = document.querySelector<HTMLElement>('.chat-sub-menu');
+      return { menu: menu?.scrollTop ?? -1, end: menu ? menu.scrollHeight - menu.clientHeight : -1, stream: document.getElementById('chat-stream-box')?.scrollTop ?? -1 };
+    });
+    assert.ok(expandedEnd.menu >= expandedEnd.end - 1, `展开后菜单未滚到底部: ${JSON.stringify(expandedEnd)}`);
+    assert.equal(expandedEnd.stream, expandedStream);
+
+    await browser.locator('#chat-sub-pop > summary').click();
+    await expect(browser.locator('#chat-sub-pop[open]')).toHaveCount(0);
+    await browser.evaluate(() => {
+      const stream = document.getElementById('chat-stream-box');
+      if (!stream) throw new Error('missing chat stream');
+      stream.scrollTop = 0;
+    });
+    const streamBeforeBackdrop = await browser.evaluate(() => document.getElementById('chat-stream-box')?.scrollTop ?? -1);
+    const backdropPoint = await browser.evaluate(() => {
+      const backdrop = document.getElementById('module-backdrop');
+      const stage = document.getElementById('module-stage');
+      if (!backdrop || !stage) throw new Error('missing module backdrop');
+      const backRect = backdrop.getBoundingClientRect();
+      const stageRect = stage.getBoundingClientRect();
+      const x = Math.max(backRect.left + 1, stageRect.left - 2);
+      const y = Math.max(backRect.top + 1, stageRect.top - 2);
+      if (document.elementFromPoint(x, y) !== backdrop) throw new Error('backdrop point is covered');
+      return { x, y };
+    });
+    await browser.mouse.move(backdropPoint.x, backdropPoint.y);
+    await browser.mouse.wheel(0, 180);
+    await delay(80);
+    const streamAfterBackdrop = await browser.evaluate(() => document.getElementById('chat-stream-box')?.scrollTop ?? -1);
+    assert.ok(streamAfterBackdrop > streamBeforeBackdrop, `非滚动区域未转发到主消息流: ${streamBeforeBackdrop} -> ${streamAfterBackdrop}`);
+  } finally {
+    await browser.unrouteAll();
+  }
+});
