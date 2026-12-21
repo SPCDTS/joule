@@ -183,6 +183,7 @@
   max-height: 340px;
   overflow-y: auto;
   overflow-x: hidden;
+  overscroll-behavior: contain;
   padding: 6px;
   display: flex;
   flex-direction: column;
