@@ -212,7 +212,7 @@ function resolveCardPresentation(m: ChatMessageItem, card: ParsedChatCard): Card
         iconKind: "subagent",
         badgeText: "SUBAGENT",
         badgeTone: "is-system",
-        authorLabel: "子单元汇报",
+        authorLabel: "子任务汇报",
         subLabel: card.report.shortId ? `#${card.report.shortId}` : "",
       };
     case "schedule":
@@ -232,7 +232,7 @@ function resolveCardPresentation(m: ChatMessageItem, card: ParsedChatCard): Card
         iconKind: "seal",
         badgeText: "COMMIT",
         badgeTone: "is-system",
-        authorLabel: "到期履约提醒",
+        authorLabel: "到期承诺提醒",
         subLabel: "",
       };
     case "proposal":
@@ -242,7 +242,7 @@ function resolveCardPresentation(m: ChatMessageItem, card: ParsedChatCard): Card
         iconKind: "seal",
         badgeText: "PROPOSAL",
         badgeTone: "is-system",
-        authorLabel: "提案执行许可",
+        authorLabel: "提案已批准",
         subLabel: "",
       };
     case "agent_comm":
@@ -468,7 +468,7 @@ function renderCardBody(card: ParsedChatCard, msgId: string, dataSource: string)
             <span class="px-badge ${escapeHtml(report.tone)}">${escapeHtml(report.statusLabel)}</span>
             ${
               report.subagentId
-                ? `<button type="button" class="chat-report-jump" data-sub-pick="${escapeHtml(report.subagentId)}">子单元 #${escapeHtml(report.shortId)} →</button>`
+                ? `<button type="button" class="chat-report-jump" data-sub-pick="${escapeHtml(report.subagentId)}">子任务 #${escapeHtml(report.shortId)} →</button>`
                 : ""
             }
           </div>
@@ -505,7 +505,7 @@ function renderCardBody(card: ParsedChatCard, msgId: string, dataSource: string)
         <div class="chat-spec-card">
           <div class="chat-spec-head">
             <div class="chat-spec-badges">
-              <span class="px-badge warn">到期履约提醒</span>
+              <span class="px-badge warn">到期承诺提醒</span>
               <span class="chat-spec-pill mono">#${escapeHtml(cm.shortId)}</span>
             </div>
           </div>
@@ -726,7 +726,7 @@ function renderMessageStreamItems(
               <span class="chat-turn-id">TURN #${escapeHtml(shortTurn)}</span>
               <span class="chat-turn-count">${items.length} 条消息</span>
               <span class="chat-turn-origin-chip ${originChip.toneClass}">${escapeHtml(originChip.label)}</span>
-              ${isRunningTurn ? '<span class="chat-turn-live-tag">雷霆执行中</span>' : ""}
+              ${isRunningTurn ? '<span class="chat-turn-live-tag">运行中</span>' : ""}
             </div>
             <button type="button" class="chat-trace-link chat-turn-link ${isFocused ? "is-on" : ""}" data-open-trace="${escapeHtml(b.turnId)}">轨迹 →</button>
           </header>
@@ -746,7 +746,7 @@ function renderMessageStreamItems(
 function renderLoadingSkeleton(): string {
   return `
     <div class="chat-loading-skeleton">
-      <div class="chat-skel-head"><span class="hw-pulse-dot"></span><span class="mono">LINKING_CORE &#47;&#47; 正在同步会话链路…</span></div>
+      <div class="chat-skel-head"><span class="hw-pulse-dot"></span><span class="mono">正在加载对话…</span></div>
       <div class="chat-skel-bar"></div>
       <div class="chat-skel-bar is-short"></div>
       <div class="chat-skel-bar"></div>
@@ -756,10 +756,10 @@ function renderLoadingSkeleton(): string {
 function renderLoadErrorPlate(): string {
   return `
     <div class="hw-empty-plate">
-      <span class="hw-empty-code">LINK_SYNC_ERR</span>
-      <span class="hw-empty-title">会话链路同步失败</span>
-      <span class="hw-empty-meta">网络或接口暂时不可用，点击重试重新拉取消息记录</span>
-      <button type="button" class="px-btn sm accent" id="chat-retry-load">重新同步</button>
+      <span class="hw-empty-code">LOAD_FAILED</span>
+      <span class="hw-empty-title">对话加载失败</span>
+      <span class="hw-empty-meta">网络或接口暂时不可用，请重试</span>
+      <button type="button" class="px-btn sm accent" id="chat-retry-load">重试</button>
     </div>`;
 }
 
@@ -996,7 +996,7 @@ export function renderChat(el: HTMLElement, state: D7State, ctx: ModCtx): void {
         : emptyPlateHTML(
             "CHAT_STANDBY",
             "暂无对话消息",
-            isOwnerThread ? "发送指令给 Joule，或等待通道消息" : "外部会话只读预览",
+            isOwnerThread ? "发送消息给 Joule，或等待新消息" : "外部会话只读预览",
           );
     const composeClasses = [
       "stage-joule-form",
