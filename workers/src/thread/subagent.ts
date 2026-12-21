@@ -1216,6 +1216,7 @@ export class ThreadSubagentRuntime {
       const childSbx = this.deps.env.SANDBOX.getByName(name);
       if (!childRes) {
         if (await childSbx.isContainerRunning() !== false) return { text: "资源登记缺失，隔离容器仍在运行。", error: true };
+        containerLifecycle = await captureChildLifecycle(childSbx);
       } else {
         if (childRes.name !== name) throw new Error("operation_conflict");
         timer.enter("cleanupResourceMs");

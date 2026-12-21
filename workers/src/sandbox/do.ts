@@ -1219,7 +1219,7 @@ export class SandboxDO extends DurableObject<Env> {
       if (options?.touchContainerIdle) {
         this.touchContainerIdle(finishedAt);
         if (this.ctx.container?.running && (!this.lifecycleCache || this.lifecycleCache.episode?.origin === "demand")) {
-          await this.mutateLifecycleState(s => recordDemandActivity(s, finishedAt)).catch(() => {});
+          await this.mutateLifecycleState(s => recordDemandActivity(s, finishedAt), changed => changed).catch(() => {});
         }
         await this.reconcileAlarm().catch(() => {});
       }
@@ -1240,12 +1240,17 @@ export class SandboxDO extends DurableObject<Env> {
     this.lifecycleCache = cloned;
     return cloneLifecycleState(cloned);
   }
-  private mutateLifecycleState<T>(mutate: (state: SandboxLifecycleState) => T): Promise<{ state: SandboxLifecycleState; result: T }> {
+  private mutateLifecycleState<T>(
+    mutate: (state: SandboxLifecycleState) => T,
+    shouldPersist: (result: T) => boolean = () => true,
+  ): Promise<{ state: SandboxLifecycleState; result: T }> {
     const run = this.lifecycleQueue.then(async () => {
       const state = await this.readLifecycleState();
       const result = mutate(state);
-      await this.ctx.storage.put(LIFECYCLE_KEY, state);
-      this.lifecycleCache = cloneLifecycleState(state);
+      if (shouldPersist(result)) {
+        await this.ctx.storage.put(LIFECYCLE_KEY, state);
+        this.lifecycleCache = cloneLifecycleState(state);
+      }
       return { state, result };
     });
     this.lifecycleQueue = run.then(() => undefined, () => undefined);

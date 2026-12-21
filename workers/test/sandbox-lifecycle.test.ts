@@ -163,6 +163,41 @@ describe("sandbox lifecycle policy, keepalive, prewarm, and intent resolution", 
     expect(state.metrics).toMatchObject({ prewarmWasted: 1, coldStartCount: 3 });
   });
 
+  it("preserves active keepalive accounting on demand activity and settles tail when extending past deadline", () => {
+    const policy = defaultSandboxLifecyclePolicy();
+    const state = emptyLifecycleState();
+    const snapshot = (now: number) => buildLifecycleSnapshot(state, policy, { containerAvailable: true, containerRunning: !!state.episode, now });
+    const keepalive = { idleMs: 600_000, extended: true, reason: "active" } as const;
+    recordContainerStart(state, keepalive.idleMs, 0, false);
+    recordWorkspaceOpBegin(state, { now: 40_000, coldBoot: true, containerRunning: true, keepalive });
+
+    expect(recordDemandActivity(state, 340_000)).toBe(false);
+    expect(state.episode).toMatchObject({ lastOpAt: 40_000, appliedIdleMs: 600_000, extraKeepaliveMs: 0 });
+    expect(snapshot(340_000)).toMatchObject({ keepaliveActive: true, keepaliveExtraSec: 120, idleExpiresAt: 640_000 });
+
+    const hit = recordWorkspaceOpBegin(state, { now: 400_000, coldBoot: false, keepalive });
+    expect(hit.wasKeepaliveHit).toBe(true);
+    expect(state.metrics.keepaliveExtraMs).toBe(180_000);
+    expect(state.episode).toMatchObject({ lastOpAt: 400_000, appliedIdleMs: 600_000, extraKeepaliveMs: 180_000 });
+
+    expect(recordDemandActivity(state, 900_000)).toBe(true);
+    expect(state.episode).toMatchObject({ lastOpAt: 900_000, appliedIdleMs: SANDBOX_BASE_IDLE_MS, extraKeepaliveMs: 500_000 });
+    expect(state.metrics.keepaliveExtraMs).toBe(500_000);
+    expect(state.keepaliveBudgetWindow).toEqual([
+      { at: 400_000, ms: 180_000 },
+      { at: 900_000, ms: 320_000 },
+    ]);
+    expect(snapshot(900_000)).toMatchObject({ keepaliveActive: false, keepaliveExtraSec: 500, idleExpiresAt: 1_080_000 });
+
+    const cappedState = emptyLifecycleState();
+    recordContainerStart(cappedState, keepalive.idleMs, 0, false);
+    recordWorkspaceOpBegin(cappedState, { now: 40_000, coldBoot: true, containerRunning: true, keepalive });
+    expect(recordDemandActivity(cappedState, 700_000)).toBe(true);
+    expect(cappedState.episode).toMatchObject({ lastOpAt: 700_000, appliedIdleMs: SANDBOX_BASE_IDLE_MS, extraKeepaliveMs: 420_000 });
+    expect(cappedState.metrics.keepaliveExtraMs).toBe(420_000);
+    expect(cappedState.keepaliveBudgetWindow).toEqual([{ at: 700_000, ms: 420_000 }]);
+  });
+
   it("keeps the turn and keepalive when scratch starts lazily after ready", () => {
     const state = emptyLifecycleState();
     const keepalive = { idleMs: 600_000, extended: true, reason: "active" } as const;
