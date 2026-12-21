@@ -14,8 +14,6 @@ import { replyGuardEnabled, type Settings } from "../settings";
 import { formatTurnStepsContext, loadActiveThreadSteps } from "../tools/steps";
 import { externalScopeOf, isExternalUntrustedRow, isLifecycleSubagentReport, isWeb, parseMailMeta, subagentIdOfReport, targetOf, type InboundRow } from "./model";
 
-export const EMPTY_SELF_NOTE = "（自我设定已清空）";
-export const EMPTY_OWNER_NOTE = "（主人画像已清空）";
 export const EMPTY_COMMITMENTS_NOTE = "（当前无待履约承诺，此前列出的承诺均已办结或取消）";
 export const EMPTY_INBOX_NOTE = "（未读外部收件箱已全部处理完毕）";
 
@@ -30,8 +28,6 @@ export interface ExternalSpeakerMindState {
 export interface OwnerWindowMindState {
   turnCount: number;
   lastSpeakerKey?: string;
-  lastSelf?: string;
-  lastOwner?: string;
   lastCommitments?: string;
   lastInbox?: string;
   seenMemoryLines: Set<string>;
@@ -72,12 +68,8 @@ export function absorbTurnContextBlock(state: OwnerWindowMindState, speakerKey: 
   state.turnCount += 1;
   state.lastSpeakerKey = speakerKey;
   if (!block) return;
-  const selfVal = extractRenderedTag(block, "mind-self");
-  if (selfVal !== undefined) state.lastSelf = selfVal;
 
   if (speakerKey === "owner") {
-    const ownerVal = extractRenderedTag(block, "mind-owner");
-    if (ownerVal !== undefined) state.lastOwner = ownerVal;
     const comVal = extractRenderedTag(block, "mind-commitments");
     if (comVal !== undefined) state.lastCommitments = comVal;
     const inboxVal = extractRenderedTag(block, "external-inbox");
@@ -137,19 +129,13 @@ export function diffTurnProjection(
   proj: MindProjection | undefined,
   speakerKey: string,
   state: OwnerWindowMindState,
-): Pick<MindProjection, "selfText" | "ownerText" | "personText" | "memoryText" | "commitmentsText" | "inboxText"> {
+): Pick<MindProjection, "personText" | "memoryText" | "commitmentsText" | "inboxText"> {
   state.turnCount += 1;
   const prevSpeakerKey = state.lastSpeakerKey;
   state.lastSpeakerKey = speakerKey;
   if (!proj) return {};
 
-  const selfDiff = diffStatefulSection(proj.selfText, state.lastSelf, EMPTY_SELF_NOTE);
-  if (selfDiff.nextLast !== undefined) state.lastSelf = selfDiff.nextLast;
-
   if (speakerKey === "owner") {
-    const ownerDiff = diffStatefulSection(proj.ownerText, state.lastOwner, EMPTY_OWNER_NOTE);
-    if (ownerDiff.nextLast !== undefined) state.lastOwner = ownerDiff.nextLast;
-
     const comDiff = diffStatefulSection(proj.commitmentsText, state.lastCommitments, EMPTY_COMMITMENTS_NOTE);
     if (comDiff.nextLast !== undefined) state.lastCommitments = comDiff.nextLast;
 
@@ -171,8 +157,6 @@ export function diffTurnProjection(
     }
 
     return {
-      selfText: selfDiff.emitted,
-      ownerText: ownerDiff.emitted,
       memoryText,
       commitmentsText: comDiff.emitted,
       inboxText: inboxDiff.emitted,
@@ -180,7 +164,7 @@ export function diffTurnProjection(
   }
 
   if (speakerKey === "owner_in_group") {
-    return { selfText: selfDiff.emitted };
+    return {};
   }
 
   const speakerChanged = prevSpeakerKey !== speakerKey;
@@ -224,7 +208,6 @@ export function diffTurnProjection(
   }
 
   return {
-    selfText: selfDiff.emitted,
     personText,
     memoryText,
   };
@@ -233,11 +216,9 @@ export function diffTurnProjection(
 export function diffOwnerProjection(
   proj: MindProjection | undefined,
   state: OwnerWindowMindState,
-): Pick<MindProjection, "selfText" | "ownerText" | "memoryText" | "commitmentsText" | "inboxText"> {
+): Pick<MindProjection, "memoryText" | "commitmentsText" | "inboxText"> {
   const res = diffTurnProjection(proj, "owner", state);
   return {
-    selfText: res.selfText,
-    ownerText: res.ownerText,
     memoryText: res.memoryText,
     commitmentsText: res.commitmentsText,
     inboxText: res.inboxText,
@@ -352,8 +333,6 @@ export async function turnContextSections(
     { key: "time", value: formatTurnTime(row.received_at) },
     { key: "turn-media", value: turnMedia },
     { key: "group-context", value: groupContext },
-    { key: "mind-self", value: effectiveMind?.selfText },
-    { key: "mind-owner", value: effectiveMind?.ownerText },
     { key: "mind-person", value: effectiveMind?.personText },
     { key: "mind-memory", value: effectiveMind?.memoryText },
     { key: "mind-commitments", value: effectiveMind?.commitmentsText },

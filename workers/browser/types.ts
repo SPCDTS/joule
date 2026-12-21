@@ -299,8 +299,8 @@ export type AdminLiveTopic = "chat" | "subagents" | "usage" | "health" | "alert"
 export interface AdminLiveNotice { type: "invalidate"; topics: AdminLiveTopic[]; thread?: string; actor?: string; at: number }
 export interface AdminLiveTicket { ticket: string; expiresAt: number }
 
-export interface MindSelfIdentity { name: string; persona: string; boundaries: string; style: string; updatedAt: number }
-export interface MindOwnerProfile { summary: string; preferences: string; updatedAt: number }
+export interface MindSelfIdentity { name: string; persona: string; updatedAt: number }
+export interface MindOwnerProfile { summary: string; updatedAt: number }
 export interface MindOverview {
   self: MindSelfIdentity;
   owner: MindOwnerProfile;

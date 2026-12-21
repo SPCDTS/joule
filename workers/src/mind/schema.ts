@@ -7,14 +7,11 @@ CREATE TABLE IF NOT EXISTS self_identity (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
   persona TEXT NOT NULL,
-  boundaries TEXT NOT NULL DEFAULT '',
-  style TEXT NOT NULL DEFAULT '',
   updated_at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS owner_profile (
   id TEXT PRIMARY KEY,
   summary TEXT NOT NULL,
-  preferences TEXT NOT NULL DEFAULT '',
   updated_at INTEGER NOT NULL
 );
 CREATE TABLE IF NOT EXISTS people (

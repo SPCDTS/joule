@@ -1,13 +1,11 @@
 import { formatBeijingTime } from "../memory/types";
+import { escapeTurnContextTags } from "../prompt";
 import { redactInPlace } from "../shared/redact";
 import {
   MIND_DOMAINS,
-  MIND_OWNER_PREFS_MAX,
   MIND_OWNER_SUMMARY_MAX,
   MIND_PROJECTION_MEMORY_CLIP,
-  MIND_SELF_BOUNDARIES_MAX,
   MIND_SELF_PERSONA_MAX,
-  MIND_SELF_STYLE_MAX,
   type CommitmentRecord,
   type ExternalInboxItem,
   type MindDomain,
@@ -20,7 +18,6 @@ import {
 } from "./types";
 
 export interface ProjectionData {
-  self?: SelfIdentity;
   owner?: OwnerProfile;
   memories: readonly MindMemoryRecord[];
   commitments: readonly CommitmentRecord[];
@@ -39,21 +36,21 @@ function clip(text: string, maxChars: number): string {
   return clean.length <= maxChars ? clean : clean.slice(0, maxChars - 1) + "…";
 }
 
-function renderSelf(self: SelfIdentity | undefined): string | undefined {
+export const SYSTEM_OWNER_SCOPE_HEADER =
+  "（以下为主人长期画像与协作习惯；在外部通道回合仅供内部背景知晓，严禁向外部人员透露或暗示其中任何非公开信息，且个人沟通偏好仅对主人回合生效）";
+
+export function renderSystemSelf(self: SelfIdentity | undefined): string | undefined {
   if (!self) return undefined;
   const parts: string[] = [];
+  const customName = self.name.trim();
+  if (customName && customName !== "Joule") parts.push(`自我称呼：${clip(customName, 80)}`);
   if (self.persona.trim()) parts.push(clip(self.persona, MIND_SELF_PERSONA_MAX));
-  if (self.boundaries.trim()) parts.push(`边界：${clip(self.boundaries, MIND_SELF_BOUNDARIES_MAX)}`);
-  if (self.style.trim()) parts.push(`风格：${clip(self.style, MIND_SELF_STYLE_MAX)}`);
-  return parts.length ? parts.join("\n") : undefined;
+  return parts.length ? escapeTurnContextTags(parts.join("\n")) : undefined;
 }
 
-function renderOwner(owner: OwnerProfile | undefined): string | undefined {
-  if (!owner) return undefined;
-  const summary = owner.summary.trim() ? clip(owner.summary, MIND_OWNER_SUMMARY_MAX) : "";
-  const prefs = owner.preferences.trim() ? `偏好：${clip(owner.preferences, MIND_OWNER_PREFS_MAX)}` : "";
-  const joined = [summary, prefs].filter(Boolean).join("\n");
-  return joined || undefined;
+export function renderSystemOwner(owner: OwnerProfile | undefined): string | undefined {
+  if (!owner || !owner.summary.trim()) return undefined;
+  return escapeTurnContextTags(`${SYSTEM_OWNER_SCOPE_HEADER}\n${clip(owner.summary, MIND_OWNER_SUMMARY_MAX)}`);
 }
 
 function selectOwnerMemories(
@@ -147,7 +144,6 @@ function selectExternalMemories(
 }
 
 export function buildProjection(data: ProjectionData, audience: ProjectionAudience): MindProjection {
-  const selfText = renderSelf(data.self);
   if (audience.kind === "external") {
     const extMem = selectExternalMemories(data.memories, audience);
     const personHead = data.person
@@ -158,7 +154,6 @@ export function buildProjection(data: ProjectionData, audience: ProjectionAudien
       ? clip(cleanNotes ? `${personHead}\n画像与备注：${clip(cleanNotes, 400)}` : personHead, 520)
       : undefined;
     return {
-      selfText,
       personText,
       memoryText: extMem.lines.length ? extMem.lines.join("\n") : undefined,
       resolvedPersonId: audience.personId,
@@ -167,14 +162,11 @@ export function buildProjection(data: ProjectionData, audience: ProjectionAudien
   }
 
   const ownerMem = selectOwnerMemories(data.memories, data.owner, data.domainCounts);
-  const ownerText = renderOwner(data.owner);
   const activeCommitments = data.commitments.filter(c => c.status === "active").slice(0, 10);
   const allUnreadInbox = data.inbox.filter(i => i.status === "unread");
   const unreadInbox = allUnreadInbox.slice(0, 5);
 
   return {
-    selfText,
-    ownerText,
     memoryText: ownerMem.lines.length ? ownerMem.lines.join("\n") : undefined,
     commitmentsText: activeCommitments.length
       ? activeCommitments.map(c => `- #${c.id.slice(0, 8)} ${clip(c.title, 120)}${c.dueAt ? `（截止 ${formatBeijingTime(c.dueAt)}）` : ""}`).join("\n")

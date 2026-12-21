@@ -115,8 +115,8 @@ export interface D7SyncController {
   forgetMemoryItem(id: string): Promise<void>;
   restoreMemoryItem(id: string): Promise<void>;
   consolidateMemory(): Promise<void>;
-  saveMindSelf(input: { name: string; persona: string; boundaries: string; style: string }): Promise<void>;
-  saveMindOwner(input: { summary: string; preferences: string }): Promise<void>;
+  saveMindSelf(input: { name: string; persona: string }): Promise<void>;
+  saveMindOwner(input: { summary: string }): Promise<void>;
   addPerson(input: { id?: string; displayName: string; relationship?: string; channel?: string; externalId?: string; notes?: string }): Promise<void>;
   deletePerson(id: string): Promise<void>;
   unlinkPersonIdentity(personId: string, channel: string, externalId: string): Promise<void>;
@@ -1311,10 +1311,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     state.memory.overview = {
       selfName: typeof overview.self?.name === "string" && overview.self.name ? overview.self.name : "Joule",
       selfPersona: typeof overview.self?.persona === "string" ? overview.self.persona : "",
-      selfBoundaries: typeof overview.self?.boundaries === "string" ? overview.self.boundaries : "",
-      selfStyle: typeof overview.self?.style === "string" ? overview.self.style : "",
       ownerSummary: typeof overview.owner?.summary === "string" ? overview.owner.summary : "",
-      ownerPrefs: typeof overview.owner?.preferences === "string" ? overview.owner.preferences : "",
       personaRevision,
       persona: state.memory.overview.persona,
       counts: {

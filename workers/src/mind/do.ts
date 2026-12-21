@@ -55,8 +55,8 @@ export type LegacyMemorySnapshot = {
   }>;
 };
 
-type SelfRow = { id: string; name: string; persona: string; boundaries: string; style: string; updated_at: number };
-type OwnerRow = { id: string; summary: string; preferences: string; updated_at: number };
+type SelfRow = { id: string; name: string; persona: string; updated_at: number };
+type OwnerRow = { id: string; summary: string; updated_at: number };
 type PersonRow = { id: string; display_name: string; relationship: string; notes: string; created_at: number; updated_at: number };
 type IdentityRow = { id: string; person_id: string; channel: PersonChannel; external_id: string; created_at: number };
 type MemoryRow = {
@@ -89,12 +89,12 @@ const toProposal = (r: ProposalRow): ActionProposalRecord => ({
 });
 
 const toSelf = (r: SelfRow | undefined): SelfIdentity => r
-  ? { id: "self", name: r.name, persona: r.persona, boundaries: r.boundaries, style: r.style, updatedAt: r.updated_at }
-  : { id: "self", name: "Joule", persona: "", boundaries: "", style: "", updatedAt: 0 };
+  ? { id: "self", name: r.name, persona: r.persona, updatedAt: r.updated_at }
+  : { id: "self", name: "Joule", persona: "", updatedAt: 0 };
 
 const toOwner = (r: OwnerRow | undefined): OwnerProfile => r
-  ? { id: "owner", summary: r.summary, preferences: r.preferences, updatedAt: r.updated_at }
-  : { id: "owner", summary: "", preferences: "", updatedAt: 0 };
+  ? { id: "owner", summary: r.summary, updatedAt: r.updated_at }
+  : { id: "owner", summary: "", updatedAt: 0 };
 
 const toPerson = (r: PersonRow): PersonRecord => ({ id: r.id, displayName: r.display_name, relationship: r.relationship, notes: r.notes, createdAt: r.created_at, updatedAt: r.updated_at });
 const toIdentity = (r: IdentityRow): PersonIdentityRecord => ({ id: r.id, personId: r.person_id, channel: r.channel, externalId: r.external_id, createdAt: r.created_at });
@@ -144,6 +144,31 @@ export class MindDO extends DurableObject<Env> {
     return this.initialized ??= (async () => {
       this.sql.exec(MIND_SCHEMA);
       this.sql.exec("DROP TABLE IF EXISTS backfill_state;");
+      const selfCols = new Set(this.sql.exec<{ name: string }>("PRAGMA table_info(self_identity)").toArray().map(c => c.name));
+      if (selfCols.has("boundaries") || selfCols.has("style")) {
+        const legacySelf = this.sql.exec<{ id: string; persona: string; boundaries?: string; style?: string }>("SELECT * FROM self_identity WHERE id='self'").toArray()[0];
+        if (legacySelf) {
+          const mergedPersona = [
+            legacySelf.persona.trim(),
+            legacySelf.boundaries?.trim() ? `边界：${legacySelf.boundaries.trim()}` : "",
+            legacySelf.style?.trim() ? `风格：${legacySelf.style.trim()}` : "",
+          ].filter(Boolean).join("\n");
+          if (mergedPersona !== legacySelf.persona) {
+            this.sql.exec("UPDATE self_identity SET persona=? WHERE id='self'", mergedPersona);
+          }
+        }
+        if (selfCols.has("boundaries")) this.sql.exec("ALTER TABLE self_identity DROP COLUMN boundaries");
+        if (selfCols.has("style")) this.sql.exec("ALTER TABLE self_identity DROP COLUMN style");
+      }
+      const ownerCols = new Set(this.sql.exec<{ name: string }>("PRAGMA table_info(owner_profile)").toArray().map(c => c.name));
+      if (ownerCols.has("preferences")) {
+        const legacyOwner = this.sql.exec<{ id: string; summary: string; preferences?: string }>("SELECT * FROM owner_profile WHERE id='owner'").toArray()[0];
+        if (legacyOwner?.preferences?.trim()) {
+          const mergedSummary = [legacyOwner.summary.trim(), `偏好：${legacyOwner.preferences.trim()}`].filter(Boolean).join("\n");
+          this.sql.exec("UPDATE owner_profile SET summary=? WHERE id='owner'", mergedSummary);
+        }
+        this.sql.exec("ALTER TABLE owner_profile DROP COLUMN preferences");
+      }
       const cols = this.sql.exec<{ name: string }>("PRAGMA table_info(memories)").toArray();
       if (!cols.some(c => c.name === "text_norm")) {
         this.sql.exec("ALTER TABLE memories ADD COLUMN text_norm TEXT");
@@ -197,45 +222,51 @@ export class MindDO extends DurableObject<Env> {
 
   async getSelf(): Promise<SelfIdentity> {
     await this.initialize();
-    return toSelf(this.sql.exec<SelfRow>("SELECT * FROM self_identity WHERE id='self'").toArray()[0]);
+    return toSelf(this.sql.exec<SelfRow>("SELECT id, name, persona, updated_at FROM self_identity WHERE id='self'").toArray()[0]);
   }
 
-  async updateSelf(patch: { name?: string; persona?: string; boundaries?: string; style?: string }): Promise<SelfIdentity> {
+  async updateSelf(patch: { name?: string; persona?: string }): Promise<SelfIdentity> {
     await this.initialize();
-    guardSecret(patch.name, patch.persona, patch.boundaries, patch.style);
+    guardSecret(patch.name, patch.persona);
     const cur = await this.getSelf(), now = Date.now();
     const next: SelfIdentity = {
       id: "self",
       name: (patch.name ?? cur.name).trim() || "Joule",
       persona: patch.persona ?? cur.persona,
-      boundaries: patch.boundaries ?? cur.boundaries,
-      style: patch.style ?? cur.style,
       updatedAt: now,
     };
     this.sql.exec(
-      "INSERT INTO self_identity(id,name,persona,boundaries,style,updated_at) VALUES('self',?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,persona=excluded.persona,boundaries=excluded.boundaries,style=excluded.style,updated_at=excluded.updated_at",
-      next.name, next.persona, next.boundaries, next.style, now,
+      "INSERT INTO self_identity(id,name,persona,updated_at) VALUES('self',?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,persona=excluded.persona,updated_at=excluded.updated_at",
+      next.name, next.persona, now,
     );
     return next;
   }
 
   async getOwnerProfile(): Promise<OwnerProfile> {
     await this.initialize();
-    return toOwner(this.sql.exec<OwnerRow>("SELECT * FROM owner_profile WHERE id='owner'").toArray()[0]);
+    return toOwner(this.sql.exec<OwnerRow>("SELECT id, summary, updated_at FROM owner_profile WHERE id='owner'").toArray()[0]);
   }
 
-  async updateOwnerProfile(patch: { summary?: string; preferences?: string }): Promise<OwnerProfile> {
+  async updateOwnerProfile(patch: { summary?: string }): Promise<OwnerProfile> {
     await this.initialize();
-    guardSecret(patch.summary, patch.preferences);
+    guardSecret(patch.summary);
     const cur = await this.getOwnerProfile(), now = Date.now();
     const summaryChanged = patch.summary !== undefined && patch.summary !== cur.summary;
     const nextUpdatedAt = summaryChanged || (patch.summary !== undefined && cur.updatedAt === 0) ? now : cur.updatedAt;
-    const next: OwnerProfile = { id: "owner", summary: patch.summary ?? cur.summary, preferences: patch.preferences ?? cur.preferences, updatedAt: nextUpdatedAt };
+    const next: OwnerProfile = { id: "owner", summary: patch.summary ?? cur.summary, updatedAt: nextUpdatedAt };
     this.sql.exec(
-      "INSERT INTO owner_profile(id,summary,preferences,updated_at) VALUES('owner',?,?,?) ON CONFLICT(id) DO UPDATE SET summary=excluded.summary,preferences=excluded.preferences,updated_at=excluded.updated_at",
-      next.summary, next.preferences, nextUpdatedAt,
+      "INSERT INTO owner_profile(id,summary,updated_at) VALUES('owner',?,?) ON CONFLICT(id) DO UPDATE SET summary=excluded.summary,updated_at=excluded.updated_at",
+      next.summary, nextUpdatedAt,
     );
     return next;
+  }
+
+  async systemPromptSnapshot(): Promise<{ self: SelfIdentity; owner: OwnerProfile }> {
+    await this.initialize();
+    return {
+      self: toSelf(this.sql.exec<SelfRow>("SELECT id, name, persona, updated_at FROM self_identity WHERE id='self'").toArray()[0]),
+      owner: toOwner(this.sql.exec<OwnerRow>("SELECT id, summary, updated_at FROM owner_profile WHERE id='owner'").toArray()[0]),
+    };
   }
 
   async upsertPerson(input: { id?: string; displayName: string; relationship?: string; notes?: string; channel?: PersonChannel; externalId?: string }): Promise<PersonRecord> {
@@ -1081,7 +1112,6 @@ export class MindDO extends DurableObject<Env> {
 
   async projectContext(audience: ProjectionAudience): Promise<MindProjection> {
     await this.initialize();
-    const self = await this.getSelf();
     if (audience.kind === "external") {
       let personId = audience.personId;
       let person: PersonRecord | undefined;
@@ -1096,7 +1126,7 @@ export class MindDO extends DurableObject<Env> {
         "SELECT * FROM memories WHERE status='active' AND (visibility='public_self' OR (visibility='shared_with_person' AND subject_person_id=?)) ORDER BY CASE WHEN kind IN ('rule','preference') THEN 0 ELSE 1 END, updated_at DESC LIMIT 40",
         personId ?? "",
       ).toArray().map(toMemory);
-      return buildProjection({ self, memories, commitments: [], inbox: [], person }, { ...audience, personId });
+      return buildProjection({ memories, commitments: [], inbox: [], person }, { ...audience, personId });
     }
     const owner = await this.getOwnerProfile();
     const memories = this.collectOwnerProjectionPool();
@@ -1106,7 +1136,7 @@ export class MindDO extends DurableObject<Env> {
     }
     const commitments = await this.listCommitments("active");
     const inbox = await this.listInbox("unread");
-    return buildProjection({ self, owner, memories, commitments, inbox, domainCounts }, audience);
+    return buildProjection({ owner, memories, commitments, inbox, domainCounts }, audience);
   }
 
   async privacyGuardSnapshot(opts: { channel: "qq" | "email"; senderId: string; sourceThread: string }): Promise<OutboundPrivacySnapshot> {
@@ -1139,7 +1169,6 @@ export class MindDO extends DurableObject<Env> {
     const filteredInbox = inbox.filter(i => !(i.channel === opts.channel && i.senderId.trim().toLowerCase() === senderKey));
     return {
       ownerSummary: owner.summary,
-      ownerPreferences: owner.preferences,
       commitmentTitles: commitments.slice(0, 20).map(c => c.detail.trim() ? `${c.title}（${c.detail.trim()}）` : c.title),
       inboxSummaries: filteredInbox.slice(0, 10).map(i => i.summary),
       ownerPrivateMemories,

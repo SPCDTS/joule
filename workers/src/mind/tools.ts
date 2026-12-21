@@ -6,11 +6,8 @@ import { redactInPlace } from "../shared/redact";
 import type { MindDO } from "./do";
 import {
   MIND_MEMORY_TEXT_MAX,
-  MIND_OWNER_PREFS_MAX,
   MIND_OWNER_SUMMARY_MAX,
-  MIND_SELF_BOUNDARIES_MAX,
   MIND_SELF_PERSONA_MAX,
-  MIND_SELF_STYLE_MAX,
 } from "./types";
 
 const strict = { additionalProperties: false } as const;
@@ -158,15 +155,12 @@ export function createMindOwnerTools(
     defineTool({
       name: "mind_profile",
       replay: "unsafe", callers: ["tools"] as const,
-      description: "读取或更新 MindDO 自我设定（self_identity）与主人画像偏好（owner_profile）；修改仅限主人交互回合。",
+      description: "读取或更新 MindDO 自我设定（self_identity）与主人画像（owner_profile）；修改仅限主人交互回合。",
       parameters: Type.Object({
         action: Type.Union([Type.Literal("get"), Type.Literal("update_self"), Type.Literal("update_owner")]),
         name: Type.Optional(Type.String({ maxLength: 80 })),
         persona: Type.Optional(Type.String({ maxLength: MIND_SELF_PERSONA_MAX })),
-        boundaries: Type.Optional(Type.String({ maxLength: MIND_SELF_BOUNDARIES_MAX })),
-        style: Type.Optional(Type.String({ maxLength: MIND_SELF_STYLE_MAX })),
         summary: Type.Optional(Type.String({ maxLength: MIND_OWNER_SUMMARY_MAX })),
-        preferences: Type.Optional(Type.String({ maxLength: MIND_OWNER_PREFS_MAX })),
       }, strict),
       execute: async (args, api, ctx) => {
         try {
@@ -177,11 +171,11 @@ export function createMindOwnerTools(
           }
           if (!caller.interactive) throw new Error("mind_profile_requires_owner_interactive");
           if (args.action === "update_self") {
-            const self = await mind().updateSelf({ name: args.name, persona: args.persona, boundaries: args.boundaries, style: args.style });
+            const self = await mind().updateSelf({ name: args.name, persona: args.persona });
             recordAudit("memory_write", { result: "ok", tool: "mind_profile", op: "update_self" });
             return json(self);
           }
-          const owner = await mind().updateOwnerProfile({ summary: args.summary, preferences: args.preferences });
+          const owner = await mind().updateOwnerProfile({ summary: args.summary });
           recordAudit("memory_write", { result: "ok", tool: "mind_profile", op: "update_owner" });
           return json(owner);
         } catch (e) {

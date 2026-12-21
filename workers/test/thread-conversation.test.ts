@@ -236,10 +236,12 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
     const sectionOrder = Object.keys(seen.parent[0]!.sections);
     expect(sectionOrder).not.toContain("schedule");
     expect(sectionOrder.indexOf("codemode")).toBeGreaterThan(-1);
+    expect(sectionOrder.indexOf("mind-owner")).toBeGreaterThan(sectionOrder.indexOf("codemode"));
     expect(sectionOrder.indexOf("skills")).toBeGreaterThan(sectionOrder.indexOf("codemode"));
+    expect(seen.parent[0]!.sections["mind-owner"]).toContain("主人长期档案");
     expect(extractTurnContextSection(seen.parent[0]!.user, "schedules")).toBe("");
     expect(extractTurnContextSection(seen.parent[0]!.user, "turn-media")).toBe("");
-    expect(extractTurnContextSection(seen.parent[0]!.user, "mind-owner")).toContain("主人长期档案");
+    expect(extractTurnContextSection(seen.parent[0]!.user, "mind-owner")).toBe("");
     expect(extractTurnContextSection(seen.parent[0]!.user, "mind-memory")).toContain("常驻北京");
 
     const secondRun = t.submit(input(2, "新一轮话题", 10000001));

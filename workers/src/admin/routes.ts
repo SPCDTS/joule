@@ -583,11 +583,11 @@ const ADMIN_ROUTES: AdminRoute[] = [
   } },
   { method: "GET", path: "/admin/mind/overview", handle: async ({ env }) => json(await env.MIND.getByName("main").overview()) },
   { method: "PUT", path: "/admin/mind/self", handle: async ({ env, request }) => {
-    const v = await body(request, Type.Object({ name: Type.Optional(Type.String({ maxLength: 80 })), persona: Type.Optional(Type.String({ maxLength: 8192 })), boundaries: Type.Optional(Type.String({ maxLength: 4096 })), style: Type.Optional(Type.String({ maxLength: 4096 })) }, strict));
+    const v = await body(request, Type.Object({ name: Type.Optional(Type.String({ maxLength: 80 })), persona: Type.Optional(Type.String({ maxLength: 8192 })) }, strict));
     try { return json(await env.MIND.getByName("main").updateSelf(v)); } catch (e) { throw new HttpError(400, e instanceof Error ? e.message : "mind_invalid"); }
   } },
   { method: "PUT", path: "/admin/mind/owner", handle: async ({ env, request }) => {
-    const v = await body(request, Type.Object({ summary: Type.Optional(Type.String({ maxLength: 8192 })), preferences: Type.Optional(Type.String({ maxLength: 4096 })) }, strict));
+    const v = await body(request, Type.Object({ summary: Type.Optional(Type.String({ maxLength: 8192 })) }, strict));
     try { return json(await env.MIND.getByName("main").updateOwnerProfile(v)); } catch (e) { throw new HttpError(400, e instanceof Error ? e.message : "mind_invalid"); }
   } },
   { method: "GET", path: "/admin/mind/people", handle: async ({ env }) => json({ people: await env.MIND.getByName("main").listPeople() }) },
