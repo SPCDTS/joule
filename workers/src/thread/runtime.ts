@@ -694,8 +694,8 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
           }
           await host.ctx.storage.put(MIND_SYSTEM_ACTIVE_AT_KEY, now);
           return {
-            selfText: renderSystemSelf(snap.self),
-            ownerText: renderSystemOwner(snap.owner),
+            selfText: renderSystemSelf(snap.self, snap.publicSelfMemories),
+            ownerText: renderSystemOwner(snap.owner, snap.ownerMemories),
           };
         })();
         mindSectionPass.set(api, load);

@@ -30,14 +30,12 @@ export interface OwnerWindowMindState {
   lastSpeakerKey?: string;
   lastCommitments?: string;
   lastInbox?: string;
-  seenMemoryLines: Set<string>;
   externalSpeakers: Map<string, ExternalSpeakerMindState>;
 }
 
 export function createEmptyOwnerWindowState(): OwnerWindowMindState {
   return {
     turnCount: 0,
-    seenMemoryLines: new Set<string>(),
     externalSpeakers: new Map<string, ExternalSpeakerMindState>(),
   };
 }
@@ -74,13 +72,6 @@ export function absorbTurnContextBlock(state: OwnerWindowMindState, speakerKey: 
     if (comVal !== undefined) state.lastCommitments = comVal;
     const inboxVal = extractRenderedTag(block, "external-inbox");
     if (inboxVal !== undefined) state.lastInbox = inboxVal;
-    const memVal = extractRenderedTag(block, "mind-memory");
-    if (memVal !== undefined) {
-      for (const line of memVal.split("\n")) {
-        const trimmed = line.trim();
-        if (trimmed) state.seenMemoryLines.add(trimmed);
-      }
-    }
     return;
   }
 
@@ -142,22 +133,7 @@ export function diffTurnProjection(
     const inboxDiff = diffStatefulSection(proj.inboxText, state.lastInbox, EMPTY_INBOX_NOTE);
     if (inboxDiff.nextLast !== undefined) state.lastInbox = inboxDiff.nextLast;
 
-    let memoryText: string | undefined;
-    if (proj.memoryText) {
-      const freshLines: string[] = [];
-      for (const line of proj.memoryText.split("\n")) {
-        const trimmed = line.trim();
-        if (!trimmed) continue;
-        const escaped = escapeTurnContextTags(trimmed);
-        if (state.seenMemoryLines.has(escaped)) continue;
-        state.seenMemoryLines.add(escaped);
-        freshLines.push(trimmed);
-      }
-      if (freshLines.length) memoryText = freshLines.join("\n");
-    }
-
     return {
-      memoryText,
       commitmentsText: comDiff.emitted,
       inboxText: inboxDiff.emitted,
     };
@@ -192,8 +168,7 @@ export function diffTurnProjection(
       const trimmed = line.trim();
       if (!trimmed) continue;
       const escaped = escapeTurnContextTags(trimmed);
-      if (!staleSinceSwitch && (entry.seenMemoryLines.has(escaped) || state.seenMemoryLines.has(escaped))) continue;
-      if (staleSinceSwitch && state.seenMemoryLines.has(escaped) && trimmed.startsWith("- [self/")) continue;
+      if (!staleSinceSwitch && entry.seenMemoryLines.has(escaped)) continue;
       entry.seenMemoryLines.add(escaped);
       freshLines.push(trimmed);
     }
@@ -216,10 +191,9 @@ export function diffTurnProjection(
 export function diffOwnerProjection(
   proj: MindProjection | undefined,
   state: OwnerWindowMindState,
-): Pick<MindProjection, "memoryText" | "commitmentsText" | "inboxText"> {
+): Pick<MindProjection, "commitmentsText" | "inboxText"> {
   const res = diffTurnProjection(proj, "owner", state);
   return {
-    memoryText: res.memoryText,
     commitmentsText: res.commitmentsText,
     inboxText: res.inboxText,
   };
