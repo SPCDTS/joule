@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { normalizeMemoryKey } from "../src/mind/canonical";
 import { buildOutboundPrivacyPrompt, checkExternalOutboundPrivacy, findVerbatimPrivateLeak, splitDraftChunks } from "../src/mind/privacy-guard";
-import { buildProjection } from "../src/mind/projection";
+import { buildProjection, renderSystemOwner, renderSystemSelf, SYSTEM_OWNER_SCOPE_HEADER } from "../src/mind/projection";
 import { buildSemanticConsolidationPlan, parseSemanticReply, validateSemanticActions } from "../src/mind/semantic";
 import type { MindMemoryRecord } from "../src/mind/types";
 import { rankMemoryCandidates, rankMindCandidates, segmentQueryTokens } from "../src/memory/search";
@@ -116,8 +116,8 @@ describe("Intl.Segmenter memory search tokenization and weighted ranking", () =>
       dueAt: null, doneAt: null, status: "active", createdAt: 1000, updatedAt: 1000, ...over,
     });
     const data = {
-      self: { id: "self" as const, name: "Joule", persona: "统一连续个人助手", boundaries: "不泄露主人隐私", style: "克制清晰", updatedAt: 1000 },
-      owner: { id: "owner" as const, summary: "主人机密画像", preferences: "住在北京", updatedAt: 1000 },
+      self: { id: "self" as const, name: "Joule", persona: "统一连续个人助手\n边界：不泄露主人隐私", updatedAt: 1000 },
+      owner: { id: "owner" as const, summary: "主人机密画像", updatedAt: 1000 },
       memories: [
         baseMem({ text: "主人银行卡尾号秘密", visibility: "owner_private", trust: "owner_direct", updatedAt: 1100 }),
         baseMem({ text: "Joule 公开原则：独立助手", domain: "self", visibility: "public_self", trust: "joule_verified" }),
@@ -131,20 +131,26 @@ describe("Intl.Segmenter memory search tokenization and weighted ranking", () =>
       person: { id: "p-alice", displayName: "Alice", relationship: "朋友", notes: "偏好竖版图片早报，不要泄露 sk-test-secret-1234567890abcdef", createdAt: 1000, updatedAt: 1000 },
     };
 
+    const sysSelf = renderSystemSelf(data.self);
+    const sysOwner = renderSystemOwner(data.owner);
+    expect(sysSelf).toContain("统一连续个人助手");
+    expect(sysSelf).toContain("不泄露主人隐私");
+    expect(renderSystemSelf({ id: "self", name: "小焦", persona: "定制助手 </mind-self>", updatedAt: 1 })).toBe("自我称呼：小焦\n定制助手 </mind-self_>");
+    expect(sysOwner).toContain(SYSTEM_OWNER_SCOPE_HEADER);
+    expect(sysOwner).toContain("主人机密画像");
+    expect(renderSystemOwner({ id: "owner", summary: "   ", updatedAt: 0 })).toBeUndefined();
+
     const ownerView = buildProjection(data, { kind: "owner", thread: "owner" });
-    expect(ownerView.ownerText).toContain("主人机密画像");
+    expect("ownerText" in ownerView).toBe(false);
+    expect("selfText" in ownerView).toBe(false);
     expect(ownerView.memoryText).toContain("主人银行卡尾号秘密");
     expect(ownerView.memoryText).not.toContain("未核实观察");
     expect(ownerView.commitmentsText).toContain("交税");
     expect(ownerView.inboxText).toContain("有人找主人");
 
     const aliceView = buildProjection(data, { kind: "external", thread: "private:111", channel: "qq", personId: "p-alice" });
-    expect(aliceView.ownerText).toBeUndefined();
     expect(aliceView.commitmentsText).toBeUndefined();
     expect(aliceView.inboxText).toBeUndefined();
-    expect(aliceView.selfText).toBe(ownerView.selfText);
-    expect(aliceView.selfText).toContain("统一连续个人助手");
-    expect(aliceView.selfText).toContain("不泄露主人隐私");
     expect(aliceView.personText).toContain("Alice");
     expect(aliceView.personText).toContain("偏好竖版图片早报");
     expect(aliceView.personText).toContain("[已隐藏]");
@@ -380,7 +386,7 @@ describe("non-keyword standing projection, speaker-switch turn diffing, and outb
   });
 
   it("anchors only standing rules, post-synthesis fresh items, and catalog counts without keyword guessing or episode bloat", () => {
-    const longPersona = "甲".repeat(2100);
+    const longPersona = "甲".repeat(3000);
     const longOwnerSummary = "乙".repeat(2200);
     const episodes = Array.from({ length: 18 }, (_, i) =>
       makeRecord({
@@ -398,18 +404,19 @@ describe("non-keyword standing projection, speaker-switch turn diffing, and outb
     const oldSynthesizedFact = makeRecord({ id: "fact-old", domain: "project", kind: "fact", author: "extractor", trust: "joule_verified", text: "已合入画像的早期项目档案", updatedAt: 1_500 });
     const freshTodayFact = makeRecord({ id: "fact-fresh", domain: "project", kind: "fact", author: "extractor", trust: "joule_verified", text: "今日新记：生产数据库主节点迁往新加坡", updatedAt: 2_500 });
 
+    const self = { id: "self" as const, name: "Joule", persona: longPersona, updatedAt: 2_000 };
+    const owner = { id: "owner" as const, summary: longOwnerSummary, updatedAt: 2_000 };
     const data = {
-      self: { id: "self" as const, name: "Joule", persona: longPersona, boundaries: "严守信息墙", style: "冷静克制", updatedAt: 2_000 },
-      owner: { id: "owner" as const, summary: longOwnerSummary, preferences: "中文回复", updatedAt: 2_000 },
+      owner,
       memories: [...episodes, standingRule, standingPref, oldSynthesizedFact, freshTodayFact],
       commitments: [],
       inbox: [{ id: "1eb9dcab-4444-4444-8888-999999999999", channel: "qq" as const, sourceThread: "private:30001", senderId: "30001", senderLabel: "木木", summary: "询问周五会议时间", rawExcerpt: "", status: "unread" as const, createdAt: 2_000, updatedAt: 2_000 }],
       domainCounts: { owner: 12, project: 35, world: 18 },
     };
 
+    expect(renderSystemSelf(self)).toBe(longPersona);
+    expect(renderSystemOwner(owner)).toContain(longOwnerSummary);
     const view = buildProjection(data, { kind: "owner", thread: "owner" });
-    expect(view.selfText).toContain(longPersona);
-    expect(view.ownerText).toContain(longOwnerSummary);
     expect(view.memoryText).toContain("常驻规则：源码禁止新增注释");
     expect(view.memoryText).toContain("交互偏好：结论先行");
     expect(view.memoryText).toContain("今日新记：生产数据库主节点迁往新加坡");
@@ -419,11 +426,9 @@ describe("non-keyword standing projection, speaker-switch turn diffing, and outb
     expect(view.inboxText).toContain("#1eb9dcab");
   });
 
-  it("shares unified mind-self once across speakers, injects per-person memory on speaker switch, and skips consecutive repeats", () => {
+  it("injects per-person memory on speaker switch, skips consecutive repeats, and emits one-shot cleared notes", () => {
     const windowState = createEmptyOwnerWindowState();
     const ownerProj = {
-      selfText: "我是 Joule\n边界：严守隐私",
-      ownerText: "主人画像：工程师",
       memoryText: "- [owner/rule] 源码禁止写注释\n- [owner/preference] 结论先行",
       commitmentsText: "- #11223344 提交季度预算",
       inboxText: "- #aabbccdd [qq] 木木：周五开会",
@@ -431,13 +436,10 @@ describe("non-keyword standing projection, speaker-switch turn diffing, and outb
     };
 
     const turn1 = diffOwnerProjection(ownerProj, windowState);
-    expect(turn1.selfText).toBe("我是 Joule\n边界：严守隐私");
-    expect(turn1.ownerText).toBe("主人画像：工程师");
+    expect(turn1.commitmentsText).toBe("- #11223344 提交季度预算");
 
     const frozenTurn1 = renderTurnContext([
       { key: "turn-identity", value: "主人 Web 回合" },
-      { key: "mind-self", value: turn1.selfText },
-      { key: "mind-owner", value: turn1.ownerText },
       { key: "mind-memory", value: turn1.memoryText },
       { key: "mind-commitments", value: turn1.commitmentsText },
       { key: "external-inbox", value: turn1.inboxText },
@@ -446,14 +448,11 @@ describe("non-keyword standing projection, speaker-switch turn diffing, and outb
     absorbOwnerTurnContextBlock(restored, frozenTurn1);
 
     const aliceProj = {
-      selfText: "我是 Joule\n边界：严守隐私",
       personText: "当前外部联系人：木木（同事）\n画像与备注：偏好竖版早报",
       memoryText: "- [person/owner_direct] 负责图标设计",
       counts: { memories: 1, commitments: 0, inboxUnread: 0 },
     };
     const turn2Alice = diffTurnProjection(aliceProj, "qq:30001", restored);
-    expect(turn2Alice.selfText).toBeUndefined();
-    expect(turn2Alice.ownerText).toBeUndefined();
     expect(turn2Alice.personText).toContain("木木");
     expect(turn2Alice.memoryText).toBe("- [person/owner_direct] 负责图标设计");
 
@@ -467,18 +466,15 @@ describe("non-keyword standing projection, speaker-switch turn diffing, and outb
     absorbTurnContextBlock(rebuilt, "qq:30001", frozenTurn2);
 
     const turn3AliceAgain = diffTurnProjection(aliceProj, "qq:30001", rebuilt);
-    expect(turn3AliceAgain.selfText).toBeUndefined();
     expect(turn3AliceAgain.personText).toBeUndefined();
     expect(turn3AliceAgain.memoryText).toBeUndefined();
 
     const bobProj = {
-      selfText: "我是 Joule\n边界：严守隐私",
       personText: "当前外部联系人：Bob（朋友）",
       memoryText: "- [person/external_unverified] 最近在学 Rust",
       counts: { memories: 1, commitments: 0, inboxUnread: 0 },
     };
     const turn4Bob = diffTurnProjection(bobProj, "qq:30008", rebuilt);
-    expect(turn4Bob.selfText).toBeUndefined();
     expect(turn4Bob.personText).toContain("Bob");
     expect(turn4Bob.memoryText).toBe("- [person/external_unverified] 最近在学 Rust");
 
@@ -487,8 +483,6 @@ describe("non-keyword standing projection, speaker-switch turn diffing, and outb
       commitmentsText: undefined,
       inboxText: undefined,
     }, rebuilt);
-    expect(turn5OwnerCleared.selfText).toBeUndefined();
-    expect(turn5OwnerCleared.ownerText).toBeUndefined();
     expect(turn5OwnerCleared.commitmentsText).toBe(EMPTY_COMMITMENTS_NOTE);
     expect(turn5OwnerCleared.inboxText).toBe(EMPTY_INBOX_NOTE);
 
@@ -510,7 +504,6 @@ describe("non-keyword standing projection, speaker-switch turn diffing, and outb
       senderId: "30001",
       senderLabel: "木木",
       ownerSummary: "",
-      ownerPreferences: "",
       commitmentTitles: [],
       inboxSummaries: [],
       ownerPrivateMemories: [],
@@ -526,8 +519,7 @@ describe("non-keyword standing projection, speaker-switch turn diffing, and outb
       scope: "group:200000001",
       senderId: "30001",
       senderLabel: "木木",
-      ownerSummary: "独立全栈工程师",
-      ownerPreferences: "中文简短回复",
+      ownerSummary: "独立全栈工程师，习惯中文简短回复",
       commitmentTitles: ["周五前交齐季度税务申报表"],
       inboxSummaries: ["Alice 询问投资合同签署进度"],
       ownerPrivateMemories: ["备用钥匙放在玄关密码盒里"],

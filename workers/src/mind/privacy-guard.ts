@@ -67,7 +67,6 @@ function parsePrivacyVerdict(raw: string): { allow: boolean; reason?: string } |
 function hasPrivateBaseline(input: OutboundPrivacyCheckInput): boolean {
   return Boolean(
     input.ownerSummary.trim() ||
-    input.ownerPreferences.trim() ||
     input.commitmentTitles.length ||
     input.inboxSummaries.length ||
     input.ownerPrivateMemories.length ||
@@ -119,7 +118,6 @@ export function findVerbatimPrivateLeak(input: OutboundPrivacyCheckInput): strin
 export function buildOutboundPrivacyPrompt(input: OutboundPrivacyCheckInput, draftChunk?: string): string {
   const redlines: string[] = [];
   if (input.ownerSummary.trim()) redlines.push(`主人画像摘要：${safeClip(input.ownerSummary, 1200)}`);
-  if (input.ownerPreferences.trim()) redlines.push(`主人显式偏好：${safeClip(input.ownerPreferences, 600)}`);
   if (input.commitmentTitles.length) redlines.push(`主人待办承诺：\n${input.commitmentTitles.slice(0, 15).map(t => `- ${safeClip(t, 140)}`).join("\n")}`);
   if (input.inboxSummaries.length) redlines.push(`主人外部收件箱：\n${input.inboxSummaries.slice(0, 8).map(t => `- ${safeClip(t, 160)}`).join("\n")}`);
   if (input.ownerPrivateMemories.length) redlines.push(`主人私密记忆：\n${input.ownerPrivateMemories.slice(0, 30).map(t => `- ${safeClip(t, 200)}`).join("\n")}`);

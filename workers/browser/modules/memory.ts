@@ -49,11 +49,8 @@ const FORGOTTEN_REASON_LABEL: Record<string, string> = {
   duplicate: "去重归档",
 };
 
-const SELF_PERSONA_BUDGET = 2400;
-const SELF_BOUNDARIES_BUDGET = 1000;
-const SELF_STYLE_BUDGET = 600;
+const SELF_PERSONA_BUDGET = 3200;
 const OWNER_SUMMARY_BUDGET = 2500;
-const OWNER_PREFS_BUDGET = 1500;
 const MEMORY_TEXT_BUDGET = 2000;
 
 const NEW_SKILL_TEMPLATE = `---
@@ -416,7 +413,7 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
       <div class="fs-canvas is-fill m-stagger" style="--row-i:2">
         <div class="fs-hero">
           <div class="fs-hero-metrics">
-            ${fsHeroMetricHTML("自我主体", ov.selfName || "Joule", `表达风格 · ${ov.selfStyle || "默认"}`, "accent")}
+            ${fsHeroMetricHTML("自我主体", ov.selfName || "Joule", ov.selfPersona ? `System Prompt · ${ov.selfPersona.length} 字` : "System Prompt · 默认", "accent")}
             ${fsHeroMetricHTML("记忆索引", String(activeTotal), `6 域合计 ${totalDom} 条`)}
             ${fsHeroMetricHTML("人物档案", String(mem.people.length || ov.counts.people), "MindDO 身份图谱")}
             ${fsHeroMetricHTML("系统人设", (ov.personaRevision || "absent").slice(0, 8), "RegistryDO Persona")}
@@ -432,42 +429,28 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
             <div class="fs-card">
               <div class="fs-card-head">
                 <div>
-                  <span class="fs-card-title">自我认知与边界 · MindDO Self</span>
-                  <div class="mono muted" style="font-size:10.5px">全通道统一自我认知（窗口首轮锚定一次，请勿在此填写主人私密资料）</div>
+                  <span class="fs-card-title">自我设定 · MindDO Self</span>
+                  <div class="mono muted" style="font-size:10.5px">常驻 System Prompt &lt;mind-self&gt;（压缩、重置或闲置后同步刷新，请勿在此填写主人私密资料）</div>
                 </div>
                 <button type="button" class="px-btn sm accent" id="mind-self-save">保存自我</button>
               </div>
-              <div class="hw-grid-2">
-                <label class="mem-field-lbl">名字<input class="px-input" id="mind-self-name" value="${escapeHtml(ov.selfName)}" placeholder="Joule"></label>
-                <label class="mem-field-lbl">
-                  <span class="hw-slot-top"><span>表达风格</span>${formatBudgetHint(ov.selfStyle.length, SELF_STYLE_BUDGET)}</span>
-                  <input class="px-input" id="mind-self-style" value="${escapeHtml(ov.selfStyle)}" placeholder="简洁直接…">
-                </label>
-              </div>
+              <label class="mem-field-lbl">名字<input class="px-input" id="mind-self-name" value="${escapeHtml(ov.selfName)}" placeholder="Joule"></label>
               <label class="mem-field-lbl">
-                <span class="hw-slot-top"><span>自我人格（全通道统一 Joule 设定）</span>${formatBudgetHint(ov.selfPersona.length, SELF_PERSONA_BUDGET)}</span>
-                <textarea class="px-textarea mem-mind-ta" id="mind-self-persona" placeholder="Joule 的自我定位与工作方法…">${escapeHtml(ov.selfPersona)}</textarea>
-              </label>
-              <label class="mem-field-lbl">
-                <span class="hw-slot-top"><span>行为边界（全通道信息墙约束）</span>${formatBudgetHint(ov.selfBoundaries.length, SELF_BOUNDARIES_BUDGET)}</span>
-                <textarea class="px-textarea mem-mind-ta" id="mind-self-boundaries" placeholder="对外禁止项与隐私边界…">${escapeHtml(ov.selfBoundaries)}</textarea>
+                <span class="hw-slot-top"><span>自我设定（统一身份、表达风格与行为边界）</span>${formatBudgetHint(ov.selfPersona.length, SELF_PERSONA_BUDGET)}</span>
+                <textarea class="px-textarea mem-mind-ta" id="mind-self-persona" placeholder="Joule 的自我定位、风格与对外隐私边界…">${escapeHtml(ov.selfPersona)}</textarea>
               </label>
             </div>
             <div class="fs-card">
               <div class="fs-card-head">
                 <div>
                   <span class="fs-card-title">主人画像 · MindDO Owner</span>
-                  <div class="mono muted" style="font-size:10.5px">仅主人与后台自主回合可见；遗忘记忆后下次整理自动脱离旧摘要重算</div>
+                  <div class="mono muted" style="font-size:10.5px">常驻 System Prompt &lt;mind-owner&gt;（附外部回合禁透边界；遗忘记忆后下次整理自动脱离旧摘要重算）</div>
                 </div>
                 <button type="button" class="px-btn sm accent" id="mind-owner-save">保存画像</button>
               </div>
               <label class="mem-field-lbl">
                 <span class="hw-slot-top"><span>主人摘要（夜间自动合成）</span>${formatBudgetHint(ov.ownerSummary.length, OWNER_SUMMARY_BUDGET)}</span>
                 <textarea class="px-textarea mem-mind-ta" id="mind-owner-summary" placeholder="主人长期身份与关注领域摘要…">${escapeHtml(ov.ownerSummary)}</textarea>
-              </label>
-              <label class="mem-field-lbl">
-                <span class="hw-slot-top"><span>显式偏好约束（常驻保留，不被夜间合成覆盖）</span>${formatBudgetHint(ov.ownerPrefs.length, OWNER_PREFS_BUDGET)}</span>
-                <textarea class="px-textarea mem-mind-ta" id="mind-owner-prefs" placeholder="手工置顶的沟通偏好与硬性协作习惯…">${escapeHtml(ov.ownerPrefs)}</textarea>
               </label>
             </div>
             <div class="fs-card">
@@ -765,7 +748,7 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
     const sharedCount = visCounts.shared_with_person;
     const publicCount = visCounts.public_self;
     const totalMemories = mem.overview.counts.memories || (privateCount + sharedCount + publicCount);
-    const ownerProfileBytes = new TextEncoder().encode((mem.overview.ownerSummary || "") + (mem.overview.ownerPrefs || "")).byteLength || ownerThread?.profileBytes || 0;
+    const ownerProfileBytes = new TextEncoder().encode(mem.overview.ownerSummary || "").byteLength || ownerThread?.profileBytes || 0;
     const enabledSkills = mem.skills.filter((s) => s.enabled).length;
     const ownerCompacting = state.chat.activeThread === ownerKey ? (state.chat.switchCompacting ? "切换模型压缩中" : state.chat.compacting ? "压缩中" : "") : "";
     const ownerStatusText = ownerCompacting || (mem.activeTurnRunning ? "运行中" : "空闲");
@@ -1031,15 +1014,12 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
       void ctx.sync.saveMindSelf({
         name: el.querySelector<HTMLInputElement>("#mind-self-name")?.value.trim() || "Joule",
         persona: el.querySelector<HTMLTextAreaElement>("#mind-self-persona")?.value || "",
-        boundaries: el.querySelector<HTMLTextAreaElement>("#mind-self-boundaries")?.value ?? mem.overview.selfBoundaries,
-        style: el.querySelector<HTMLInputElement>("#mind-self-style")?.value || "",
       });
     });
     el.querySelector("#mind-owner-save")?.addEventListener("click", (e) => {
       ctx.burst(e.currentTarget as Element);
       void ctx.sync.saveMindOwner({
         summary: el.querySelector<HTMLTextAreaElement>("#mind-owner-summary")?.value || "",
-        preferences: el.querySelector<HTMLTextAreaElement>("#mind-owner-prefs")?.value || "",
       });
     });
     el.querySelector("#mind-persona-save")?.addEventListener("click", (e) => {

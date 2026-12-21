@@ -12,11 +12,8 @@ export type MindMemoryKind = (typeof MIND_MEMORY_KINDS)[number];
 
 export type MindForgottenReason = "manual" | "duplicate" | "superseded" | "merged";
 
-export const MIND_SELF_PERSONA_MAX = 2400;
-export const MIND_SELF_BOUNDARIES_MAX = 1000;
-export const MIND_SELF_STYLE_MAX = 600;
+export const MIND_SELF_PERSONA_MAX = 3200;
 export const MIND_OWNER_SUMMARY_MAX = 2500;
-export const MIND_OWNER_PREFS_MAX = 1500;
 export const MIND_MEMORY_TEXT_MAX = 2000;
 export const MIND_PROJECTION_MEMORY_CLIP = 360;
 
@@ -31,15 +28,12 @@ export type SelfIdentity = {
   id: "self";
   name: string;
   persona: string;
-  boundaries: string;
-  style: string;
   updatedAt: number;
 };
 
 export type OwnerProfile = {
   id: "owner";
   summary: string;
-  preferences: string;
   updatedAt: number;
 };
 
@@ -122,8 +116,6 @@ export type ProjectionAudience =
   | { kind: "external"; thread: string; channel: "qq" | "email"; senderId?: string; personId?: string };
 
 export type MindProjection = {
-  selfText?: string;
-  ownerText?: string;
   memoryText?: string;
   commitmentsText?: string;
   inboxText?: string;
@@ -164,7 +156,6 @@ export type MindOverviewReport = {
 
 export type OutboundPrivacySnapshot = {
   ownerSummary: string;
-  ownerPreferences: string;
   commitmentTitles: string[];
   inboxSummaries: string[];
   ownerPrivateMemories: string[];

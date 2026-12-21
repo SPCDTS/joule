@@ -7,10 +7,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { BridgeDO } from "../src/bridge";
 import type { Env } from "../src/env";
 import { runConsolidate, semanticConsolidateMemories, synthesizeMindProfile } from "../src/maintenance/consolidate";
-import { ExtractTimeout, MEMORY_EXTRACT_PROMPT, MemoryExtractor, directComplete } from "../src/memory/extractor";
+import { ExtractTimeout, isMemoryExtractPrompt, MEMORY_EXTRACT_PROMPT, MemoryExtractor, directComplete } from "../src/memory/extractor";
 import type { MindDO } from "../src/mind/do";
 import { isOutboundPrivacyGuardPrompt } from "../src/mind/privacy-guard";
 import * as models from "../src/models";
+import { MIND_SYSTEM_ACTIVE_AT_KEY, MIND_SYSTEM_IDLE_REFRESH_MS } from "../src/thread/runtime";
 import worker from "../src/index";
 import { TOKEN, fakeRemote, input, scriptedModel } from "./helpers";
 
@@ -185,6 +186,25 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
   });
 
   it("isolates MindDO projections across channels, manages owner brain state, and exposes /admin/mind/* routes", async () => {
+    const legacyStub = env.MIND.getByName("legacy-mig");
+    await runInDurableObject(legacyStub, async (_i, state) => {
+      state.storage.sql.exec(`
+        CREATE TABLE self_identity (id TEXT PRIMARY KEY, name TEXT NOT NULL, persona TEXT NOT NULL, boundaries TEXT NOT NULL DEFAULT '', style TEXT NOT NULL DEFAULT '', updated_at INTEGER NOT NULL);
+        CREATE TABLE owner_profile (id TEXT PRIMARY KEY, summary TEXT NOT NULL, preferences TEXT NOT NULL DEFAULT '', updated_at INTEGER NOT NULL);
+        INSERT INTO self_identity(id,name,persona,boundaries,style,updated_at) VALUES('self','Joule','核心定位','严守私域','直奔主题',100);
+        INSERT INTO owner_profile(id,summary,preferences,updated_at) VALUES('owner','全栈工程师','不要冗余寒暄',200);
+      `);
+    });
+    const migratedSnap = await legacyStub.systemPromptSnapshot();
+    expect(migratedSnap.self.persona).toBe("核心定位\n边界：严守私域\n风格：直奔主题");
+    expect(migratedSnap.owner.summary).toBe("全栈工程师\n偏好：不要冗余寒暄");
+    await runInDurableObject(legacyStub, async (_i, state) => {
+      const sCols = state.storage.sql.exec<{ name: string }>("PRAGMA table_info(self_identity)").toArray().map(c => c.name);
+      const oCols = state.storage.sql.exec<{ name: string }>("PRAGMA table_info(owner_profile)").toArray().map(c => c.name);
+      expect(sCols).toEqual(["id", "name", "persona", "updated_at"]);
+      expect(oCols).toEqual(["id", "summary", "updated_at"]);
+    });
+
     const auth = { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" };
     await worker.fetch(new Request("https://test/admin/mind/self", { method: "PUT", headers: auth, body: JSON.stringify({ persona: "我是 Joule，独立个人助手。" }) }), { ...env, ADMIN_TOKEN: TOKEN });
     await worker.fetch(new Request("https://test/admin/mind/owner", { method: "PUT", headers: auth, body: JSON.stringify({ summary: "主人画像：工程师" }) }), { ...env, ADMIN_TOKEN: TOKEN });
@@ -222,7 +242,7 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
 
     // Strict Information Wall in DO projection
     const bobProj = await mind.projectContext({ kind: "external", thread: "owner", channel: "qq", senderId: "10000003" });
-    expect(bobProj.ownerText).toBeUndefined();
+    expect("ownerText" in bobProj).toBe(false);
     expect(bobProj.commitmentsText).toBeUndefined();
     expect(bobProj.inboxText).toBeUndefined();
     expect(bobProj.memoryText).toContain("Joule 喜欢帮助大家");
@@ -233,8 +253,8 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
     expect(strangerProj.memoryText ?? "").not.toContain("Bob 最近在学 Rust");
 
     const ownerProj = await mind.projectContext({ kind: "owner", thread: "owner" });
-    expect(ownerProj.ownerText).toContain("主人画像：工程师");
     expect(ownerProj.inboxText).toContain("Bob 问周六是否聚餐");
+    expect((await mind.systemPromptSnapshot()).owner.summary).toContain("主人画像：工程师");
 
     // Admin HTTP endpoints
     const ov = await worker.fetch(new Request("https://test/admin/mind/overview", { headers: auth }), { ...env, ADMIN_TOKEN: TOKEN });
@@ -270,7 +290,7 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
     const probed = await reg.mcpServerProbe("github", put.revision, { tools: [ghTool] });
     await reg.mcpServerActivate("github", probed.revision, { allow: ["create_issue"], readOnly: [], resourceAllow: [] });
 
-    const faux = fauxProvider({ models: [{ id: "test" }], tokensPerSecond: Infinity });
+    const faux = fauxProvider({ models: [{ id: "test" }], tokensPerSecond: 0 });
     const toolOutputs: string[] = [];
     let refreshed = false, step = 0;
     const respond: FauxResponseFactory = transcript => {
@@ -769,7 +789,7 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
     expect(await restoreRes.json()).toMatchObject({ id: supOld.id, status: "active", author: "dashboard" });
 
     // Triggering POST /admin/mind/consolidate sees supOld protected even if model tries to supersede it
-    const faux = fauxProvider({ models: [{ id: "test" }], tokensPerSecond: Infinity });
+    const faux = fauxProvider({ models: [{ id: "test" }], tokensPerSecond: 0 });
     const respond: FauxResponseFactory = transcript => {
       faux.setResponses([respond]);
       const lastUser = transcript.messages.findLast(m => m.role === "user");
@@ -885,7 +905,7 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
     const req = (path: string, init: RequestInit = {}) =>
       worker.fetch(new Request(`https://test${path}`, { ...init, headers: auth }), { ...env, ADMIN_TOKEN: TOKEN });
 
-    await mind.updateOwnerProfile({ summary: "历史残留画像：主力编辑器为 Neovim", preferences: "中文结论先行" });
+    await mind.updateOwnerProfile({ summary: "历史残留画像：主力编辑器为 Neovim" });
     const edOld = await mind.remember({ domain: "owner", visibility: "owner_private", trust: "joule_verified", kind: "preference", text: "主力编辑器：Neovim", sourceThread: "owner", author: "extractor" });
     for (let i = 1; i <= 4; i++) {
       await mind.remember({ domain: "owner", visibility: "owner_private", trust: "owner_direct", kind: "fact", text: `长期稳定背景事实 ${i}`, sourceThread: "owner", author: "owner" });
@@ -940,9 +960,8 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
     });
     expect(rebuildPrompts).toHaveLength(1);
     expect(rebuildPrompts[0]).not.toContain("<当前画像>");
-    expect(rebuildPrompts[0]).toContain("<显式偏好约束");
     expect(await mind.isProfileRebuildNeeded()).toBe(false);
-    expect(await mind.getOwnerProfile()).toMatchObject({ summary: "主力使用 Zed", preferences: "中文结论先行" });
+    expect(await mind.getOwnerProfile()).toMatchObject({ summary: "主力使用 Zed" });
 
     const oldHist = await mind.searchMemories({ query: "Neovim", includeHistory: true });
     expect(oldHist.some(m => m.id === edOld.id && m.status === "forgotten" && m.forgottenReason === "superseded")).toBe(true);
@@ -1116,9 +1135,11 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
 
     expect((await req(`/admin/mind/people/${pTemp.id}`, { method: "DELETE" })).status).toBe(200);
 
-    const beforePrefWatermark = (await mind.getOwnerProfile()).updatedAt;
-    await mind.updateOwnerProfile({ preferences: "中文结论先行且不用列表" });
-    expect((await mind.getOwnerProfile()).updatedAt).toBe(beforePrefWatermark);
+    await mind.updateSelf({ persona: "我是连续统一的 Joule 初版" });
+    await mind.updateOwnerProfile({ summary: "主人画像：独立全栈工程师" });
+    const beforeWatermark = (await mind.getOwnerProfile()).updatedAt;
+    await mind.updateOwnerProfile({ summary: "主人画像：独立全栈工程师" });
+    expect((await mind.getOwnerProfile()).updatedAt).toBe(beforeWatermark);
 
     await mind.enqueueInbox({ channel: "qq", sourceThread: "owner", senderId: "10000003", senderLabel: "木木", summary: "木木本人此前转达的公开口信内容用于防自引误报" });
     await mind.enqueueInbox({ channel: "qq", sourceThread: "owner", senderId: "10000099", senderLabel: "他人", summary: "第三方发给主人的机密合作报价单" });
@@ -1155,15 +1176,23 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
       return { id: intent.id, createdAt: Date.now(), updatedAt: Date.now(), payloadHash: "h1", state: "sent", messageId: `m-${deliveredTexts.length}` };
     });
 
-    const faux = fauxProvider({ models: [{ id: "test" }], tokensPerSecond: Infinity });
+    const faux = fauxProvider({ models: [{ id: "test" }], tokensPerSecond: 0 });
     const snapshots: unknown[][] = [];
     const toolResultsSeen: string[] = [];
     const guardPromptsSeen: string[] = [];
     let turnStep = 0;
     const respond: FauxResponseFactory = transcript => {
       faux.setResponses([respond]);
+      const firstSys = transcript.messages[0];
+      const sysContent = firstSys?.role === "system" && typeof firstSys.content === "string" ? firstSys.content : "";
+      if (sysContent.includes("context summarization assistant")) {
+        return fauxAssistantMessage("## Goal\nContinue\n\n## Constraints & Preferences\n- (none)\n\n## Progress\n### Done\n- [x] Done\n\n### In Progress\n- [ ] Next\n\n### Blocked\n- (none)\n\n## Key Decisions\n- **Keep**: ok\n\n## Next Steps\n1. Next\n\n## Critical Context\n- (none)");
+      }
       const lastU = transcript.messages.findLast(m => m.role === "user");
       const rawPrompt = typeof lastU?.content === "string" ? lastU.content : "";
+      if (isMemoryExtractPrompt(rawPrompt)) {
+        return fauxAssistantMessage("[]");
+      }
       if (isOutboundPrivacyGuardPrompt(rawPrompt)) {
         guardPromptsSeen.push(rawPrompt);
         if (rawPrompt.includes("主人下午要去协和医院")) {
@@ -1181,7 +1210,8 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
         return fauxAssistantMessage([
           fauxToolCall("codemode", {
             code: `
-              await tools.mind_profile({ action: "update_self", persona: "我是连续统一的 Joule", style: "直奔主题" });
+              await tools.mind_profile({ action: "update_self", persona: "我是升级后的连续统一 Joule" });
+              await tools.mind_profile({ action: "update_owner", summary: "主人画像：升级版架构师" });
               await tools.mind_commitment({ action: "complete", id: ${JSON.stringify("#" + com1.id.slice(0, 8))} });
               await tools.mind_remember({ id: ${JSON.stringify(pubMem.id)}, domain: "self", text: "Joule 公开原则修订版" });
               await tools.mind_remember({ domain: "owner", visibility: "owner_private", kind: "rule", text: "部署前必须核对回滚方案" });
@@ -1204,6 +1234,15 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
       }
       if (turnStep === 7) {
         return fauxAssistantMessage(fauxToolCall("send_message", { text: "收到你的补充说明", final: true }), { stopReason: "toolUse" });
+      }
+      if (turnStep === 8) {
+        return fauxAssistantMessage([
+          { type: "text", text: "填充上下文用于触发手动压缩 " + "Z".repeat(85_000) },
+          fauxToolCall("send_message", { text: "隔夜刷新完成", final: true }),
+        ], { stopReason: "toolUse" });
+      }
+      if (turnStep === 9) {
+        return fauxAssistantMessage(fauxToolCall("send_message", { text: "压缩刷新完成", final: true }), { stopReason: "toolUse" });
       }
       return fauxAssistantMessage("done");
     };
@@ -1262,17 +1301,22 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
       const cur = snapshots[i]!;
       expect(cur.slice(0, prev.length)).toEqual(prev);
     }
-    const finalConv = snapshots.at(-1) as Array<{ role: string; content: unknown }>;
+    const finalConv = snapshots.at(-1) as Array<{ role: string; content: unknown; sections?: Record<string, string | null> }>;
+    const leadingSys = finalConv.find(m => m.role === "system");
+    expect(leadingSys?.sections?.["mind-self"]).toContain("我是连续统一的 Joule 初版");
+    expect(leadingSys?.sections?.["mind-owner"]).toContain("主人画像：独立全栈工程师");
+    expect(leadingSys?.sections?.["mind-owner"]).toContain("严禁向外部人员透露");
     const userMsgs = finalConv.filter(m => m.role === "user");
     expect(userMsgs).toHaveLength(5);
     const u1Text = JSON.stringify(userMsgs[0]?.content ?? "");
     const u2Text = JSON.stringify(userMsgs[1]?.content ?? "");
     const u3MumuFirst = JSON.stringify(userMsgs[3]?.content ?? "");
     const u4MumuSecond = JSON.stringify(userMsgs[4]?.content ?? "");
-    expect(u1Text).toContain("<mind-owner>");
+    expect(u1Text).not.toContain("<mind-owner>");
+    expect(u1Text).not.toContain("<mind-self>");
     expect(u1Text).toContain("<mind-commitments>");
     expect(u2Text).not.toContain("<mind-owner>");
-    expect(u2Text).toContain("<mind-self>");
+    expect(u2Text).not.toContain("<mind-self>");
     expect(u2Text).toContain("当前无待履约承诺");
     expect(u3MumuFirst).not.toContain("<mind-owner>");
     expect(u3MumuFirst).not.toContain("<mind-self>");
@@ -1281,6 +1325,24 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
     expect(u3MumuFirst).toContain("偏好周五下午评审设计稿");
     expect(u4MumuSecond).not.toContain("<mind-person>");
     expect(u4MumuSecond).not.toContain("<mind-memory>");
+
+    await runInDurableObject(owner(), async (_i, state) => {
+      await state.storage.put(MIND_SYSTEM_ACTIVE_AT_KEY, Date.now() - MIND_SYSTEM_IDLE_REFRESH_MS - 1_000);
+    });
+    expect(await owner().submit(input(103, "隔夜早安", 10000001))).toEqual({ status: "done" });
+    const afterIdleConv = snapshots.at(-1) as Array<{ role: string; sections?: Record<string, string | null> }>;
+    const mergedIdleSections = Object.assign({}, ...afterIdleConv.filter(m => m.role === "system").map(m => m.sections ?? {}));
+    expect(mergedIdleSections["mind-self"]).toContain("我是升级后的连续统一 Joule");
+    expect(mergedIdleSections["mind-owner"]).toContain("主人画像：升级版架构师");
+
+    await mind.updateOwnerProfile({ summary: "主人画像：压缩后最新摘要" });
+    const compactRes = await owner().compactSession("owner");
+    expect(compactRes).toMatchObject({ status: "started" });
+    await expect.poll(async () => (await owner().sessionHistory("owner")).entries.some(e => e.kind === "pi.compaction"), { timeout: 6_000 }).toBe(true);
+    expect(await owner().submit(input(104, "压缩后继续", 10000001))).toEqual({ status: "done" });
+    const afterCompactConv = snapshots.at(-1) as Array<{ role: string; sections?: Record<string, string | null> }>;
+    const mergedCompactSections = Object.assign({}, ...afterCompactConv.filter(m => m.role === "system").map(m => m.sections ?? {}));
+    expect(mergedCompactSections["mind-owner"]).toContain("主人画像：压缩后最新摘要");
 
     const writeEvents = await (await req("/admin/events?kind=memory_write")).json<{ events: Array<{ kind: string }> }>();
     const recallEvents = await (await req("/admin/events?kind=memory_recall")).json<{ events: Array<{ kind: string }> }>();

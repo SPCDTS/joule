@@ -20,6 +20,7 @@ import type { McpAuthority, McpToolSelection } from "../mcp/policy";
 import type { ExtractComplete } from "../memory/extractor";
 import { MEMORY_RULE } from "../memory/types";
 import { checkExternalOutboundPrivacy } from "../mind/privacy-guard";
+import { renderSystemOwner, renderSystemSelf } from "../mind/projection";
 import { createMindExtension, createMindExternalTools } from "../mind/tools";
 import { MediaRepository, type AssetRef } from "../media/repository";
 import { hostedSearchSteps, modelChange, selectionFromAgent } from "../models";
@@ -54,6 +55,15 @@ import { EXTERNAL_MAIL_TOOLS, externalScopeOf, isInboundMail, isWeb, isWebAdmin,
 import type { PreparedTurnContext } from "./turn-context";
 
 const context = BACKGROUND_CONTEXT;
+export const MIND_SYSTEM_ACTIVE_AT_KEY = "mind_sys_active_at";
+export const MIND_SYSTEM_IDLE_REFRESH_MS = 65 * 60_000;
+function unwrapShownSection(key: string, shownValue: string | undefined): string | undefined {
+  if (shownValue === undefined) return undefined;
+  const prefix = `<${key}>\n`, suffix = `\n</${key}>`;
+  return shownValue.startsWith(prefix) && shownValue.endsWith(suffix)
+    ? shownValue.slice(prefix.length, shownValue.length - suffix.length)
+    : shownValue;
+}
 const EVENT_MODEL_TOOLS = new Set(["send_message", "qq_read", "mind_recall", "mail_read", "web_page", "read_skill"]);
 const TERMINATE_SAFE_TOOLS = new Set(["update_steps"]);
 const DELIVERY_TOOLS = new Set(["send_message", "send_file"]);
@@ -638,10 +648,65 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
           return Boolean(p && isExternalIsolated(p) && isCapabilityEnabled(policy, "external", "generate_image"));
         },
       });
+      let confirmedBaselineHeadId: number | undefined;
+      const mindSectionPass = new WeakMap<object, Promise<{ selfText?: string; ownerText?: string }>>();
+      const resolveMindSections = (api: { conversationId: Conversation["id"]; shown: Readonly<Record<string, string>> }): Promise<{ selfText?: string; ownerText?: string }> => {
+        if (ns !== "owner" || !host.env.MIND) return Promise.resolve({});
+        const cached = mindSectionPass.get(api);
+        if (cached) return cached;
+        const load = (async () => {
+          const now = Date.now();
+          const hasShownBaseline = Boolean(api.shown.rules);
+          let postHeadNeedsBaseline = false;
+          if (hasShownBaseline) {
+            const convId = Number(api.conversationId);
+            const latestHead = await host.database.get<{ id: number }>(
+              "SELECT id FROM pi_entries WHERE conversation_id=? AND head IS NOT NULL ORDER BY id DESC LIMIT 1",
+              convId,
+            ).catch(() => undefined);
+            if (latestHead && latestHead.id !== confirmedBaselineHeadId) {
+              const hasSystemAfterHead = Boolean(await host.database.get(
+                "SELECT 1 FROM pi_entries WHERE conversation_id=? AND id>? AND json_extract(record,'$.kind')='pi.system' ORDER BY id ASC LIMIT 1",
+                convId,
+                latestHead.id,
+              ).catch(() => undefined));
+              if (hasSystemAfterHead) confirmedBaselineHeadId = latestHead.id;
+              else postHeadNeedsBaseline = true;
+            }
+          }
+          const lastActiveAt = await host.ctx.storage.get<number>(MIND_SYSTEM_ACTIVE_AT_KEY);
+          const idleExpired = lastActiveAt === undefined || now - lastActiveAt >= MIND_SYSTEM_IDLE_REFRESH_MS;
+          const shouldRefresh = !hasShownBaseline || postHeadNeedsBaseline || idleExpired;
+          if (!shouldRefresh) {
+            await host.ctx.storage.put(MIND_SYSTEM_ACTIVE_AT_KEY, now);
+            return {
+              selfText: unwrapShownSection("mind-self", api.shown["mind-self"]),
+              ownerText: unwrapShownSection("mind-owner", api.shown["mind-owner"]),
+            };
+          }
+          const snap = await host.env.MIND.getByName("main").systemPromptSnapshot().catch(() => undefined);
+          if (!snap) {
+            if (hasShownBaseline) await host.ctx.storage.put(MIND_SYSTEM_ACTIVE_AT_KEY, now);
+            return {
+              selfText: unwrapShownSection("mind-self", api.shown["mind-self"]),
+              ownerText: unwrapShownSection("mind-owner", api.shown["mind-owner"]),
+            };
+          }
+          await host.ctx.storage.put(MIND_SYSTEM_ACTIVE_AT_KEY, now);
+          return {
+            selfText: renderSystemSelf(snap.self),
+            ownerText: renderSystemOwner(snap.owner),
+          };
+        })();
+        mindSectionPass.set(api, load);
+        return load;
+      };
       registry.install(defineExtension({
         name: "cs-dynamic-sections",
         sections: [
           section("persona", async (api, c) => (await host.currentInput(getHarness(), api.read, api.conversationId, c))?.persona_text || undefined),
+          section("mind-self", api => resolveMindSections(api).then(s => s.selfText)),
+          section("mind-owner", api => resolveMindSections(api).then(s => s.ownerText)),
           section("skills", () => host.skills.section(), { tag: false }),
         ],
       }));

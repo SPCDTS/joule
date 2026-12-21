@@ -617,10 +617,7 @@ export interface D7State {
     overview: {
       selfName: string;
       selfPersona: string;
-      selfBoundaries: string;
-      selfStyle: string;
       ownerSummary: string;
-      ownerPrefs: string;
       personaRevision: string;
       persona: string;
       counts: { people: number; memories: number; commitmentsActive: number; inboxUnread: number; proposalsPending: number; conversations: number };
@@ -1044,10 +1041,7 @@ export function createInitialState(): D7State {
       overview: {
         selfName: "Joule",
         selfPersona: "",
-        selfBoundaries: "",
-        selfStyle: "",
         ownerSummary: "",
-        ownerPrefs: "",
         personaRevision: "",
         persona: "",
         counts: { people: 0, memories: 0, commitmentsActive: 0, inboxUnread: 0, proposalsPending: 0, conversations: 1 },
