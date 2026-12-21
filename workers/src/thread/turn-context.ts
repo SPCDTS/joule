@@ -4,7 +4,7 @@ import { LiveDoc, type Conversation, type Harness } from "@earendil-works/pi-dur
 import type { DurableObjectSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { canUseSteps, isExternalIsolated, type PolicyPrincipal } from "../auth/policy";
 import { formatExternalTurnCapabilities, isCapabilityEnabled, type ToolPolicyConfig } from "../auth/tool-policy";
-import { recallMedia } from "../context";
+import { recallMedia, recentGroupAmbientContext } from "../context";
 import type { Env } from "../env";
 import { isOwnerActor } from "../identity";
 import type { MindProjection } from "../mind/types";
@@ -314,9 +314,24 @@ export async function turnContextSections(
     }
     return `本条 QQ 消息（message_id: ${id}）包含 ${others} 个附件。如需读取附件，请直接调用 qq_read(kind="attachment", message_id=${idJson})${others > 1 ? "（可传 ordinal 指定第几个）" : ""}。`;
   };
-  const [activeSteps, turnMedia, mindProjection] = await Promise.all([
+  const [activeSteps, turnMedia, groupContext, mindProjection] = await Promise.all([
     principal && canUseSteps(principal, activePolicy) && row.session_generation === generation ? loadActiveThreadSteps(deps.ctx.storage, generation) : Promise.resolve(undefined),
     formatTurnMedia(),
+    (async (): Promise<string | undefined> => {
+      if (isWeb(row) || mail || row.kind !== "message" || row.chat_kind !== "group" || !row.chat_id || !row.platform_message_id) {
+        return undefined;
+      }
+      if (principal?.domain === "external" && !isCapabilityEnabled(activePolicy, "external", "qq_read")) {
+        return undefined;
+      }
+      return recentGroupAmbientContext(deps.database, {
+        groupId: row.chat_id,
+        currentInboundKey: row.message_id,
+        currentPlatformMessageId: row.platform_message_id,
+        receivedAt: row.received_at,
+        sessionGeneration: row.session_generation,
+      }).catch(() => undefined);
+    })(),
     deps.env.MIND ? deps.env.MIND.getByName("main").projectContext(
       isUntrustedExternal
         ? { kind: "external", thread: "owner", channel: mail ? "email" : "qq", senderId: speakerKey === "owner_in_group" ? undefined : row.user_id }
@@ -336,6 +351,7 @@ export async function turnContextSections(
     { key: "turn-identity", value: identity },
     { key: "time", value: formatTurnTime(row.received_at) },
     { key: "turn-media", value: turnMedia },
+    { key: "group-context", value: groupContext },
     { key: "mind-self", value: effectiveMind?.selfText },
     { key: "mind-owner", value: effectiveMind?.ownerText },
     { key: "mind-person", value: effectiveMind?.personText },
