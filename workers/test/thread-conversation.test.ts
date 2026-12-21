@@ -25,7 +25,7 @@ import {
   threadView,
   twoModels,
 } from "./helpers";
-import { MESSAGE_SCHEMA, recall, recordMessage, withReplyContext } from "../src/context";
+import { MESSAGE_SCHEMA, markMessageRecalled, recall, recentGroupAmbientContext, recordMessage, withReplyContext } from "../src/context";
 import { BridgeDO } from "../src/bridge";
 import { EventsDO } from "../src/events/do";
 import { MediaRepository } from "../src/media/repository";
@@ -79,6 +79,31 @@ describe("context & FTS recall", () => {
       expect(await recall(db, "private:10000001", { limit: 10 }, { excludeMessageIds: ["4"] })).toContain("请检索");
       expect(await recall(db, "private:10000001", { query: "NEAR/2 OR *" })).toContain("未找到");
       expect(await recall(db, TEST_GROUP, { query: "Cloudflare" })).toContain("未找到");
+
+      await recordMessage(db, input(5, "这条群消息马上撤回", 10000004, 200000001));
+      await markMessageRecalled(db, TEST_GROUP, "5");
+      await recordMessage(db, { ...input(6, "[@你] 怎么看", 10000003, 200000001, true), replyToId: "3" });
+      expect(await recentGroupAmbientContext(db, {
+        groupId: "200000001",
+        currentInboundKey: "k6",
+        currentPlatformMessageId: "6",
+        receivedAt: 1700000006,
+        sessionGeneration: 1,
+      })).toBeUndefined();
+
+      await recordMessage(db, input(7, "补充说明：需要支持批量写入", 10000004, 200000001));
+      await recordMessage(db, input(8, "[@你] 现在给个方案", 10000003, 200000001, true));
+      const grpAmbient = await recentGroupAmbientContext(db, {
+        groupId: "200000001",
+        currentInboundKey: "k8",
+        currentPlatformMessageId: "8",
+        receivedAt: 1700000008,
+        sessionGeneration: 1,
+      });
+      expect(grpAmbient).toContain("群聊秘密讨论");
+      expect(grpAmbient).toContain("需要支持批量写入");
+      expect(grpAmbient).not.toContain("这条群消息马上撤回");
+      expect(grpAmbient).not.toContain("部署 Cloudflare Workers");
     });
   });
 });
@@ -198,6 +223,9 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
       { tool: "send_message", args: { text: "第二轮回复", final: true } },
       { tool: "send_message", args: { text: "已看到图片", final: true } },
       { tool: "send_message", args: { text: "收到消息", final: true } },
+      { tool: "send_message", args: { text: "紧接追问回复", final: true } },
+      { tool: "send_message", args: { text: "增量补充回复", final: true } },
+      { tool: "send_message", args: { text: "受限回复", final: true } },
     ], []);
 
     const t = thread("owner");
@@ -227,23 +255,43 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
     expect(ownerMediaHint).toContain("message_id: 3");
     expect(ownerMediaHint).toContain('qq_read(kind="image", message_id="3")');
 
-    // External group image turn allows qq_read(kind="image") by default, and suppresses it when qq_read is disabled in toolPolicy
-    const grpImageRun = t.submit({ ...input(4, "[image]", 10000004, 200000001, true), imageCount: 1, media: [{ kind: "image", ordinal: 1, url: "https://example.test/grp.png" }] });
+    await t.ingest(input(31, "群友甲：我们在测 Cloudflare D1 事务", 10000003, 200000001));
+    await t.ingest(input(32, "群友乙：这条已撤回不该被看到", 10000005, 200000001));
+    await t.markRecalled("group:200000001", "32");
+    const grpImageRun = t.submit({ ...input(33, "[image]", 10000004, 200000001, true), imageCount: 1, media: [{ kind: "image", ordinal: 1, url: "https://example.test/grp.png" }] });
     reply(socket, (await action(frames, 0, "send_group_msg")).echo);
     expect(await grpImageRun).toEqual({ status: "done" });
     const grpMediaHint = extractTurnContextSection(seen.parent[4]!.user, "turn-media");
-    expect(grpMediaHint).toContain("message_id: 4");
-    expect(grpMediaHint).toContain('qq_read(kind="image", message_id="4")');
+    expect(grpMediaHint).toContain("message_id: 33");
+    expect(grpMediaHint).toContain('qq_read(kind="image", message_id="33")');
+    const grpAmbientFirst = extractTurnContextSection(seen.parent[4]!.user, "group-context");
+    expect(grpAmbientFirst).toContain("我们在测 Cloudflare D1 事务");
+    expect(grpAmbientFirst).not.toContain("这条已撤回不该被看到");
 
+    const grpFollowUpNoBystander = t.submit(input(34, "[@你] 那怎么规避锁冲突", 10000004, 200000001, true));
+    reply(socket, (await action(frames, 1, "send_group_msg")).echo);
+    expect(await grpFollowUpNoBystander).toEqual({ status: "done" });
+    expect(extractTurnContextSection(seen.parent[5]!.user, "group-context")).toBe("");
+
+    await t.ingest(input(35, "群友丙：刚才试了 batch API 可以跑通", 10000003, 200000001));
+    const grpIncrementalRun = t.submit(input(36, "[@你] 那错误处理呢", 10000004, 200000001, true));
+    reply(socket, (await action(frames, 2, "send_group_msg")).echo);
+    expect(await grpIncrementalRun).toEqual({ status: "done" });
+    const grpAmbientDelta = extractTurnContextSection(seen.parent[6]!.user, "group-context");
+    expect(grpAmbientDelta).toContain("刚才试了 batch API 可以跑通");
+    expect(grpAmbientDelta).not.toContain("我们在测 Cloudflare D1 事务");
+
+    await t.ingest(input(37, "群友丁：刚才关了 qq_read 后这句旁白不应注入", 10000003, 200000001));
     const polSnap = await env.REGISTRY.getByName("main").toolPolicy();
     await env.REGISTRY.getByName("main").putToolPolicy({ ...polSnap.value, external: polSnap.value.external.filter(id => id !== "qq_read") }, polSnap.revision);
-    const grpRestrictedRun = t.submit({ ...input(5, "[image]", 10000004, 200000001, true), imageCount: 1, media: [{ kind: "image", ordinal: 1, url: "https://example.test/grp2.png" }] });
-    reply(socket, (await action(frames, 0, "send_group_msg")).echo);
+    const grpRestrictedRun = t.submit({ ...input(38, "[image]", 10000004, 200000001, true), imageCount: 1, media: [{ kind: "image", ordinal: 1, url: "https://example.test/grp2.png" }] });
+    reply(socket, (await action(frames, 3, "send_group_msg")).echo);
     expect(await grpRestrictedRun).toEqual({ status: "done" });
-    const grpRestrictedHint = extractTurnContextSection(seen.parent[5]!.user, "turn-media");
-    expect(grpRestrictedHint).toContain("message_id: 5");
+    const grpRestrictedHint = extractTurnContextSection(seen.parent[7]!.user, "turn-media");
+    expect(grpRestrictedHint).toContain("message_id: 38");
     expect(grpRestrictedHint).toContain("已关闭图片/附件提取");
     expect(grpRestrictedHint).not.toContain('qq_read(kind="image"');
+    expect(extractTurnContextSection(seen.parent[7]!.user, "group-context")).toBe("");
   });
 
   it("dispatches ModelAlarm on first line of alarm() and drops legacy admin_projection triggers/tables", async () => {
