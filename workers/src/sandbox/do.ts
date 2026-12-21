@@ -24,6 +24,7 @@ import {
   evaluateKeepalive,
   evaluatePrewarmEligibility,
   recordContainerStart,
+  recordDemandActivity,
   recordPrewarmFailure,
   recordWorkspaceOpBegin,
   recordWorkspaceOpEnd,
@@ -1217,6 +1218,9 @@ export class SandboxDO extends DurableObject<Env> {
       this.lastActivityAt = finishedAt;
       if (options?.touchContainerIdle) {
         this.touchContainerIdle(finishedAt);
+        if (this.ctx.container?.running && (!this.lifecycleCache || this.lifecycleCache.episode?.origin === "demand")) {
+          await this.mutateLifecycleState(s => recordDemandActivity(s, finishedAt), changed => changed).catch(() => {});
+        }
         await this.reconcileAlarm().catch(() => {});
       }
     }
@@ -1236,12 +1240,17 @@ export class SandboxDO extends DurableObject<Env> {
     this.lifecycleCache = cloned;
     return cloneLifecycleState(cloned);
   }
-  private mutateLifecycleState<T>(mutate: (state: SandboxLifecycleState) => T): Promise<{ state: SandboxLifecycleState; result: T }> {
+  private mutateLifecycleState<T>(
+    mutate: (state: SandboxLifecycleState) => T,
+    shouldPersist: (result: T) => boolean = () => true,
+  ): Promise<{ state: SandboxLifecycleState; result: T }> {
     const run = this.lifecycleQueue.then(async () => {
       const state = await this.readLifecycleState();
       const result = mutate(state);
-      await this.ctx.storage.put(LIFECYCLE_KEY, state);
-      this.lifecycleCache = cloneLifecycleState(state);
+      if (shouldPersist(result)) {
+        await this.ctx.storage.put(LIFECYCLE_KEY, state);
+        this.lifecycleCache = cloneLifecycleState(state);
+      }
       return { state, result };
     });
     this.lifecycleQueue = run.then(() => undefined, () => undefined);
@@ -1381,10 +1390,11 @@ export class SandboxDO extends DurableObject<Env> {
       const images = container.images as Record<string, Container["images"]["sandbox"]>;
       const image = (this.currentStorage === "layerfs" ? images.sandbox_layerfs : images.sandbox) ?? container.images.sandbox;
       const bootedAt = Date.now();
+      const preservePrewarm = this.workspace.isPrewarmInFlight();
       container.start({ image, enableInternet: true, instance });
       this.observeContainerMonitor(container, generation);
       await Promise.all([
-        this.mutateLifecycleState(s => recordContainerStart(s, idleMs, bootedAt)),
+        this.mutateLifecycleState(s => recordContainerStart(s, idleMs, bootedAt, preservePrewarm)),
         container.setInactivityTimeout(idleMs),
       ]);
     } else {

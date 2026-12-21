@@ -379,10 +379,45 @@ function newEpisode(origin: ActiveContainerEpisode["origin"], idleMs: number, no
   };
 }
 
-export function recordContainerStart(state: SandboxLifecycleState, idleMs: number, now: number): void {
-  if (state.episode?.origin === "prewarm" && state.episode.lastOpAt === null) return;
+export function recordContainerStart(
+  state: SandboxLifecycleState,
+  idleMs: number,
+  now: number,
+  preservePrewarm = true,
+): void {
+  if (preservePrewarm && state.episode?.origin === "prewarm" && state.episode.lastOpAt === null) return;
   settleEpisodeOnStop(state, now, "observed_stopped");
+  state.metrics.coldStartCount += 1;
   state.episode = newEpisode("demand", idleMs, now);
+}
+
+export function recordDemandActivity(state: SandboxLifecycleState, now: number): boolean {
+  const ep = state.episode;
+  if (!ep || ep.origin !== "demand") return false;
+  if (ep.lastOpAt === null) {
+    ep.lastOpAt = now;
+    return true;
+  }
+  if (ep.appliedIdleMs <= SANDBOX_BASE_IDLE_MS) {
+    const next = Math.max(ep.lastOpAt, now);
+    if (ep.lastOpAt === next) return false;
+    ep.lastOpAt = next;
+    return true;
+  }
+  if (now <= ep.lastOpAt) return false;
+  const baseDeadline = ep.lastOpAt + SANDBOX_BASE_IDLE_MS;
+  const maxDeadline = ep.lastOpAt + ep.appliedIdleMs;
+  if (now + SANDBOX_BASE_IDLE_MS <= maxDeadline) return false;
+  const tailMs = Math.max(0, Math.min(now, maxDeadline) - baseDeadline);
+  if (tailMs > 0) {
+    ep.extraKeepaliveMs += tailMs;
+    state.metrics.keepaliveExtraMs += tailMs;
+    state.keepaliveBudgetWindow = pushBudgetEntry(state.keepaliveBudgetWindow, now, tailMs);
+  }
+  ep.lastOpAt = now;
+  ep.appliedIdleMs = SANDBOX_BASE_IDLE_MS;
+  ep.lastTimeoutSetAt = now;
+  return true;
 }
 
 export function beginPrewarmEpisode(state: SandboxLifecycleState, idleMs: number, now: number): void {
@@ -433,8 +468,9 @@ export function recordWorkspaceOpBegin(
   const wasKeepaliveHit = !coldBoot && !wasPrewarmHit && prevLastOpAt !== null && prevAppliedIdleMs > SANDBOX_BASE_IDLE_MS && now > prevLastOpAt + SANDBOX_BASE_IDLE_MS;
 
   if (coldBoot) {
-    if (ep && (ep.origin !== "demand" || ep.lastOpAt !== null)) settleEpisodeOnStop(state, now, "observed_stopped");
-    state.metrics.coldStartCount += 1;
+    const adoptedDemand = containerRunning && ep?.origin === "demand" && ep.lastOpAt === null;
+    if (!adoptedDemand) settleEpisodeOnStop(state, now, "observed_stopped");
+    if (containerRunning && !adoptedDemand) state.metrics.coldStartCount += 1;
     if (containerRunning) {
       const demand = state.episode ??= newEpisode("demand", keepalive.idleMs, now);
       demand.lastOpAt = now;

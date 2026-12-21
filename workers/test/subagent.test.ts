@@ -2769,6 +2769,14 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
       expect((await tool.execute({ action: "reclaim", id: isoW1Id }, mkApi("r-iw1"), ctx)).isError).not.toBe(true);
       expect((await tool.execute({ action: "reclaim", id: isoW2Id }, mkApi("r-iw2"), ctx)).isError).not.toBe(true);
       expect((await tool.execute({ action: "reclaim", id: isoRoId }, mkApi("r-iro"), ctx)).isError).not.toBe(true);
+      const isoAudit = state.storage.sql.exec<{ detail: string }>("SELECT detail FROM events WHERE kind='subagent_reclaim' AND json_extract(detail,'$.id')=?", isoRoId).one();
+      const isoLifecycle = JSON.parse(isoAudit.detail).containerLifecycle;
+      expect(isoLifecycle).toEqual({
+        totalContainerSeconds: expect.any(Number),
+        extraContainerSeconds: 0,
+        coldStartCount: 1,
+      });
+      expect(isoLifecycle.totalContainerSeconds).toBeGreaterThanOrEqual(0);
       expect(activeGatewayIntents.size).toBe(0);
       expect((await tool.execute({ action: "reclaim", id: sharedWriterId, force: true }, mkApi("r-sw"), ctx)).isError).not.toBe(true);
     });
