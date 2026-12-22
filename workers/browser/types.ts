@@ -123,7 +123,7 @@ export interface SubagentWorkspaceView {
 export interface SubagentItem { id: string; task: string; summary: string; status: string; createdAt: number; lastActiveAt: number; model?: ModelSelection; deadline?: number | null; endedAt?: number | null; spawner?: string | null; workspace?: SubagentWorkspaceView }
 export interface SessionHistory { entries: { id: number; kind: string; reset: boolean; archive?: { label: string; at: number }; messages: { role: string; text: string; toolName?: string }[] }[]; next?: string }
 export interface SubagentConversation { entries: { id: number; kind: string; reset: boolean; archive?: { label: string; at: number }; messages: { role: string; text: string; at?: number; toolName?: string; isError?: boolean; toolCalls?: { id: string; name: string; arguments: string }[] }[] }[]; next?: string; status: "running" | "done" | "failed" | "cancelled"; summary: string; syncedAt?: number }
-export interface MindMemoryRow { id: string; domain: "self" | "owner" | "person" | "world" | "project" | "commitment"; visibility: "owner_private" | "shared_with_person" | "public_self"; trust: string; subject: string | null; text: string; subjectPersonId: string | null; sourceThread: string; author: string; validFrom: number | null; validUntil: number | null; status: "active" | "forgotten" | "done"; forgottenReason?: string | null; createdAt: number; updatedAt: number }
+export interface MindMemoryRow { id: string; domain: "self" | "owner" | "person" | "world" | "project"; visibility: "owner_private" | "shared_with_person" | "public_self"; trust: string; subject: string | null; text: string; subjectPersonId: string | null; sourceThread: string; author: string; validFrom: number | null; validUntil: number | null; status: "active" | "forgotten" | "done"; forgottenReason?: string | null; createdAt: number; updatedAt: number }
 export interface MindMemoryList { items: MindMemoryRow[]; total: number; page: number; limit: number }
 export interface SkillSummary { name: string; description: string; files: unknown[]; enabled: boolean }
 export interface SkillDetail { name: string; body: string; files: Record<string, string> }
@@ -322,16 +322,13 @@ export interface MindOwnerProfile { summary: string; updatedAt: number }
 export interface MindOverview {
   self: MindSelfIdentity;
   owner: MindOwnerProfile;
-  counts: { people: number; memories: number; commitmentsActive: number; inboxUnread: number; proposalsPending: number; conversations: number };
+  counts: { people: number; memories: number; inboxUnread: number; proposalsPending: number; conversations: number };
   byDomain?: Record<string, number>;
   byVisibility?: Record<string, number>;
 }
 export interface MindPerson {
   id: string; displayName: string; relationship: string; notes: string; updatedAt: number;
   identities: { channel: string; externalId: string }[];
-}
-export interface MindCommitment {
-  id: string; title: string; detail: string; status: "active" | "done" | "cancelled"; dueAt: number | null; thread: string; personId: string | null; firedAt: number | null; createdAt: number; updatedAt: number;
 }
 export interface MindInboxItem {
   id: string; channel: "qq" | "email"; sourceThread: string; senderId: string; senderLabel: string; summary: string; rawExcerpt: string; status: "unread" | "acked" | "dismissed"; createdAt: number; updatedAt: number;
@@ -429,7 +426,6 @@ export const G = {
   liveNotice: asRec<AdminLiveNotice>(r => r.type === "invalidate" && isArr(r.topics) && r.topics.length > 0 && r.topics.every(t => t === "chat" || t === "subagents" || t === "usage" || t === "health" || t === "alert") && (r.thread === undefined || isStr(r.thread)) && (r.actor === undefined || isStr(r.actor)) && isNum(r.at)),
   mindOverview: asRec<MindOverview>(r => isRec(r.self) && isRec(r.owner) && isRec(r.counts)),
   mindPeople: asRec<{ people: MindPerson[] }>(r => isArr(r.people)),
-  mindCommitments: asRec<{ commitments: MindCommitment[] }>(r => isArr(r.commitments) && r.commitments.every(c => isRec(c) && isStr(c.id) && isStr(c.title) && isStr(c.status))),
   mindInbox: asRec<{ items: MindInboxItem[] }>(r => isArr(r.items) && r.items.every(i => isRec(i) && isStr(i.id) && isStr(i.summary) && isStr(i.status))),
   proposals: asRec<{ proposals: ActionProposal[] }>(r => isArr(r.proposals) && r.proposals.every(p => isRec(p) && isStr(p.id) && isStr(p.action) && isStr(p.summary) && isStr(p.status))),
   mindConsolidate: asRec<MindConsolidateResult>(r => isStr(r.status) && optStr(r.profile) && optNum(r.expired) && optNum(r.dedup) && (r.semantic === undefined || (isRec(r.semantic) && isStr(r.semantic.status) && isNum(r.semantic.forgotten)))),

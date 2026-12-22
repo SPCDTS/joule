@@ -2271,7 +2271,7 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
       const [rawMod, rawSub] = val.split("/");
       if (rawMod && ROUTE_MODULE_SET.has(rawMod)) {
         const m = normalizeModuleId(rawMod);
-        const sub = m === "memory" && rawSub === "memory-mind" ? "commitments" : rawSub;
+        const sub = m === "memory" && rawSub === "memory-mind" ? "mind" : rawSub;
         const subs = MODULE_SUBTABS[m];
         const validSub = subs && sub && subs.includes(sub) ? sub : null;
         return { module: m, subtab: validSub };

@@ -35,7 +35,7 @@ const CSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inl
 const THREAD_KEY = "owner";
 const SERVER = "[A-Za-z][A-Za-z0-9_-]{0,63}", SOURCE = "[A-Za-z][A-Za-z0-9_:-]{0,63}", SKILL = "[^/]{1,128}", strict = { additionalProperties: false } as const;
 const SECRET_NAMES = ["ADMIN_TOKEN", "NAPCAT_TOKEN", "QQ_OWNER", "QQ_ALLOW_USERS", "QQ_ALLOW_GROUPS", "OAUTH_STORE_KEY", ...PROVIDER_SECRET_NAMES] as const;
-const MIND_DOMAINS = ["self", "owner", "person", "world", "project", "commitment"] as const;
+const MIND_DOMAINS = ["self", "owner", "person", "world", "project"] as const;
 const MIND_VISIBILITIES = ["owner_private", "shared_with_person", "public_self"] as const;
 
 export const CHATGPT_HELPER = String.raw`import { createServer } from "node:http";
@@ -613,33 +613,6 @@ const ADMIN_ROUTES: AdminRoute[] = [
     const v = await body(request, Type.Object({ sourceId: Type.String({ minLength: 1, maxLength: 64 }), targetId: Type.String({ minLength: 1, maxLength: 64 }) }, strict));
     try { return json(await env.MIND.getByName("main").mergePeople(v.sourceId, v.targetId)); }
     catch (e) { const msg = e instanceof Error ? e.message : "mind_invalid"; throw new HttpError(msg === "mind_person_not_found" ? 404 : 400, msg); }
-  } },
-  { method: "GET", path: "/admin/mind/commitments", handle: async ({ env }) => json({ commitments: await env.MIND.getByName("main").listCommitments() }) },
-  { method: "POST", path: "/admin/mind/commitments", handle: async ({ env, request }) => {
-    const v = await body(request, Type.Object({ title: Type.String({ minLength: 1, maxLength: 240 }), detail: Type.Optional(Type.String({ maxLength: 2000 })), dueAt: Type.Optional(Type.Union([Type.Integer({ minimum: 0, maximum: 4_102_444_800_000 }), Type.Null()])), personId: Type.Optional(Type.Union([Type.String({ maxLength: 64 }), Type.Null()])) }, strict));
-    try { return json(await env.MIND.getByName("main").createCommitment(v), 201); } catch (e) { throw new HttpError(400, e instanceof Error ? e.message : "mind_invalid"); }
-  } },
-  { method: "PUT", path: /^\/admin\/mind\/commitments\/(?<id>[0-9a-f-]{36})$/, handle: async ({ env, params, request }) => {
-    const v = await body(request, Type.Object({
-      title: Type.Optional(Type.String({ minLength: 1, maxLength: 240 })),
-      detail: Type.Optional(Type.String({ maxLength: 2000 })),
-      dueAt: Type.Optional(Type.Union([Type.Integer({ minimum: 0, maximum: 4_102_444_800_000 }), Type.Null()])),
-      status: Type.Optional(Type.Union([Type.Literal("active"), Type.Literal("done"), Type.Literal("cancelled")])),
-    }, strict));
-    try {
-      const row = await env.MIND.getByName("main").updateCommitment(params.id!, v);
-      if (!row) throw new HttpError(404, "not_found");
-      return json(row);
-    } catch (e) {
-      if (e instanceof HttpError) throw e;
-      throw new HttpError(400, e instanceof Error ? e.message : "mind_invalid");
-    }
-  } },
-  { method: "POST", path: /^\/admin\/mind\/commitments\/(?<id>[0-9a-f-]{36})\/(?<decision>complete|cancel|reopen)$/, handle: async ({ env, params }) => {
-    const nextStatus = params.decision === "complete" ? "done" : params.decision === "reopen" ? "active" : "cancelled";
-    const row = await env.MIND.getByName("main").updateCommitmentStatus(params.id!, nextStatus);
-    if (!row) throw new HttpError(404, "not_found");
-    return json(row);
   } },
   { method: "GET", path: "/admin/mind/inbox", handle: async ({ env }) => json({ items: await env.MIND.getByName("main").listInbox() }) },
   { method: "POST", path: /^\/admin\/mind\/inbox\/(?<id>[0-9a-f-]{36})\/(?<decision>ack|dismiss)$/, handle: async ({ env, params }) => {

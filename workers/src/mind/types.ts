@@ -1,4 +1,4 @@
-export const MIND_DOMAINS = ["self", "owner", "person", "world", "project", "commitment"] as const;
+export const MIND_DOMAINS = ["self", "owner", "person", "world", "project"] as const;
 export type MindDomain = (typeof MIND_DOMAINS)[number];
 
 export const MIND_VISIBILITIES = ["owner_private", "shared_with_person", "public_self"] as const;
@@ -74,21 +74,6 @@ export type MindMemoryRecord = {
   updatedAt: number;
 };
 
-export type CommitmentStatus = "active" | "done" | "cancelled";
-
-export type CommitmentRecord = {
-  id: string;
-  title: string;
-  detail: string;
-  status: CommitmentStatus;
-  dueAt: number | null;
-  thread: string;
-  personId: string | null;
-  firedAt: number | null;
-  createdAt: number;
-  updatedAt: number;
-};
-
 export type ConversationRecord = {
   thread: string;
   channel: "qq" | "web" | "email" | "system";
@@ -117,11 +102,10 @@ export type ProjectionAudience =
 
 export type MindProjection = {
   memoryText?: string;
-  commitmentsText?: string;
   inboxText?: string;
   personText?: string;
   resolvedPersonId?: string;
-  counts: { memories: number; commitments: number; inboxUnread: number };
+  counts: { memories: number; inboxUnread: number };
 };
 
 export type ActionProposalStatus = "pending" | "approved" | "rejected" | "executed" | "expired";
@@ -144,7 +128,6 @@ export type MindOverviewReport = {
   counts: {
     people: number;
     memories: number;
-    commitmentsActive: number;
     inboxUnread: number;
     proposalsPending: number;
     conversations: number;
@@ -155,7 +138,6 @@ export type MindOverviewReport = {
 
 export type OutboundPrivacySnapshot = {
   ownerSummary: string;
-  commitmentTitles: string[];
   inboxSummaries: string[];
   ownerPrivateMemories: string[];
   publicSelfMemories: string[];

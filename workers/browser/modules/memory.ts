@@ -91,86 +91,6 @@ function formatBudgetHint(len: number, max: number, note?: string): string {
   return `<span class="mono muted" style="font-size:10px;${color}">${len}/${max} 字${escapeHtml(extra)}</span>`;
 }
 
-function formatBeijingClock(shiftedMs: number): string {
-  const d = new Date(shiftedMs);
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
-}
-
-function computePresetDue(preset: string): string {
-  const bjNowMs = Date.now() + 8 * 3600_000;
-  const bjNow = new Date(bjNowMs);
-  if (preset === "3h") {
-    return formatBeijingClock(bjNowMs + 3 * 3600_000);
-  }
-  if (preset === "tomorrow9") {
-    const target = new Date(bjNowMs);
-    target.setUTCDate(target.getUTCDate() + 1);
-    target.setUTCHours(9, 0, 0, 0);
-    return formatBeijingClock(target.getTime());
-  }
-  const dow = bjNow.getUTCDay();
-  let daysAhead = (5 - dow + 7) % 7;
-  if (daysAhead === 0 && bjNow.getUTCHours() >= 18) daysAhead = 7;
-  const target = new Date(bjNowMs);
-  target.setUTCDate(target.getUTCDate() + daysAhead);
-  target.setUTCHours(18, 0, 0, 0);
-  return formatBeijingClock(target.getTime());
-}
-
-function formatCommitmentTTL(dueAtStr: string, status: string): {
-  label: string;
-  tone: "amber" | "err" | "accent" | "";
-  overdue: boolean;
-  ratio: number;
-} {
-  if (status === "done") return { label: "已履约", tone: "accent", overdue: false, ratio: 1 };
-  if (status === "cancelled") return { label: "已取消", tone: "", overdue: false, ratio: 0 };
-  const parsed = /^(?:(\d{4})-)?(\d{2})-(\d{2})\s+(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(dueAtStr.trim());
-  if (!parsed) return { label: "未设截止", tone: "", overdue: false, ratio: 0.2 };
-  const bjNowMs = Date.now() + 8 * 3600_000;
-  const bjNow = new Date(bjNowMs);
-  const year = parsed[1] ? Number(parsed[1]) : bjNow.getUTCFullYear();
-  const targetMs = Date.UTC(
-    year,
-    Number(parsed[2]) - 1,
-    Number(parsed[3]),
-    Number(parsed[4]),
-    Number(parsed[5]),
-    parsed[6] ? Number(parsed[6]) : 0,
-  );
-  const diffMs = targetMs - bjNowMs;
-  if (diffMs <= 0) {
-    const overMs = -diffMs;
-    const overDays = Math.floor(overMs / 86400_000);
-    const overHours = Math.floor((overMs % 86400_000) / 3600_000);
-    const overMins = Math.max(1, Math.floor((overMs % 3600_000) / 60_000));
-    const overLabel =
-      overDays > 0
-        ? `逾期 ${overDays}天${overHours}时`
-        : overHours > 0
-          ? `逾期 ${overHours}时${overMins}分`
-          : `逾期 ${overMins}分`;
-    return { label: overLabel, tone: "err", overdue: true, ratio: 1 };
-  }
-  const days = Math.floor(diffMs / 86400_000);
-  const hours = Math.floor((diffMs % 86400_000) / 3600_000);
-  const mins = Math.max(1, Math.floor((diffMs % 3600_000) / 60_000));
-  const label =
-    days > 0
-      ? `剩余 ${days}天${hours}时`
-      : hours > 0
-        ? `剩余 ${hours}时${mins}分`
-        : `剩余 ${mins}分`;
-  const ratio = Math.max(0.14, Math.min(1, 1 - diffMs / (7 * 86400_000)));
-  return {
-    label,
-    tone: diffMs <= 6 * 3600_000 ? "amber" : "accent",
-    overdue: false,
-    ratio,
-  };
-}
-
 function parseSkillFrontmatter(md: string): { name: string; desc: string } {
   const match = /^---\r?\n([\s\S]*?)^---/m.exec(md);
   if (!match || match.index !== 0) return { name: "custom-skill", desc: "未声明 frontmatter" };
@@ -277,7 +197,7 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
           <div class="hw-slot-top" style="flex-wrap:wrap;gap:12px">
             <div class="fs-hero-metrics">
               ${fsHeroMetricHTML("活跃记忆", String(activeCount), `当前匹配 ${totalMatching} 条`, "accent")}
-              ${fsHeroMetricHTML("当前视图", String(totalMatching), mem.domainFilter ? `${domainNameMap.get(mem.domainFilter) || mem.domainFilter}域` : "全 6 域")}
+              ${fsHeroMetricHTML("当前视图", String(totalMatching), mem.domainFilter ? `${domainNameMap.get(mem.domainFilter) || mem.domainFilter}域` : "全 5 域")}
               ${fsHeroMetricHTML("联系人图谱", String(mem.people.length || mem.overview.counts.people), mem.overview.counts.inboxUnread > 0 ? `未读收件箱 ${mem.overview.counts.inboxUnread}` : "跨通道身份")}
             </div>
             <div class="mem-hero-controls">
@@ -287,7 +207,7 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
               <button type="button" class="px-btn sm accent" id="mem-consolidate">去重整理</button>
             </div>
           </div>
-          <div class="mem-spectrum-bar" aria-label="6 域分布光谱">${segHTML}</div>
+          <div class="mem-spectrum-bar" aria-label="5 域分布光谱">${segHTML}</div>
           <div class="mem-spectrum-pills">${pillsHTML}</div>
         </div>
         ${mem.memError ? `<div class="m-inline-detail" role="status" style="border-left-color:var(--danger);color:#ff9c87">${escapeHtml(mem.memError)}</div>` : ""}
@@ -432,13 +352,12 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
         <div class="fs-hero">
           <div class="fs-hero-metrics">
             ${fsHeroMetricHTML("自我主体", ov.selfName || "Joule", ov.selfPersona ? `System Prompt · ${ov.selfPersona.length} 字` : "System Prompt · 默认", "accent")}
-            ${fsHeroMetricHTML("记忆索引", String(activeTotal), `6 域合计 ${totalDom} 条`)}
+            ${fsHeroMetricHTML("记忆索引", String(activeTotal), `5 域合计 ${totalDom} 条`)}
             ${fsHeroMetricHTML("人物档案", String(mem.people.length || ov.counts.people), "MindDO 身份图谱")}
             ${fsHeroMetricHTML("系统人设", (ov.personaRevision || "absent").slice(0, 8), "RegistryDO Persona")}
           </div>
           <div class="m-row-right" style="flex-wrap:wrap;gap:6px">
             <button type="button" class="px-btn sm ${ov.counts.inboxUnread > 0 ? "accent" : ""}" id="mind-jump-inbox">外部收件箱 ${ov.counts.inboxUnread} →</button>
-            <button type="button" class="px-btn sm" id="mind-jump-com">活跃承诺 ${ov.counts.commitmentsActive}</button>
             <span class="hw-sub-pill">${ov.counts.conversations} 会话</span>
           </div>
         </div>
@@ -576,97 +495,6 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
                 })()}
             </div>
           </div>
-        </div>
-      </div>`;
-  } else if (tab === "commitments") {
-    const activeCom = mem.commitments.filter((c) => c.status === "active").length;
-    const doneCom = mem.commitments.filter((c) => c.status === "done").length;
-    const cancelCom = mem.commitments.filter((c) => c.status === "cancelled").length;
-    const comRatio = mem.commitments.length ? doneCom / mem.commitments.length : 0;
-    const sortedCommitments = [...mem.commitments].sort((a, b) => {
-      if (a.status === "active" && b.status !== "active") return -1;
-      if (a.status !== "active" && b.status === "active") return 1;
-      return 0;
-    });
-    const nextActive = sortedCommitments.find((c) => c.status === "active" && c.dueAt !== "—") || sortedCommitments.find((c) => c.status === "active") || null;
-    const nextTTL = nextActive ? formatCommitmentTTL(nextActive.dueAt, nextActive.status) : null;
-    const draft = mem.commitmentDraft;
-    const editingCom = draft.editingId ? mem.commitments.find((c) => c.id === draft.editingId) ?? null : null;
-    const hasDraft = Boolean(draft.editingId || draft.title || draft.dueAtRaw || draft.detail);
-    const drawerOpen = draft.open ?? (mem.commitments.length === 0 || hasDraft);
-
-    bodyHTML = `
-      <div class="fs-canvas is-fill m-stagger" id="mind-commitments-section" style="--row-i:2">
-        <div class="fs-hero">
-          <div class="fs-hero-metrics">
-            ${fsHeroMetricHTML("待履约", String(activeCom), "MindDO 活跃承诺", activeCom ? "amber" : "accent")}
-            ${fsHeroMetricHTML("已完成", String(doneCom), `履约率 ${Math.round(comRatio * 100)}%`, "accent")}
-            ${fsHeroMetricHTML("已归档", String(cancelCom), "已取消条目")}
-            ${fsHeroMetricHTML("最近截止", nextTTL ? nextTTL.label : "空闲", nextActive ? nextActive.title : "无待提醒承诺", nextTTL?.tone === "err" ? "err" : nextTTL?.tone === "amber" ? "amber" : "")}
-          </div>
-          <span class="hw-sub-pill">owner 私域履约追踪</span>
-        </div>
-        <details class="fs-drawer" id="com-drawer" ${drawerOpen ? "open" : ""}>
-          <summary>${editingCom ? `编辑承诺 · #${escapeHtml(editingCom.id.slice(0, 8))}` : "+ 新建承诺 · 快捷设定截止时间"}</summary>
-          <div class="fs-drawer-body">
-            <div class="m-row-main" style="gap:6px;flex-wrap:wrap">
-              <button type="button" class="px-btn sm${draft.preset === "3h" ? " accent" : ""}" data-com-preset="3h">+3h</button>
-              <button type="button" class="px-btn sm${draft.preset === "tomorrow9" ? " accent" : ""}" data-com-preset="tomorrow9">明早 09:00</button>
-              <button type="button" class="px-btn sm${draft.preset === "friday18" ? " accent" : ""}" data-com-preset="friday18">本周五 18:00</button>
-              ${draft.dueAtRaw ? `<button type="button" class="px-btn sm" id="com-clear-due">清空截止</button>` : ""}
-              <span class="mono muted" style="font-size:10.5px">北京时间 (+08:00)</span>
-            </div>
-            <div class="hw-grid-2">
-              <input type="text" class="px-input" id="com-due-in" value="${escapeHtml(draft.dueAtRaw)}" placeholder="YYYY-MM-DD HH:mm (可选)" autocomplete="off">
-              <input type="text" class="px-input" id="com-detail-in" value="${escapeHtml(draft.detail)}" placeholder="补充详情 / 交付条件 (可选)" autocomplete="off">
-            </div>
-            <form id="com-add-form" class="m-row" style="gap:8px;min-height:0;padding:0;border:none">
-              <input type="text" class="px-input" id="com-add-in" value="${escapeHtml(draft.title)}" placeholder="输入承诺标题…" autocomplete="off">
-              <button type="submit" class="px-btn sm accent" id="com-save-btn">${editingCom ? "保存承诺" : "创建承诺"}</button>
-              ${editingCom ? `<button type="button" class="px-btn sm" id="com-cancel-edit">取消</button>` : ""}
-            </form>
-          </div>
-        </details>
-        <div class="mem-com-grid fs-stream m-scroll-pane" id="mind-commitments-list" style="flex:1 1 0" data-scroll-key="com-list">
-          ${sortedCommitments
-            .map((c) => {
-              const ttl = formatCommitmentTTL(c.dueAt, c.status);
-              const isAct = c.status === "active";
-              const cardCls = isAct ? (ttl.overdue ? "is-overdue" : "is-active") : c.status === "done" ? "is-done" : "";
-              const statusText = isAct ? (ttl.overdue ? "已逾期" : "待履约") : c.status === "done" ? "已完成" : "已取消";
-              return `
-            <div class="fs-card mem-com-card ${cardCls}" data-commitment-id="${escapeHtml(c.id)}">
-              <div style="display:flex;flex-direction:column;gap:8px">
-                <div class="fs-card-head">
-                  <div class="m-row-main" style="gap:7px">
-                    <span class="${isAct ? (ttl.overdue ? "hw-pulse-dot red" : "hw-pulse-dot amber") : "p-pip"}"></span>
-                    <span class="px-badge ${isAct ? (ttl.overdue ? "err" : "warn") : c.status === "done" ? "ok" : ""}">${statusText}</span>
-                    <span class="mem-ttl-pill ${ttl.tone}">${escapeHtml(ttl.label)}</span>
-                    <span class="mono muted" style="font-size:10.5px">#${escapeHtml(c.id.slice(0, 8))}</span>
-                  </div>
-                  <div class="m-row-right" style="gap:5px">
-                    ${
-                      isAct
-                        ? `<button type="button" class="px-btn sm" data-com-edit="${escapeHtml(c.id)}">编辑</button>
-                           <button type="button" class="px-btn sm accent" data-com-act="done:${escapeHtml(c.id)}">完成</button>
-                           <button type="button" class="px-btn sm" data-com-act="cancelled:${escapeHtml(c.id)}">取消</button>`
-                        : `<button type="button" class="px-btn sm" data-com-act="reopen:${escapeHtml(c.id)}">重开</button>`
-                    }
-                  </div>
-                </div>
-                <div class="mono" style="font-size:14px;font-weight:600;${isAct ? "" : "text-decoration:line-through;color:var(--muted)"}">${escapeHtml(c.title)}</div>
-                <div class="mono muted" style="font-size:12px;line-height:1.5">${escapeHtml(c.detail || "无补充说明")}</div>
-              </div>
-              <div style="display:flex;flex-direction:column;gap:6px">
-                ${hwMeterHTML(ttl.ratio, 14, ttl.overdue ? "err" : isAct ? "warn" : c.status === "done" ? "on" : "muted")}
-                <div class="hw-slot-top">
-                  <span class="mono muted" style="font-size:11px">目标截止 · ${escapeHtml(c.dueAt)}</span>
-                  <span class="hw-sub-pill">owner</span>
-                </div>
-              </div>
-            </div>`;
-            })
-            .join("") || emptyPlateHTML("NO_COMMITMENTS", "暂无承诺记录", "展开上方「+ 新建承诺」创建并设定截止时间")}
         </div>
       </div>`;
   } else if (tab === "skills") {
@@ -870,7 +698,7 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
                 ["私域记忆 (owner_private)", `${privateCount} 条`, "accent"],
                 ["共享记忆 (shared_with_person)", `${sharedCount} 条`],
                 ["公开自述 (public_self)", `${publicCount} 条`],
-                ["活跃承诺 / 未读收件箱", `${mem.overview.counts.commitmentsActive} 项 / ${mem.overview.counts.inboxUnread} 条`, (mem.overview.counts.commitmentsActive || mem.overview.counts.inboxUnread) ? "amber" : undefined],
+                ["未读外部收件箱", `${mem.overview.counts.inboxUnread} 条`, mem.overview.counts.inboxUnread ? "amber" : undefined],
               ])}
               <div style="display:flex;flex-direction:column;gap:7px">
                 ${subagents
@@ -898,7 +726,7 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
   setHtml(
     el,
     `
-    ${stageHeaderHTML("memory", state, "", subtabsHTML([["entries", "记忆"], ["mind", "大脑"], ["commitments", "承诺"], ["skills", "技能"], ["threads", "会话"]], tab, "data-mtab"))}
+    ${stageHeaderHTML("memory", state, "", subtabsHTML([["entries", "记忆"], ["mind", "大脑"], ["skills", "技能"], ["threads", "会话"]], tab, "data-mtab"))}
     ${bodyHTML}
     ${stageJouleFootHTML("memory", [{ label: "去重", prompt: "去重记忆", reply: "正在调用 MindDO 整理去重", action: "consolidate" }], ctx.replies)}`,
   );
@@ -1051,9 +879,6 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
     el.querySelector("#mind-jump-inbox")?.addEventListener("click", () => {
       ctx.navigate("proposals", "inbox");
     });
-    el.querySelector("#mind-jump-com")?.addEventListener("click", () => {
-      ctx.setSubtab("memory", "commitments");
-    });
     el.querySelector("#mind-self-save")?.addEventListener("click", (e) => {
       ctx.burst(e.currentTarget as Element);
       void ctx.sync.saveMindSelf({
@@ -1148,82 +973,6 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
         ...(editingId ? { relationship: rel, notes } : { ...(rel ? { relationship: rel } : {}), ...(notes ? { notes } : {}) }),
         ...(channel && externalId ? { channel, externalId } : {}),
       });
-    });
-  } else if (tab === "commitments") {
-    const drawerEl = el.querySelector<HTMLDetailsElement>("#com-drawer");
-    drawerEl?.addEventListener("toggle", () => {
-      mem.commitmentDraft.open = drawerEl.open;
-    });
-    el.querySelector<HTMLInputElement>("#com-add-in")?.addEventListener("input", (e) => {
-      mem.commitmentDraft.title = (e.target as HTMLInputElement).value;
-    });
-    el.querySelector<HTMLInputElement>("#com-due-in")?.addEventListener("input", (e) => {
-      mem.commitmentDraft.dueAtRaw = (e.target as HTMLInputElement).value;
-      mem.commitmentDraft.preset = "";
-      el.querySelectorAll("[data-com-preset]").forEach((peer) => peer.classList.remove("accent"));
-    });
-    el.querySelector<HTMLInputElement>("#com-detail-in")?.addEventListener("input", (e) => {
-      mem.commitmentDraft.detail = (e.target as HTMLInputElement).value;
-    });
-    el.querySelector("#com-clear-due")?.addEventListener("click", () => {
-      mem.commitmentDraft.dueAtRaw = "";
-      mem.commitmentDraft.preset = "";
-      ctx.refresh();
-    });
-    el.querySelector("#com-cancel-edit")?.addEventListener("click", () => {
-      mem.commitmentDraft = { open: false, editingId: null, title: "", dueAtRaw: "", detail: "", preset: "" };
-      ctx.refresh();
-    });
-    el.querySelectorAll<HTMLElement>("[data-com-edit]").forEach((node) =>
-      node.addEventListener("click", () => {
-        const item = mem.commitments.find((c) => c.id === node.dataset.comEdit);
-        if (!item) return;
-        mem.commitmentDraft = {
-          open: true,
-          editingId: item.id,
-          title: item.title,
-          detail: item.detail,
-          dueAtRaw: item.dueAt === "—" ? "" : item.dueAt,
-          preset: "",
-        };
-        ctx.refresh();
-      }),
-    );
-    el.querySelectorAll<HTMLElement>("[data-com-act]").forEach((node) =>
-      node.addEventListener("click", () => {
-        const [st, id] = node.dataset.comAct!.split(":");
-        if (!id) return;
-        if (st === "done") void ctx.sync.completeCommitment(id);
-        else if (st === "reopen") void ctx.sync.reopenCommitment(id);
-        else void ctx.sync.cancelCommitment(id);
-      }),
-    );
-    el.querySelectorAll<HTMLElement>("[data-com-preset]").forEach((node) =>
-      node.addEventListener("click", () => {
-        const preset = node.dataset.comPreset || "3h";
-        const due = computePresetDue(preset);
-        mem.commitmentDraft.dueAtRaw = due;
-        mem.commitmentDraft.preset = preset;
-        const dueField = el.querySelector<HTMLInputElement>("#com-due-in");
-        if (dueField) dueField.value = due;
-        el.querySelectorAll("[data-com-preset]").forEach((peer) => peer.classList.remove("accent"));
-        node.classList.add("accent");
-      }),
-    );
-    el.querySelector("#com-add-form")?.addEventListener("submit", (e) => {
-      e.preventDefault();
-      const txt = (el.querySelector<HTMLInputElement>("#com-add-in")?.value ?? mem.commitmentDraft.title).trim();
-      const dueRaw = (el.querySelector<HTMLInputElement>("#com-due-in")?.value ?? mem.commitmentDraft.dueAtRaw).trim();
-      const detail = (el.querySelector<HTMLInputElement>("#com-detail-in")?.value ?? mem.commitmentDraft.detail).trim();
-      if (!txt) return;
-      void ctx.sync.saveCommitment(
-        {
-          title: txt,
-          detail,
-          dueAtRaw: dueRaw,
-        },
-        mem.commitmentDraft.editingId ?? undefined,
-      );
     });
   } else if (tab === "skills") {
     el.querySelector("#sk-new-tpl")?.addEventListener("click", () => {

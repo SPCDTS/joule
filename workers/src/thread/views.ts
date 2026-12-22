@@ -37,7 +37,7 @@ const EVENT_RESULT_PATH: Record<string, string> = { mcp_call: "$.result", mcp_ca
 const MCP_SERVER_FAILURE_RESULTS = new Set(["not_started", "outcome_unknown", "remote_error", "result_rejected"]);
 export function safeChatText(text: string, limit = 4000): string { try { assertNoCredentials(text); } catch { return hidden; } return text.slice(0, limit); }
 function inputCard(kind: string, body: string | null, sender: string | null) {
-  const name = kind === "agent" && sender && address.test(sender) ? sender : kind === "agent" ? "Agent" : kind === "subagent" ? "子 agent" : kind === "schedule" ? "定时 / 承诺工作流" : "事件来源";
+  const name = kind === "agent" && sender && address.test(sender) ? sender : kind === "agent" ? "Agent" : kind === "subagent" ? "子 agent" : kind === "schedule" ? "定时 / 自主工作流" : "事件来源";
   let source = kind === "agent" ? "agent-in" : kind, text = body ?? hidden;
   if (body === null) return { name, source, text };
   if (kind === "agent") text = body.split("\n").slice(2).join("\n").split(/\n(?:已保存到私有对象（可用 read 或 (?:file_copy|r2_read) 读取）：|已复制到本工作区：)\n/)[0] ?? "";

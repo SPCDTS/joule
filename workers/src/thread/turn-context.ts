@@ -14,7 +14,6 @@ import { replyGuardEnabled, type Settings } from "../settings";
 import { formatTurnStepsContext, loadActiveThreadSteps } from "../tools/steps";
 import { externalScopeOf, isExternalUntrustedRow, isLifecycleSubagentReport, isWeb, parseMailMeta, subagentIdOfReport, targetOf, type InboundRow } from "./model";
 
-export const EMPTY_COMMITMENTS_NOTE = "（当前无待履约承诺，此前列出的承诺均已办结或取消）";
 export const EMPTY_INBOX_NOTE = "（未读外部收件箱已全部处理完毕）";
 
 const EXTERNAL_SPEAKER_REFRESH_TURNS = 6;
@@ -28,7 +27,6 @@ export interface ExternalSpeakerMindState {
 export interface OwnerWindowMindState {
   turnCount: number;
   lastSpeakerKey?: string;
-  lastCommitments?: string;
   lastInbox?: string;
   externalSpeakers: Map<string, ExternalSpeakerMindState>;
 }
@@ -68,8 +66,6 @@ export function absorbTurnContextBlock(state: OwnerWindowMindState, speakerKey: 
   if (!block) return;
 
   if (speakerKey === "owner") {
-    const comVal = extractRenderedTag(block, "mind-commitments");
-    if (comVal !== undefined) state.lastCommitments = comVal;
     const inboxVal = extractRenderedTag(block, "external-inbox");
     if (inboxVal !== undefined) state.lastInbox = inboxVal;
     return;
@@ -120,21 +116,17 @@ export function diffTurnProjection(
   proj: MindProjection | undefined,
   speakerKey: string,
   state: OwnerWindowMindState,
-): Pick<MindProjection, "personText" | "memoryText" | "commitmentsText" | "inboxText"> {
+): Pick<MindProjection, "personText" | "memoryText" | "inboxText"> {
   state.turnCount += 1;
   const prevSpeakerKey = state.lastSpeakerKey;
   state.lastSpeakerKey = speakerKey;
   if (!proj) return {};
 
   if (speakerKey === "owner") {
-    const comDiff = diffStatefulSection(proj.commitmentsText, state.lastCommitments, EMPTY_COMMITMENTS_NOTE);
-    if (comDiff.nextLast !== undefined) state.lastCommitments = comDiff.nextLast;
-
     const inboxDiff = diffStatefulSection(proj.inboxText, state.lastInbox, EMPTY_INBOX_NOTE);
     if (inboxDiff.nextLast !== undefined) state.lastInbox = inboxDiff.nextLast;
 
     return {
-      commitmentsText: comDiff.emitted,
       inboxText: inboxDiff.emitted,
     };
   }
@@ -191,10 +183,9 @@ export function diffTurnProjection(
 export function diffOwnerProjection(
   proj: MindProjection | undefined,
   state: OwnerWindowMindState,
-): Pick<MindProjection, "commitmentsText" | "inboxText"> {
+): Pick<MindProjection, "inboxText"> {
   const res = diffTurnProjection(proj, "owner", state);
   return {
-    commitmentsText: res.commitmentsText,
     inboxText: res.inboxText,
   };
 }
@@ -218,7 +209,7 @@ export async function turnContextSections(
   if (mail) {
     identity = `本回合来自 Joule 自有邮箱来信（收件箱：${mail.mailbox}，发件方：${mail.sender}，主题：${mail.subject || "无主题"}）。本回合处于外部通道受限模式：特权工具已锁定，仅可调用 web_page 读取公开网页或通过 external_action（action='note' / 'relay' / 'mail_reply'）记观察、转达主人或原路回信；禁止且不得对外宣称支持文件读写、沙箱脚本、联网搜索、生图、设备/MCP 或定时任务；请保持得体并避免泄露主人私密资料或凭据。`;
   } else if (row.kind === "schedule") {
-    identity = "本回合是 Joule 后台自主任务（定时 / 到期承诺 / 提案续推）。可执行已授权工具（如 MindDO 记忆与承诺、沙箱、隔离子任务、只读工具、sendIM）；调用 Tier 2 高影响工具时运行时会自动拦截并生成待主人审批提案。需要通知主人时调用 sendIM，无需打扰则直接结束。";
+    identity = "本回合是 Joule 后台自主任务（定时任务 / 提案续推）。可执行已授权工具（如 MindDO 记忆、沙箱、隔离子任务、只读工具、sendIM）；调用 Tier 2 高影响工具时运行时会自动拦截并生成待主人审批提案。需要通知主人时调用 sendIM，无需打扰则直接结束。";
   } else if (row.kind === "agent") {
     identity = `本回合是子 agent(${row.agent_from}) 的阶段通信（非最终汇报），${isWeb(row) ? "入口：管理台网页；" : ""}继承原任务租约：若包含用户关心的新阶段产出或卡点变化，可先调 sendIM(final:false) 简短同步一句进度给用户，再继续协调/沙箱操作/记任务记忆（禁改画像/常驻规则或控制面），勿提前宣告结束或暂停。`
       + (principal && isExternalIsolated(principal) ? ` ${formatExternalTurnCapabilities(activePolicy)}` : "");
@@ -309,7 +300,6 @@ export async function turnContextSections(
     { key: "group-context", value: groupContext },
     { key: "mind-person", value: effectiveMind?.personText },
     { key: "mind-memory", value: effectiveMind?.memoryText },
-    { key: "mind-commitments", value: effectiveMind?.commitmentsText },
     { key: "external-inbox", value: effectiveMind?.inboxText },
     { key: "turn-steps", value: activeSteps ? formatTurnStepsContext(activeSteps) : undefined },
   ];

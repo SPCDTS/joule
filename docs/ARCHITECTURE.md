@@ -7,16 +7,16 @@
 `workers/src/index.ts` 提供公开 Landing 页（`/`、`/landing.<hash>.js`、`/joule.<hash>.png`）、`/healthz`、`/onebot` NapCat 反向 WebSocket、`/cua/join/*` 桌面设备配对、管理台与管理 API、私有媒体下载、MCP OAuth 与定时任务入口。公开 `/healthz` 仅证明 Worker 存活，不访问 DO；运行详情位于鉴权的 `/admin/health`，管理数据和写操作必须携带 Bearer `ADMIN_TOKEN` 或经 `POST /admin/session` 签发的 `HttpOnly` 会话票据（配合 `X-Joule-Admin: 1` 同源头校验）。Codex 配对入口先校验票据格式，再按实际流字节读取最多 64 KiB JSON，令牌字段最多 16,384 字符，最终由 Registry 校验并消费票据。
 
 1. 独立 NapCat（可选）经 `/onebot` 连接 `BridgeDO`；Bridge 校验身份、触发条件和作用域，记录消息并路由到 `ThreadDO`。
-2. 所有消息渠道、Joule 邮箱外部来信、事件分诊与定时/承诺自主工作全部路由至单一 `ThreadDO("owner")` 执行（不同渠道共用 11 个固定静态顶层工具以保障提示词前缀缓存，写操作、发信、定时、生图与控制面工具集中在 `codemode` 命名空间内调用，在工具钩子与每轮上下文中按来源域隔离能力与视角；回复按原入站目标投递回对应 QQ 私聊、QQ 群聊、网页或邮箱线程）。
+2. 所有消息渠道、Joule 邮箱外部来信、事件分诊与定时自主工作全部路由至单一 `ThreadDO("owner")` 执行（不同渠道共用 11 个固定静态顶层工具以保障提示词前缀缓存，写操作、发信、定时、生图与控制面工具集中在 `codemode` 命名空间内调用，在工具钩子与每轮上下文中按来源域隔离能力与视角；回复按原入站目标投递回对应 QQ 私聊、QQ 群聊、网页或邮箱线程）。
 3. QQ 回复经 Bridge 的发送账本与限速规则投递；管理台网页回复默认留在网页（网页主人在交互回合显式指定 `target` 时可投递到 QQ）；外部邮箱来信回合可通过 `external_action(action="mail_reply")` 原路回信，自主回合触发 Tier 2 动作由 `ActionProposal` 挂起待主人批准。
-4. 子任务在 `SubagentDO` 中运行，定时任务由 `ScheduleDO` 调度，外部事件由 `EventsDO` 处理，全局大脑与到期承诺闹钟由 `MindDO` 管理。
+4. 子任务在 `SubagentDO` 中运行，定时任务与一次性提醒由 `ScheduleDO` 调度，外部事件由 `EventsDO` 处理，全局大脑由 `MindDO` 管理。
 
 ## 2. 统一身份、分级自治与信息墙
 
 系统定位为单主人单会话个人智能体（`workers/src/identity.ts`）：管理台网页账号 `admin:web` 与可选的 `QQ_OWNER` 统一识别为主人（`isOwnerActor`），全部渠道接入 `ThreadDO("owner")` 并通过 `workers/src/auth/policy.ts` 与动态 `toolPolicy`（`workers/src/auth/tool-policy.ts`，经管理台 `GET/PUT /admin/tool-policy` 配置）在每轮工具钩子判定 `PolicyPrincipal.domain`：
 
 - **主人直连（`owner`）**：覆盖管理台网页与 `QQ_OWNER` 私聊以及由其派生的子任务续跑，拥有完整个人工具、持久目录 `r2://home/`、`MindDO` 读写与管理控制面。
-- **后台自主（`autonomous`）**：覆盖 `ScheduleDO` 定时任务、`MindDO` 到期承诺与提案审批唤醒，支持在 `owner` 会话内运行 `MindDO`、`SandboxDO`、子任务与只读工具，并可通过 `sendIM` 向指定 QQ 目标投递（跨目标文本先经过凭据脱敏）或使用 `readIM(action="history"|"message", target="qq:...")`；调用 `workers/src/agency/policy.ts` 定义的 Tier 2 外发/控制面动作或 MCP 写操作时，由 `beforeTool` 自动拦截并生成 `action_proposals` 审批单。
+- **后台自主（`autonomous`）**：覆盖 `ScheduleDO` 定时任务与提案审批唤醒，支持在 `owner` 会话内运行 `MindDO`、`SandboxDO`、子任务与只读工具，并可通过 `sendIM` 向指定 QQ 目标投递（跨目标文本先经过凭据脱敏）或使用 `readIM(action="history"|"message", target="qq:...")`；调用 `workers/src/agency/policy.ts` 定义的 Tier 2 外发/控制面动作或 MCP 写操作时，由 `beforeTool` 自动拦截并生成 `action_proposals` 审批单。
 - **外部通道（`external`）**：覆盖白名单 QQ 群聊（含主人在群聊内的发言）、非主人私聊、Joule 邮箱外部来信与只读事件分诊；其中外部来信与事件分诊维持极简只读；白名单 QQ 会话支持在管理台按需开关子任务、独立隔离沙箱（`SandboxDO("ext:<scope>")` 与 `MediaRepository("ext:<scope>")`）、看图读附件、生图、联网检索及分级检索 `MindDO`（仅返回 `public_self` 与对当前发送者 `shared_with_person` 的条目），并强制封锁主人主工作区、`owner_private` 记忆、跨会话目标及系统控制面。开启 `readIM` 时，群聊触发回合还会将本群自上次触发以来的近期未撤回旁白消息增量冻结进 `<group-context>`，不改写历史前缀也不进入后台记忆抽取。
 
 子任务保存派出时的身份与执行域快照，执行敏感能力时仍检查当前授权、实时 `toolPolicy` 与会话代次（`session_generation`）。
@@ -25,10 +25,10 @@
 
 | 组件 | 责任 |
 | --- | --- |
-| `MindDO` | 统一大脑单例（`v13` 迁移）：维护 `self_identity`、`owner_profile`、`people`、分级记忆、`commitments`（通过 `alarm()` 唤醒 `owner` 自主回合）、`external_inbox` 与 Tier 2 `action_proposals` |
+| `MindDO` | 统一大脑单例（`v13` 迁移）：维护 `self_identity`、`owner_profile`、`people`、分级记忆、`external_inbox` 与 Tier 2 `action_proposals` |
 | `BridgeDO` | NapCat 连接、聊天目录、发送规则与投递账本（不运行模型；回执未知保持 `unknown` 不盲目重发） |
 | `RegistryDO` | 运行设置、运维设置、统一告警状态机（含恢复通知与确认/关闭）、模型账号、技能、人设与动态 MCP 服务配置（写操作使用 revision CAS） |
-| `ThreadDO` | 单一 `owner` 会话执行引擎，承接 Web、QQ 全部私聊/群聊、外部邮箱来信与自主定时/承诺回合，管理输入准入、per-chat/per-sender `steer`、`beforeTool` 权限门禁、子任务工作区映射表 `subagent_workspaces` 与工具状态（`thread.ts`、`thread/runtime.ts`、`thread/views.ts`、`thread/subagent.ts`；管理 HTTP 路由在 `admin/routes.ts` 与 `admin/cua-mail-routes.ts`） |
+| `ThreadDO` | 单一 `owner` 会话执行引擎，承接 Web、QQ 全部私聊/群聊、外部邮箱来信与自主定时回合，管理输入准入、per-chat/per-sender `steer`、`beforeTool` 权限门禁、子任务工作区映射表 `subagent_workspaces` 与工具状态（`thread.ts`、`thread/runtime.ts`、`thread/views.ts`、`thread/subagent.ts`；管理 HTTP 路由在 `admin/routes.ts` 与 `admin/cua-mail-routes.ts`） |
 | `RequestsDO` | 集中记录模型请求明细、用量统计、工具执行追踪、回合执行轨迹、分级诊断日志与 `/admin/live` 实时推送中心 |
 | `ScheduleDO` / `EventsDO` | `ScheduleDO` 靠自身 DO alarm 调度定时任务；`EventsDO` 管理外部事件来源（GitHub App / Gmail / Outlook / Joule 邮箱）与投递状态；每 5 分钟 Cron 驱动事件/发送/告警/Cua 轮询及每小时临时文件清理，每日 UTC 19:30 由 Worker `scheduled()` 直接触发各线程维护 |
 | `SubagentDO` | 子任务独立执行、心跳与结束 14 天后清理 |

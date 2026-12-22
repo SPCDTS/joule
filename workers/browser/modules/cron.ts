@@ -50,10 +50,10 @@ interface CronPreset {
 const PRESETS: readonly CronPreset[] = [
   { label: "每 30 分钟", mode: "interval", time: "08:30", intervalMinutes: 30, defaultName: "周期巡检", defaultPrompt: "巡检待办事项与未读提醒" },
   { label: "每日 08:30", mode: "daily", time: "08:30", defaultName: "晨间简报", defaultPrompt: "汇总今日日程、待办与关键通知" },
-  { label: "每周五 18:00", mode: "weekly", time: "18:00", days: ["FR"], defaultName: "每周五周报", defaultPrompt: "汇总本周 PR 与承诺进展" },
+  { label: "每周五 18:00", mode: "weekly", time: "18:00", days: ["FR"], defaultName: "每周五周报", defaultPrompt: "汇总本周 PR 与待办进展" },
   { label: "每月 1 日", mode: "monthly", time: "09:00", monthDay: 1, defaultName: "月度复盘", defaultPrompt: "整理上月工作摘要与留存归档" },
   { label: "农历正月初一", mode: "lunar_yearly", time: "09:00", lunarMonth: 1, lunarDay: 1, lunarLeap: "skip", defaultName: "春节问候", defaultPrompt: "发送农历新年问候并整理新年计划" },
-  { label: "农历每月十五", mode: "lunar_monthly", time: "20:00", lunarDay: 15, lunarLeap: "include", defaultName: "望日小结", defaultPrompt: "整理半月承诺与重点事项" },
+  { label: "农历每月十五", mode: "lunar_monthly", time: "20:00", lunarDay: 15, lunarLeap: "include", defaultName: "望日小结", defaultPrompt: "整理半月待办与重点事项" },
 ];
 
 const KIND_OPTIONS: readonly [SchedulePresetMode, string][] = [
@@ -888,7 +888,7 @@ export function renderCron(el: HTMLElement, state: D7State, ctx: ModCtx): Module
 
   return (cmd) => {
     if (cmd === "add_friday" || cmd.includes("周五")) {
-      void ctx.sync.createSchedule({ name: "每周五周报", kind: "weekly", expr: "每周五 18:00", prompt: "汇总本周 PR 与承诺进展" });
+      void ctx.sync.createSchedule({ name: "每周五周报", kind: "weekly", expr: "每周五 18:00", prompt: "汇总本周 PR 与待办进展" });
       return "已创建「每周五周报」";
     }
     return undefined;

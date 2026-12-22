@@ -598,7 +598,7 @@
     <div class="chap-head">
       <p class="eyebrow">03 / MEMORY SYSTEM</p>
       <h2 class="chap-title">记忆系统</h2>
-      <p class="chap-note">自我认知、主人画像、联系人图谱、分级记忆与承诺统一沉淀在全局单例 MindDO；窗口首轮锚定核心基线，切换发言者时按身份补充对应联系人记忆，细节由 LLM 按需调用 mind_recall 检索，并在外部通道出口叠加独立语义隐私安检。</p>
+      <p class="chap-note">自我认知、主人画像、联系人图谱、分级记忆与收件箱统一沉淀在全局单例 MindDO；窗口首轮锚定核心基线，切换发言者时按身份补充对应联系人记忆，细节由 LLM 按需调用 mind_recall 检索，并在外部通道出口叠加独立语义隐私安检。</p>
     </div>
 
     <div class="deploy-stage">
@@ -685,7 +685,7 @@
 
           <!-- 2. Delta Row -> Context Prefix Delta -->
           <path d="M 750 276 C 776 276, 784 155, 856 155" stroke="var(--accent)" stroke-width="1.6" stroke-dasharray="5 3" marker-end="url(#mem-v2-arr-emerald)" />
-          <text x="805" y="146" text-anchor="middle" class="t-edge" fill="var(--accent)">规则与当日增量</text>
+          <text x="805" y="146" text-anchor="middle" class="t-edge" fill="var(--accent)">近期新记忆增量</text>
           <circle class="loop-dot" r="3" fill="var(--accent)">
             <animateMotion dur="2.4s" begin="-1.1s" repeatCount="indefinite" path="M 750 276 C 776 276, 784 155, 856 155" />
           </circle>
@@ -694,7 +694,7 @@
           <path d="M 754 324 C 798 324, 814 243, 856 243" stroke="var(--muted)" stroke-width="1.6" stroke-dasharray="3 4" marker-start="url(#mem-v2-arr-muted)" marker-end="url(#mem-v2-arr-muted)" />
           <text x="802" y="278" text-anchor="middle" class="t-edge" fill="var(--muted)">mind_recall</text>
 
-          <!-- 4. Commitments -> Turn 3 Dynamic Update -->
+          <!-- 4. Inbox -> Turn 3 Dynamic Update -->
           <path d="M 750 352 C 798 352, 814 300, 856 300" stroke="var(--amber)" stroke-width="1.8" marker-end="url(#mem-v2-arr-amber)" />
           <text x="802" y="352" text-anchor="middle" class="t-edge" fill="var(--amber)">变更差异冻结</text>
           <circle class="loop-dot" r="3" fill="var(--amber)">
@@ -792,7 +792,7 @@
             <!-- Table Header Strip -->
             <path d="M 330 236 A 10 10 0 0 1 340 226 H 740 A 10 10 0 0 1 750 236 V 250 H 330 Z" fill="var(--surface)" />
             <line x1="330" y1="250" x2="750" y2="250" stroke="var(--line)" stroke-width="1" />
-            <text x="346" y="242" class="t-mono" fill="var(--ink)">MindDO · memories &amp; commitments</text>
+            <text x="346" y="242" class="t-mono" fill="var(--ink)">MindDO · memories &amp; inbox</text>
             <text x="734" y="242" text-anchor="end" class="t-mono" fill="var(--faint)">三级可见 · 信息墙隔离</text>
 
             <!-- Row 1: Explicit Owner Memory -->
@@ -819,12 +819,12 @@
             <text x="442" y="331" class="t-sans" fill="var(--muted)">cs-agent · 本周停发周报</text>
             <text x="734" y="331" text-anchor="end" class="t-mono" fill="var(--faint)">到期自动失效</text>
 
-            <!-- Row 4: Commitment -->
+            <!-- Row 4: External Inbox -->
             <circle cx="348" cy="352" r="3.5" fill="var(--amber)" />
-            <text x="360" y="356" class="t-mono" fill="var(--amber)">commitment</text>
-            <text x="442" y="356" class="t-sans" fill="var(--ink)">#1eb9dcab 周五前核对账单</text>
-            <rect x="688" y="343" width="46" height="18" rx="5" fill="var(--amber-soft)" />
-            <text x="711" y="356" text-anchor="middle" class="t-mono" fill="var(--amber)">待办</text>
+            <text x="360" y="356" class="t-mono" fill="var(--amber)">inbox</text>
+            <text x="442" y="356" class="t-sans" fill="var(--ink)">#1eb9dcab 外部转达核对账单</text>
+            <rect x="676" y="343" width="58" height="18" rx="5" fill="var(--amber-soft)" />
+            <text x="705" y="356" text-anchor="middle" class="t-mono" fill="var(--amber)">收件箱</text>
 
             <!-- Row 5: Manual Tombstone vs Superseded -->
             <text x="344" y="385" class="t-mono" fill="var(--danger)">×</text>
@@ -865,10 +865,10 @@
           <line x1="1092" y1="186" x2="1092" y2="258" stroke="var(--line-strong)" stroke-width="2" stroke-linecap="round" />
           <text x="1126" y="226" text-anchor="end" class="t-mono" fill="var(--faint)">T2</text>
 
-          <!-- Turn 3 Band: Differential Commitments / State Change -->
+          <!-- Turn 3 Band: Differential Inbox / State Change -->
           <rect x="876" y="266" width="208" height="68" rx="8" fill="var(--amber-soft)" stroke="var(--amber)" stroke-opacity="0.45" stroke-width="1" />
-          <text x="888" y="284" class="t-mono" fill="var(--amber)">Turn 3 · 状态变更差异追加</text>
-          <text x="888" y="304" class="t-sans" fill="var(--ink)">新增待办：#1eb9dcab 核对账单</text>
+          <text x="888" y="284" class="t-mono" fill="var(--amber)">Turn 3 · 外部转达差异追加</text>
+          <text x="888" y="304" class="t-sans" fill="var(--ink)">未读收件箱：#1eb9dcab 核对账单</text>
           <rect x="888" y="316" width="144" height="6" rx="3" fill="var(--amber)" fill-opacity="0.28" />
           <line x1="1092" y1="266" x2="1092" y2="334" stroke="var(--amber)" stroke-width="2.5" stroke-linecap="round" />
           <text x="1126" y="304" text-anchor="end" class="t-mono" fill="var(--amber)">T3</text>
@@ -1187,7 +1187,7 @@
 
             <rect x="312" y="158" width="212" height="76" rx="8" class="per-panel"/>
             <text x="418" y="181" text-anchor="middle" class="ctx-t-title">MindDO · Bridge · Subagent</text>
-            <text x="418" y="201" text-anchor="middle" class="ctx-t-sub">信息墙投影 · 承诺闹钟 · Tier 2 审批</text>
+            <text x="418" y="201" text-anchor="middle" class="ctx-t-sub">信息墙投影 · 外部收件箱 · Tier 2 审批</text>
             <text x="418" y="219" text-anchor="middle" class="ctx-t-axis">投递防重放 · 子任务 14d 清理</text>
 
             <text x="270" y="266" text-anchor="middle" class="ctx-t-axis">管理台读写直达权威 DO 保证强一致 · 遥测异步写入不阻塞主对话</text>
