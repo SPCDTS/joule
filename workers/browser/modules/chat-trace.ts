@@ -2,10 +2,21 @@ import type {
   D7State,
   TraceSpanModelDetail,
   TraceSpanToolDetail,
+  TraceViewMode,
   TurnSpanItem,
   TurnTraceItem,
 } from "../d7-state";
 import { escapeHtml } from "./shared";
+import {
+  extractCodemodeCall,
+  renderContextMessageView,
+  renderDeclaredToolsView,
+  renderResponseBlocksView,
+  renderSystemPromptView,
+  renderToolPayloadView,
+  renderViewModeToggle,
+  tryFormatJson,
+} from "./trace-format";
 
 function formatTokens(raw: number): string {
   const n = Math.max(0, Number(raw) || 0);
@@ -86,37 +97,6 @@ function fmtMs(ms: number | null | undefined): string {
 function fmtCount(n: number | null | undefined): string {
   if (typeof n !== "number" || !Number.isFinite(n)) return "—";
   return n.toLocaleString("en-US");
-}
-
-function tryFormatJson(raw: string): string {
-  const trimmed = raw.trim();
-  if (!trimmed || (trimmed[0] !== "{" && trimmed[0] !== "[")) return raw;
-  try {
-    return JSON.stringify(JSON.parse(trimmed), null, 2);
-  } catch {
-    return raw;
-  }
-}
-
-function extractCodemodeArgs(raw: string): { code: string; restJson: string } | null {
-  const trimmed = raw.trim();
-  if (!trimmed.startsWith("{")) return null;
-  try {
-    const parsed: unknown = JSON.parse(trimmed);
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
-    const rec = parsed as Record<string, unknown>;
-    if (typeof rec.code !== "string" || !rec.code.trim()) return null;
-    const rest: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(rec)) {
-      if (k !== "code") rest[k] = v;
-    }
-    return {
-      code: rec.code,
-      restJson: Object.keys(rest).length ? JSON.stringify(rest, null, 2) : "",
-    };
-  } catch {
-    return null;
-  }
 }
 
 function renderSpanTree(trace: TurnTraceItem, ch: D7State["chat"], selSpan: TurnSpanItem | null): string {
@@ -217,54 +197,6 @@ function renderToolJumpChips(
     </div>`;
 }
 
-function renderResponseSections(d: TraceSpanModelDetail, spanId: string): string {
-  if (!d.responseText.trim()) {
-    return `<div class="muted trace-empty-note">${d.responseAvailable ? "本次响应正文为空" : "未保留本次响应正文"}</div>`;
-  }
-  const blocks = d.responseBlocks.filter(
-    (b) => typeof b.start === "number" && typeof b.end === "number" && b.end > b.start && b.start >= 0 && b.end <= d.responseText.length,
-  );
-  if (!blocks.length) {
-    return `<pre class="trace-code-block">${escapeHtml(d.responseText)}</pre>`;
-  }
-  return `
-    <div class="trace-resp-blocks">
-      ${blocks
-        .map((b, idx) => {
-          const chunk = d.responseText.slice(b.start, b.end).trim();
-          if (!chunk) return "";
-          if (b.kind === "thinking") {
-            const openAttr = chunk.length <= 500 ? "open" : "";
-            return `
-              <details class="px-fold trace-ctx-fold" id="trace-resp-think-${escapeHtml(spanId)}-${idx}" ${openAttr}>
-                <summary><span>思考过程</span><span class="mono muted">${chunk.length} 字符</span></summary>
-                <pre class="trace-code-block is-thinking">${escapeHtml(chunk)}</pre>
-              </details>`;
-          }
-          if (b.kind === "toolCall") {
-            const formatted = tryFormatJson(chunk);
-            return `
-              <div class="trace-resp-block is-toolcall">
-                <div class="trace-resp-block-head">
-                  <span class="trace-node-kind is-tool">TOOL CALL</span>
-                  <span class="mono">${escapeHtml(b.name || "tool")}</span>
-                  ${b.id ? `<span class="mono muted">${escapeHtml(shortId(b.id, 14))}</span>` : ""}
-                </div>
-                <pre class="trace-code-block">${escapeHtml(formatted)}</pre>
-              </div>`;
-          }
-          return `
-            <div class="trace-resp-block is-text">
-              <div class="trace-resp-block-head">
-                <span class="trace-node-kind is-model">${b.kind === "image" ? "IMAGE" : "输出正文"}</span>
-              </div>
-              <pre class="trace-code-block">${escapeHtml(chunk)}</pre>
-            </div>`;
-        })
-        .join("")}
-    </div>`;
-}
-
 function renderCancellationCard(cancel: Record<string, unknown>): string {
   const message = typeof cancel.message === "string" ? cancel.message : "";
   const stage = typeof cancel.stage === "string" ? cancel.stage : "";
@@ -307,6 +239,7 @@ function renderFullModelBody(
   d: TraceSpanModelDetail,
   trace: TurnTraceItem,
   contextLimit: number,
+  mode: TraceViewMode,
 ): string {
   const purposeLabel = PURPOSE_LABELS[d.purpose] ?? d.purpose;
   const totalCaptured = d.messages.length;
@@ -325,17 +258,7 @@ function renderFullModelBody(
             : m.role === "tool" || m.role === "toolResult"
               ? "is-tool"
               : "is-system";
-      const text = m.text.trim();
-      const isLong = text.length > 1800;
-      const bodyHTML = !text
-        ? `<div class="trace-ctx-msg-body muted">${m.chars ? `（内容已随预算省略 · 原长 ${fmtCount(m.chars)} 字符）` : "（空消息）"}</div>`
-        : isLong
-          ? `<pre class="trace-code-block">${escapeHtml(text.slice(0, 1800))}…</pre>
-             <details class="px-fold trace-ctx-subfold" id="trace-ctx-full-${escapeHtml(span.id)}-${sliceStart + idx}">
-               <summary>展开完整消息（${fmtCount(text.length)} 字符）</summary>
-               <pre class="trace-code-block">${escapeHtml(text)}</pre>
-             </details>`
-          : `<pre class="trace-code-block">${escapeHtml(text)}</pre>`;
+      const bodyHTML = renderContextMessageView(m, `trace-ctx-${span.id}-${sliceStart + idx}`, mode);
       return `
         <div class="trace-ctx-msg ${roleCls}${m.isError ? " is-err" : ""}">
           <div class="trace-ctx-msg-head">
@@ -350,6 +273,10 @@ function renderFullModelBody(
         </div>`;
     })
     .join("");
+
+  const responseHTML = !d.responseText.trim()
+    ? `<div class="muted trace-empty-note">${d.responseAvailable ? "本次响应正文为空" : "未保留本次响应正文"}</div>`
+    : renderResponseBlocksView(d.responseText, d.responseBlocks, `trace-resp-${span.id}`, mode);
 
   return `
     <div class="trace-full-kpis">
@@ -373,7 +300,7 @@ function renderFullModelBody(
         <span>模型输出</span>
         <span class="mono muted">${fmtCount(d.responseChars)} 字符${d.responseTruncated ? " · 已截断" : ""}</span>
       </div>
-      ${renderResponseSections(d, span.id)}
+      ${responseHTML}
     </section>
     <section class="trace-sec">
       <div class="trace-sec-head">
@@ -386,15 +313,14 @@ function renderFullModelBody(
           : `
             <details class="px-fold trace-ctx-fold" id="trace-sys-fold-${escapeHtml(span.id)}" ${d.system ? "open" : ""}>
               <summary><span>System Prompt</span><span class="mono muted">${fmtCount(d.systemChars)} 字符${d.systemTruncated ? " · 快照已截断" : ""}</span></summary>
-              ${
-                d.system
-                  ? `<pre class="trace-code-block is-system">${escapeHtml(d.system)}</pre>${
-                      d.systemTruncated
-                        ? `<div class="trace-trunc-note">仅观测快照截断：当前保留 ${fmtCount(d.system.length)} / ${fmtCount(d.systemChars)} 字符，不影响实际发给模型的完整 System Prompt。</div>`
-                        : ""
-                    }`
-                  : `<div class="muted trace-empty-note">未捕获 System Prompt</div>`
-              }
+              ${renderSystemPromptView({
+                idPrefix: `trace-sys-${span.id}`,
+                text: d.system,
+                chars: d.systemChars,
+                truncated: d.systemTruncated,
+                sections: d.systemSections,
+                mode,
+              })}
             </details>
             ${
               totalCaptured > 0
@@ -409,17 +335,7 @@ function renderFullModelBody(
               d.declaredTools.length
                 ? `<details class="px-fold trace-ctx-fold" id="trace-decl-tools-${escapeHtml(span.id)}">
                     <summary><span>声明给模型的工具定义</span><span class="mono muted">${d.declaredTools.length} 个工具</span></summary>
-                    <div class="trace-decl-list">
-                      ${d.declaredTools
-                        .map(
-                          (dt) => `
-                            <div class="trace-decl-item">
-                              <div class="trace-decl-head"><span class="mono">${escapeHtml(dt.name)}</span><span class="mono muted">${fmtCount(dt.chars ?? dt.text.length)} 字符</span></div>
-                              ${dt.text ? `<pre class="trace-code-block">${escapeHtml(tryFormatJson(dt.text))}</pre>` : ""}
-                            </div>`,
-                        )
-                        .join("")}
-                    </div>
+                    ${renderDeclaredToolsView(d.declaredTools, span.id, mode)}
                   </details>`
                 : ""
             }`
@@ -427,13 +343,12 @@ function renderFullModelBody(
     </section>
     <details class="px-fold trace-ctx-fold" id="trace-raw-full-${escapeHtml(span.id)}">
       <summary>原始 Span 元数据</summary>
-      <pre class="trace-code-block">${escapeHtml(JSON.stringify(span.detail, null, 2))}</pre>
+      ${renderToolPayloadView(JSON.stringify(span.detail, null, 2), mode)}
     </details>`;
 }
 
-function renderFullToolBody(span: TurnSpanItem, d: TraceSpanToolDetail): string {
-  const codemode = extractCodemodeArgs(d.argumentsText);
-  const formattedArgs = tryFormatJson(d.argumentsText);
+function renderFullToolBody(span: TurnSpanItem, d: TraceSpanToolDetail, mode: TraceViewMode): string {
+  const codemode = extractCodemodeCall(d.argumentsText);
   const formattedRes = tryFormatJson(d.resultText);
   const formattedStruct = tryFormatJson(d.structuredResultText);
   const showStructured = Boolean(formattedStruct.trim() && formattedStruct.trim() !== formattedRes.trim());
@@ -453,18 +368,18 @@ function renderFullToolBody(span: TurnSpanItem, d: TraceSpanToolDetail): string 
     }
     <section class="trace-sec">
       <div class="trace-sec-head">
-        <span>${codemode ? "执行脚本（code）" : "输入参数"}</span>
+        <span>${codemode && mode === "styled" ? "执行脚本（code）" : "输入参数"}</span>
         <span class="mono muted">${fmtCount(d.argumentsChars)} 字符${d.argumentsTruncated ? " · 已截断" : ""}</span>
       </div>
       ${
-        codemode
-          ? `<pre class="trace-code-block">${escapeHtml(codemode.code)}</pre>${
+        codemode && mode === "styled"
+          ? `<pre class="tf-code is-script">${escapeHtml(codemode.code)}</pre>${
               codemode.restJson
-                ? `<div class="trace-inline-lbl">其余参数</div><pre class="trace-code-block">${escapeHtml(codemode.restJson)}</pre>`
+                ? `<div class="trace-inline-lbl">其余参数</div>${renderToolPayloadView(codemode.restJson, mode)}`
                 : ""
             }`
-          : formattedArgs.trim()
-            ? `<pre class="trace-code-block">${escapeHtml(formattedArgs)}</pre>`
+          : d.argumentsText.trim()
+            ? renderToolPayloadView(d.argumentsText, mode)
             : `<div class="muted trace-empty-note">无输入参数</div>`
       }
     </section>
@@ -473,7 +388,7 @@ function renderFullToolBody(span: TurnSpanItem, d: TraceSpanToolDetail): string 
         <span>返回结果</span>
         <span class="mono muted">${fmtCount(d.resultChars)} 字符${d.resultTruncated ? " · 已截断" : ""}</span>
       </div>
-      ${formattedRes.trim() ? `<pre class="trace-code-block">${escapeHtml(formattedRes)}</pre>` : `<div class="muted trace-empty-note">无文本返回结果</div>`}
+      ${d.resultText.trim() ? renderToolPayloadView(d.resultText, mode) : `<div class="muted trace-empty-note">无文本返回结果</div>`}
     </section>
     ${
       showStructured
@@ -482,17 +397,17 @@ function renderFullToolBody(span: TurnSpanItem, d: TraceSpanToolDetail): string 
               <span>结构化结果</span>
               <span class="mono muted">${fmtCount(d.structuredResultChars)} 字符${d.structuredResultTruncated ? " · 已截断" : ""}</span>
             </div>
-            <pre class="trace-code-block">${escapeHtml(formattedStruct)}</pre>
+            ${renderToolPayloadView(d.structuredResultText, mode)}
           </section>`
         : ""
     }
     <details class="px-fold trace-ctx-fold" id="trace-raw-full-${escapeHtml(span.id)}">
       <summary>原始 Span 元数据</summary>
-      <pre class="trace-code-block">${escapeHtml(JSON.stringify(span.detail, null, 2))}</pre>
+      ${renderToolPayloadView(JSON.stringify(span.detail, null, 2), mode)}
     </details>`;
 }
 
-function renderFullFallbackBody(span: TurnSpanItem): string {
+function renderFullFallbackBody(span: TurnSpanItem, mode: TraceViewMode): string {
   const timing =
     span.detail && typeof span.detail.timing === "object" && span.detail.timing !== null && !Array.isArray(span.detail.timing)
       ? (span.detail.timing as Record<string, unknown>)
@@ -516,7 +431,7 @@ function renderFullFallbackBody(span: TurnSpanItem): string {
     ${cancel ? renderCancellationCard(cancel) : ""}
     <section class="trace-sec">
       <div class="trace-sec-head"><span>节点元数据</span><span class="mono muted">${escapeHtml(span.id)}</span></div>
-      <pre class="trace-code-block">${escapeHtml(JSON.stringify(span.detail, null, 2))}</pre>
+      ${renderToolPayloadView(JSON.stringify(span.detail, null, 2), mode)}
     </section>`;
 }
 
@@ -524,6 +439,7 @@ export function renderTraceFullInspector(trace: TurnTraceItem, ch: D7State["chat
   const selSpan = resolveSelectedSpan(trace, ch);
   const entry = selSpan ? ch.traceSpanDetails[selSpan.id] : undefined;
   const fetchable = isSpanDetailFetchable(selSpan);
+  const mode = ch.traceViewMode;
   const kindCls = selSpan?.kind === "model" ? "is-model" : selSpan?.kind === "tool" ? "is-tool" : "is-turn";
 
   let mainBodyHTML = `<div class="muted trace-empty-note">请从左侧选择一个轨迹节点查看详情</div>`;
@@ -531,7 +447,7 @@ export function renderTraceFullInspector(trace: TurnTraceItem, ch: D7State["chat
     if (fetchable && (!entry || entry.status === "loading")) {
       mainBodyHTML = `
         <div class="trace-loading-inline"><span class="hw-pulse-dot"></span><span class="mono">正在拉取完整详情…</span></div>
-        ${renderFullFallbackBody(selSpan)}`;
+        ${renderFullFallbackBody(selSpan, mode)}`;
     } else if (fetchable && entry?.status === "error") {
       mainBodyHTML = `
         <div class="trace-alert-box is-err">
@@ -539,13 +455,13 @@ export function renderTraceFullInspector(trace: TurnTraceItem, ch: D7State["chat
           <div class="trace-alert-body">${escapeHtml(entry.error)}</div>
           <button type="button" class="px-btn sm" data-trace-detail-retry="${escapeHtml(selSpan.id)}" data-trace-detail-kind="${escapeHtml(selSpan.kind)}">重试</button>
         </div>
-        ${renderFullFallbackBody(selSpan)}`;
+        ${renderFullFallbackBody(selSpan, mode)}`;
     } else if (entry?.status === "loaded" && entry.kind === "model") {
-      mainBodyHTML = renderFullModelBody(selSpan, entry, trace, ch.traceDetailContextLimit);
+      mainBodyHTML = renderFullModelBody(selSpan, entry, trace, ch.traceDetailContextLimit, mode);
     } else if (entry?.status === "loaded" && entry.kind === "tool") {
-      mainBodyHTML = renderFullToolBody(selSpan, entry);
+      mainBodyHTML = renderFullToolBody(selSpan, entry, mode);
     } else {
-      mainBodyHTML = renderFullFallbackBody(selSpan);
+      mainBodyHTML = renderFullFallbackBody(selSpan, mode);
     }
   }
 
@@ -574,6 +490,7 @@ export function renderTraceFullInspector(trace: TurnTraceItem, ch: D7State["chat
             ${selSpan ? `<span class="mono muted">${selSpan.endMs - selSpan.startMs}ms · ${escapeHtml(shortId(selSpan.id, 18))}</span>` : ""}
           </div>
           <div class="m-row-right">
+            ${renderViewModeToggle(mode, "data-trace-mode")}
             ${fetchable ? `<button type="button" class="px-btn sm" data-trace-detail-retry="${escapeHtml(selSpan.id)}" data-trace-detail-kind="${escapeHtml(selSpan.kind)}">刷新</button>` : ""}
             <button type="button" class="px-btn sm" id="trace-expand-close">返回对话</button>
             <button type="button" class="px-btn sm" id="trace-close" aria-label="关闭轨迹">×</button>

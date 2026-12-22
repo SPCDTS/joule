@@ -1,7 +1,8 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { Api, AssistantMessage, AssistantMessageEventStream, Context, Message, Model, StreamOptions } from "@earendil-works/pi-ai";
 import type { MutableModels } from "@earendil-works/pi-ai/models";
-import { getCurrentSystemPrompt, getCurrentTools, normalizeContext } from "@earendil-works/pi-ai/utils/transcript";
+import { getCurrentSystemMessage, getCurrentTools, normalizeContext } from "@earendil-works/pi-ai/utils/transcript";
+import { contentText } from "@earendil-works/pi-ai/utils/text";
 import type { Context as ChordContext } from "@earendil-works/chord/context";
 import { defineExtension, GenerationTask, hook, ToolTask, type HookApi, type ToolExecutionResult } from "@earendil-works/pi-durable";
 import type { Env } from "../env";
@@ -12,7 +13,7 @@ import type { ModelSelection } from "../settings";
 import { logDiag } from "../shared/diagnostics";
 import { isRecord } from "../shared/guards";
 import { boundedText, containsSecret, errorSummary, redactInPlace, safeText } from "../shared/redact";
-import type { ContentBlock, ContextSnapshot, MessagePart, RequestBinding, RequestDetail, RequestRecord, RequestScope, StepItem, StepStatus, TextPart, ToolCancellationInfo, ToolTrace } from "./types";
+import type { ContentBlock, ContextSnapshot, MessagePart, RequestBinding, RequestDetail, RequestRecord, RequestScope, StepItem, StepStatus, SystemPart, SystemSectionBlock, TextPart, ToolCancellationInfo, ToolTrace } from "./types";
 
 const admission = new AsyncLocalStorage<string>();
 export const withTraceInput = <T>(id: string, run: () => T): T => admission.run(id, run);
@@ -44,13 +45,47 @@ function withBlocks(message: Message, part: TextPart, cleanBlocks?: readonly str
 export const MAX_SYSTEM_SNAPSHOT_CHARS = 256_000;
 
 export function snapshot(input: Context): ContextSnapshot {
-  const messages = normalizeContext(input).messages, system = getCurrentSystemPrompt(messages), tools = getCurrentTools(messages);
+  const messages = normalizeContext(input).messages, sysMsg = getCurrentSystemMessage(messages), tools = getCurrentTools(messages);
   const nonSystem = messages.filter(m => m.role !== "system");
   const take = (rawLen: number, clean: string, max: number, left: number): [TextPart, number] => {
     const n = Math.min(left, max);
     return [{ text: clean.slice(0, n), chars: rawLen, truncated: clean.length > n }, left - Math.min(clean.length, n)];
   };
-  const [systemPart] = take(system.length, redactInPlace(system).text, MAX_SYSTEM_SNAPSHOT_CHARS, MAX_SYSTEM_SNAPSHOT_CHARS);
+  const rawSystemEntries: { key: string; raw: string }[] = [];
+  if (sysMsg) {
+    const baseText = contentText(sysMsg.content);
+    if (baseText.length > 0) rawSystemEntries.push({ key: "base", raw: baseText });
+    for (const [key, value] of Object.entries(sysMsg.sections ?? {})) {
+      if (typeof value === "string" && value.length > 0) rawSystemEntries.push({ key, raw: value });
+    }
+  }
+  const hasNamedSections = Boolean(sysMsg?.sections && Object.keys(sysMsg.sections).length > 0);
+  const rawSystemLen = rawSystemEntries.length
+    ? rawSystemEntries.reduce((sum, entry, idx) => sum + entry.raw.length + (idx > 0 ? 2 : 0), 0)
+    : 0;
+  const cleanSystemEntries = rawSystemEntries.map(entry => ({
+    key: entry.key,
+    chars: entry.raw.length,
+    clean: redactInPlace(entry.raw).text,
+  }));
+  const [baseSystemPart] = take(
+    rawSystemLen,
+    cleanSystemEntries.map(entry => entry.clean).join("\n\n"),
+    MAX_SYSTEM_SNAPSHOT_CHARS,
+    MAX_SYSTEM_SNAPSHOT_CHARS,
+  );
+  let sectionBlocks: SystemSectionBlock[] | undefined;
+  if (hasNamedSections && cleanSystemEntries.length) {
+    sectionBlocks = [];
+    let offset = 0;
+    for (const entry of cleanSystemEntries) {
+      if (offset >= baseSystemPart.text.length) break;
+      const end = Math.min(baseSystemPart.text.length, offset + entry.clean.length);
+      if (end > offset) sectionBlocks.push({ key: entry.key, start: offset, end, chars: entry.chars });
+      offset += entry.clean.length + 2;
+    }
+  }
+  const systemPart: SystemPart = sectionBlocks?.length ? { ...baseSystemPart, sections: sectionBlocks } : baseSystemPart;
   let toolsLeft = 32_000, toolsChars = 0, messagesLeft = 64_000, messagesChars = 0;
   const toolParts: (TextPart & { name: string })[] = [];
   for (let i = 0; i < tools.length; i++) {
@@ -69,7 +104,7 @@ export function snapshot(input: Context): ContextSnapshot {
   const messageParts = reversed.reverse();
   return {
     system: systemPart, messages: messageParts, tools: toolParts, messageCount: nonSystem.length, toolCount: tools.length,
-    omittedMessages: nonSystem.length - messageParts.length, chars: { system: system.length, messages: messagesChars, tools: toolsChars },
+    omittedMessages: nonSystem.length - messageParts.length, chars: { system: rawSystemLen, messages: messagesChars, tools: toolsChars },
     truncated: nonSystem.length > 100 || tools.length > 100 || [systemPart, ...toolParts, ...messageParts].some(p => p.truncated),
   };
 }

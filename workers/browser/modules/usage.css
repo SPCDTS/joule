@@ -481,6 +481,14 @@
   word-break: break-word;
 }
 
+#module-stage[data-module="usage"] .u-ctx-sec-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 #module-stage[data-module="usage"] .u-ctx-sec-lbl {
   font-family: var(--mono);
   font-size: 10px;
@@ -505,7 +513,7 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
-  max-height: 300px;
+  max-height: 420px;
   overflow-y: auto;
 }
 

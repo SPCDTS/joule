@@ -17,6 +17,7 @@ import {
   renderTraceDrawer,
   renderTraceFullInspector,
 } from "./chat-trace";
+import { bindTraceFormatInteractions } from "./trace-format";
 import {
   alignChatStreamAfterResize,
   buildTurnOtlpJson,
@@ -1134,6 +1135,15 @@ export function renderChat(el: HTMLElement, state: D7State, ctx: ModCtx): void {
     ch.traceDetailContextLimit += 30;
     ctx.refresh({ sync: true });
   });
+  el.querySelectorAll<HTMLElement>("[data-trace-mode]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      ch.traceViewMode = btn.dataset.traceMode === "raw" ? "raw" : "styled";
+      ctx.refresh({ sync: true });
+    }),
+  );
+  if (traceExpanded) {
+    bindTraceFormatInteractions(el);
+  }
   el.querySelector("#chat-compact")?.addEventListener("click", () => {
     closeSubagentMenu(el);
     ctx.pulseCore();

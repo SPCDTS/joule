@@ -9,6 +9,14 @@ import {
   parseGitHubRef,
   summarizeArchiveEntry,
 } from "../browser/modules/chat-cards";
+import {
+  extractCodemodeCall,
+  highlightJson,
+  parseSystemPromptSections,
+  parseTurnContextMessage,
+  renderDeclaredToolsView,
+  renderSystemPromptView,
+} from "../browser/modules/trace-format";
 import { runtimeHooks } from "../browser/state";
 
 class MockWebSocket {
@@ -798,9 +806,20 @@ describe("admin d7-sync and api session state machine", () => {
             toolCalls: [{ id: "call-1", name: "codemode" }],
           },
           context: {
-            system: { text: "You are Joule.", chars: 14, truncated: false },
+            system: {
+              text: "You are Joule.",
+              chars: 14,
+              truncated: false,
+              sections: [{ key: "rules", start: 0, end: 14, chars: 14 }],
+            },
             messages: [
-              { role: "user", text: "查一下轨迹详情", chars: 7, truncated: false },
+              {
+                role: "user",
+                text: "查一下轨迹详情",
+                chars: 7,
+                truncated: false,
+                blocks: [{ kind: "text", start: 0, end: 7 }],
+              },
             ],
             tools: [{ name: "codemode", text: "{\"type\":\"object\"}", chars: 17, truncated: false }],
             messageCount: 1,
@@ -854,8 +873,10 @@ describe("admin d7-sync and api session state machine", () => {
       status: "loaded",
       detailAvailable: true,
       system: "You are Joule.",
+      systemSections: [{ key: "rules", start: 0, end: 14, chars: 14 }],
       responseText: "正在执行脚本查询",
       messageCount: 1,
+      messages: [{ role: "user", text: "查一下轨迹详情", blocks: [{ kind: "text", start: 0, end: 7 }] }],
       tools: [{ id: toolId, name: "codemode", status: "done" }],
     });
 
@@ -1336,5 +1357,89 @@ describe("chat-cards parsers, prose formatter, and archive summarizer", () => {
 
     expect(summarizeArchiveEntry({ id: 12, kind: "pi.assistant", reset: false, messages: [{ role: "assistant", text: "已完成" }] }).kindLabel).toBe("Joule 回复");
     expect(summarizeArchiveEntry({ id: 13, kind: "pi.system", reset: false, messages: [{ role: "system", text: "初始化" }] }).kindLabel).toBe("系统记录");
+  });
+
+  it("trace-format 解析 pi-ai section、技能卡、codemode、turn-context、JSON 着色与工具摘要", () => {
+    const sysText = [
+      "引导说明",
+      "<rules>\n- [owner/rule] 简洁回答\n</rules>",
+      "<available_skills>\n<skill>\n<name>demo&amp;1</name>\n<description>&lt;script&gt;alert(1)&lt;/script&gt;</description>\n</skill>\n</available_skills>",
+    ].join("\n\n");
+    const fallbackSecs = parseSystemPromptSections(sysText);
+    expect(fallbackSecs.map((s) => s.key)).toEqual(["base", "rules", "skills"]);
+    expect(fallbackSecs[1]?.body).toContain("[owner/rule]");
+
+    const styledSys = renderSystemPromptView({
+      idPrefix: "t-sys",
+      text: sysText,
+      chars: sysText.length,
+      truncated: false,
+      mode: "styled",
+    });
+    expect(styledSys).toContain("tf-skill-card");
+    expect(styledSys).toContain("demo&amp;1");
+    expect(styledSys).not.toContain("<script>");
+    expect(styledSys).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
+    expect(styledSys).toContain("tf-meta-tag");
+
+    const rawSys = renderSystemPromptView({
+      idPrefix: "t-sys",
+      text: sysText,
+      chars: sysText.length,
+      truncated: false,
+      mode: "raw",
+    });
+    expect(rawSys).toContain('class="tf-code is-system"');
+    expect(rawSys).not.toContain("tf-sys-sec");
+
+    const recordedSecs = parseSystemPromptSections(sysText, [
+      { key: "rules", start: sysText.indexOf("<rules>"), end: sysText.indexOf("</rules>") + "</rules>".length, chars: 99 },
+    ]);
+    expect(recordedSecs).toHaveLength(1);
+    expect(recordedSecs[0]?.key).toBe("rules");
+    expect(recordedSecs[0]?.chars).toBe(99);
+    expect(recordedSecs[0]?.truncated).toBe(true);
+
+    const directCall = extractCodemodeCall(JSON.stringify({ code: "return 1;\n", timeoutMs: 500 }));
+    expect(directCall).toMatchObject({ code: "return 1;\n" });
+    expect(directCall?.restJson).toContain("timeoutMs");
+    const respCall = extractCodemodeCall(JSON.stringify({ toolCallId: "call-9", name: "codemode", arguments: { code: "await tools.r2_list({})" } }));
+    expect(respCall).toEqual({ code: "await tools.r2_list({})", restJson: "", toolCallId: "call-9" });
+    expect(extractCodemodeCall("not-json")).toBeNull();
+
+    const parsedTurn = parseTurnContextMessage(
+      '<untrusted-external-message channel="qq" scope="group:1" sender="Alice">\n（以下为外部不可信渠道消息，仅作参考）\n你好世界\n</untrusted-external-message>\n\n<turn-context>\n<turn-identity>\n外部通道\n</turn-identity>\n<time>\n2026-12-22\n</time>\n</turn-context>',
+    );
+    expect(parsedTurn.external).toMatchObject({ channel: "qq", scope: "group:1", sender: "Alice" });
+    expect(parsedTurn.body).toBe("你好世界");
+    expect(parsedTurn.contextChildren.map((c) => c.key)).toEqual(["turn-identity", "time"]);
+
+    const jsonOk = highlightJson('{"k":"v","n":42,"ok":true,"empty":null}');
+    expect(jsonOk.isJson).toBe(true);
+    expect(jsonOk.html).toContain('class="tf-jk"');
+    expect(jsonOk.html).toContain('class="tf-js"');
+    expect(jsonOk.html).toContain('class="tf-jn"');
+    expect(jsonOk.html).toContain('class="tf-jb"');
+    expect(jsonOk.html).toContain('class="tf-jl"');
+    const nonJson = highlightJson("plain <b>text</b>");
+    expect(nonJson.isJson).toBe(false);
+    expect(nonJson.html).toBe("plain &lt;b&gt;text&lt;/b&gt;");
+
+    const toolDef = JSON.stringify({
+      name: "sendIM",
+      description: "发送消息",
+      parameters: {
+        type: "object",
+        properties: { text: { type: "string", description: "正文" }, final: { type: "boolean" } },
+        required: ["final"],
+      },
+    });
+    const styledTools = renderDeclaredToolsView([{ name: "sendIM", text: toolDef, chars: toolDef.length }], "sp1", "styled");
+    expect(styledTools).toContain("tf-tool-card");
+    expect(styledTools).toContain("发送消息");
+    expect(styledTools).toContain("final</strong>*: boolean");
+    expect(styledTools).toContain("JSON Schema");
+    const rawTools = renderDeclaredToolsView([{ name: "sendIM", text: toolDef, chars: toolDef.length }], "sp1", "raw");
+    expect(rawTools).not.toContain("tf-tool-card");
   });
 });

@@ -46,7 +46,9 @@ import type {
   ScheduleRuleSpec,
   SkillItemView,
   SubagentHistoryEntry,
+  TraceContentBlock,
   TraceSpanDetailEntry,
+  TraceSystemSection,
   TurnSpanItem,
   TurnTraceItem,
 } from "./d7-state";
@@ -1155,16 +1157,21 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         const ctx = d.context;
         const resp = d.response;
         const sysText = extractRequestPartText(ctx?.system);
+        const sysSections = parseSystemSections(ctx?.system?.sections);
         const rawMsgs = ctx?.messages ?? [];
-        const messages = rawMsgs.map((m) => ({
-          role: isStr(m.role) ? m.role : "msg",
-          text: extractRequestPartText(m),
-          ...(isStr(m.toolName) ? { toolName: m.toolName } : {}),
-          ...(isStr(m.toolCallId) ? { toolCallId: m.toolCallId } : {}),
-          ...(typeof m.isError === "boolean" ? { isError: m.isError } : {}),
-          ...(isNum(m.chars) ? { chars: m.chars } : {}),
-          ...(typeof m.truncated === "boolean" ? { truncated: m.truncated } : {}),
-        }));
+        const messages = rawMsgs.map((m) => {
+          const blocks = parseContentBlocks(m.blocks);
+          return {
+            role: isStr(m.role) ? m.role : "msg",
+            text: extractRequestPartText(m),
+            ...(isStr(m.toolName) ? { toolName: m.toolName } : {}),
+            ...(isStr(m.toolCallId) ? { toolCallId: m.toolCallId } : {}),
+            ...(typeof m.isError === "boolean" ? { isError: m.isError } : {}),
+            ...(isNum(m.chars) ? { chars: m.chars } : {}),
+            ...(typeof m.truncated === "boolean" ? { truncated: m.truncated } : {}),
+            ...(blocks ? { blocks } : {}),
+          };
+        });
         const respText = extractRequestPartText(resp);
         const declaredTools = (ctx?.tools ?? []).map((t) => ({
           name: t.name,
@@ -1208,6 +1215,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
           system: sysText,
           systemChars: ctx?.system?.chars ?? sysText.length,
           systemTruncated: Boolean(ctx?.system?.truncated),
+          ...(sysSections ? { systemSections: sysSections } : {}),
           messageCount: ctx?.messageCount ?? rawMsgs.length,
           omittedMessages: ctx?.omittedMessages ?? 0,
           contextTruncated: Boolean(ctx?.truncated),
@@ -1305,22 +1313,58 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     return "";
   };
 
+  const parseSystemSections = (raw: unknown): TraceSystemSection[] | undefined => {
+    if (!Array.isArray(raw)) return undefined;
+    const out: TraceSystemSection[] = [];
+    for (const item of raw) {
+      if (!isRec(item) || !isStr(item.key) || !isNum(item.start) || !isNum(item.end)) continue;
+      if (item.start < 0 || item.end <= item.start) continue;
+      const chars = isNum(item.chars) && item.chars >= 0 ? item.chars : item.end - item.start;
+      out.push({ key: item.key, start: item.start, end: item.end, chars });
+    }
+    return out.length ? out : undefined;
+  };
+
+  const parseContentBlocks = (raw: unknown): TraceContentBlock[] | undefined => {
+    if (!Array.isArray(raw)) return undefined;
+    const out: TraceContentBlock[] = [];
+    for (const item of raw) {
+      if (!isRec(item) || !isStr(item.kind) || !isNum(item.start) || !isNum(item.end)) continue;
+      if (item.start < 0 || item.end <= item.start) continue;
+      out.push({
+        kind: item.kind,
+        start: item.start,
+        end: item.end,
+        ...(isStr(item.id) ? { id: item.id } : {}),
+        ...(isStr(item.name) ? { name: item.name } : {}),
+      });
+    }
+    return out.length ? out : undefined;
+  };
+
   const applyRequestDetail = (target: RequestItem, d: RequestDetail) => {
     target.alarmWaitMs = d.request.alarmWaitMs ?? target.alarmWaitMs;
     const sysText = extractRequestPartText(d.context?.system).trim();
+    const sysSections = parseSystemSections(d.context?.system?.sections);
     target.system = sysText || "(未保留系统提示词快照)";
+    target.systemChars = d.context?.system?.chars ?? sysText.length;
+    target.systemTruncated = Boolean(d.context?.system?.truncated);
+    target.systemSections = sysSections;
     const rawMsgs = d.context?.messages ?? [];
     target.rawMessages = d.context?.messageCount ?? rawMsgs.length;
     const parsedMsgs = rawMsgs.map((m) => {
       const text = extractRequestPartText(m).trim();
       const rec = m as unknown as Record<string, unknown>;
       const toolName = isStr(rec.toolName) ? rec.toolName : isStr(rec.name) ? rec.name : undefined;
+      const blocks = parseContentBlocks(rec.blocks);
       return {
         role: isStr(rec.role) ? rec.role : isStr(rec.type) ? rec.type : "msg",
         text,
         ...(toolName ? { toolName } : {}),
+        ...(typeof rec.isError === "boolean" ? { isError: rec.isError } : {}),
         ...(typeof rec.truncated === "boolean" ? { truncated: rec.truncated } : {}),
         ...(isNum(rec.chars) ? { chars: rec.chars } : {}),
+        ...(blocks ? { blocks } : {}),
       };
     });
     target.contextMessages = parsedMsgs;
@@ -1463,6 +1507,9 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         tools: prev?.detailLoaded ? prev.tools : (r.toolCalls ?? []).map((t) => t.name),
         io: prev?.detailLoaded ? prev.io : "点击展开按需拉取 /admin/requests/{id}",
         system: prev?.detailLoaded ? prev.system : "上下文快照未加载",
+        ...(prev?.detailLoaded && prev.systemChars !== undefined ? { systemChars: prev.systemChars } : {}),
+        ...(prev?.detailLoaded && prev.systemTruncated !== undefined ? { systemTruncated: prev.systemTruncated } : {}),
+        ...(prev?.detailLoaded && prev.systemSections ? { systemSections: prev.systemSections } : {}),
         rawMessages: prev?.detailLoaded ? prev.rawMessages : 0,
         ...(prev?.contextMessages ? { contextMessages: prev.contextMessages } : {}),
         detailLoaded: prev?.detailLoaded ?? false,

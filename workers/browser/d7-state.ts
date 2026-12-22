@@ -128,6 +128,23 @@ export interface TurnSpanItem {
   detail: Record<string, unknown>;
 }
 
+export type TraceViewMode = "styled" | "raw";
+
+export interface TraceSystemSection {
+  key: string;
+  start: number;
+  end: number;
+  chars: number;
+}
+
+export interface TraceContentBlock {
+  kind: string;
+  start: number;
+  end: number;
+  id?: string;
+  name?: string;
+}
+
 export interface TraceSpanContextMessage {
   role: string;
   text: string;
@@ -136,6 +153,7 @@ export interface TraceSpanContextMessage {
   isError?: boolean;
   chars?: number;
   truncated?: boolean;
+  blocks?: TraceContentBlock[];
 }
 
 export interface TraceSpanModelDetail {
@@ -167,6 +185,7 @@ export interface TraceSpanModelDetail {
   system: string;
   systemChars: number;
   systemTruncated: boolean;
+  systemSections?: TraceSystemSection[];
   messageCount: number;
   omittedMessages: number;
   contextTruncated: boolean;
@@ -174,7 +193,7 @@ export interface TraceSpanModelDetail {
   responseText: string;
   responseChars: number;
   responseTruncated: boolean;
-  responseBlocks: { kind: string; start: number; end: number; id?: string; name?: string }[];
+  responseBlocks: TraceContentBlock[];
   declaredTools: { name: string; text: string; chars?: number; truncated?: boolean }[];
   tools: { id: string; callId: string; name: string; status: string; detailAvailable?: boolean }[];
 }
@@ -246,8 +265,10 @@ export interface RequestContextMessageView {
   role: string;
   text: string;
   toolName?: string;
+  isError?: boolean;
   truncated?: boolean;
   chars?: number;
+  blocks?: TraceContentBlock[];
 }
 
 export interface RequestItem {
@@ -271,6 +292,9 @@ export interface RequestItem {
   tools: string[];
   io: string;
   system: string;
+  systemChars?: number;
+  systemTruncated?: boolean;
+  systemSections?: TraceSystemSection[];
   rawMessages: number;
   contextMessages?: RequestContextMessageView[];
   detailLoaded?: boolean;
@@ -595,6 +619,7 @@ export interface D7State {
     traceIssuesOnly: boolean;
     selectedSpanId: string | null;
     traceDetailExpanded: boolean;
+    traceViewMode: TraceViewMode;
     traceDetailContextLimit: number;
     traceSpanDetails: Record<string, TraceSpanDetailEntry>;
     turnRunning: boolean;
@@ -650,6 +675,7 @@ export interface D7State {
     page: number;
     expandedReqId: string | null;
     snapshotOpen: boolean;
+    snapshotViewMode: TraceViewMode;
     snapshotLimit: number;
     reqTab: string;
     bars: UsageBucketBar[];
@@ -999,6 +1025,7 @@ export function createInitialState(): D7State {
       traceIssuesOnly: false,
       selectedSpanId: null,
       traceDetailExpanded: false,
+      traceViewMode: "styled",
       traceDetailContextLimit: 24,
       traceSpanDetails: {},
       turnRunning: false,
@@ -1068,6 +1095,7 @@ export function createInitialState(): D7State {
       page: 1,
       expandedReqId: null,
       snapshotOpen: false,
+      snapshotViewMode: "styled",
       snapshotLimit: 40,
       reqTab: "snapshot",
       bars: [],

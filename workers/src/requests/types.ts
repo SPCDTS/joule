@@ -1,10 +1,12 @@
 import { Type, type Static } from "typebox";
 
 export type TextPart = { text: string; chars: number; truncated: boolean };
+export type SystemSectionBlock = { key: string; start: number; end: number; chars: number };
+export type SystemPart = TextPart & { sections?: SystemSectionBlock[] };
 export type ContentBlock = { kind: "text" | "toolCall" | "image" | "thinking"; start: number; end: number; id?: string; name?: string };
 export type MessagePart = TextPart & { blocks?: ContentBlock[] };
 export type ContextSnapshot = {
-  system: TextPart;
+  system: SystemPart;
   messages: (MessagePart & { role: string; toolName?: string; toolCallId?: string; isError?: boolean })[];
   tools: (TextPart & { name: string })[];
   messageCount: number;
