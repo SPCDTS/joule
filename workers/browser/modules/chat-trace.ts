@@ -1,6 +1,5 @@
 import type {
   D7State,
-  TraceSpanDetailEntry,
   TraceSpanModelDetail,
   TraceSpanToolDetail,
   TurnSpanItem,
@@ -56,7 +55,7 @@ export function isSpanIssue(span: TurnSpanItem): boolean {
   return confirmation === "unknown" || mayHaveSideEffects === true;
 }
 
-export function resolveSelectedSpan(trace: TurnTraceItem, ch: D7State["chat"]): TurnSpanItem | null {
+function resolveSelectedSpan(trace: TurnTraceItem, ch: D7State["chat"]): TurnSpanItem | null {
   const visibleSpans = ch.traceIssuesOnly ? trace.spans.filter(isSpanIssue) : trace.spans;
   return trace.spans.find((s) => s.id === ch.selectedSpanId) || visibleSpans[0] || null;
 }
@@ -283,134 +282,7 @@ function renderCancellationCard(cancel: Record<string, unknown>): string {
     </div>`;
 }
 
-function renderInlineModelSummary(
-  span: TurnSpanItem,
-  d: TraceSpanModelDetail,
-  traceSpans: readonly TurnSpanItem[],
-): string {
-  const preview = d.responseText.trim();
-  const shortPreview = preview.length > 360 ? `${preview.slice(0, 360)}…` : preview;
-  return `
-    ${renderTokenBreakdown(d)}
-    <div class="trace-meta-pills">
-      <span class="hw-sub-pill mono">TTFT ${fmtMs(d.ttftMs)}</span>
-      <span class="hw-sub-pill mono">耗时 ${fmtMs(d.durationMs)}</span>
-      ${d.alarmWaitMs ? `<span class="hw-sub-pill mono">等待 ${fmtMs(d.alarmWaitMs)}</span>` : ""}
-      <span class="hw-sub-pill mono">${d.costUsd === null ? "未定价" : formatCost(d.costUsd)}</span>
-      ${d.stopReason ? `<span class="hw-sub-pill mono">${escapeHtml(d.stopReason)}</span>` : ""}
-    </div>
-    ${d.error ? `<div class="trace-alert-box is-err"><div class="trace-alert-title">请求异常</div><div class="trace-alert-body">${escapeHtml(d.error)}</div></div>` : ""}
-    ${renderToolJumpChips(d.tools, traceSpans)}
-    ${
-      shortPreview
-        ? `<div class="trace-inline-block"><div class="trace-inline-lbl">模型输出</div><pre class="trace-preview-box">${escapeHtml(shortPreview)}</pre></div>`
-        : ""
-    }
-    <div class="trace-inline-foot">
-      <span class="mono muted">System ${fmtCount(d.systemChars)} 字符 · ${d.messageCount} 条上下文${d.detailAvailable ? "" : " · 快照已裁剪"}</span>
-      <button type="button" class="px-btn sm accent" data-trace-expand="1">展开大页查看详情 →</button>
-    </div>
-    <details class="px-fold trace-raw-fold" id="trace-raw-inline-${escapeHtml(span.id)}">
-      <summary>原始元数据</summary>
-      <pre class="chat-code trace-detail-pre">${escapeHtml(JSON.stringify(span.detail, null, 2))}</pre>
-    </details>`;
-}
-
-function renderInlineToolSummary(span: TurnSpanItem, d: TraceSpanToolDetail): string {
-  const argsFormatted = tryFormatJson(d.argumentsText.trim());
-  const argsShort = argsFormatted.length > 260 ? `${argsFormatted.slice(0, 260)}…` : argsFormatted;
-  const resText = (d.resultText || d.structuredResultText).trim();
-  const resShort = resText.length > 320 ? `${resText.slice(0, 320)}…` : resText;
-  const shownResultChars = d.resultText.trim() ? d.resultChars : d.structuredResultChars;
-  return `
-    <div class="trace-meta-pills">
-      <span class="hw-sub-pill mono">${escapeHtml(d.statusText)}</span>
-      <span class="hw-sub-pill mono">耗时 ${fmtMs(d.durationMs)}</span>
-      <span class="hw-sub-pill mono">${escapeHtml(d.actor)}</span>
-      ${d.dispatchActor ? `<span class="hw-sub-pill mono">委派 ${escapeHtml(d.dispatchActor)}</span>` : ""}
-    </div>
-    ${d.cancellation ? renderCancellationCard(d.cancellation) : ""}
-    ${
-      !d.detailAvailable
-        ? `<div class="muted trace-empty-note">该工具调用详情已过保留期，仅保留基础元数据</div>`
-        : ""
-    }
-    ${
-      argsShort
-        ? `<div class="trace-inline-block"><div class="trace-inline-lbl">输入参数</div><pre class="trace-preview-box">${escapeHtml(argsShort)}</pre></div>`
-        : ""
-    }
-    ${
-      resShort
-        ? `<div class="trace-inline-block"><div class="trace-inline-lbl">返回结果</div><pre class="trace-preview-box">${escapeHtml(resShort)}</pre></div>`
-        : ""
-    }
-    <div class="trace-inline-foot">
-      <span class="mono muted">入参 ${fmtCount(d.argumentsChars)} 字符 · 结果 ${fmtCount(shownResultChars)} 字符</span>
-      <button type="button" class="px-btn sm accent" data-trace-expand="1">展开大页查看详情 →</button>
-    </div>
-    <details class="px-fold trace-raw-fold" id="trace-raw-inline-${escapeHtml(span.id)}">
-      <summary>原始元数据</summary>
-      <pre class="chat-code trace-detail-pre">${escapeHtml(JSON.stringify(span.detail, null, 2))}</pre>
-    </details>`;
-}
-
-function renderInlineDetailPane(
-  trace: TurnTraceItem,
-  selSpan: TurnSpanItem | null,
-  entry: TraceSpanDetailEntry | undefined,
-): string {
-  if (!selSpan) {
-    return `<div class="m-inline-detail trace-detail-pane" data-scroll-key="trace-detail-inline"><span class="muted">无可选 Span 节点</span></div>`;
-  }
-  const fetchable = isSpanDetailFetchable(selSpan);
-  const kindCls = selSpan.kind === "model" ? "is-model" : selSpan.kind === "tool" ? "is-tool" : "is-turn";
-  let bodyHTML = "";
-  if (fetchable && (!entry || entry.status === "loading")) {
-    bodyHTML = `
-      <div class="trace-loading-inline"><span class="hw-pulse-dot"></span><span class="mono">正在加载详情…</span></div>
-      <pre class="chat-code trace-detail-pre">${escapeHtml(JSON.stringify(selSpan.detail, null, 2))}</pre>`;
-  } else if (fetchable && entry?.status === "error") {
-    bodyHTML = `
-      <div class="trace-alert-box is-err">
-        <div class="trace-alert-title">详情加载失败</div>
-        <div class="trace-alert-body">${escapeHtml(entry.error)}</div>
-        <button type="button" class="px-btn sm" data-trace-detail-retry="${escapeHtml(selSpan.id)}" data-trace-detail-kind="${escapeHtml(selSpan.kind)}">重试</button>
-      </div>
-      <pre class="chat-code trace-detail-pre">${escapeHtml(JSON.stringify(selSpan.detail, null, 2))}</pre>`;
-  } else if (entry?.status === "loaded" && entry.kind === "model") {
-    bodyHTML = renderInlineModelSummary(selSpan, entry, trace.spans);
-  } else if (entry?.status === "loaded" && entry.kind === "tool") {
-    bodyHTML = renderInlineToolSummary(selSpan, entry);
-  } else {
-    const cancel =
-      selSpan.detail && typeof selSpan.detail.cancellation === "object" && selSpan.detail.cancellation !== null && !Array.isArray(selSpan.detail.cancellation)
-        ? (selSpan.detail.cancellation as Record<string, unknown>)
-        : null;
-    bodyHTML = `
-      ${cancel ? renderCancellationCard(cancel) : ""}
-      <pre class="chat-code trace-detail-pre">${escapeHtml(JSON.stringify(selSpan.detail, null, 2))}</pre>`;
-  }
-
-  return `
-    <div class="m-inline-detail trace-detail-pane" data-scroll-key="trace-detail-inline">
-      <div class="trace-detail-head">
-        <div class="trace-detail-ident">
-          <span class="trace-node-kind ${kindCls}">${spanKindBadge(selSpan.kind)}</span>
-          <span class="trace-detail-title">${escapeHtml(selSpan.title)}</span>
-        </div>
-        <div class="trace-detail-acts">
-          <span class="mono muted">${escapeHtml(selSpan.status)} · ${selSpan.endMs - selSpan.startMs}ms</span>
-          <button type="button" class="px-btn sm" data-trace-expand="1">大页</button>
-        </div>
-      </div>
-      ${bodyHTML}
-    </div>`;
-}
-
 export function renderTraceDrawer(trace: TurnTraceItem, ch: D7State["chat"]): string {
-  const selSpan = resolveSelectedSpan(trace, ch);
-  const entry = selSpan ? ch.traceSpanDetails[selSpan.id] : undefined;
   return `
     <aside class="chat-trace-drawer" aria-label="OTLP 回合轨迹">
       <div class="chat-trace-head">
@@ -420,14 +292,13 @@ export function renderTraceDrawer(trace: TurnTraceItem, ch: D7State["chat"]): st
         </div>
         <div class="m-row-right">
           <button type="button" class="px-btn sm ${ch.traceIssuesOnly ? "danger" : ""}" id="trace-issues">异常</button>
-          <button type="button" class="px-btn sm" id="trace-expand-open">展开大页</button>
           <button type="button" class="px-btn sm accent" id="trace-otlp">↓ OTLP</button>
           <button type="button" class="px-btn sm" id="trace-close" aria-label="关闭轨迹">×</button>
         </div>
       </div>
       ${renderTraceMetrics(trace)}
-      ${renderSpanTree(trace, ch, selSpan)}
-      ${renderInlineDetailPane(trace, selSpan, entry)}
+      ${renderSpanTree(trace, ch, null)}
+      <div class="trace-drawer-hint muted">点击任意节点展开详情页</div>
     </aside>`;
 }
 
@@ -704,8 +575,8 @@ export function renderTraceFullInspector(trace: TurnTraceItem, ch: D7State["chat
           </div>
           <div class="m-row-right">
             ${fetchable ? `<button type="button" class="px-btn sm" data-trace-detail-retry="${escapeHtml(selSpan.id)}" data-trace-detail-kind="${escapeHtml(selSpan.kind)}">刷新</button>` : ""}
-            <button type="button" class="px-btn sm" id="trace-expand-close">返回分栏</button>
-            <button type="button" class="px-btn sm" id="trace-close">关闭轨迹</button>
+            <button type="button" class="px-btn sm" id="trace-expand-close">返回对话</button>
+            <button type="button" class="px-btn sm" id="trace-close" aria-label="关闭轨迹">×</button>
           </div>
         </header>
         <div class="trace-full-body" data-scroll-key="trace-detail-full">

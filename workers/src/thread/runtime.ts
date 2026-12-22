@@ -428,16 +428,16 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
           createWebPageTool(),
           host.skills.tool(),
           defineTool({
-            name: "sendIM", replay: "unsafe", description: "向用户发送 IM 消息（纯文本、图片或文件附件，最多 10 个附件）。每次调用必须显式传入 final：任务全部完成，或已派出 subagent 且本轮不再继续调查询/计算工具时传 true（允许同轮与 update_steps / subagent 派发并行，会在全部成功发送后直接结束本轮，切勿再输出内部确认文字）；中间进度消息或发完仍需在同回合继续调查询/工作区工具时传 false。",
+            name: "sendIM", replay: "unsafe", description: "向用户发送 IM 消息（纯文本、图片或文件附件，最多 10 个附件）。每次调用必须显式传入 final：仅当任务全部完成、需要用户决策，或已派出 subagent 且本轮不再继续调查询/计算/设备工具时才传 true（允许同轮与 update_steps / subagent 派发并行，会在全部成功发送后直接结束本轮，切勿再输出内部确认文字）；中间进度消息、或正文承诺“我现在去找/先去查/找到再发”等本回合仍需继续调工具时必须传 false。",
             parameters: Type.Object({
               text: Type.Optional(Type.String({ maxLength: 4000, description: "展示给用户的纯文本正文（配 attachments 时可省略或留空）。不用 Markdown 链接或内部检索引用标记。" })),
               attachments: Type.Optional(Type.Array(Type.Object({
                 path: Type.String({ minLength: 1, maxLength: 1024, description: "附件路径：r2://... 或容器路径（/scratch、/workspace、/out 或相对路径）。" }),
-                name: Type.Optional(Type.String({ maxLength: 255, description: "可选：覆盖发送文件名。" })),
+                name: Type.Optional(Type.String({ minLength: 1, maxLength: 255, description: "可选：覆盖发送文件名。" })),
                 sandboxId: Type.Optional(ResourceIdSchema),
                 as: Type.Optional(Type.Union([Type.Literal("auto"), Type.Literal("image"), Type.Literal("file")], { description: "可选：auto 自动按内容识别；image 强制按图片发送；file 强制按原文件发送。" })),
               }, { additionalProperties: false }), { maxItems: 10, description: "待发送附件列表，最多 10 个。QQ 通道会自动将正文与图片合并发送，文件逐个独立上传。" })),
-              final: Type.Boolean({ description: "必填：true 表示本批工具都成功后直接结束本回合（适用任务已完成，或已派出 subagent 等异步结果；允许与 update_steps / subagent 派发同轮并行，勿再输出内部总结）；false 表示中间进度消息或发完仍需在同回合继续调工具。" }),
+              final: Type.Boolean({ description: "必填：true 会在本批工具都成功后立即终止本回合，仅用于任务已完成、需等用户决策或已派出 subagent 等待异步结果（允许与 update_steps / subagent 派发同轮并行，勿再输出内部总结）；若正文表示本回合还要继续查找/操作，严禁传 true，请传 false。" }),
               target: Type.Optional(Type.String({ pattern: "^qq:(group|private):[1-9][0-9]{0,19}$", description: "默认回复当前通道（Web 回合省略时只展示在 Web）。指定 QQ 目标用 qq:group:ID 或 qq:private:ID（主人直接消息或定时任务回合需发往指定 QQ 时填写）。" })),
             }, { additionalProperties: false }),
             execute: async ({ text, attachments, target, final }, api, c) => {
@@ -500,12 +500,19 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
                 if (outText.trim() || imageRefs.length > 0) {
                   receipts.push(await host.deliver(input, outText, String(api.taskId), { target: to, attachments: imageRefs }));
                 }
-                for (let idx = 0; idx < fileRefs.length; idx++) {
+                const canContinue = (r?: { status: string }) => !r || r.status === "sent" || r.status === "queued";
+                for (let idx = 0; idx < fileRefs.length && canContinue(receipts.at(-1)); idx++) {
                   receipts.push(await host.deliver(input, "", `${api.taskId}:file:${idx}`, { target: to, attachments: [fileRefs[idx]!] }));
                 }
               }
               const allSent = receipts.length > 0 && receipts.every(r => r.status === "sent");
-              const status = allSent ? "sent" : receipts.some(r => r.status === "unknown") ? "unknown" : receipts[receipts.length - 1]?.status ?? "failed";
+              const status = allSent
+                ? "sent"
+                : receipts.some(r => r.status === "unknown")
+                  ? "unknown"
+                  : receipts.find(r => r.status === "failed" || r.status === "rejected")?.status
+                    ?? receipts.find(r => r.status !== "sent")?.status
+                    ?? "failed";
               if (mediaTrace) {
                 await host.audit("media_send", { ...mediaTrace.summary(), result: allSent ? "ok" : status, count: refs.length }).catch(() => {});
               }

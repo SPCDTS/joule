@@ -7,21 +7,21 @@ export type MindVisibility = (typeof MIND_VISIBILITIES)[number];
 export const MIND_TRUSTS = ["owner_direct", "joule_verified", "external_unverified"] as const;
 export type MindTrust = (typeof MIND_TRUSTS)[number];
 
-export const MIND_MEMORY_KINDS = ["fact", "preference", "rule", "episode"] as const;
-export type MindMemoryKind = (typeof MIND_MEMORY_KINDS)[number];
-
-export type MindForgottenReason = "manual" | "duplicate" | "superseded" | "merged";
+export type MindForgottenReason = "manual" | "duplicate" | "superseded" | "merged" | "expired";
 
 export const MIND_SELF_PERSONA_MAX = 3200;
 export const MIND_OWNER_SUMMARY_MAX = 2500;
 export const MIND_MEMORY_TEXT_MAX = 2000;
+export const MIND_SUBJECT_MAX = 60;
 export const MIND_PROJECTION_MEMORY_CLIP = 360;
 
-const VALID_MEMORY_KINDS = new Set<string>(MIND_MEMORY_KINDS);
+export function normalizeMindSubject(subject: string | undefined | null): string | null {
+  const cleaned = subject?.normalize("NFKC").replace(/\s+/g, " ").trim() ?? "";
+  return cleaned ? cleaned.slice(0, MIND_SUBJECT_MAX) : null;
+}
 
-export function normalizeMindKind(kind: string | undefined | null): MindMemoryKind {
-  const cleaned = kind?.trim().toLowerCase() ?? "";
-  return VALID_MEMORY_KINDS.has(cleaned) ? (cleaned as MindMemoryKind) : "fact";
+export function isMemoryValidAt(m: { validUntil?: number | null }, now = Date.now()): boolean {
+  return m.validUntil == null || m.validUntil > now;
 }
 
 export type SelfIdentity = {
@@ -61,13 +61,13 @@ export type MindMemoryRecord = {
   domain: MindDomain;
   visibility: MindVisibility;
   trust: MindTrust;
-  kind: string;
+  subject: string | null;
   text: string;
   subjectPersonId: string | null;
   sourceThread: string;
   author: string;
-  dueAt: number | null;
-  doneAt: number | null;
+  validFrom: number | null;
+  validUntil: number | null;
   status: "active" | "forgotten" | "done";
   forgottenReason?: MindForgottenReason | null;
   createdAt: number;
@@ -151,7 +151,6 @@ export type MindOverviewReport = {
   };
   byDomain: Record<MindDomain, number>;
   byVisibility: Record<MindVisibility, number>;
-  byKind: Record<MindMemoryKind, number>;
 };
 
 export type OutboundPrivacySnapshot = {

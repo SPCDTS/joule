@@ -214,7 +214,7 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
       rule: { kind: "rrule", rrule: "FREQ=DAILY;BYHOUR=20;BYMINUTE=0;BYSECOND=0", dtstart: Date.now() },
     }, "qq:10000001");
     await env.MIND.getByName("main").updateOwnerProfile({ summary: "主人长期档案" });
-    await env.MIND.getByName("main").remember({ domain: "owner", visibility: "owner_private", kind: "fact", text: "常驻北京", trust: "owner_direct", sourceThread: "owner", author: "dashboard" });
+    await env.MIND.getByName("main").remember({ domain: "owner", visibility: "owner_private", text: "常驻北京", trust: "owner_direct", sourceThread: "owner", author: "dashboard" });
     await env.REGISTRY.getByName("main").skillPublish({ name: "demo-skill", description: "示例技能", body: "---\nname: demo-skill\ndescription: 示例技能\n---\n步骤" }, "absent");
 
     const { seen } = twoModels([
@@ -1712,5 +1712,82 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
     const toolTexts = await rows<{ body: string }>("owner", "SELECT json_extract(record,'$.model[0].content[0].text') body FROM pi_entries WHERE json_extract(record,'$.kind')='pi.tool-result' AND json_extract(record,'$.model[0].toolName')='sendIM'");
     expect(toolTexts.some(r => r.body?.includes("permission_denied"))).toBe(true);
     expect(toolTexts.some(r => r.body?.includes("\"status\":\"sent\""))).toBe(true);
+  });
+
+  it("aggregates non-sent sendIM receipts without early termination, short-circuits after terminal failure, and rejects empty attachment name", async () => {
+    const pngBytes = Uint8Array.from([
+      137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 31, 21, 196, 137,
+      0, 0, 0, 10, 73, 68, 65, 84, 120, 156, 99, 0, 1, 0, 0, 5, 0, 1, 13, 10, 45, 180, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    ]);
+    const extSbx = env.SANDBOX.getByName(`ext:${TEST_GROUP}`);
+    await extSbx.writeObject("r2://home/pic.png", pngBytes);
+    await extSbx.writeObject("r2://home/note.txt", "TEXT_ATTACHMENT_BODY");
+
+    const aggSteps: Array<{ lastRole: string; resultText: string }> = [];
+    let aggPhase = 0;
+    const { isMemoryExtractPrompt } = await import("../src/memory/extractor");
+    const fauxAgg = fauxProvider({ models: [{ id: "test" }], tokensPerSecond: Infinity });
+    const respondAgg: FauxResponseFactory = transcript => {
+      fauxAgg.setResponses([respondAgg]);
+      if (transcript.messages.some(m => m.role === "user" && typeof m.content === "string" && isMemoryExtractPrompt(m.content))) return fauxAssistantMessage("[]");
+      const last = transcript.messages.at(-1);
+      const resultText = last?.role === "toolResult" ? last.content.filter(b => b.type === "text").map(b => b.text).join("") : "";
+      aggSteps.push({ lastRole: last?.role ?? "", resultText });
+      if (aggPhase === 0) {
+        aggPhase = 1;
+        return fauxAssistantMessage(fauxToolCall("sendIM", { attachments: [{ path: "r2://home/pic.png", name: "" }], final: false }), { stopReason: "toolUse" });
+      }
+      if (aggPhase === 1) {
+        aggPhase = 2;
+        return fauxAssistantMessage(fauxToolCall("sendIM", { text: "queued first", attachments: [{ path: "r2://home/note.txt" }], final: true }), { stopReason: "toolUse" });
+      }
+      if (aggPhase === 2) {
+        aggPhase = 3;
+        return fauxAssistantMessage("queued done");
+      }
+      if (aggPhase === 3) {
+        aggPhase = 4;
+        return fauxAssistantMessage(fauxToolCall("sendIM", { text: "fail short-circuit", attachments: [{ path: "r2://home/note.txt" }, { path: "r2://home/pic.png", as: "file", name: "second.png" }], final: true }), { stopReason: "toolUse" });
+      }
+      return fauxAssistantMessage("fail done");
+    };
+    fauxAgg.setResponses([respondAgg]);
+    vi.spyOn(models, "openModels").mockImplementation((_env, credentials) => {
+      const registry = createModels({ credentials });
+      registry.setProvider(fauxAgg.provider);
+      return registry;
+    });
+    const deliverSpy = vi.spyOn(BridgeDO.prototype, "deliver");
+    deliverSpy
+      .mockResolvedValueOnce({ id: "d-agg-queued", state: "queued", payloadHash: "hq", createdAt: Date.now(), updatedAt: Date.now() })
+      .mockResolvedValueOnce({ id: "d-agg-sent", state: "sent", messageId: "m-agg-1", payloadHash: "hs", createdAt: Date.now(), updatedAt: Date.now() });
+
+    const t = thread("owner");
+    const queuedRun = t.submit(input(704, "测试queued聚合", 10000001, 200000001, true));
+    expect(await queuedRun).toEqual({ status: "done" });
+    expect(deliverSpy).toHaveBeenCalledTimes(2);
+    expect(aggSteps[1]?.lastRole).toBe("toolResult");
+    expect(aggSteps[1]?.resultText).toMatch(/minLength|must NOT have fewer than 1|at least 1|Validation failed|invalid/i);
+    expect(aggSteps[2]?.lastRole).toBe("toolResult");
+    const queuedPayload = JSON.parse(aggSteps[2]!.resultText) as { status: string; receipts: Array<{ status: string }> };
+    expect(queuedPayload.status).toBe("queued");
+    expect(queuedPayload.receipts.map(r => r.status)).toEqual(["queued", "sent"]);
+
+    deliverSpy.mockClear();
+    deliverSpy
+      .mockResolvedValueOnce({ id: "d-agg-failed", state: "failed", error: "upload_boom", payloadHash: "hf", createdAt: Date.now(), updatedAt: Date.now() });
+    const failRun = t.submit(input(705, "测试failed短路", 10000001, 200000001, true));
+    expect(await failRun).toEqual({ status: "done" });
+    expect(deliverSpy).toHaveBeenCalledTimes(1);
+    expect(aggSteps[4]?.lastRole).toBe("toolResult");
+    const failPayload = JSON.parse(aggSteps[4]!.resultText) as { status: string };
+    expect(failPayload.status).toBe("failed");
+
+    const aggResults = await rows<{ status: string; body: string }>(
+      "owner",
+      "SELECT json_extract(record,'$.model[0].details.status') status, json_extract(record,'$.model[0].content[0].text') body FROM pi_entries WHERE json_extract(record,'$.kind')='pi.tool-result' AND json_extract(record,'$.model[0].toolName')='sendIM' ORDER BY id DESC LIMIT 3",
+    );
+    expect(aggResults.some(r => r.status === "queued" && r.body?.includes('"status":"queued"'))).toBe(true);
+    expect(aggResults.some(r => r.status === "failed" && r.body?.includes('"status":"failed"'))).toBe(true);
   });
 });

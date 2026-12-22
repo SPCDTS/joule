@@ -263,10 +263,10 @@ describe("admin routes, session, settings, alerts and web chat", () => {
     expect((await adminJson<{ events: { kind: string }[] }>("GET", "/admin/events?thread=owner&kind=mcp_call")).events).toHaveLength(1);
     expect((await admin("GET", "/admin/events?thread=../owner")).status).toBe(400);
 
-    const m1 = await adminJson<{ id: string }>("POST", "/admin/mind/memories", { domain: "owner", visibility: "owner_private", kind: "fact", text: "喜欢烟雾弹" });
+    const m1 = await adminJson<{ id: string }>("POST", "/admin/mind/memories", { domain: "owner", visibility: "owner_private", subject: "CS2", text: "喜欢烟雾弹" });
     const memList = await adminJson<{ total: number; items: { id: string }[] }>("GET", "/admin/mind/memories");
     expect(memList.items.map(i => i.id)).toEqual([m1.id]);
-    expect((await admin("POST", "/admin/mind/memories", { domain: "owner", visibility: "owner_private", kind: "fact", text: "token=synthetic-only" })).status).toBe(400);
+    expect((await admin("POST", "/admin/mind/memories", { domain: "owner", visibility: "owner_private", text: "token=synthetic-only" })).status).toBe(400);
     expect(await adminJson("DELETE", `/admin/mind/memories/${m1.id}`)).toEqual({ status: "forgotten" });
     expect(await adminJson("POST", `/admin/mind/memories/${m1.id}/restore`)).toMatchObject({ id: m1.id, status: "active" });
 

@@ -283,7 +283,7 @@ const PARAMETERS = Type.Object({
   })),
   force: Type.Optional(Type.Boolean({ description: "reclaim 可选：强制回收未合并分支或 blocked_unknown / blocked_pinned 工作区（运行中子 agent 仍需先 cancel）" })),
 }, { additionalProperties: false });
-const DESCRIPTION = "管理后台独立上下文子 agent（spawn 派出 / message 追问 / set_model 切换模型 / list 查看 / cancel 取消 / diff 查看分支变更 / merge 单项或按 ids 顺序合并到父分支，遇错即停 / reclaim 卸载并回收分支或快照）。多个独立子任务可在同一轮内并行多次调用 spawn；spawn 立即返回，结果以“[子 agent 完成]”自动唤醒父回合，勿轮询 list，本轮无后续工具时用 sendIM(final:true) 结束等待。运行中紧急纠偏或同步契约变更用 message(mode=\"steer\")。同一 sandboxId 的共享非分支工作区按队列串行执行；多子任务并行修改同一 LayerFS 仓库请传 sandbox=\"branch\"，只读审查或对照请传 sandbox=\"snapshot\"。默认 sandboxPlacement=\"shared\"，每容器 1 个父挂载，未回收的共享分支和快照合计最多 16 个。满额请先 reclaim 或显式传 sandboxPlacement=\"isolated\"。完成后分别用 diff / merge / reclaim 校验、合并并回收。完全独立的 scratch/layerfs 工作区可传 sandbox=\"isolated\"。跨子任务共享只读定稿产物可用 r2://（不进容器队列）。子 agent 不能发 QQ、改权限/模型或发布技能。";
+const DESCRIPTION = "管理后台独立上下文子 agent（spawn 派出 / message 追问 / set_model 切换模型 / list 查看 / cancel 取消 / diff 查看分支变更 / merge 合并到父分支 / reclaim 卸载并回收分支或快照）。适合多任务同轮并行 spawn，也适合首轮隔离单任务高噪声多步探索（如设备 GUI 翻找与截图核验）。spawn 立即返回，结果以“[子 agent 完成]”自动唤醒父回合，勿轮询 list，本轮无后续工具时用 sendIM(final:true) 或空输出等待；运行中纠偏用 message(mode=\"steer\")。工作区模式（shared/isolated/branch/snapshot）、placement、批量 ids 与配额见参数说明；跨子任务共享只读定稿产物可用 r2://（不进容器队列）。子 agent 不能发 QQ、改权限/模型或发布技能。";
 
 export class ParentSubagents {
   private readonly cancellingTools = new Set<string>();

@@ -439,10 +439,12 @@ test('跨通道消息贴底与上翻发消息回底、子任务历史检视、�
 
     const modelSpanBtn = browser.locator('#trace-tree .execution-node').filter({ hasText: 'LLM' }).first();
     await expect(modelSpanBtn).toBeVisible();
+    await expect(browser.locator('#trace-expand-open')).toHaveCount(0);
+    await expect(browser.locator('[data-trace-expand]')).toHaveCount(0);
+    await expect(browser.locator('.trace-detail-pane')).toHaveCount(0);
     await modelSpanBtn.click();
-    await expect(browser.locator('.trace-detail-pane')).toContainText('展开大页查看详情');
-    await browser.locator('#trace-expand-open').click();
     await expect(browser.locator('#trace-full-inspector')).toBeVisible();
+    await expect(browser.locator('#chat-trace-back')).toHaveCount(0);
     await expect(browser.locator('#trace-full-inspector')).toContainText('System Prompt');
     await expect(browser.locator('#trace-full-inspector')).toContainText('模型输出');
 
@@ -462,11 +464,15 @@ test('跨通道消息贴底与上翻发消息回底、子任务历史检视、�
     await browser.locator('#trace-issues').click();
     await expect(browser.locator('#trace-tree .execution-node')).toHaveCount(1);
     await browser.locator('[data-trace-node="tool-unk"]').click();
-    await expect(browser.locator('.trace-detail-pane')).toContainText('mayHaveSideEffects');
+    await expect(browser.locator('#trace-full-inspector')).toBeVisible();
+    await expect(browser.locator('#trace-full-inspector')).toContainText('mayHaveSideEffects');
     await browser.locator('#chat-reset').click();
     await expect(browser.locator('#chat-reset')).toHaveText('确认清空');
     await browser.keyboard.press('Escape');
     await expect(browser.locator('#chat-reset')).toHaveText('归档清空');
+    await expect(browser.locator('#trace-full-inspector')).toHaveCount(1);
+    await browser.keyboard.press('Escape');
+    await expect(browser.locator('#trace-full-inspector')).toHaveCount(0);
     await expect(browser.locator('#trace-tree')).toHaveCount(1);
     await browser.keyboard.press('Escape');
     await expect(browser.locator('#trace-tree')).toHaveCount(0);
@@ -686,7 +692,7 @@ test('记忆 409 冲突提示与服务端分页、联系人增改、农历任务
   let createdLunarOnceId = '';
   const tag = randomUUID().slice(0, 8);
   const seedMem = async (text: string) => {
-    const row = await admin<{ id: string }>('/admin/mind/memories', 'POST', { domain: 'owner', visibility: 'owner_private', kind: 'fact', text });
+    const row = await admin<{ id: string }>('/admin/mind/memories', 'POST', { domain: 'owner', visibility: 'owner_private', text });
     createdMemoryIds.push(row.id);
     return row.id;
   };

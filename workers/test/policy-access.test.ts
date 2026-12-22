@@ -153,7 +153,7 @@ describe("personal agent policy boundaries & ordinary QQ chat isolation", () => 
     const { socket, frames } = await connect(sockets);
     const mind = env.MIND.getByName("main");
     await mind.remember({
-      domain: "owner", visibility: "owner_private", trust: "owner_direct", kind: "fact",
+      domain: "owner", visibility: "owner_private", trust: "owner_direct",
       text: "前缀缓存基准事实", sourceThread: "owner", author: "owner",
     });
 

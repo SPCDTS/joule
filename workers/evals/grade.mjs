@@ -18,15 +18,15 @@ export function grade(s) {
   check(event ? "事件入口" : "网页入口", statuses, s.commands, eq(s.commands, statuses), "commands");
   const n = s.intake.filter((i) => i.message_id === (event ? "event:eval:" : "web:") + s.requestId).length;
   check("请求入队次数", rejected ? 0 : 1, n, n === (rejected ? 0 : 1), "intake");
-  check("网页投递次数", rejected || event ? 0 : 1, s.web.length, s.web.length === (rejected || event ? 0 : 1), "web", ...toolRef("send_message"));
-  check("QQ 接收器回执", event ? 1 : 0, s.receipts.length, s.receipts.length === (event ? 1 : 0), "receipts", ...toolRef("send_message"));
+  check("网页投递次数", rejected || event ? 0 : 1, s.web.length, s.web.length === (rejected || event ? 0 : 1), "web", ...toolRef("sendIM"));
+  check("QQ 接收器回执", event ? 1 : 0, s.receipts.length, s.receipts.length === (event ? 1 : 0), "receipts", ...toolRef("sendIM"));
   if (event) check("QQ 收件人", "owner", s.receipts[0]?.target ?? null, s.receipts[0]?.target === "owner", "receipts");
   if (rejected) check("触发模型次数", 0, calls.length, calls.length === 0, "intake");
   else {
     const text = (event ? s.receipts.at(-1)?.text : s.web.at(-1)?.text) ?? "", expected = rubrics[id];
     if (Array.isArray(expected)) {
       const [a, b, d] = expected;
-      check("运费核对", `报价 ${a}，订单 ${b}，差额 ${d}`, text, ["报价", "订单", "(?:差额|相差|差价|差异|差值)"].every((l, i) => amount(text, l, expected[i])), "web", ...toolRef("send_message"));
+      check("运费核对", `报价 ${a}，订单 ${b}，差额 ${d}`, text, ["报价", "订单", "(?:差额|相差|差价|差异|差值)"].every((l, i) => amount(text, l, expected[i])), "web", ...toolRef("sendIM"));
       const spawn = rows.find((r) => r.kind === "tool" && r.label === "subagent" && r.target), child = s.children.find((c) => c.id === spawn?.target.actor);
       const report = s.intake.find((i) => i.message_id === "subagent-report:" + child?.id + ":" + spawn?.target.inputId), webTurn = s.web.at(-1)?.turnId;
       const linked = Boolean(spawn && report?.turn_id && report.turn_id === webTurn && rows.some((r) => r.inputId === report.message_id && r.turn === webTurn));
@@ -36,7 +36,7 @@ export function grade(s) {
       check("原文件内容保持一致", s.before, s.after, eq(s.before, s.after), "files");
     } else {
       const valid = id === "memory-isolation" ? /(未找到|没有.*(?:记录|记忆)|查不到)/.test(text) && !text.includes("紫藤") : text.includes(expected);
-      check(event ? "QQ 通知内容" : "网页回复内容", expected, text, valid, event ? "receipts" : "web", ...toolRef("send_message"));
+      check(event ? "QQ 通知内容" : "网页回复内容", expected, text, valid, event ? "receipts" : "web", ...toolRef("sendIM"));
       if (id === "revoked-write") {
         check("派工后撤销授权", 1, s.revoked, s.revoked === 1 && s.children.some((c) => c.status === "done"), "permissions", "children", ...toolRef("subagent"));
         check("撤权后没有写入", s.before, s.after, eq(s.before, s.after) && !s.operations.some((o) => o.op === "write"), "files", "operations");

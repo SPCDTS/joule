@@ -544,11 +544,11 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
 
   it("allows allowlisted external QQ to spawn isolated ext:<scope> subagents with filtered mind_recall and blocks owner files", async () => {
     await env.MIND.getByName("main").remember({
-      domain: "owner", visibility: "owner_private", trust: "owner_direct", kind: "fact",
+      domain: "owner", visibility: "owner_private", trust: "owner_direct",
       text: "OWNER_PRIVATE_SECRET_MEMORY", sourceThread: "owner", author: "owner",
     });
     await env.MIND.getByName("main").remember({
-      domain: "self", visibility: "public_self", trust: "owner_direct", kind: "fact",
+      domain: "self", visibility: "public_self", trust: "owner_direct",
       text: "PUBLIC_SELF_BOT_FACT", sourceThread: "owner", author: "owner",
     });
     for (const name of ["owner", `ext:${TEST_GROUP}`]) {
@@ -3634,11 +3634,10 @@ describe("子任务批量合并", () => {
     expect(await audits()).toMatchObject(items);
   });
 
-  it("narrows subagent readIM to history/message and enforces readOnly container guard on file_copy while allowing r2:// writes", async () => {
+  it("narrows subagent readIM to history/message and enforces readOnly guard on both container and durable r2:// while permitting r2://.tmp spills", async () => {
     const contextCalls: unknown[] = [];
     const writeCalls: string[] = [];
     const writeObjCalls: string[] = [];
-    const editObjCalls: string[] = [];
     const reg = createRegistry();
     const host = {
       validateSubagentAccess: async () => ({
@@ -3666,19 +3665,22 @@ describe("子任务批量合并", () => {
           listObjects: async () => ({ files: [], totalBytes: 0, truncated: false }),
         }),
         undefined,
-        { allowContainerWrite: () => false },
+        { allowWrite: () => false },
       ));
       const toolMap = new Map(reg.snapshot().tools().map(({ tool }) => [tool.name, tool]));
       expect(toolMap.has("r2_read")).toBe(false);
       expect(toolMap.has("r2_write")).toBe(false);
+      expect(toolMap.has("write")).toBe(false);
+      expect(toolMap.has("edit")).toBe(false);
       expect(toolMap.has("file_copy")).toBe(true);
       const copyTool = toolMap.get("file_copy")!;
       const deniedCopy = await copyTool.execute({ from: "r2://home/a.txt", to: "/workspace/a.txt" } as never, { taskId: "c1", conversationId: "s" } as never, {} as never);
       expect(deniedCopy.isError).toBe(true);
       expect(JSON.stringify(deniedCopy)).toContain("readonly_workspace");
-      const allowedCopy = await copyTool.execute({ from: "/workspace/a.txt", to: "r2://home/exported.txt" } as never, { taskId: "c2", conversationId: "s" } as never, {} as never);
-      expect(allowedCopy.isError).not.toBe(true);
-      expect(writeObjCalls).toEqual(["home/exported.txt"]);
+      const deniedR2Copy = await copyTool.execute({ from: "/workspace/a.txt", to: "r2://home/exported.txt" } as never, { taskId: "c2", conversationId: "s" } as never, {} as never);
+      expect(deniedR2Copy.isError).toBe(true);
+      expect(JSON.stringify(deniedR2Copy)).toContain("readonly_workspace");
+      expect(writeObjCalls).toEqual([]);
 
       await seedThreadInput("owner", 10000001, 9001, "turn-ro");
       await runInDurableObject(env.SANDBOX.getByName("owner"), async sbx => {
@@ -3692,17 +3694,22 @@ describe("子任务批量合并", () => {
           sandboxName: "owner",
         });
         const wsRes = await subRt.subagentCoding("s-ro", { kind: "write", operationId: "op1", path: "r2://home/sub-doc.txt", content: "alpha beta" });
-        expect(wsRes.isError).not.toBe(true);
+        expect(wsRes.isError).toBe(true);
+        expect(JSON.stringify(wsRes)).toContain("readonly_workspace");
         const editRes = await subRt.subagentCoding("s-ro", { kind: "edit", operationId: "op2", path: "r2://home/sub-doc.txt", edits: [{ oldText: "beta", newText: "gamma" }] });
-        expect(editRes.isError).not.toBe(true);
-        editObjCalls.push("ok");
+        expect(editRes.isError).toBe(true);
+        expect(JSON.stringify(editRes)).toContain("readonly_workspace");
         const containerDeny = await subRt.subagentCoding("s-ro", { kind: "write", operationId: "op3", path: "/workspace/denied.txt", content: "nope" });
         expect(containerDeny.isError).toBe(true);
         expect(JSON.stringify(containerDeny)).toContain("readonly_workspace");
+        await expect(subRt.subagentWriteFile("s-ro", "r2://home/sub-doc.txt", "no")).rejects.toThrow("readonly_workspace");
+        await expect(subRt.subagentWriteObject("s-ro", "home/sub-doc.txt", "no")).rejects.toThrow("readonly_workspace");
+        const tmpRef = await subRt.subagentCreateOutputPrefix("s-ro", "spill");
+        const tmpWrite = await subRt.subagentWriteObject("s-ro", tmpRef + ".txt", "spill-ok");
+        expect(tmpWrite.bytes).toBe(8);
         accessSpy.mockRestore();
       });
-      expect(editObjCalls).toEqual(["ok"]);
-      expect(new TextDecoder().decode(await env.SANDBOX.getByName("owner").readObject("r2://home/sub-doc.txt"))).toBe("alpha gamma");
+      expect(new TextDecoder().decode(await env.SANDBOX.getByName("owner").readObject("r2://home/sub-doc.txt"))).toBe("before");
       expect(writeCalls).toEqual([]);
       expect(contextCalls).toEqual([]);
 

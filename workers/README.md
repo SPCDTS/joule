@@ -24,7 +24,7 @@
 
 ## 最终答复与进度消息
 
-本轮工作完成或已派出异步子任务时，调用 `send_message({text, final: true})`。只有网页写入成功或普通 QQ 回合投递回执为 `sent` 时才请求结束本轮（网页回合显式指定 `target` 发往 QQ 时，即使 QQ 回执为 `sent` 也不终止本轮，以便模型继续向网页回复）；仅入队、结果未知或失败时继续处理。`final` 为必填布尔参数；进度消息或发完仍需继续调查询或工作区工具时显式传 `final: false`。同一回合内可将 `send_message(final: true)` 与 `update_steps`、`send_file` 或 `subagent` 的 `spawn`、`message`、`cancel`、`set_model` 动作并行调用，全部无错且投递回执均为 `sent` 后经 `afterTools` 钩子直接结束本轮；若同批混入 `read_skill`、`mind_recall`、`qq_read`、`mail_read`、`web_page`、`codemode`、`subagent(list)` 等只读工具、任一调用失败或存在非 `sent` 的投递回执，仍继续进入下一轮推理。下一条用户消息仍会开启新回合。
+本轮工作完成或已派出异步子任务时，调用 `sendIM({text, final: true})`。只有网页写入成功或普通 QQ 回合投递回执为 `sent` 时才请求结束本轮（网页回合显式指定 `target` 发往 QQ 时，即使 QQ 回执为 `sent` 也不终止本轮，以便模型继续向网页回复）；仅入队、结果未知或失败时继续处理。`final` 为必填布尔参数；进度消息或发完仍需继续调查询或工作区工具时显式传 `final: false`。同一回合内可将 `sendIM(final: true)` 与 `update_steps` 或 `subagent` 的 `spawn`、`message`、`cancel`、`set_model` 动作并行调用，全部无错且投递回执均为 `sent` 后经 `afterTools` 钩子直接结束本轮；若同批混入 `read_skill`、`mind_recall`、`readIM`、`mail_read`、`web_page`、`codemode`、`subagent(list)` 等只读工具、任一调用失败或存在非 `sent` 的投递回执，仍继续进入下一轮推理。下一条用户消息仍会开启新回合。
 
 ## 模型与 ChatGPT 登录
 
@@ -45,9 +45,9 @@
 
 DeepSeek、Gemini 和 GPT 的普通聊天、网页聊天都能通过 `codemode`（`media` 命名空间）调用同一个 `tools.generate_image`；工具独立解析当前 Codex 账号凭据，刷新仍经 Registry 串行租约。未完成原生登录时返回明确的登录提示，不会改用 API key 付费或自动切换对话模型。
 
-工具参照 [Magpie 图片实现](https://github.com/yetone/magpie/blob/main/internal/gateway/draw.go) 直连 Codex 的 `/images/generations`，填写本会话图片资产 ID 时使用 `/images/edits`。协议模型为 `gpt-image-2`；实际可用性和额度由订阅后端决定。支持画幅、质量、透明背景与 PNG / JPEG / WebP。生成图片大小与同次编辑参考图总大小分别沿用媒体的 10MiB 上限；不额外启动容器、轮询任务或中转代理。
+工具参照 [Magpie 图片实现](https://github.com/yetone/magpie/blob/main/internal/gateway/draw.go) 直连 Codex 的 `/images/generations`，填写本会话图片路径（`r2://...` 或容器路径）时使用 `/images/edits`。协议模型为 `gpt-image-2`；实际可用性和额度由订阅后端决定。支持画幅、质量、透明背景与 PNG / JPEG / WebP。生成图片大小与同次编辑参考图总大小分别沿用媒体的 10MiB 上限；不额外启动容器、轮询任务或中转代理。
 
-生成原图保存在当前会话的私有 R2 资产中；模型收到资产引用，调用 `send_message({text, images: [id], final: true})` 展示图片。网页入口默认只显示在网页（显式指定 `target` 时可发往授权 QQ 会话），QQ 入口复用既有图片投递。对话不重复保存 Base64；普通请求详情记录工具参数和结果引用，事件记录结果、耗时和脱敏错误，不将生图折算成对话 token 用量。
+生成原图保存在当前会话的私有临时对象 `r2://.tmp/...` 中；模型收到路径引用，调用 `sendIM({text, attachments: [{path}], final: true})` 展示图片。网页入口默认只显示在网页（显式指定 `target` 时可发往授权 QQ 会话），QQ 入口复用既有图片投递。对话不重复保存 Base64；普通请求详情记录工具参数和结果引用，事件记录结果、耗时和脱敏错误，不将生图折算成对话 token 用量。
 
 生成有额度副作用，标记为不可自动重放；连接中断、超时或保存失败时不自动重新生成。事件触发和子 agent 仍不开放该工具。真实可用性须在部署并完成新登录后验证：先执行一轮 GPT 工具调用，再分别用 DeepSeek、GPT 在网页生成图片，最后用已生成的资产测试编辑；QQ 发送另外由用户确认。
 

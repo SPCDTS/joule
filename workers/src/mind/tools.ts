@@ -1,13 +1,14 @@
 import type { Context } from "@earendil-works/chord/context";
 import { defineExtension, defineTool, type ToolExecutionApi } from "@earendil-works/pi-durable";
 import { Type } from "typebox";
-import { parseMemoryTime } from "../memory/types";
+import { parseMemoryTime, parseValidityTimeMs } from "../memory/types";
 import { redactInPlace } from "../shared/redact";
 import type { MindDO } from "./do";
 import {
   MIND_MEMORY_TEXT_MAX,
   MIND_OWNER_SUMMARY_MAX,
   MIND_SELF_PERSONA_MAX,
+  MIND_SUBJECT_MAX,
 } from "./types";
 
 const strict = { additionalProperties: false } as const;
@@ -20,12 +21,12 @@ export type MindRecallCaller = { mode: "owner" } | { mode: "external"; channel: 
 export type MindAuditFn = (kind: "memory_recall" | "memory_write", detail: Record<string, unknown>) => Promise<unknown>;
 export type ExternalOutboundPrivacyGuard = (caller: MindExternalCaller, draftText: string, api: ToolExecutionApi, ctx: Context) => Promise<{ allow: true } | { allow: false; reason: string }>;
 
-const KindSchema = Type.Union([
-  Type.Literal("fact"),
-  Type.Literal("preference"),
-  Type.Literal("rule"),
-  Type.Literal("episode"),
-]);
+const parseOptionalValidityBound = (raw: string | undefined, bound: "from" | "until", field: string): number | null | undefined => {
+  if (raw === undefined) return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  return parseValidityTimeMs(trimmed, bound, field);
+};
 
 export function createMindOwnerTools(
   mind: () => DurableObjectStub<MindDO>,
@@ -46,44 +47,53 @@ export function createMindOwnerTools(
     defineTool({
       name: "mind_remember",
       replay: "unsafe", callers: ["tools"] as const,
-      description: "写入或更新 MindDO 分级记忆（支持 kind 分类、传 id 原地修改、或传 supersedesId 替代旧记忆且不触发永久禁抽墓碑）。",
+      description: "写入或更新 MindDO 记忆（按 domain 与可选 subject 标明归属主体；有时效限制的事项须传 validFrom/validUntil，格式为北京时间 YYYY-MM-DD 或 YYYY-MM-DD HH:mm，更新时传空串可清空；传 id 原地修改，或传 supersedesId 替代旧记忆且不触发永久禁抽墓碑）。",
       parameters: Type.Object({
         id: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
         text: Type.String({ minLength: 1, maxLength: MIND_MEMORY_TEXT_MAX }),
         domain: Type.Union([Type.Literal("self"), Type.Literal("owner"), Type.Literal("person"), Type.Literal("world"), Type.Literal("project")]),
-        kind: Type.Optional(KindSchema),
+        subject: Type.Optional(Type.String({ maxLength: MIND_SUBJECT_MAX })),
         visibility: Type.Optional(Type.Union([Type.Literal("owner_private"), Type.Literal("shared_with_person"), Type.Literal("public_self")])),
         personId: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
+        validFrom: Type.Optional(Type.String({ maxLength: 32 })),
+        validUntil: Type.Optional(Type.String({ maxLength: 32 })),
         supersedesId: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
       }, strict),
       execute: async (args, api, ctx) => {
         try {
           const caller = await guard(api, ctx);
+          const validFrom = parseOptionalValidityBound(args.validFrom, "from", "validFrom");
+          const validUntil = parseOptionalValidityBound(args.validUntil, "until", "validUntil");
           if (args.id) {
             const updated = await mind().updateMemory(args.id, {
               text: args.text,
               domain: args.domain,
               ...(args.visibility !== undefined ? { visibility: args.visibility } : {}),
-              ...(args.kind ? { kind: args.kind } : {}),
+              ...(args.subject !== undefined ? { subject: args.subject.trim() || null } : {}),
               ...(args.personId !== undefined ? { subjectPersonId: args.personId } : {}),
+              ...(validFrom !== undefined ? { validFrom } : {}),
+              ...(validUntil !== undefined ? { validUntil } : {}),
             });
             if (!updated) throw new Error("mind_memory_not_found");
-            recordAudit("memory_write", { result: "ok", tool: "mind_remember", op: "update", domain: updated.domain, visibility: updated.visibility, kind: updated.kind });
+            recordAudit("memory_write", { result: "ok", tool: "mind_remember", op: "update", domain: updated.domain, visibility: updated.visibility, ...(updated.subject ? { subject: updated.subject } : {}) });
             return json(updated);
           }
           const visibility = args.visibility ?? (args.personId ? "shared_with_person" : "owner_private");
+          const subjectVal = args.subject?.trim();
           const created = await mind().remember({
             domain: args.domain,
             visibility,
             trust: "owner_direct",
-            kind: args.kind ?? "fact",
+            ...(subjectVal ? { subject: subjectVal } : {}),
             text: args.text,
             subjectPersonId: args.personId ?? null,
             sourceThread: caller.thread,
             author: caller.actor,
+            ...(validFrom !== undefined && validFrom !== null ? { validFrom } : {}),
+            ...(validUntil !== undefined && validUntil !== null ? { validUntil } : {}),
             ...(args.supersedesId ? { supersedesId: args.supersedesId } : {}),
           });
-          recordAudit("memory_write", { result: "ok", tool: "mind_remember", op: "create", domain: created.domain, visibility: created.visibility, kind: created.kind });
+          recordAudit("memory_write", { result: "ok", tool: "mind_remember", op: "create", domain: created.domain, visibility: created.visibility, ...(created.subject ? { subject: created.subject } : {}) });
           return json(created);
         } catch (e) {
           const msg = e instanceof Error ? e.message : "mind_failed";
@@ -95,10 +105,11 @@ export function createMindOwnerTools(
     defineTool({
       name: "mind_recall",
       replay: "safe", callers: ["model", "tools"] as const,
-      description: "在 MindDO 中检索记忆（支持按联系人姓名或渠道账号自动关联外部观察记忆，传 includeHistory=true 可一并检索已演进替代的历史事实）。",
+      description: "在 MindDO 中检索有效记忆（支持按 domain、subject 归属主体或联系人姓名/账号自动关联；默认排除已过期条目，传 includeHistory=true 可一并检索已演进替代、合并或过期的历史记忆）。",
       parameters: Type.Object({
         query: Type.Optional(Type.String({ maxLength: 500 })),
         domain: Type.Optional(Type.Union([Type.Literal("self"), Type.Literal("owner"), Type.Literal("person"), Type.Literal("world"), Type.Literal("project"), Type.Literal("commitment")])),
+        subject: Type.Optional(Type.String({ maxLength: MIND_SUBJECT_MAX })),
         personId: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
         includeExternal: Type.Optional(Type.Boolean()),
         includeHistory: Type.Optional(Type.Boolean()),
@@ -110,7 +121,7 @@ export function createMindOwnerTools(
             const rc = await recallCaller(api, ctx);
             if (!rc) throw new Error("mind_denied");
             if (rc.mode === "external") {
-              const rows = await mind().searchExternalMemories({ channel: rc.channel, senderId: rc.senderId, query: args.query, domain: args.domain, limit: args.limit });
+              const rows = await mind().searchExternalMemories({ channel: rc.channel, senderId: rc.senderId, query: args.query, domain: args.domain, subject: args.subject, limit: args.limit });
               recordAudit("memory_recall", { result: "ok", tool: "mind_recall", mode: "external", count: rows.length });
               return json(rows);
             }
@@ -120,12 +131,13 @@ export function createMindOwnerTools(
           const rows = await mind().searchMemories({
             query: args.query,
             domain: args.domain,
+            subject: args.subject,
             personId: args.personId,
             includeExternalUnverified: args.includeExternal,
             includeHistory: args.includeHistory,
             limit: args.limit,
           });
-          recordAudit("memory_recall", { result: "ok", tool: "mind_recall", mode: "owner", ...(args.domain ? { domain: args.domain } : {}), count: rows.length });
+          recordAudit("memory_recall", { result: "ok", tool: "mind_recall", mode: "owner", ...(args.domain ? { domain: args.domain } : {}), ...(args.subject ? { subject: args.subject } : {}), count: rows.length });
           return json(rows);
         } catch (e) {
           const msg = e instanceof Error ? e.message : "mind_failed";
@@ -426,7 +438,6 @@ export function createMindExternalTools(
               domain: "person",
               visibility: "shared_with_person",
               trust: "external_unverified",
-              kind: "fact",
               text: args.text,
               subjectPersonId: person.id,
               sourceThread: caller.thread,

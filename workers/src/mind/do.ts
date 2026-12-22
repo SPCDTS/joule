@@ -10,10 +10,9 @@ import { MIND_SCHEMA } from "./schema";
 import type { SemanticConsolidationMutation } from "./semantic";
 import {
   MIND_DOMAINS,
-  MIND_MEMORY_KINDS,
   MIND_MEMORY_TEXT_MAX,
   MIND_VISIBILITIES,
-  normalizeMindKind,
+  normalizeMindSubject,
   type ActionProposalRecord,
   type ActionProposalStatus,
   type CommitmentRecord,
@@ -22,7 +21,6 @@ import {
   type ExternalInboxItem,
   type MindDomain,
   type MindForgottenReason,
-  type MindMemoryKind,
   type MindMemoryRecord,
   type MindOverviewReport,
   type MindProjection,
@@ -37,24 +35,6 @@ import {
   type SelfIdentity,
 } from "./types";
 
-export type LegacyMemorySnapshot = {
-  profileText: string;
-  entries: Array<{
-    id: number;
-    kind: string;
-    text: string;
-    subject: string | null;
-    due_at: number | null;
-    done_at: number | null;
-    since?: number | null;
-    until?: number | null;
-    author: string;
-    source_scope: string;
-    created_at: number;
-    updated_at: number;
-  }>;
-};
-
 type SelfRow = { id: string; name: string; persona: string; updated_at: number };
 type OwnerRow = { id: string; summary: string; updated_at: number };
 type PersonRow = { id: string; display_name: string; relationship: string; notes: string; created_at: number; updated_at: number };
@@ -64,14 +44,14 @@ type MemoryRow = {
   domain: MindDomain;
   visibility: MindVisibility;
   trust: MindTrust;
-  kind: string;
+  subject: string | null;
   text: string;
   text_norm?: string | null;
   subject_person_id: string | null;
   source_thread: string;
   author: string;
-  due_at: number | null;
-  done_at: number | null;
+  valid_from: number | null;
+  valid_until: number | null;
   status: "active" | "forgotten" | "done";
   forgotten_reason?: MindForgottenReason | null;
   created_at: number;
@@ -103,13 +83,13 @@ const toMemory = (r: MemoryRow): MindMemoryRecord => ({
   domain: r.domain,
   visibility: r.visibility,
   trust: r.trust,
-  kind: r.kind,
+  subject: r.subject ?? null,
   text: r.text,
   subjectPersonId: r.subject_person_id,
   sourceThread: r.source_thread,
   author: r.author,
-  dueAt: r.due_at,
-  doneAt: r.done_at,
+  validFrom: r.valid_from ?? null,
+  validUntil: r.valid_until ?? null,
   status: r.status,
   ...(r.forgotten_reason ? { forgottenReason: r.forgotten_reason } : {}),
   createdAt: r.created_at,
@@ -128,13 +108,28 @@ function guardSecret(...values: Array<string | undefined | null>) {
   for (const v of values) if (v && containsSecret(v)) throw new Error("mind_secret_forbidden");
 }
 
-function validateDueAt(dueAt: number | null | undefined) {
-  if (dueAt !== undefined && dueAt !== null && (!Number.isSafeInteger(dueAt) || dueAt < 0 || dueAt > 4_102_444_800_000)) {
-    throw new Error("mind_invalid_due_at");
+function validateTimestampMs(ts: number | null | undefined, code: string) {
+  if (ts !== undefined && ts !== null && (!Number.isSafeInteger(ts) || ts < 0 || ts > 4_102_444_800_000)) {
+    throw new Error(code);
   }
 }
 
-const normalizeSubject = (subject: string | null | undefined) => subject?.trim() || null;
+function validateDueAt(dueAt: number | null | undefined) {
+  validateTimestampMs(dueAt, "mind_invalid_due_at");
+}
+
+function validateValidityWindow(validFrom: number | null | undefined, validUntil: number | null | undefined) {
+  validateTimestampMs(validFrom, "mind_invalid_validity_window");
+  validateTimestampMs(validUntil, "mind_invalid_validity_window");
+  if (validFrom != null && validUntil != null && validUntil < validFrom) {
+    throw new Error("mind_invalid_validity_window");
+  }
+}
+
+const normalizeSubjectPerson = (subjectPersonId: string | null | undefined) => subjectPersonId?.trim() || null;
+
+const memorySearchNorm = (text: string, subject?: string | null) =>
+  normalizeMemorySearchText(subject?.trim() ? `${subject.trim()} ${text}` : text);
 
 export class MindDO extends DurableObject<Env> {
   private readonly sql = this.ctx.storage.sql;
@@ -173,19 +168,23 @@ export class MindDO extends DurableObject<Env> {
           this.sql.exec("ALTER TABLE owner_profile DROP COLUMN preferences");
         });
       }
-      const cols = this.sql.exec<{ name: string }>("PRAGMA table_info(memories)").toArray();
-      if (!cols.some(c => c.name === "text_norm")) {
-        this.sql.exec("ALTER TABLE memories ADD COLUMN text_norm TEXT");
-      }
-      if (!cols.some(c => c.name === "forgotten_reason")) {
-        this.sql.exec("ALTER TABLE memories ADD COLUMN forgotten_reason TEXT");
-      }
-      this.sql.exec("UPDATE memories SET kind='fact' WHERE kind IN ('self','owner','person','world','project','commitment')");
-      const unindexed = this.sql.exec<{ id: string; text: string }>("SELECT id, text FROM memories WHERE text_norm IS NULL").toArray();
+      const colSet = new Set(this.sql.exec<{ name: string }>("PRAGMA table_info(memories)").toArray().map(c => c.name));
+      this.ctx.storage.transactionSync(() => {
+        if (!colSet.has("text_norm")) this.sql.exec("ALTER TABLE memories ADD COLUMN text_norm TEXT");
+        if (!colSet.has("forgotten_reason")) this.sql.exec("ALTER TABLE memories ADD COLUMN forgotten_reason TEXT");
+        if (!colSet.has("subject")) this.sql.exec("ALTER TABLE memories ADD COLUMN subject TEXT");
+        if (!colSet.has("valid_from")) this.sql.exec("ALTER TABLE memories ADD COLUMN valid_from INTEGER");
+        if (!colSet.has("valid_until")) this.sql.exec("ALTER TABLE memories ADD COLUMN valid_until INTEGER");
+        if (colSet.has("kind")) this.sql.exec("ALTER TABLE memories DROP COLUMN kind");
+        if (colSet.has("due_at")) this.sql.exec("ALTER TABLE memories DROP COLUMN due_at");
+        if (colSet.has("done_at")) this.sql.exec("ALTER TABLE memories DROP COLUMN done_at");
+        this.sql.exec("CREATE INDEX IF NOT EXISTS mind_memories_valid_until ON memories(status, valid_until)");
+      });
+      const unindexed = this.sql.exec<{ id: string; text: string; subject: string | null }>("SELECT id, text, subject FROM memories WHERE text_norm IS NULL").toArray();
       if (unindexed.length) {
         this.ctx.storage.transactionSync(() => {
           for (const r of unindexed) {
-            this.sql.exec("UPDATE memories SET text_norm=? WHERE id=?", normalizeMemorySearchText(r.text), r.id);
+            this.sql.exec("UPDATE memories SET text_norm=? WHERE id=?", memorySearchNorm(r.text, r.subject), r.id);
           }
         });
       }
@@ -272,14 +271,16 @@ export class MindDO extends DurableObject<Env> {
     ownerMemories: MindMemoryRecord[];
   }> {
     await this.initialize();
+    const now = Date.now();
     const publicSelfMemories = this.sql.exec<MemoryRow>(
-      "SELECT * FROM memories WHERE status='active' AND visibility='public_self' AND trust IN ('owner_direct','joule_verified') ORDER BY updated_at DESC LIMIT 6",
+      "SELECT * FROM memories WHERE status='active' AND visibility='public_self' AND trust IN ('owner_direct','joule_verified') AND (valid_until IS NULL OR valid_until>?) ORDER BY updated_at DESC LIMIT 6",
+      now,
     ).toArray().map(toMemory);
     return {
       self: toSelf(this.sql.exec<SelfRow>("SELECT id, name, persona, updated_at FROM self_identity WHERE id='self'").toArray()[0]),
       owner: toOwner(this.sql.exec<OwnerRow>("SELECT id, summary, updated_at FROM owner_profile WHERE id='owner'").toArray()[0]),
       publicSelfMemories,
-      ownerMemories: this.collectOwnerSystemMemories(),
+      ownerMemories: this.collectOwnerSystemMemories(now),
     };
   }
 
@@ -368,8 +369,9 @@ export class MindDO extends DurableObject<Env> {
       this.sql.exec("UPDATE commitments SET person_id=? WHERE person_id=?", dst.id, src.id);
       const srcMems = this.sql.exec<MemoryRow>("SELECT * FROM memories WHERE subject_person_id=?", src.id).toArray();
       for (const m of srcMems) {
-        const dup = m.status === "active"
-          ? this.findActiveMemoryDuplicate({ domain: m.domain, visibility: m.visibility, subjectPersonId: dst.id, text: m.text }, m.id)
+        const isLive = m.status === "active" && (m.valid_until === null || m.valid_until > now);
+        const dup = isLive
+          ? this.findActiveMemoryDuplicate({ domain: m.domain, visibility: m.visibility, subjectPersonId: dst.id, text: m.text }, m.id, now)
           : undefined;
         if (dup) {
           if (m.author !== "extractor" && m.trust !== "external_unverified" && dup.author === "extractor") {
@@ -410,13 +412,14 @@ export class MindDO extends DurableObject<Env> {
   private findActiveMemoryDuplicate(
     scope: { domain: MindDomain; visibility: MindVisibility; subjectPersonId: string | null; text: string },
     excludeIds?: string | ReadonlySet<string>,
+    now = Date.now(),
   ): MemoryRow | undefined {
     const normKey = normalizeMemoryKey(scope.text);
     const subjKey = scope.subjectPersonId ?? "";
     const excluded = typeof excludeIds === "string" ? new Set([excludeIds]) : excludeIds;
     const rows = this.sql.exec<MemoryRow>(
-      "SELECT * FROM memories WHERE domain=? AND visibility=? AND COALESCE(subject_person_id,'')=? AND status='active'",
-      scope.domain, scope.visibility, subjKey,
+      "SELECT * FROM memories WHERE domain=? AND visibility=? AND COALESCE(subject_person_id,'')=? AND status='active' AND (valid_until IS NULL OR valid_until>?)",
+      scope.domain, scope.visibility, subjKey, now,
     ).toArray();
     return rows.find(r => !(excluded && excluded.has(r.id)) && normalizeMemoryKey(r.text) === normKey);
   }
@@ -425,21 +428,25 @@ export class MindDO extends DurableObject<Env> {
     domain: MindDomain;
     visibility: MindVisibility;
     trust: MindTrust;
-    kind?: string;
+    subject?: string | null;
     text: string;
     subjectPersonId?: string | null;
     sourceThread: string;
     author: string;
-    dueAt?: number | null;
+    validFrom?: number | null;
+    validUntil?: number | null;
     supersedesId?: string;
   }): Promise<MindMemoryRecord> {
     await this.initialize();
     const text = input.text.trim();
     if (!text) throw new Error("mind_empty_memory");
-    guardSecret(text);
-    const kind = normalizeMindKind(input.kind);
+    guardSecret(text, input.subject);
+    const subject = normalizeMindSubject(input.subject);
+    validateValidityWindow(input.validFrom, input.validUntil);
     const normKey = normalizeMemoryKey(text);
-    const subj = normalizeSubject(input.subjectPersonId);
+    const subj = normalizeSubjectPerson(input.subjectPersonId);
+    const validFrom = input.validFrom ?? null;
+    const validUntil = input.validUntil ?? null;
     const now = Date.now();
     const resolvedSupersedesId = input.supersedesId ? this.resolveIdByPrefix("memories", input.supersedesId, "active") : undefined;
     const row = this.ctx.storage.transactionSync(() => {
@@ -448,7 +455,7 @@ export class MindDO extends DurableObject<Env> {
         visibility: input.visibility,
         subjectPersonId: subj,
         text,
-      });
+      }, undefined, now);
       if (dup) {
         if (resolvedSupersedesId && resolvedSupersedesId !== dup.id) {
           const prev = this.sql.exec<MemoryRow>("SELECT * FROM memories WHERE id=? AND status='active'", resolvedSupersedesId).toArray()[0];
@@ -458,7 +465,21 @@ export class MindDO extends DurableObject<Env> {
           }
         }
         if (dup.author === "extractor" && input.author !== "extractor" && input.trust !== "external_unverified") {
-          this.sql.exec("UPDATE memories SET author=?,trust=?,kind=?,updated_at=? WHERE id=?", input.author, input.trust, kind, now, dup.id);
+          const nextSubject = input.subject !== undefined ? subject : (dup.subject ?? null);
+          const nextValidFrom = input.validFrom !== undefined ? validFrom : (dup.valid_from ?? null);
+          const nextValidUntil = input.validUntil !== undefined ? validUntil : (dup.valid_until ?? null);
+          validateValidityWindow(nextValidFrom, nextValidUntil);
+          this.sql.exec(
+            "UPDATE memories SET author=?,trust=?,subject=?,text_norm=?,valid_from=?,valid_until=?,updated_at=? WHERE id=?",
+            input.author, input.trust, nextSubject, memorySearchNorm(dup.text, nextSubject), nextValidFrom, nextValidUntil, now, dup.id,
+          );
+          const changedMeta =
+            nextSubject !== (dup.subject ?? null) ||
+            nextValidFrom !== (dup.valid_from ?? null) ||
+            nextValidUntil !== (dup.valid_until ?? null);
+          if (dup.visibility === "owner_private" && changedMeta) {
+            this.setProfileRebuildFlag(true);
+          }
         }
         return this.sql.exec<MemoryRow>("SELECT * FROM memories WHERE id=?", dup.id).one();
       }
@@ -480,8 +501,8 @@ export class MindDO extends DurableObject<Env> {
         }
       }
       this.sql.exec(
-        "INSERT INTO memories(id,domain,visibility,trust,kind,text,text_norm,subject_person_id,source_thread,author,due_at,done_at,status,forgotten_reason,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,NULL,'active',NULL,?,?)",
-        id, input.domain, input.visibility, input.trust, kind, text, normalizeMemorySearchText(text), subj, input.sourceThread, input.author, input.dueAt ?? null, now, now,
+        "INSERT INTO memories(id,domain,visibility,trust,subject,text,text_norm,subject_person_id,source_thread,author,valid_from,valid_until,status,forgotten_reason,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?, 'active',NULL,?,?)",
+        id, input.domain, input.visibility, input.trust, subject, text, memorySearchNorm(text, subject), subj, input.sourceThread, input.author, validFrom, validUntil, now, now,
       );
       return this.sql.exec<MemoryRow>("SELECT * FROM memories WHERE id=?", id).one();
     });
@@ -627,6 +648,7 @@ export class MindDO extends DurableObject<Env> {
   async searchMemories(opts: {
     query?: string;
     domain?: MindDomain;
+    subject?: string;
     visibility?: MindVisibility;
     personId?: string;
     includeExternalUnverified?: boolean;
@@ -634,13 +656,21 @@ export class MindDO extends DurableObject<Env> {
     limit?: number;
   } = {}): Promise<MindMemoryRecord[]> {
     await this.initialize();
-    const where = [
-      opts.includeHistory
-        ? "(status='active' OR (status='forgotten' AND forgotten_reason IN ('superseded','merged')))"
-        : "status='active'",
-    ];
+    const now = Date.now();
+    const where: string[] = [];
     const args: Array<string | number> = [];
+    if (opts.includeHistory) {
+      where.push("(status='active' OR (status='forgotten' AND forgotten_reason IN ('superseded','merged','expired')))");
+    } else {
+      where.push("status='active'");
+      where.push("(valid_until IS NULL OR valid_until>?)");
+      args.push(now);
+    }
     if (opts.domain) { where.push("domain=?"); args.push(opts.domain); }
+    if (opts.subject?.trim()) {
+      where.push("instr(lower(COALESCE(subject,'')), ?) > 0");
+      args.push(normalizeMemorySearchText(opts.subject));
+    }
     if (opts.visibility) { where.push("visibility=?"); args.push(opts.visibility); }
     if (opts.personId) { where.push("subject_person_id=?"); args.push(opts.personId); }
     const matchedPeople = !opts.personId && opts.query?.trim() ? this.findMatchingPersonMap(opts.query) : undefined;
@@ -658,38 +688,56 @@ export class MindDO extends DurableObject<Env> {
     return this.queryScoredMemories(where, args, opts.query, opts.limit, matchedPeople);
   }
 
-  async searchExternalMemories(opts: { channel: "qq" | "email"; senderId: string; query?: string; domain?: MindDomain; limit?: number }): Promise<MindMemoryRecord[]> {
+  async searchExternalMemories(opts: { channel: "qq" | "email"; senderId: string; query?: string; domain?: MindDomain; subject?: string; limit?: number }): Promise<MindMemoryRecord[]> {
     await this.initialize();
+    const now = Date.now();
     const person = opts.senderId ? await this.findPersonByIdentity(opts.channel, opts.senderId) : undefined;
     const where = [
       "status='active'",
+      "(valid_until IS NULL OR valid_until>?)",
       "(visibility='public_self' OR (visibility='shared_with_person' AND subject_person_id=?))",
     ];
-    const args: Array<string | number> = [person?.id ?? ""];
+    const args: Array<string | number> = [now, person?.id ?? ""];
     if (opts.domain) { where.push("domain=?"); args.push(opts.domain); }
+    if (opts.subject?.trim()) {
+      where.push("instr(lower(COALESCE(subject,'')), ?) > 0");
+      args.push(normalizeMemorySearchText(opts.subject));
+    }
     return this.queryScoredMemories(where, args, opts.query, opts.limit);
   }
 
   async listMemories(opts: {
     query?: string;
     domain?: MindDomain;
+    subject?: string;
     visibility?: MindVisibility;
-    kind?: string;
     status?: "active" | "forgotten" | "done" | "all";
     page?: number;
     limit?: number;
   } = {}): Promise<{ items: MindMemoryRecord[]; total: number; page: number; limit: number }> {
     await this.initialize();
+    const now = Date.now();
     const where: string[] = [], args: Array<string | number> = [];
-    if (opts.status && opts.status !== "all") { where.push("status=?"); args.push(opts.status); }
-    else if (!opts.status) where.push("status='active'");
+    if (!opts.status || opts.status === "active") {
+      where.push("status='active' AND (valid_until IS NULL OR valid_until>?)");
+      args.push(now);
+    } else if (opts.status === "forgotten") {
+      where.push("(status='forgotten' OR (status='active' AND valid_until IS NOT NULL AND valid_until<=?))");
+      args.push(now);
+    } else if (opts.status !== "all") {
+      where.push("status=?");
+      args.push(opts.status);
+    }
     if (opts.domain) { where.push("domain=?"); args.push(opts.domain); }
+    if (opts.subject?.trim()) {
+      where.push("instr(lower(COALESCE(subject,'')), ?) > 0");
+      args.push(normalizeMemorySearchText(opts.subject));
+    }
     if (opts.visibility) { where.push("visibility=?"); args.push(opts.visibility); }
-    if (opts.kind) { where.push("kind=?"); args.push(opts.kind); }
     const q = (opts.query ?? "").trim();
     for (const kw of q ? segmentQueryTokens(q, 6).map(t => t.term) : []) {
       where.push(
-        "(instr(COALESCE(text_norm, lower(text)), ?) > 0 OR instr(lower(kind), ?) > 0 OR instr(lower(domain), ?) > 0 OR instr(lower(author), ?) > 0 OR subject_person_id IN (SELECT id FROM people WHERE instr(lower(display_name), ?) > 0))",
+        "(instr(COALESCE(text_norm, lower(text)), ?) > 0 OR instr(lower(COALESCE(subject,'')), ?) > 0 OR instr(lower(domain), ?) > 0 OR instr(lower(author), ?) > 0 OR subject_person_id IN (SELECT id FROM people WHERE instr(lower(display_name), ?) > 0))",
       );
       args.push(kw, kw, kw, kw, kw);
     }
@@ -702,7 +750,18 @@ export class MindDO extends DurableObject<Env> {
     return { items, total, page, limit };
   }
 
-  async updateMemory(id: string, patch: { text?: string; domain?: MindDomain; visibility?: MindVisibility; kind?: string; subjectPersonId?: string | null }): Promise<MindMemoryRecord | undefined> {
+  async updateMemory(
+    id: string,
+    patch: {
+      text?: string;
+      domain?: MindDomain;
+      visibility?: MindVisibility;
+      subject?: string | null;
+      subjectPersonId?: string | null;
+      validFrom?: number | null;
+      validUntil?: number | null;
+    },
+  ): Promise<MindMemoryRecord | undefined> {
     await this.initialize();
     const resolvedId = this.resolveIdByPrefix("memories", id, "active");
     if (!resolvedId) return undefined;
@@ -711,8 +770,11 @@ export class MindDO extends DurableObject<Env> {
       if (!trimmed) throw new Error("mind_empty_memory");
       guardSecret(trimmed);
     }
-    if (patch.kind !== undefined) guardSecret(patch.kind);
+    if (patch.subject) guardSecret(patch.subject);
+    const nextSubjectPatch = patch.subject !== undefined ? normalizeMindSubject(patch.subject) : undefined;
     if (patch.subjectPersonId) guardSecret(patch.subjectPersonId);
+    validateTimestampMs(patch.validFrom, "mind_invalid_validity_window");
+    validateTimestampMs(patch.validUntil, "mind_invalid_validity_window");
     const now = Date.now();
     const row = this.ctx.storage.transactionSync(() => {
       const cur = this.sql.exec<MemoryRow>("SELECT * FROM memories WHERE id=?", resolvedId).toArray()[0];
@@ -722,22 +784,34 @@ export class MindDO extends DurableObject<Env> {
       guardSecret(nextText);
       const nextDomain = patch.domain ?? cur.domain;
       const nextVisibility = patch.visibility ?? cur.visibility;
-      const nextSubject = patch.subjectPersonId !== undefined ? normalizeSubject(patch.subjectPersonId) : normalizeSubject(cur.subject_person_id);
-      if (cur.status === "active" && this.findActiveMemoryDuplicate({
+      const nextSubjectLabel = nextSubjectPatch !== undefined ? nextSubjectPatch : (cur.subject ?? null);
+      const nextSubjectPerson = patch.subjectPersonId !== undefined ? normalizeSubjectPerson(patch.subjectPersonId) : normalizeSubjectPerson(cur.subject_person_id);
+      const nextValidFrom = patch.validFrom !== undefined ? patch.validFrom : (cur.valid_from ?? null);
+      const nextValidUntil = patch.validUntil !== undefined ? patch.validUntil : (cur.valid_until ?? null);
+      validateValidityWindow(nextValidFrom, nextValidUntil);
+      if (cur.status === "active" && (nextValidUntil === null || nextValidUntil > now) && this.findActiveMemoryDuplicate({
         domain: nextDomain,
         visibility: nextVisibility,
-        subjectPersonId: nextSubject,
+        subjectPersonId: nextSubjectPerson,
         text: nextText,
-      }, cur.id)) {
+      }, cur.id, now)) {
         throw new Error("mind_memory_conflict");
       }
       const sets: string[] = ["text=?", "text_norm=?", "updated_at=?", "author=CASE WHEN author='extractor' THEN 'dashboard' ELSE author END"];
-      const args: Array<string | number | null> = [nextText, normalizeMemorySearchText(nextText), now];
+      const args: Array<string | number | null> = [nextText, memorySearchNorm(nextText, nextSubjectLabel), now];
       if (patch.domain !== undefined) { sets.push("domain=?"); args.push(nextDomain); }
       if (patch.visibility !== undefined) { sets.push("visibility=?"); args.push(nextVisibility); }
-      if (patch.kind !== undefined) { sets.push("kind=?"); args.push(normalizeMindKind(patch.kind)); }
-      if (patch.subjectPersonId !== undefined) { sets.push("subject_person_id=?"); args.push(nextSubject); }
-      if (cur.status === "active" && (cur.visibility === "owner_private" || nextVisibility === "owner_private") && (nextText !== cur.text || nextVisibility !== cur.visibility)) {
+      if (patch.subject !== undefined) { sets.push("subject=?"); args.push(nextSubjectLabel); }
+      if (patch.subjectPersonId !== undefined) { sets.push("subject_person_id=?"); args.push(nextSubjectPerson); }
+      if (patch.validFrom !== undefined) { sets.push("valid_from=?"); args.push(nextValidFrom); }
+      if (patch.validUntil !== undefined) { sets.push("valid_until=?"); args.push(nextValidUntil); }
+      const changedOwnerContent =
+        nextText !== cur.text ||
+        nextVisibility !== cur.visibility ||
+        nextSubjectLabel !== (cur.subject ?? null) ||
+        nextValidFrom !== (cur.valid_from ?? null) ||
+        nextValidUntil !== (cur.valid_until ?? null);
+      if (cur.status === "active" && (cur.visibility === "owner_private" || nextVisibility === "owner_private") && changedOwnerContent) {
         this.setProfileRebuildFlag(true);
       }
       return this.sql.exec<MemoryRow>(`UPDATE memories SET ${sets.join(", ")} WHERE id=? RETURNING *`, ...args, resolvedId).toArray()[0];
@@ -756,26 +830,50 @@ export class MindDO extends DurableObject<Env> {
       if (this.findActiveMemoryDuplicate({
         domain: cur.domain,
         visibility: cur.visibility,
-        subjectPersonId: normalizeSubject(cur.subject_person_id),
+        subjectPersonId: normalizeSubjectPerson(cur.subject_person_id),
         text: cur.text,
-      }, cur.id)) {
+      }, cur.id, now)) {
         throw new Error("mind_memory_conflict");
       }
       return this.sql.exec<MemoryRow>(
-        "UPDATE memories SET status='active',forgotten_reason=NULL,updated_at=?,author=CASE WHEN author='extractor' THEN 'dashboard' ELSE author END WHERE id=? AND status='forgotten' RETURNING *",
-        now, resolvedId,
+        "UPDATE memories SET status='active',forgotten_reason=NULL,valid_until=CASE WHEN valid_until IS NOT NULL AND valid_until<=? THEN NULL ELSE valid_until END,updated_at=?,author=CASE WHEN author='extractor' THEN 'dashboard' ELSE author END WHERE id=? AND status='forgotten' RETURNING *",
+        now, now, resolvedId,
       ).toArray()[0];
     });
     return row ? toMemory(row) : undefined;
   }
 
+  async expireMemories(now = Date.now()): Promise<{ expired: number }> {
+    await this.initialize();
+    let expired = 0;
+    this.ctx.storage.transactionSync(() => {
+      const rows = this.sql.exec<{ id: string; visibility: MindVisibility }>(
+        "SELECT id, visibility FROM memories WHERE status='active' AND valid_until IS NOT NULL AND valid_until<=?",
+        now,
+      ).toArray();
+      if (!rows.length) return;
+      let touchedOwnerPrivate = false;
+      for (const r of rows) {
+        this.sql.exec(
+          "UPDATE memories SET status='forgotten',forgotten_reason='expired',updated_at=? WHERE id=? AND status='active'",
+          now, r.id,
+        );
+        expired++;
+        if (r.visibility === "owner_private") touchedOwnerPrivate = true;
+      }
+      if (touchedOwnerPrivate) this.setProfileRebuildFlag(true);
+    });
+    return { expired };
+  }
+
   async dedupMemories(): Promise<{ dedup: number }> {
     await this.initialize();
+    const now = Date.now();
     const rows = this.sql.exec<MemoryRow>(
-      "SELECT * FROM memories WHERE status='active' ORDER BY CASE WHEN trust='external_unverified' THEN 2 WHEN author='extractor' THEN 1 ELSE 0 END, created_at ASC, id ASC",
+      "SELECT * FROM memories WHERE status='active' AND (valid_until IS NULL OR valid_until>?) ORDER BY CASE WHEN trust='external_unverified' THEN 2 WHEN author='extractor' THEN 1 ELSE 0 END, created_at ASC, id ASC",
+      now,
     ).toArray();
     const seen = new Set<string>();
-    const now = Date.now();
     let dedup = 0;
     this.ctx.storage.transactionSync(() => {
       for (const r of rows) {
@@ -790,10 +888,11 @@ export class MindDO extends DurableObject<Env> {
 
   async activeMemoriesForConsolidation(limit = 2000): Promise<MindMemoryRecord[]> {
     await this.initialize();
+    const now = Date.now();
     const cap = Math.min(5000, Math.max(1, Math.trunc(limit)));
     return this.sql.exec<MemoryRow>(
-      "SELECT * FROM memories WHERE status='active' AND trust!='external_unverified' ORDER BY updated_at DESC, created_at DESC, id ASC LIMIT ?",
-      cap,
+      "SELECT * FROM memories WHERE status='active' AND trust!='external_unverified' AND (valid_until IS NULL OR valid_until>?) ORDER BY updated_at DESC, created_at DESC, id ASC LIMIT ?",
+      now, cap,
     ).toArray().map(toMemory);
   }
 
@@ -822,14 +921,15 @@ export class MindDO extends DurableObject<Env> {
           continue;
         }
         const keep = this.sql.exec<MemoryRow>(
-          "SELECT * FROM memories WHERE id=? AND status='active' AND trust!='external_unverified'",
-          action.keepId,
+          "SELECT * FROM memories WHERE id=? AND status='active' AND trust!='external_unverified' AND (valid_until IS NULL OR valid_until>?)",
+          action.keepId, now,
         ).toArray()[0];
         if (!keep) {
           skipped += uniqueDropIds.length;
           continue;
         }
-        const keepSubject = normalizeSubject(keep.subject_person_id);
+        const keepSubject = normalizeSubjectPerson(keep.subject_person_id);
+        const keepSubjectLabel = normalizeMemorySearchText(keep.subject ?? "");
         let mergedText: string | undefined;
         if (action.op === "merge") {
           mergedText = action.mergedText.trim();
@@ -842,7 +942,7 @@ export class MindDO extends DurableObject<Env> {
             visibility: keep.visibility,
             subjectPersonId: keepSubject,
             text: mergedText,
-          }, new Set([keep.id, ...uniqueDropIds]))) {
+          }, new Set([keep.id, ...uniqueDropIds]), now)) {
             skipped += uniqueDropIds.length;
             continue;
           }
@@ -855,15 +955,19 @@ export class MindDO extends DurableObject<Env> {
             break;
           }
           const drop = this.sql.exec<MemoryRow>(
-            "SELECT * FROM memories WHERE id=? AND status='active'",
-            dropId,
+            "SELECT * FROM memories WHERE id=? AND status='active' AND (valid_until IS NULL OR valid_until>?)",
+            dropId, now,
           ).toArray()[0];
+          const sameSubject = normalizeMemorySearchText(drop?.subject ?? "") === keepSubjectLabel;
+          const sameValidity = (drop?.valid_from ?? null) === (keep.valid_from ?? null) && (drop?.valid_until ?? null) === (keep.valid_until ?? null);
           if (
             !drop ||
             drop.trust === "external_unverified" ||
             drop.domain !== keep.domain ||
             drop.visibility !== keep.visibility ||
-            normalizeSubject(drop.subject_person_id) !== keepSubject ||
+            normalizeSubjectPerson(drop.subject_person_id) !== keepSubject ||
+            !sameSubject ||
+            ((action.op === "duplicate" || action.op === "merge") && !sameValidity) ||
             drop.author !== "extractor" ||
             (action.op === "supersede" && keep.updated_at < drop.updated_at)
           ) {
@@ -880,7 +984,7 @@ export class MindDO extends DurableObject<Env> {
         if (action.op === "merge" && mergedText) {
           this.sql.exec(
             "UPDATE memories SET text=?,text_norm=?,updated_at=? WHERE id=? AND status='active'",
-            mergedText, normalizeMemorySearchText(mergedText), now, keep.id,
+            mergedText, memorySearchNorm(mergedText, keep.subject), now, keep.id,
           );
           if (keep.visibility === "owner_private") touchedOwnerPrivate = true;
         }
@@ -911,10 +1015,11 @@ export class MindDO extends DurableObject<Env> {
 
   async recentMemoriesForProfile(limit = 200): Promise<MindMemoryRecord[]> {
     await this.initialize();
+    const now = Date.now();
     const cap = Math.min(200, Math.max(1, limit));
     return this.sql.exec<MemoryRow>(
-      "SELECT * FROM memories WHERE status='active' AND visibility='owner_private' AND trust!='external_unverified' ORDER BY CASE kind WHEN 'rule' THEN 0 WHEN 'preference' THEN 1 WHEN 'fact' THEN 2 ELSE 3 END, updated_at DESC LIMIT ?",
-      cap,
+      "SELECT * FROM memories WHERE status='active' AND visibility='owner_private' AND trust!='external_unverified' AND (valid_until IS NULL OR valid_until>?) ORDER BY CASE WHEN author!='extractor' THEN 0 ELSE 1 END, updated_at DESC LIMIT ?",
+      now, cap,
     ).toArray().map(toMemory);
   }
 
@@ -922,12 +1027,14 @@ export class MindDO extends DurableObject<Env> {
     await this.initialize();
     const resolvedId = this.resolveIdByPrefix("memories", id, "active");
     if (!resolvedId) return false;
+    const now = Date.now();
     return this.ctx.storage.transactionSync(() => {
       const cur = this.sql.exec<MemoryRow>("SELECT * FROM memories WHERE id=? AND status='active'", resolvedId).toArray()[0];
       if (!cur) return false;
+      const reason: MindForgottenReason = cur.valid_until != null && cur.valid_until <= now ? "expired" : "manual";
       const res = this.sql.exec(
-        "UPDATE memories SET status='forgotten',forgotten_reason='manual',updated_at=? WHERE id=? AND status='active'",
-        Date.now(), resolvedId,
+        "UPDATE memories SET status='forgotten',forgotten_reason=?,updated_at=? WHERE id=? AND status='active'",
+        reason, now, resolvedId,
       );
       if (res.rowsWritten > 0 && cur.visibility === "owner_private") {
         this.setProfileRebuildFlag(true);
@@ -943,7 +1050,7 @@ export class MindDO extends DurableObject<Env> {
     validateDueAt(input.dueAt);
     guardSecret(title, detail);
     const thread = input.thread ?? "owner";
-    const personId = normalizeSubject(input.personId);
+    const personId = normalizeSubjectPerson(input.personId);
     const normTitle = normalizeMemoryKey(title);
     const now = Date.now();
 
@@ -1105,28 +1212,17 @@ export class MindDO extends DurableObject<Env> {
     return row ? toInbox(row) : undefined;
   }
 
-  private collectOwnerSystemMemories(): MindMemoryRecord[] {
-    const byId = new Map<string, MindMemoryRecord>();
-    const putAll = (items: readonly MindMemoryRecord[]) => {
-      for (const item of items) if (!byId.has(item.id)) byId.set(item.id, item);
-    };
-
-    const standing = this.sql.exec<MemoryRow>(
-      "SELECT * FROM memories WHERE status='active' AND visibility='owner_private' AND trust!='external_unverified' AND (kind='rule' OR (kind='preference' AND author!='extractor')) ORDER BY CASE WHEN author!='extractor' THEN 0 ELSE 1 END, updated_at DESC LIMIT 16",
+  private collectOwnerSystemMemories(now = Date.now()): MindMemoryRecord[] {
+    return this.sql.exec<MemoryRow>(
+      "SELECT * FROM memories WHERE status='active' AND visibility='owner_private' AND trust!='external_unverified' AND (valid_until IS NULL OR valid_until>?) ORDER BY updated_at DESC LIMIT 20",
+      now,
     ).toArray().map(toMemory);
-    putAll(standing);
-
-    const recentSemantic = this.sql.exec<MemoryRow>(
-      "SELECT * FROM memories WHERE status='active' AND visibility='owner_private' AND trust!='external_unverified' AND kind!='episode' ORDER BY updated_at DESC LIMIT 20",
-    ).toArray().map(toMemory);
-    putAll(recentSemantic);
-
-    return [...byId.values()];
   }
 
   async projectContext(audience: ProjectionAudience): Promise<MindProjection> {
     await this.initialize();
     if (audience.kind === "external") {
+      const now = Date.now();
       let personId = audience.personId;
       let person: PersonRecord | undefined;
       if (!personId && audience.senderId) {
@@ -1138,8 +1234,8 @@ export class MindDO extends DurableObject<Env> {
       }
       const memories = personId
         ? this.sql.exec<MemoryRow>(
-            "SELECT * FROM memories WHERE status='active' AND visibility='shared_with_person' AND subject_person_id=? ORDER BY CASE WHEN kind IN ('rule','preference') THEN 0 ELSE 1 END, updated_at DESC LIMIT 40",
-            personId,
+            "SELECT * FROM memories WHERE status='active' AND visibility='shared_with_person' AND subject_person_id=? AND (valid_until IS NULL OR valid_until>?) ORDER BY CASE WHEN trust!='external_unverified' THEN 0 ELSE 1 END, updated_at DESC LIMIT 40",
+            personId, now,
           ).toArray().map(toMemory)
         : [];
       return buildProjection({ memories, commitments: [], inbox: [], person }, { ...audience, personId });
@@ -1151,14 +1247,16 @@ export class MindDO extends DurableObject<Env> {
 
   async privacyGuardSnapshot(opts: { channel: "qq" | "email"; senderId: string; sourceThread: string }): Promise<OutboundPrivacySnapshot> {
     await this.initialize();
+    const now = Date.now();
     const owner = await this.getOwnerProfile();
     const commitments = await this.listCommitments("active");
     const inbox = await this.listInbox("unread");
     const ownerPrivateMemories = this.sql.exec<{ text: string }>(
-      "SELECT text FROM memories WHERE status='active' AND visibility='owner_private' ORDER BY CASE WHEN kind='rule' THEN 0 WHEN kind='preference' AND author!='extractor' THEN 1 ELSE 2 END, updated_at DESC LIMIT 40",
+      "SELECT text FROM memories WHERE status='active' AND visibility='owner_private' ORDER BY updated_at DESC LIMIT 40",
     ).toArray().map(r => r.text);
     const publicSelfMemories = this.sql.exec<{ text: string }>(
-      "SELECT text FROM memories WHERE status='active' AND visibility='public_self' AND trust IN ('owner_direct','joule_verified') ORDER BY updated_at DESC LIMIT 10",
+      "SELECT text FROM memories WHERE status='active' AND visibility='public_self' AND trust IN ('owner_direct','joule_verified') AND (valid_until IS NULL OR valid_until>?) ORDER BY updated_at DESC LIMIT 10",
+      now,
     ).toArray().map(r => r.text);
     const person = opts.senderId ? await this.findPersonByIdentity(opts.channel, opts.senderId) : undefined;
     let allowedPersonSummary: string | undefined;
@@ -1168,8 +1266,8 @@ export class MindDO extends DurableObject<Env> {
       const head = `${person.displayName}${person.relationship ? `（${person.relationship}）` : ""}`;
       allowedPersonSummary = cleanNotes ? `${head}：${cleanNotes}` : head;
       allowedPersonMemories = this.sql.exec<MemoryRow>(
-        "SELECT * FROM memories WHERE status='active' AND visibility='shared_with_person' AND subject_person_id=? ORDER BY updated_at DESC LIMIT 16",
-        person.id,
+        "SELECT * FROM memories WHERE status='active' AND visibility='shared_with_person' AND subject_person_id=? AND (valid_until IS NULL OR valid_until>?) ORDER BY updated_at DESC LIMIT 16",
+        person.id, now,
       ).toArray()
         .filter(r => r.trust === "owner_direct" || r.trust === "joule_verified" || r.source_thread === opts.sourceThread)
         .slice(0, 12)
@@ -1264,26 +1362,22 @@ export class MindDO extends DurableObject<Env> {
 
   async overview(): Promise<MindOverviewReport> {
     await this.initialize();
-    const scalar = (sql: string) => this.sql.exec<{ n: number }>(sql).one().n;
+    const now = Date.now();
+    const scalar = (sql: string, ...args: Array<string | number>) => this.sql.exec<{ n: number }>(sql, ...args).one().n;
     const byDomain = Object.fromEntries(MIND_DOMAINS.map(d => [d, 0])) as Record<MindDomain, number>;
-    for (const r of this.sql.exec<{ domain: string; n: number }>("SELECT domain, COUNT(*) AS n FROM memories WHERE status='active' GROUP BY domain").toArray()) {
+    for (const r of this.sql.exec<{ domain: string; n: number }>("SELECT domain, COUNT(*) AS n FROM memories WHERE status='active' AND (valid_until IS NULL OR valid_until>?) GROUP BY domain", now).toArray()) {
       if (r.domain in byDomain) byDomain[r.domain as MindDomain] = r.n;
     }
     const byVisibility = Object.fromEntries(MIND_VISIBILITIES.map(v => [v, 0])) as Record<MindVisibility, number>;
-    for (const r of this.sql.exec<{ visibility: string; n: number }>("SELECT visibility, COUNT(*) AS n FROM memories WHERE status='active' GROUP BY visibility").toArray()) {
+    for (const r of this.sql.exec<{ visibility: string; n: number }>("SELECT visibility, COUNT(*) AS n FROM memories WHERE status='active' AND (valid_until IS NULL OR valid_until>?) GROUP BY visibility", now).toArray()) {
       if (r.visibility in byVisibility) byVisibility[r.visibility as MindVisibility] = r.n;
-    }
-    const byKind = Object.fromEntries(MIND_MEMORY_KINDS.map(k => [k, 0])) as Record<MindMemoryKind, number>;
-    for (const r of this.sql.exec<{ kind: string; n: number }>("SELECT kind, COUNT(*) AS n FROM memories WHERE status='active' GROUP BY kind").toArray()) {
-      const norm = normalizeMindKind(r.kind);
-      byKind[norm] = (byKind[norm] ?? 0) + r.n;
     }
     return {
       self: await this.getSelf(),
       owner: await this.getOwnerProfile(),
       counts: {
         people: scalar("SELECT COUNT(*) n FROM people"),
-        memories: scalar("SELECT COUNT(*) n FROM memories WHERE status='active'"),
+        memories: scalar("SELECT COUNT(*) n FROM memories WHERE status='active' AND (valid_until IS NULL OR valid_until>?)", now),
         commitmentsActive: scalar("SELECT COUNT(*) n FROM commitments WHERE status='active'"),
         inboxUnread: scalar("SELECT COUNT(*) n FROM external_inbox WHERE status='unread'"),
         proposalsPending: scalar("SELECT COUNT(*) n FROM action_proposals WHERE status='pending'"),
@@ -1291,7 +1385,6 @@ export class MindDO extends DurableObject<Env> {
       },
       byDomain,
       byVisibility,
-      byKind,
     };
   }
 }

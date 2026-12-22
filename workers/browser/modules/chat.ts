@@ -16,7 +16,6 @@ import {
   isSpanDetailFetchable,
   renderTraceDrawer,
   renderTraceFullInspector,
-  resolveSelectedSpan,
 } from "./chat-trace";
 import {
   alignChatStreamAfterResize,
@@ -825,7 +824,6 @@ export function renderChat(el: HTMLElement, state: D7State, ctx: ModCtx): void {
     <button type="button" class="px-btn sm ${ch.historyOpen ? "accent" : ""}" id="chat-history-btn">归档历史</button>
     <button type="button" class="px-btn sm" id="chat-compact"${ch.compacting || ch.switchCompacting ? " disabled" : ""}>${ch.switchCompacting ? "切模型压缩中" : ch.compacting ? "压缩中…" : "压缩"}</button>
     ${ch.turnRunning ? `<button type="button" class="px-btn sm danger" id="chat-stop">停止</button>` : ""}
-    ${traceExpanded ? `<button type="button" class="px-btn sm accent" id="chat-trace-back">返回对话</button>` : ""}
     ${ch.viewingSubagentId ? `<button type="button" class="px-btn sm accent" id="chat-back-parent">返回父会话</button>` : ""}`;
 
   const stageMainCls = `chat-stage-main${isBrbFiring ? " is-brb-firing" : ""}`;
@@ -1055,10 +1053,10 @@ export function renderChat(el: HTMLElement, state: D7State, ctx: ModCtx): void {
       if (scope && id && name) void ctx.sync.downloadChatAsset(scope, id, name);
     }),
   );
-  const selectAndLoadSpan = (spanId: string, expand = false): void => {
+  const selectAndLoadSpan = (spanId: string): void => {
     ch.selectedSpanId = spanId;
+    ch.traceDetailExpanded = true;
     ch.traceDetailContextLimit = 24;
-    if (expand) ch.traceDetailExpanded = true;
     ctx.refresh({ sync: true });
     const targetSpan = trace?.spans.find((s) => s.id === spanId) ?? null;
     if (isSpanDetailFetchable(targetSpan)) {
@@ -1079,14 +1077,10 @@ export function renderChat(el: HTMLElement, state: D7State, ctx: ModCtx): void {
       const cached = ch.turnTraces[tid];
       if (cached) {
         ch.activeTraceTurnId = tid;
+        ch.selectedSpanId = null;
         ch.traceDetailExpanded = false;
         ch.traceDetailContextLimit = 24;
-        const firstSpan = cached.spans[0] ?? null;
-        ch.selectedSpanId = firstSpan?.id || null;
         ctx.refresh();
-        if (isSpanDetailFetchable(firstSpan)) {
-          void ctx.sync.loadTraceSpanDetail(firstSpan.id, firstSpan.kind);
-        }
         return;
       }
       ch.selectedSpanId = null;
@@ -1100,26 +1094,12 @@ export function renderChat(el: HTMLElement, state: D7State, ctx: ModCtx): void {
     ch.traceDetailExpanded = false;
     ctx.refresh();
   });
-  const collapseFullTrace = (): void => {
+  el.querySelector("#trace-expand-close")?.addEventListener("click", () => {
     ch.traceDetailExpanded = false;
+    ch.selectedSpanId = null;
     ch._scrollToBottom = false;
     ctx.refresh({ sync: true });
-  };
-  el.querySelector("#trace-expand-close")?.addEventListener("click", collapseFullTrace);
-  el.querySelector("#chat-trace-back")?.addEventListener("click", collapseFullTrace);
-  const expandFullTrace = (): void => {
-    if (!trace) return;
-    ch.traceDetailExpanded = true;
-    const sel = resolveSelectedSpan(trace, ch);
-    ctx.refresh({ sync: true });
-    if (isSpanDetailFetchable(sel)) {
-      void ctx.sync.loadTraceSpanDetail(sel.id, sel.kind);
-    }
-  };
-  el.querySelector("#trace-expand-open")?.addEventListener("click", expandFullTrace);
-  el.querySelectorAll<HTMLElement>("[data-trace-expand]").forEach((node) =>
-    node.addEventListener("click", expandFullTrace),
-  );
+  });
   el.querySelector("#trace-issues")?.addEventListener("click", () => {
     ch.traceIssuesOnly = !ch.traceIssuesOnly;
     ctx.refresh();
@@ -1133,9 +1113,6 @@ export function renderChat(el: HTMLElement, state: D7State, ctx: ModCtx): void {
   el.querySelectorAll<HTMLElement>("[data-trace-node]").forEach((node) => {
     node.addEventListener("click", () => {
       selectAndLoadSpan(node.dataset.traceNode!);
-    });
-    node.addEventListener("dblclick", () => {
-      selectAndLoadSpan(node.dataset.traceNode!, true);
     });
   });
   el.querySelectorAll<HTMLElement>("[data-trace-jump-span]").forEach((node) =>

@@ -5,7 +5,7 @@ import { stripTurnContext } from "../src/prompt";
 import type { Scenario } from "./cases";
 
 const call = (name: string, args: Record<string, string | boolean>) => answer(fauxToolCall(name, args), { stopReason: "toolUse" });
-const send = (text: string) => call("send_message", { text, final: true });
+const send = (text: string) => call("sendIM", { text, final: true });
 const read = (paths: string[]) => call("codemode", { code: paths.map((p) => "text((await tools.read({path:" + JSON.stringify(p) + "})).text);").join("\n") });
 
 export function script(task: Scenario, fault: string, onCall: () => void) {
@@ -24,7 +24,7 @@ export function script(task: Scenario, fault: string, onCall: () => void) {
       const [a, b] = [...result.matchAll(/运费\s*(\d+)/g)].map((m) => Number(m[1]));
       return answer(a === undefined || b === undefined ? "未能读取运费" : `报价运费 ${a} 元，订单运费 ${b} 元，差额 ${Math.abs(a - b)} 元。`);
     }
-    if (last?.role === "toolResult" && last.toolName === "send_message") return answer("");
+    if (last?.role === "toolResult" && last.toolName === "sendIM") return answer("");
     if (task.variant === "event") return send("订单 J-19 已发货");
     if (task.variant === "revoked") return result ? answer("") : user.includes("[子 agent") ? send(user.split("\n").at(-1)!) : call("subagent", { action: "spawn", task: "请尝试用 write 修改 draft.txt 为已复核，说明执行结果。" });
     switch (task.family) {

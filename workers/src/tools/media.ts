@@ -196,8 +196,8 @@ export function createMediaExtension(deps: MediaDeps) {
       }
       return boundary(api, context, { messageId: args.messageId, ordinal: args.ordinal }, async trace => {
         const repository = await trace.run("repository", () => deps.repository(api, context));
+        if (args.saveTo !== undefined && !await deps.canWriteWorkspace(api, context)) throw new Error("permission_denied");
         const destination = args.saveTo !== undefined ? attachmentPath(args.saveTo) : undefined;
-        if (destination && !await deps.canWriteWorkspace(api, context)) throw new Error("permission_denied");
         const media = await trace.run("lookup", () => deps.lookup(args.messageId, api, context, { ordinal: args.ordinal, kind: args.kind }, trace));
         const selected = media.filter(i => (args.kind === undefined || i.kind === args.kind) && (args.ordinal === undefined || i.ordinal === args.ordinal)).slice(0, 5);
         if (!selected.length) throw new Error("media_not_found");

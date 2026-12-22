@@ -175,10 +175,11 @@ export function convertMcpResult(input: unknown, outputSchema: ReturnType<typeof
 }
 export const MCP_RESULT_INSTRUCTIONS = "远端 MCP 及 mcp_resources_* 返回 { content, structuredContent?, isError? }：结构化字段读 result.structuredContent；content 的 text 块用 text(block.text)，image 块必须用 image(block) 展示（禁打图片 Base64，勿仅凭 frameId 假定已见截图）。";
 export function cuaMcpInstructions(delegated: boolean): string {
-  const base = "Cua 设备工具按已启用清单开放：先用 list_spaces 取完整设备 ID；list_tools(service='driver') 查 Driver 参数；桌面支持 space_bash（最长 50 秒）、space_job、space_write 与 call_tool(service='driver')（返回图片会自动保存并给出 structuredContent.imagePath / imagePaths，可用于 sendIM.attachments / generate_image.images / read）；Android 仅支持 list_spaces、list_tools(service='driver') 与 call_tool(service='driver')；";
+  const base = "Cua 设备工具按已启用清单开放：先用 list_spaces 取完整设备 ID；list_tools(service='driver') 查 Driver 参数；桌面支持 space_bash（最长 50 秒）、space_job、space_write 与 call_tool(service='driver')（返回图片会自动保存并给出 structuredContent.imagePath / imagePaths，可用于 sendIM.attachments / generate_image.images / read）；Android 仅支持 list_spaces、list_tools(service='driver') 与 call_tool(service='driver')。" +
+    "Android GUI 操作规范：(1) 严禁在同一 codemode 脚本里把会切换页面的动作（如 android_press_back、点击进入新页或切 Tab）与下一步点击或写死坐标的 android_tap 串在一起盲点；切换页面后可在同一脚本内顺带调 android_get_screen_state 读新画面再结束本轮，按新画面决策下一步；(2) 优先用 android_find_nodes / android_click_node 或 android_get_screen_state(annotate:true) 标注截图定位目标，不凭猜测点坐标；(3) 向用户发图或以截图作证前，必须紧接在最终画面调用 android_get_screen_state(include_screenshot:true) 获取最新截图，并用 image(block) 亲眼确认目标文字/数字就在当前可见画面内，再发送该次返回的最新 imagePath（r2://.tmp/...，经 sendIM.attachments 发送），勿把 include_screenshot:false 读到的屏幕外 WebView 文本当可见证据，也勿复发旧轮次残留的图片或临时路径。";
   return delegated
     ? base + "涉及删除/改写文件、读写剪贴板等高敏操作且未经任务明确授权时，应暂停并回报父会话由主人确认；非主人会话的敏感操作需管理员在线审批。"
-    : base + "主人会话免管理台审批，但执行删除/改写文件、读写剪贴板等高敏操作前应先在会话内向主人确认；非主人会话的敏感操作需管理员在线审批。";
+    : base + "需要多步翻找或截图核验的设备 GUI 任务，主会话首轮应直接调用 subagent(action='spawn') 委派子 agent 执行（可直接在 task 中写明设备 ID 与目标，由子 agent 完成翻找核验并回报最新 structuredContent.imagePath / imagePaths 与结果，父会话再通过 sendIM.attachments 发图），避免截图与试错污染主会话上下文。主人会话免管理台审批，但执行删除/改写文件、读写剪贴板等高敏操作前应先在会话内向主人确认；非主人会话的敏感操作需管理员在线审批。";
 }
 const contentSchema = Type.Array(Type.Union([Type.Object({ type: Type.Literal("text"), text: Type.String() }, { additionalProperties: false }), Type.Object({ type: Type.Literal("image"), data: Type.String(), mimeType: Type.String() }, { additionalProperties: false })]));
 function embeddedSchema(schema: TSchema): TSchema {

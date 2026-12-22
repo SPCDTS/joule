@@ -1,9 +1,9 @@
 import { Type, type Static } from "typebox";
 import { Check } from "typebox/value";
 import { extractHanContentSpans, normalizeMemorySearchText } from "../memory/search";
-import { formatBeijingTime } from "../memory/types";
+import { formatBeijingTime, formatValidityDate } from "../memory/types";
 import { containsSecret } from "../shared/redact";
-import { MIND_MEMORY_TEXT_MAX, type MindDomain, type MindMemoryRecord, type MindVisibility } from "./types";
+import { isMemoryValidAt, MIND_MEMORY_TEXT_MAX, type MindDomain, type MindMemoryRecord, type MindVisibility } from "./types";
 
 export const SEMANTIC_MIN_SIMILARITY = 0.22;
 export const SEMANTIC_MAX_CLUSTER_ITEMS = 6;
@@ -307,7 +307,7 @@ const SEMANTIC_PROMPT_HEADER = [
   "1. duplicate（语义等价的重复表达）：保留信息更完整或更新的一条（keepId），将等价冗余条目放入 dropIds。若簇中包含 source=\"explicit\" 的显式/人工记忆，绝对优先保留显式条目，绝不遗忘 explicit 条目。",
   "2. merge（同一事实、偏好、规则或同一次任务结论的互补去重合并）：仅当 keepId 与全部 dropIds 均为 source=\"extractor\"，且它们描述同一主体同一事项但各自包含部分互补细节时使用，输出不编造事实、精炼完整的 mergedText 写入 keepId 并归档 dropIds。绝不可对 source=\"explicit\" 条目使用 merge。",
   "3. supersede（同一实体同一属性的新事实明确替代旧事实，如搬家、切换默认模型、配置变更）：仅当新事实明确替代旧事实且 keepId 更新时间不早于被替代条目时使用，将旧条目放入 dropIds。绝不遗忘 source=\"explicit\" 条目。",
-  "4. coexist（保留共存）：凡涉及不同样本/对象/编号用例（如样本甲 vs 样本乙、A01 vs A02）、独立正负或对比读数（如 +5 ℃ 与 -5 ℃）、或不同独立事项，一律保留共存。",
+  "4. coexist（保留共存）：凡涉及不同样本/对象/编号用例（如样本甲 vs 样本乙、A01 vs A02）、不同归属主体（subject）或不同有效期区间（validFrom/validUntil）、独立正负或对比读数（如 +5 ℃ 与 -5 ℃）、或不同独立事项，一律保留共存。",
   "输出严格 JSON 对象 {\"actions\":[...]}：",
   "- 保留共存的簇可省略，或输出 {\"clusterId\":\"...\",\"op\":\"coexist\"}；",
   "- duplicate 或 supersede 输出 {\"clusterId\":\"...\",\"op\":\"duplicate\"|\"supersede\",\"keepId\":\"<id>\",\"dropIds\":[\"<id>\"],\"reason\":\"<简短中文原因>\"}；",
@@ -325,7 +325,9 @@ export function buildSemanticPrompt(clusters: readonly SemanticCluster[]): strin
       items: cluster.items.map(m => ({
         id: m.id,
         source: m.author === "extractor" ? "extractor" : "explicit",
-        kind: escapePromptText(m.kind),
+        ...(m.subject ? { subject: escapePromptText(m.subject) } : {}),
+        ...(m.validFrom != null ? { validFrom: formatValidityDate(m.validFrom, "from") } : {}),
+        ...(m.validUntil != null ? { validUntil: formatValidityDate(m.validUntil, "until") } : {}),
         created: formatBeijingTime(m.createdAt),
         updated: formatBeijingTime(m.updatedAt),
         text: clipPromptText(escapePromptText(m.text)),
@@ -412,6 +414,7 @@ export function parseSemanticReply(raw: string): SemanticReply | undefined {
 export function validateSemanticActions(
   clusters: readonly SemanticCluster[],
   reply: SemanticReply,
+  now = Date.now(),
 ): { mutations: SemanticConsolidationMutation[]; rejected: number; coexist: number } {
   const clusterMap = new Map(clusters.map(c => [c.clusterId, c]));
   const mutations: SemanticConsolidationMutation[] = [];
@@ -434,7 +437,7 @@ export function validateSemanticActions(
     const byId = new Map(cluster.items.map(m => [m.id, m]));
     const keep = byId.get(action.keepId);
     const uniqueDropIds = [...new Set(action.dropIds)];
-    if (!keep || keep.status !== "active" || keep.trust === "external_unverified" || !uniqueDropIds.length || uniqueDropIds.includes(keep.id) || droppedIds.has(keep.id)) {
+    if (!keep || keep.status !== "active" || !isMemoryValidAt(keep, now) || keep.trust === "external_unverified" || !uniqueDropIds.length || uniqueDropIds.includes(keep.id) || droppedIds.has(keep.id)) {
       rejected++;
       continue;
     }
@@ -447,6 +450,7 @@ export function validateSemanticActions(
     }
 
     const keepScope = memoryScopeKey(keep);
+    const keepSubject = normalizeMemorySearchText(keep.subject ?? "");
     const drops: MindMemoryRecord[] = [];
     let valid = true;
     for (const dropId of uniqueDropIds) {
@@ -455,7 +459,18 @@ export function validateSemanticActions(
         break;
       }
       const drop = byId.get(dropId);
-      if (!drop || drop.status !== "active" || drop.trust === "external_unverified" || memoryScopeKey(drop) !== keepScope || drop.author !== "extractor") {
+      const sameSubject = normalizeMemorySearchText(drop?.subject ?? "") === keepSubject;
+      const sameValidity = (drop?.validFrom ?? null) === (keep.validFrom ?? null) && (drop?.validUntil ?? null) === (keep.validUntil ?? null);
+      if (
+        !drop ||
+        drop.status !== "active" ||
+        !isMemoryValidAt(drop, now) ||
+        drop.trust === "external_unverified" ||
+        memoryScopeKey(drop) !== keepScope ||
+        !sameSubject ||
+        ((action.op === "duplicate" || action.op === "merge") && !sameValidity) ||
+        drop.author !== "extractor"
+      ) {
         valid = false;
         break;
       }
