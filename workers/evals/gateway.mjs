@@ -18,7 +18,11 @@ export function modelGateway({ live, model, key, maxCalls }, transport = fetch) 
       try {
         const res = await transport(url, { method: "POST", headers: { "content-type": "application/json", authorization: "Bearer " + key }, body: payload, redirect: "error", signal: AbortSignal.timeout(55_000) });
         problem = res.ok ? "" : "模型供应商 HTTP " + res.status;
-        return res;
+        const headers = new Headers(res.headers);
+        headers.delete("content-encoding");
+        headers.delete("content-length");
+        headers.delete("transfer-encoding");
+        return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
       } catch { return problem = "模型供应商连接失败", new Response(problem, { status: 502 }); }
     },
   };
