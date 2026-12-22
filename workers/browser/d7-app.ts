@@ -3349,10 +3349,17 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
           openSubPop.open = false;
           return;
         }
+        if (state.chat.traceDetailExpanded) {
+          e.preventDefault();
+          state.chat.traceDetailExpanded = false;
+          scheduleActiveRefresh(true);
+          return;
+        }
         if (state.chat.activeTraceTurnId !== null) {
           e.preventDefault();
           state.chat.activeTraceTurnId = null;
           state.chat.selectedSpanId = null;
+          state.chat.traceDetailExpanded = false;
           scheduleActiveRefresh(true);
           return;
         }
