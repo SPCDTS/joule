@@ -879,6 +879,97 @@ describe("admin d7-sync and api session state machine", () => {
       durationMs: 750,
     });
   });
+
+  it("快速切换 A→B→A 与 force 重试时不被旧请求的取消回调清掉或卡死在加载态，并限制缓存容量", async () => {
+    const idA = "10000000-0000-4000-8000-000000000001";
+    const idB = "10000000-0000-4000-8000-000000000002";
+    let aCalls = 0;
+    let bCalls = 0;
+    const makeToolJson = (id: string, out: string) =>
+      Response.json({
+        id,
+        name: "codemode",
+        status: "done",
+        actor: "thread",
+        callId: `c-${id.slice(-4)}`,
+        startedAt: 1000,
+        endedAt: 1200,
+        detailAvailable: true,
+        arguments: { text: "{}", chars: 2, truncated: false },
+        result: { text: out, chars: out.length, truncated: false },
+      });
+
+    const { sync, state } = setupHarness("chat", (key, init) => {
+      if (key === `GET /admin/tools/${idA}`) {
+        aCalls += 1;
+        const attempt = aCalls;
+        return new Promise<Response>((resolve, reject) => {
+          const signal = init?.signal;
+          if (signal?.aborted) {
+            reject(new DOMException("Aborted", "AbortError"));
+            return;
+          }
+          const onAbort = () => reject(new DOMException("Aborted", "AbortError"));
+          signal?.addEventListener("abort", onAbort, { once: true });
+          setTimeout(() => {
+            signal?.removeEventListener("abort", onAbort);
+            resolve(makeToolJson(idA, `A-result-${attempt}`));
+          }, 15);
+        });
+      }
+      if (key === `GET /admin/tools/${idB}`) {
+        bCalls += 1;
+        return new Promise<Response>((resolve, reject) => {
+          const signal = init?.signal;
+          const onAbort = () => reject(new DOMException("Aborted", "AbortError"));
+          signal?.addEventListener("abort", onAbort, { once: true });
+          setTimeout(() => {
+            signal?.removeEventListener("abort", onAbort);
+            resolve(makeToolJson(idB, `B-result-${bCalls}`));
+          }, 15);
+        });
+      }
+      if (key.startsWith("GET /admin/tools/20000000-0000-4000-8000-")) {
+        const id = key.slice("GET /admin/tools/".length);
+        return makeToolJson(id, `ok-${id.slice(-2)}`);
+      }
+    });
+
+    const pA1 = sync.loadTraceSpanDetail(idA, "tool");
+    const pB1 = sync.loadTraceSpanDetail(idB, "tool");
+    const pA2 = sync.loadTraceSpanDetail(idA, "tool");
+    await Promise.all([pA1, pB1, pA2]);
+    expect(aCalls).toBe(2);
+    expect(bCalls).toBe(1);
+    expect(state.chat.traceSpanDetails[idA]).toMatchObject({
+      kind: "tool",
+      status: "loaded",
+      resultText: "A-result-2",
+    });
+    expect(state.chat.traceSpanDetails[idB]).toBeUndefined();
+
+    const pForce1 = sync.loadTraceSpanDetail(idA, "tool", true);
+    const pB2 = sync.loadTraceSpanDetail(idB, "tool");
+    const pForce2 = sync.loadTraceSpanDetail(idA, "tool", true);
+    await Promise.all([pForce1, pB2, pForce2]);
+    expect(aCalls).toBe(4);
+    expect(state.chat.traceSpanDetails[idA]).toMatchObject({
+      kind: "tool",
+      status: "loaded",
+      resultText: "A-result-4",
+    });
+
+    for (let i = 1; i <= 36; i++) {
+      const id = `20000000-0000-4000-8000-${String(i).padStart(12, "0")}`;
+      await sync.loadTraceSpanDetail(id, "tool");
+    }
+    expect(Object.keys(state.chat.traceSpanDetails).length).toBeLessThanOrEqual(32);
+    expect(state.chat.traceSpanDetails["20000000-0000-4000-8000-000000000036"]).toMatchObject({
+      status: "loaded",
+      resultText: "ok-36",
+    });
+    expect(state.chat.traceSpanDetails[idA]).toBeUndefined();
+  });
 });
 
 describe("chat-cards parsers, prose formatter, and archive summarizer", () => {

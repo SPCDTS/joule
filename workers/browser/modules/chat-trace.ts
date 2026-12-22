@@ -124,7 +124,7 @@ function renderSpanTree(trace: TurnTraceItem, ch: D7State["chat"], selSpan: Turn
   const visibleSpans = ch.traceIssuesOnly ? trace.spans.filter(isSpanIssue) : trace.spans;
   const dur = Math.max(1, trace.durationMs);
   return `
-    <div class="trace-tree" id="trace-tree">
+    <div class="trace-tree" id="trace-tree" data-scroll-key="trace-tree">
       ${
         visibleSpans
           .map((s) => {
@@ -321,6 +321,7 @@ function renderInlineToolSummary(span: TurnSpanItem, d: TraceSpanToolDetail): st
   const argsShort = argsFormatted.length > 260 ? `${argsFormatted.slice(0, 260)}…` : argsFormatted;
   const resText = (d.resultText || d.structuredResultText).trim();
   const resShort = resText.length > 320 ? `${resText.slice(0, 320)}…` : resText;
+  const shownResultChars = d.resultText.trim() ? d.resultChars : d.structuredResultChars;
   return `
     <div class="trace-meta-pills">
       <span class="hw-sub-pill mono">${escapeHtml(d.statusText)}</span>
@@ -345,7 +346,7 @@ function renderInlineToolSummary(span: TurnSpanItem, d: TraceSpanToolDetail): st
         : ""
     }
     <div class="trace-inline-foot">
-      <span class="mono muted">入参 ${fmtCount(d.argumentsChars)} 字符 · 结果 ${fmtCount(d.resultChars)} 字符</span>
+      <span class="mono muted">入参 ${fmtCount(d.argumentsChars)} 字符 · 结果 ${fmtCount(shownResultChars)} 字符</span>
       <button type="button" class="px-btn sm accent" data-trace-expand="1">展开大页查看详情 →</button>
     </div>
     <details class="px-fold trace-raw-fold" id="trace-raw-inline-${escapeHtml(span.id)}">
@@ -360,7 +361,7 @@ function renderInlineDetailPane(
   entry: TraceSpanDetailEntry | undefined,
 ): string {
   if (!selSpan) {
-    return `<div class="m-inline-detail trace-detail-pane"><span class="muted">无可选 Span 节点</span></div>`;
+    return `<div class="m-inline-detail trace-detail-pane" data-scroll-key="trace-detail-inline"><span class="muted">无可选 Span 节点</span></div>`;
   }
   const fetchable = isSpanDetailFetchable(selSpan);
   const kindCls = selSpan.kind === "model" ? "is-model" : selSpan.kind === "tool" ? "is-tool" : "is-turn";
@@ -392,7 +393,7 @@ function renderInlineDetailPane(
   }
 
   return `
-    <div class="m-inline-detail trace-detail-pane">
+    <div class="m-inline-detail trace-detail-pane" data-scroll-key="trace-detail-inline">
       <div class="trace-detail-head">
         <div class="trace-detail-ident">
           <span class="trace-node-kind ${kindCls}">${spanKindBadge(selSpan.kind)}</span>
@@ -699,7 +700,7 @@ export function renderTraceFullInspector(trace: TurnTraceItem, ch: D7State["chat
             <button type="button" class="px-btn sm" id="trace-close">关闭轨迹</button>
           </div>
         </header>
-        <div class="trace-full-body">
+        <div class="trace-full-body" data-scroll-key="trace-detail-full">
           ${mainBodyHTML}
         </div>
       </section>

@@ -46,6 +46,7 @@ import type {
   ScheduleRuleSpec,
   SkillItemView,
   SubagentHistoryEntry,
+  TraceSpanDetailEntry,
   TurnSpanItem,
   TurnTraceItem,
 } from "./d7-state";
@@ -397,6 +398,10 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
   const dirtyTopics = new Set<string>();
   const inFlightModuleLoad = new Map<string, Promise<void>>();
   const inFlightOptimisticIds = new Set<string>();
+  const MAX_TRACE_SPAN_DETAILS = 32;
+  const traceSpanDetailOrder: string[] = [];
+  let activeTraceDetailSpanId: string | null = null;
+  let activeTraceDetailEntry: TraceSpanDetailEntry | null = null;
   const channelRequests = new Map<string, { path: string; controller: AbortController; promise: Promise<unknown> }>();
 
   const isCancelled = (err: unknown): boolean =>
@@ -1100,12 +1105,39 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     }
   };
 
+  const recordTraceSpanDetail = (spanId: string, entry: TraceSpanDetailEntry) => {
+    state.chat.traceSpanDetails[spanId] = entry;
+    const prevIdx = traceSpanDetailOrder.indexOf(spanId);
+    if (prevIdx !== -1) traceSpanDetailOrder.splice(prevIdx, 1);
+    traceSpanDetailOrder.push(spanId);
+    while (traceSpanDetailOrder.length > MAX_TRACE_SPAN_DETAILS) {
+      const evictIdx = traceSpanDetailOrder.findIndex(
+        (id) => id !== spanId && id !== activeTraceDetailSpanId && id !== state.chat.selectedSpanId,
+      );
+      if (evictIdx === -1) break;
+      const [evictedId] = traceSpanDetailOrder.splice(evictIdx, 1);
+      if (evictedId) delete state.chat.traceSpanDetails[evictedId];
+    }
+  };
+
   const loadTraceSpanDetail = async (spanId: string, kind: "model" | "tool", force = false) => {
     if (!/^[0-9a-f-]{36}$/.test(spanId)) return;
     const existing = state.chat.traceSpanDetails[spanId];
-    if (!force && existing && (existing.status === "loaded" || existing.status === "loading")) return;
+    if (!force && existing?.status === "loaded") return;
+    if (!force && activeTraceDetailSpanId === spanId && existing === activeTraceDetailEntry) return;
+    if (
+      activeTraceDetailSpanId &&
+      activeTraceDetailSpanId !== spanId &&
+      state.chat.traceSpanDetails[activeTraceDetailSpanId] === activeTraceDetailEntry
+    ) {
+      delete state.chat.traceSpanDetails[activeTraceDetailSpanId];
+    }
+    if (force) abortChannel("traceSpanDetail");
     const myEpoch = epoch;
-    state.chat.traceSpanDetails[spanId] = { kind, status: "loading" };
+    const loadingEntry: TraceSpanDetailEntry = { kind, status: "loading" };
+    activeTraceDetailSpanId = spanId;
+    activeTraceDetailEntry = loadingEntry;
+    state.chat.traceSpanDetails[spanId] = loadingEntry;
     cb.renderOpenModule("chat");
     try {
       if (kind === "model") {
@@ -1139,7 +1171,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
           status: t.status,
           ...(typeof t.detailAvailable === "boolean" ? { detailAvailable: t.detailAvailable } : {}),
         }));
-        state.chat.traceSpanDetails[spanId] = {
+        recordTraceSpanDetail(spanId, {
           kind: "model",
           status: "loaded",
           detailAvailable: d.detailAvailable,
@@ -1178,14 +1210,14 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
           responseBlocks: Array.isArray(resp?.blocks) ? resp.blocks : [],
           declaredTools,
           tools,
-        };
+        });
       } else {
         const d = await readChannel("traceSpanDetail", G.toolDetail, `/admin/tools/${encodeURIComponent(spanId)}`);
         myEpoch.throwIfAborted();
         const argsText = extractRequestPartText(d.arguments);
         const resText = extractRequestPartText(d.result);
         const structText = extractRequestPartText(d.structuredResult);
-        state.chat.traceSpanDetails[spanId] = {
+        recordTraceSpanDetail(spanId, {
           kind: "tool",
           status: "loaded",
           detailAvailable: Boolean(d.detailAvailable),
@@ -1207,23 +1239,28 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
           structuredResultTruncated: Boolean(d.structuredResult?.truncated),
           ...(d.dispatch?.actor ? { dispatchActor: d.dispatch.actor } : {}),
           ...(d.cancellation ? { cancellation: d.cancellation as unknown as Record<string, unknown> } : {}),
-        };
+        });
       }
       cb.renderOpenModule("chat");
     } catch (err) {
       if (isCancelled(err)) {
-        if (myEpoch === epoch && state.chat.traceSpanDetails[spanId]?.status === "loading") {
+        if (myEpoch === epoch && state.chat.traceSpanDetails[spanId] === loadingEntry) {
           delete state.chat.traceSpanDetails[spanId];
         }
         return;
       }
-      if (myEpoch === epoch) {
+      if (myEpoch === epoch && state.chat.traceSpanDetails[spanId] === loadingEntry) {
         state.chat.traceSpanDetails[spanId] = {
           kind,
           status: "error",
           error: err instanceof Error ? err.message : "加载详情失败",
         };
         cb.renderOpenModule("chat");
+      }
+    } finally {
+      if (activeTraceDetailEntry === loadingEntry) {
+        activeTraceDetailSpanId = null;
+        activeTraceDetailEntry = null;
       }
     }
   };
@@ -2336,6 +2373,9 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     dirtyTopics.clear();
     inFlightModuleLoad.clear();
     inFlightOptimisticIds.clear();
+    traceSpanDetailOrder.length = 0;
+    activeTraceDetailSpanId = null;
+    activeTraceDetailEntry = null;
     for (const url of blobUrls.values()) URL.revokeObjectURL(url);
     blobUrls.clear();
     mcpRawRows = [];

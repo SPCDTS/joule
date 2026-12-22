@@ -980,6 +980,7 @@ export function renderChat(el: HTMLElement, state: D7State, ctx: ModCtx): void {
   el.querySelector("#chat-back-parent")?.addEventListener("click", () => {
     closeSubagentMenu(el);
     ch.viewingSubagentId = null;
+    ch.traceDetailExpanded = false;
     ch._scrollToBottom = true;
     ch._followBottom = true;
     ctx.refresh();
