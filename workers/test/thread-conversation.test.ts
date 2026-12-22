@@ -1313,7 +1313,7 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
         await expect.poll(async () => (await rows<{ status: string }>("owner", "SELECT status FROM inbound WHERE message_id='schedule:run_isolate_1'"))[0]?.status, { timeout: 5_000 }).toBe("done");
 
         const rOwnerSpawn = t.submit(input(81, "主人派工请求", 10000001));
-        expect(await replyNextPrivateMsg()).toBe("主人已派出");
+        expect(await replyNextPrivateMsg()).toMatch(/^主人已派出\n\n⏳ 状态：后台运行中(?:（2 个子任务）)?$/);
         expect(await rOwnerSpawn).toEqual({ status: "done" });
         await vi.waitFor(async () => expect(await rows("owner", "SELECT 1 FROM subagents WHERE status='running'")).toHaveLength(2), { timeout: 5_000 });
 
@@ -1335,7 +1335,7 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
 
         // 3) Release busy turn -> both queued subagent reports MUST run as TWO separate isolated turns (distinct turn_id, coalesced_into=NULL)
         busyGate.open();
-        expect(await replyNextPrivateMsg()).toBe("占位结束");
+        expect(await replyNextPrivateMsg()).toBe("占位结束\n\n⏳ 状态：后台运行中");
         expect(await rBusy).toEqual({ status: "done" });
 
         const deliveredFirst = await replyNextPrivateMsg();
@@ -1357,8 +1357,8 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
 
         expect(reportTurnOrder).toHaveLength(2);
         expect(reportTurnOrder.map(r => r.source)).toEqual([first, second]);
-        expect(deliveredFirst).toBe(`完成:${first}`);
-        expect(deliveredSecond).toBe(`完成:${second}`);
+        expect(deliveredFirst).toBe(`完成:${first}\n\n⏳ 状态：后台运行中`);
+        expect(deliveredSecond).toBe(`完成:${second}\n\n✓ 状态：已结束`);
 
         const schedTurn = reportTurnOrder.find(r => r.source === "autonomous");
         const ownerTurn = reportTurnOrder.find(r => r.source === "owner");
@@ -1809,5 +1809,101 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
     );
     expect(aggResults.some(r => r.status === "queued" && r.body?.includes('"status":"queued"'))).toBe(true);
     expect(aggResults.some(r => r.status === "failed" && r.body?.includes('"status":"failed"'))).toBe(true);
+  });
+
+  it("appends scoped QQ status footers for running, background, stopped, and 4000-char replies without affecting Web or cross-channel pushes", async () => {
+    const { socket, frames } = await connect(sockets);
+    const childGate = gate();
+    const { isMemoryExtractPrompt } = await import("../src/memory/extractor");
+    const { isOutboundPrivacyGuardPrompt } = await import("../src/mind/privacy-guard");
+    const faux = fauxProvider({ models: [{ id: "test" }], tokensPerSecond: Infinity });
+    const longText = "长".repeat(3995);
+    const respond: FauxResponseFactory = async transcript => {
+      faux.setResponses([respond]);
+      if (transcript.messages.some(m => m.role === "user" && typeof m.content === "string" && isMemoryExtractPrompt(m.content))) return fauxAssistantMessage("[]");
+      if (transcript.messages.some(m => m.role === "user" && typeof m.content === "string" && isOutboundPrivacyGuardPrompt(m.content))) return fauxAssistantMessage('{"allow":true}');
+      const isSubagent = transcript.messages.some(m => m.role === "system" && m.sections?.subagent);
+      const user = transcript.messages.findLast(m => m.role === "user");
+      const userText = typeof user?.content === "string" ? user.content : user?.content.map(b => b.type === "text" ? b.text : "").join("") ?? "";
+      const last = transcript.messages.findLast(m => m.role !== "system");
+      if (isSubagent) {
+        await childGate.promise;
+        return fauxAssistantMessage("后台任务完成");
+      }
+      if (userText.includes("[子 agent 完成]")) {
+        return fauxAssistantMessage(fauxToolCall("sendIM", { text: "后台汇总结束", final: true }), { stopReason: "toolUse" });
+      }
+      if (userText.includes("多步私聊")) {
+        if (last?.role === "toolResult") {
+          return fauxAssistantMessage(fauxToolCall("sendIM", { text: "第二步已完成", final: true }), { stopReason: "toolUse" });
+        }
+        return fauxAssistantMessage(fauxToolCall("sendIM", { text: "第一步处理中", final: false }), { stopReason: "toolUse" });
+      }
+      if (userText.includes("并行派发背景任务")) {
+        return fauxAssistantMessage([
+          fauxToolCall("subagent", { action: "spawn", task: "慢速背景子任务", summary: "背景任务" }),
+          fauxToolCall("sendIM", { text: "已派给后台", final: true }),
+        ], { stopReason: "toolUse" });
+      }
+      if (userText.includes("群里独立问答")) {
+        return fauxAssistantMessage(fauxToolCall("sendIM", { text: "群聊独立完成", final: true }), { stopReason: "toolUse" });
+      }
+      if (userText.includes("网页跨通道推送")) {
+        return fauxAssistantMessage([
+          fauxToolCall("sendIM", { text: "跨通道直推正文", target: "qq:private:10000001", final: false }),
+          fauxToolCall("sendIM", { text: "网页回执正文", final: true }),
+        ], { stopReason: "toolUse" });
+      }
+      if (userText.includes("超长私聊回复")) {
+        return fauxAssistantMessage(fauxToolCall("sendIM", { text: longText, final: true }), { stopReason: "toolUse" });
+      }
+      return fauxAssistantMessage(fauxToolCall("sendIM", { text: "默认完成", final: true }), { stopReason: "toolUse" });
+    };
+    faux.setResponses([respond]);
+    vi.spyOn(models, "openModels").mockImplementation((_env, credentials) => {
+      const registry = createModels({ credentials });
+      registry.setProvider(faux.provider);
+      return registry;
+    });
+
+    const t = thread("owner");
+    let nextPrivIdx = 0;
+    const takePriv = async () => {
+      const f = await action(frames, nextPrivIdx++, "send_private_msg");
+      reply(socket, f.echo);
+      return f.params.message?.map(seg => seg.data.text ?? "").join("") ?? "";
+    };
+
+    const multiRun = t.submit(input(810, "多步私聊", 10000001));
+    expect(await takePriv()).toBe("第一步处理中\n\n⏳ 状态：运行中");
+    expect(await takePriv()).toBe("第二步已完成\n\n✓ 状态：已结束");
+    expect(await multiRun).toEqual({ status: "done" });
+
+    const bgRun = t.submit(input(811, "并行派发背景任务", 10000001));
+    expect(await takePriv()).toMatch(/^已派给后台\n\n⏳ 状态：后台运行中(?:（1 个子任务）)?$/);
+    expect(await bgRun).toEqual({ status: "done" });
+    await vi.waitFor(async () => expect(await rows("owner", "SELECT 1 FROM subagents WHERE status='running'")).toHaveLength(1), { timeout: 5_000 });
+
+    const grpRun = t.submit(input(812, "群里独立问答", 10000004, 200000001, true));
+    const grpFrame = await action(frames, 0, "send_group_msg");
+    reply(socket, grpFrame.echo);
+    expect(await grpRun).toEqual({ status: "done" });
+    expect(grpFrame.params.message?.map(seg => seg.data.text ?? "").join("") ?? "").toBe("群聊独立完成\n\n✓ 状态：已结束");
+
+    childGate.open();
+    expect(await takePriv()).toBe("后台汇总结束\n\n✓ 状态：已结束");
+    await vi.waitFor(async () => expect(await rows("owner", "SELECT 1 FROM inbound WHERE kind='subagent' AND status='done'")).toHaveLength(1), { timeout: 5_000 });
+
+    const webId = crypto.randomUUID();
+    await t.submitWeb("owner", webId, "网页跨通道推送");
+    expect(await takePriv()).toBe("跨通道直推正文");
+    await expect.poll(async () => (await rows<{ status: string }>("owner", "SELECT status FROM inbound WHERE message_id=?", `web:${webId}`))[0]?.status, { timeout: 5_000 }).toBe("done");
+    expect(await rows<{ text: string }>("owner", "SELECT text FROM web_outputs WHERE input_id=?", `web:${webId}`)).toEqual([{ text: "网页回执正文" }]);
+
+    const longRun = t.submit(input(813, "超长私聊回复", 10000001));
+    const deliveredLong = await takePriv();
+    expect(await longRun).toEqual({ status: "done" });
+    expect(deliveredLong.length).toBeLessThanOrEqual(4000);
+    expect(deliveredLong.endsWith("…\n\n✓ 状态：已结束")).toBe(true);
   });
 });

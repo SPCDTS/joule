@@ -237,6 +237,44 @@ export class ThreadDO extends DurableObject<Env> {
           current.message_id, current.message_id, current.turn_id ?? "", current.turn_id ?? "",
         )
       ),
+      imPendingWork: async (current, target) => {
+        const chatId = target.kind === "group" ? target.groupId : target.userId;
+        const [subRow, inboundRow] = await Promise.all([
+          this.database.get<{ n: number }>(
+            `SELECT COUNT(*) AS n
+             FROM subagents
+             WHERE status='running'
+               AND revoked=0
+               AND COALESCE(json_extract(origin_json,'$.replyChannel'),'qq')='qq'
+               AND json_extract(origin_json,'$.target.kind')=?
+               AND CASE
+                 WHEN json_extract(origin_json,'$.target.kind')='group' THEN json_extract(origin_json,'$.target.groupId')
+                 ELSE json_extract(origin_json,'$.target.userId')
+               END = ?`,
+            target.kind, chatId,
+          ),
+          this.database.get<{ subagent_reports: number | null; queued_messages: number | null }>(
+            `SELECT
+               SUM(CASE WHEN kind='subagent' THEN 1 ELSE 0 END) AS subagent_reports,
+               SUM(CASE WHEN kind='message' AND turn_id IS NULL THEN 1 ELSE 0 END) AS queued_messages
+             FROM inbound
+             WHERE status='queued'
+               AND revoked=0
+               AND reply_channel='qq'
+               AND chat_kind=?
+               AND chat_id=?
+               AND message_id!=?
+               AND COALESCE(coalesced_into,'')!=?
+               AND (?='' OR COALESCE(turn_id,'')!=?)`,
+            target.kind, chatId, current.message_id, current.message_id, current.turn_id ?? "", current.turn_id ?? "",
+          ),
+        ]);
+        return {
+          runningSubagents: subRow?.n ?? 0,
+          queuedSubagentReports: inboundRow?.subagent_reports ?? 0,
+          queuedMessages: inboundRow?.queued_messages ?? 0,
+        };
+      },
       syncSelfModel: async () => { await this.loadSettings(true); },
       complete: (p, s) => this.complete(p, s),
       onCompactionStart: () => { this.hadCompaction = true; void this.namespace().then(ns => { if (ns) notifyAdmin(this.env, this.ctx, { topics: ["chat"], thread: ns, actor: "thread" }); }).catch(() => {}); },

@@ -34,7 +34,7 @@ import { layerfsConfigured } from "../sandbox/layerfs-gateway";
 import { fileKey } from "../sandbox/object-files";
 import { ResourceIdSchema } from "../sandbox/resources";
 import { createScheduleExtension, type ScheduleAccess } from "../schedule/tools";
-import { cleanOutgoing, stripProviderMarkup } from "../send-clean";
+import { appendImStatusLine, cleanOutgoing, resolveImSessionFooterState, stripProviderMarkup } from "../send-clean";
 import { replyGuardEnabled, type ModelSelection, type Settings } from "../settings";
 import { classifyError, logDiag } from "../shared/diagnostics";
 import { redactInPlace } from "../shared/redact";
@@ -154,6 +154,7 @@ interface ThreadRuntimeHost {
   scheduleAccess(input: InboundRow | undefined): Promise<ScheduleAccess>; mcpAuthority(input: InboundRow | undefined): Promise<McpAuthority | undefined>;
   deliver(input: InboundRow, text: string, outputId: string, options?: { target?: Target; attachments?: AssetRef[] }): Promise<{ status: string; message_id?: string; reason?: string }>;
   hasPendingSubagentWork(current: Pick<InboundRow, "message_id" | "turn_id">): Promise<boolean>;
+  imPendingWork(current: Pick<InboundRow, "message_id" | "turn_id">, target: Target): Promise<{ runningSubagents: number; queuedSubagentReports: number; queuedMessages: number }>;
   syncSelfModel(): Promise<void>; complete?: ExtractComplete; audit(kind: string, detail: object): Promise<unknown>; runtimeWake(wake: ReturnType<Harness["wake"]>): Promise<void>; onCompactionStart?(): void; closed(): void;
 }
 export async function applyToolProfile(runtime: Runtime, profile: ToolProfile, storage: DurableObjectStorage): Promise<void> { await storage.put("tool_profile", profile); runtime.profile = profile; }
@@ -498,7 +499,49 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
                 const imageRefs = refs.filter(r => r.kind !== "file");
                 const fileRefs = refs.filter(r => r.kind === "file");
                 if (outText.trim() || imageRefs.length > 0) {
-                  receipts.push(await host.deliver(input, outText, String(api.taskId), { target: to, attachments: imageRefs }));
+                  const destTarget = to ?? targetOf(input);
+                  const sameScopeQq = !isWeb(input) && (!to || scopeOf(to) === scopeOf(targetOf(input)));
+                  let qqText = outText;
+                  if (sameScopeQq) {
+                    const [live, pendingWork] = await Promise.all([
+                      api.snapshot(LiveDoc, api.conversationId, c),
+                      host.imPendingWork(input, destTarget),
+                    ]);
+                    const otherSlots = (live?.tools ?? []).filter(t => t.taskId !== api.taskId);
+                    const callById = new Map<string, Extract<Extract<Message, { role: "assistant" }>["content"][number], { type: "toolCall" }>>();
+                    if (otherSlots.some(t => t.name === "subagent")) {
+                      const view = await runtimeRef?.root.context(c);
+                      const lastAssistant = view?.messages.findLast(m => m.role === "assistant");
+                      if (lastAssistant?.role === "assistant") {
+                        for (const b of lastAssistant.content) {
+                          if (b.type === "toolCall") callById.set(b.id, b);
+                        }
+                      }
+                    }
+                    let hasContinuingToolsInRound = false;
+                    let pendingInRoundSubagentDispatches = 0;
+                    for (const slot of otherSlots) {
+                      if (DELIVERY_TOOLS.has(slot.name) || TERMINATE_SAFE_TOOLS.has(slot.name)) continue;
+                      if (slot.name === "subagent") {
+                        const action = subagentActionOf(callById.get(slot.callId)?.arguments);
+                        if (!TERMINATE_SAFE_SUBAGENT_ACTIONS.has(action)) {
+                          hasContinuingToolsInRound = true;
+                        } else if ((action === "spawn" || action === "message") && slot.status !== "done") {
+                          pendingInRoundSubagentDispatches++;
+                        }
+                        continue;
+                      }
+                      hasContinuingToolsInRound = true;
+                    }
+                    const footerState = resolveImSessionFooterState({
+                      final,
+                      hasContinuingToolsInRound,
+                      pendingInRoundSubagentDispatches,
+                      ...pendingWork,
+                    });
+                    qqText = appendImStatusLine(outText, footerState);
+                  }
+                  receipts.push(await host.deliver(input, qqText, String(api.taskId), { target: to, attachments: imageRefs }));
                 }
                 const canContinue = (r?: { status: string }) => !r || r.status === "sent" || r.status === "queued";
                 for (let idx = 0; idx < fileRefs.length && canContinue(receipts.at(-1)); idx++) {

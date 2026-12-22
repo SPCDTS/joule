@@ -56,7 +56,7 @@ BridgeDO 是 QQ 唯一发送事实源，RegistryDO 保存授权、技能 CAS 与
 - 本机 NapCat 启用 `enableLocalFile2Url: true` 后，Bridge 从 `get_file` 和 `get_image` 接收并校验文件字节，普通文件优先使用消息中的 `file_id`。单附件上限为 10 MiB。下载 HTTP(S) 链接时逐跳检查公网地址。
 - `readIM(action="media")` 默认将图片、文件、语音与视频保存为私有 R2 对象 `r2://.tmp/<时间戳>/attachments/<内容哈希>/<文件名>` 并返回 `path`（可直接交给 `read`、`generate_image` 或 `sendIM`）。可写会话传入 `saveTo`（`/scratch/...`、`/workspace/...` 或相对路径）时会同时复制到当前容器工作台。一条消息有多个附件时用 `kind` 或 `ordinal` 选择文件。
 - `readIM(action="history"|"message")` 查询会话历史消息或单条消息全文及其引用原文（主人直接消息或定时任务可传 `target="qq:group:ID"` 或 `"qq:private:ID"`）。当外部域启用 `readIM` 时，群聊被 `@` 或引用触发的新回合会自动在 `<group-context>` 冻结注入本群自上次触发以来最近 2 小时内最多 12 条未撤回旁白消息（先脱敏后截断，总长上限 1,400 字），更早记录与单条完整原文仍由 `readIM(action="history"|"message")` 按需查询。
-- `createMediaExtension` 注册 `readIM`，由宿主 `lookupHostMedia` 校验当前 scope 与目标，每次最多解析 5 个附件；`sendIM` 由线程运行时统一注册，支持纯文本与最多 10 个附件混合发送（Web 合并为单条输出，QQ 自动将正文与图片合并发送、文件逐个独立上传）。
+- `createMediaExtension` 注册 `readIM`，由宿主 `lookupHostMedia` 校验当前 scope 与目标，每次最多解析 5 个附件；`sendIM` 由线程运行时统一注册，支持纯文本与最多 10 个附件混合发送（Web 合并为单条输出，QQ 自动将正文与图片合并发送、文件逐个独立上传）。同一 QQ 会话的 `sendIM` 正文或图片消息末尾会自动附加会话状态行（`⏳ 状态：运行中` / `⏳ 状态：后台运行中` / `✓ 状态：已结束`），Web 回复与跨通道推送不附加。
 
 ### 3.2 沙箱工作区与持久文件
 
