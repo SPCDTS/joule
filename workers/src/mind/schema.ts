@@ -52,19 +52,6 @@ CREATE TABLE IF NOT EXISTS memories (
 CREATE INDEX IF NOT EXISTS mind_memories_active ON memories(status, visibility, domain, updated_at DESC);
 CREATE INDEX IF NOT EXISTS mind_memories_domain ON memories(status, domain, updated_at DESC);
 CREATE INDEX IF NOT EXISTS mind_memories_person ON memories(subject_person_id, visibility, status, updated_at DESC);
-CREATE TABLE IF NOT EXISTS commitments (
-  id TEXT PRIMARY KEY,
-  title TEXT NOT NULL,
-  detail TEXT NOT NULL DEFAULT '',
-  status TEXT NOT NULL DEFAULT 'active',
-  due_at INTEGER,
-  thread TEXT NOT NULL DEFAULT 'owner',
-  person_id TEXT,
-  fired_at INTEGER,
-  created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS mind_commitments_due ON commitments(status, due_at);
 CREATE TABLE IF NOT EXISTS conversations (
   thread TEXT PRIMARY KEY,
   channel TEXT NOT NULL,

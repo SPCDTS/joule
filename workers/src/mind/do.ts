@@ -1,6 +1,7 @@
 import { canonicalProposalPayload } from "../agency/policy";
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "../env";
+import { formatBeijingTime } from "../memory/types";
 import { normalizeMemorySearchText, rankMindCandidates, segmentQueryTokens } from "../memory/search";
 import { notifyAdmin } from "../requests/live-hub";
 import { containsSecret, redactInPlace } from "../shared/redact";
@@ -15,8 +16,6 @@ import {
   normalizeMindSubject,
   type ActionProposalRecord,
   type ActionProposalStatus,
-  type CommitmentRecord,
-  type CommitmentStatus,
   type ConversationRecord,
   type ExternalInboxItem,
   type MindDomain,
@@ -57,7 +56,6 @@ type MemoryRow = {
   created_at: number;
   updated_at: number;
 };
-type CommitmentRow = { id: string; title: string; detail: string; status: CommitmentStatus; due_at: number | null; thread: string; person_id: string | null; fired_at: number | null; created_at: number; updated_at: number };
 type InboxRow = { id: string; channel: "qq" | "email"; source_thread: string; sender_id: string; sender_label: string; summary: string; raw_excerpt: string; status: "unread" | "acked" | "dismissed"; created_at: number; updated_at: number };
 type ProposalRow = { id: string; tier: 0 | 1 | 2; action: string; summary: string; payload_json: string; source_thread: string; status: ActionProposalStatus; result_json: string | null; created_at: number; decided_at: number | null };
 
@@ -95,10 +93,6 @@ const toMemory = (r: MemoryRow): MindMemoryRecord => ({
   createdAt: r.created_at,
   updatedAt: r.updated_at,
 });
-const toCommitment = (r: CommitmentRow): CommitmentRecord => ({
-  id: r.id, title: r.title, detail: r.detail, status: r.status, dueAt: r.due_at,
-  thread: r.thread, personId: r.person_id, firedAt: r.fired_at, createdAt: r.created_at, updatedAt: r.updated_at,
-});
 const toInbox = (r: InboxRow): ExternalInboxItem => ({
   id: r.id, channel: r.channel, sourceThread: r.source_thread, senderId: r.sender_id, senderLabel: r.sender_label,
   summary: r.summary, rawExcerpt: r.raw_excerpt, status: r.status, createdAt: r.created_at, updatedAt: r.updated_at,
@@ -112,10 +106,6 @@ function validateTimestampMs(ts: number | null | undefined, code: string) {
   if (ts !== undefined && ts !== null && (!Number.isSafeInteger(ts) || ts < 0 || ts > 4_102_444_800_000)) {
     throw new Error(code);
   }
-}
-
-function validateDueAt(dueAt: number | null | undefined) {
-  validateTimestampMs(dueAt, "mind_invalid_due_at");
 }
 
 function validateValidityWindow(validFrom: number | null | undefined, validUntil: number | null | undefined) {
@@ -179,7 +169,62 @@ export class MindDO extends DurableObject<Env> {
         if (colSet.has("due_at")) this.sql.exec("ALTER TABLE memories DROP COLUMN due_at");
         if (colSet.has("done_at")) this.sql.exec("ALTER TABLE memories DROP COLUMN done_at");
         this.sql.exec("CREATE INDEX IF NOT EXISTS mind_memories_valid_until ON memories(status, valid_until)");
+        const legacyComDomain = this.sql.exec<{ id: string; text: string; subject: string | null }>(
+          "SELECT id, text, subject FROM memories WHERE domain='commitment'",
+        ).toArray();
+        for (const r of legacyComDomain) {
+          const normalized = normalizeMindSubject(r.subject);
+          const nextSubj = normalized && !containsSecret(normalized) ? normalized : "待办";
+          this.sql.exec(
+            "UPDATE memories SET domain='owner', subject=?, text_norm=? WHERE id=?",
+            nextSubj, memorySearchNorm(r.text, nextSubj), r.id,
+          );
+        }
       });
+      const hasCommitmentsTable = this.sql.exec<{ name: string }>(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='commitments'",
+      ).toArray().length > 0;
+      if (hasCommitmentsTable) {
+        const now = Date.now();
+        this.ctx.storage.transactionSync(() => {
+          const activeCommitments = this.sql.exec<{
+            id: string;
+            title: string;
+            detail: string;
+            due_at: number | null;
+            thread: string;
+            person_id: string | null;
+            created_at: number;
+            updated_at: number;
+          }>("SELECT id, title, detail, due_at, thread, person_id, created_at, updated_at FROM commitments WHERE status='active'").toArray();
+          for (const c of activeCommitments) {
+            const title = c.title.trim();
+            const detail = c.detail.trim();
+            if (!title && !detail) continue;
+            const body = title ? (detail && detail !== title ? `${title}（${detail}）` : title) : detail;
+            if (containsSecret(title) || containsSecret(detail) || containsSecret(body)) continue;
+            const dueSuffix = c.due_at ? `（原截止 ${formatBeijingTime(c.due_at)}）` : "";
+            const maxBody = Math.max(0, MIND_MEMORY_TEXT_MAX - dueSuffix.length);
+            const trimmedBody = body.length > maxBody ? body.slice(0, maxBody).trimEnd() : body;
+            const text = `${trimmedBody}${dueSuffix}`.trim();
+            if (!text) continue;
+            const personId = normalizeSubjectPerson(c.person_id);
+            const exists = this.findActiveMemoryDuplicate({
+              domain: "owner",
+              visibility: "owner_private",
+              subjectPersonId: personId,
+              text,
+            }, undefined, now);
+            if (exists) continue;
+            this.sql.exec(
+              "INSERT INTO memories(id,domain,visibility,trust,subject,text,text_norm,subject_person_id,source_thread,author,valid_from,valid_until,status,forgotten_reason,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,NULL,NULL,'active',NULL,?,?)",
+              crypto.randomUUID(), "owner", "owner_private", "owner_direct", "待办", text, memorySearchNorm(text, "待办"), personId, c.thread || "owner", "migration", c.created_at, c.updated_at,
+            );
+          }
+          this.sql.exec("DROP TABLE commitments");
+        });
+        await this.ctx.storage.deleteAlarm();
+      }
       const unindexed = this.sql.exec<{ id: string; text: string; subject: string | null }>("SELECT id, text, subject FROM memories WHERE text_norm IS NULL").toArray();
       if (unindexed.length) {
         this.ctx.storage.transactionSync(() => {
@@ -210,7 +255,7 @@ export class MindDO extends DurableObject<Env> {
     this.setProfileRebuildFlag(false);
   }
 
-  private resolveIdByPrefix(table: "memories" | "commitments" | "external_inbox", rawId: string, activeFirstStatus?: string): string | undefined {
+  private resolveIdByPrefix(table: "memories" | "external_inbox", rawId: string, activeFirstStatus?: string): string | undefined {
     const cleaned = rawId.trim().replace(/^#/, "").toLowerCase();
     if (!cleaned) return undefined;
     const exact = this.sql.exec<{ id: string }>(`SELECT id FROM ${table} WHERE id=?`, cleaned).toArray()[0];
@@ -339,7 +384,6 @@ export class MindDO extends DurableObject<Env> {
       if (!existing) return false;
       this.sql.exec("DELETE FROM person_identities WHERE person_id=?", personId);
       this.sql.exec("UPDATE conversations SET person_id=NULL WHERE person_id=?", personId);
-      this.sql.exec("UPDATE commitments SET person_id=NULL WHERE person_id=?", personId);
       this.sql.exec(
         "UPDATE memories SET status='forgotten',forgotten_reason='manual',subject_person_id=NULL,updated_at=? WHERE subject_person_id=? AND visibility='shared_with_person' AND status='active'",
         now, personId,
@@ -366,7 +410,6 @@ export class MindDO extends DurableObject<Env> {
       this.sql.exec("UPDATE OR IGNORE person_identities SET person_id=? WHERE person_id=?", dst.id, src.id);
       this.sql.exec("DELETE FROM person_identities WHERE person_id=?", src.id);
       this.sql.exec("UPDATE conversations SET person_id=? WHERE person_id=?", dst.id, src.id);
-      this.sql.exec("UPDATE commitments SET person_id=? WHERE person_id=?", dst.id, src.id);
       const srcMems = this.sql.exec<MemoryRow>("SELECT * FROM memories WHERE subject_person_id=?", src.id).toArray();
       for (const m of srcMems) {
         const isLive = m.status === "active" && (m.valid_until === null || m.valid_until > now);
@@ -1043,127 +1086,8 @@ export class MindDO extends DurableObject<Env> {
     });
   }
 
-  async createCommitment(input: { title: string; detail?: string; dueAt?: number | null; thread?: string; personId?: string | null }): Promise<CommitmentRecord> {
-    await this.initialize();
-    const title = input.title.trim(), detail = (input.detail ?? "").trim();
-    if (!title) throw new Error("mind_empty_commitment");
-    validateDueAt(input.dueAt);
-    guardSecret(title, detail);
-    const thread = input.thread ?? "owner";
-    const personId = normalizeSubjectPerson(input.personId);
-    const normTitle = normalizeMemoryKey(title);
-    const now = Date.now();
-
-    const row = this.ctx.storage.transactionSync(() => {
-      const activeSameScope = this.sql.exec<CommitmentRow>(
-        "SELECT * FROM commitments WHERE status='active' AND thread=? AND COALESCE(person_id,'')=?",
-        thread, personId ?? "",
-      ).toArray();
-      const dup = activeSameScope.find(c => normalizeMemoryKey(c.title) === normTitle);
-      if (dup) {
-        const nextDetail = detail || dup.detail;
-        const nextDue = input.dueAt !== undefined ? input.dueAt : dup.due_at;
-        const resetFired = nextDue !== dup.due_at && nextDue !== null ? null : dup.fired_at;
-        this.sql.exec(
-          "UPDATE commitments SET title=?,detail=?,due_at=?,fired_at=?,updated_at=? WHERE id=?",
-          title, nextDetail, nextDue, resetFired, now, dup.id,
-        );
-        return this.sql.exec<CommitmentRow>("SELECT * FROM commitments WHERE id=?", dup.id).one();
-      }
-      const id = crypto.randomUUID();
-      this.sql.exec(
-        "INSERT INTO commitments(id,title,detail,status,due_at,thread,person_id,fired_at,created_at,updated_at) VALUES(?,?,?,'active',?,?,?,NULL,?,?)",
-        id, title, detail, input.dueAt ?? null, thread, personId, now, now,
-      );
-      return this.sql.exec<CommitmentRow>("SELECT * FROM commitments WHERE id=?", id).one();
-    });
-
-    await this.armCommitmentAlarm();
-    return toCommitment(row);
-  }
-
-  async updateCommitment(
-    id: string,
-    patch: { title?: string; detail?: string; dueAt?: number | null; status?: CommitmentStatus },
-  ): Promise<CommitmentRecord | undefined> {
-    await this.initialize();
-    const resolvedId = this.resolveIdByPrefix("commitments", id, "active");
-    if (!resolvedId) return undefined;
-    if (patch.title !== undefined && !patch.title.trim()) throw new Error("mind_empty_commitment");
-    validateDueAt(patch.dueAt);
-    guardSecret(patch.title, patch.detail);
-    const now = Date.now();
-    const row = this.ctx.storage.transactionSync(() => {
-      const cur = this.sql.exec<CommitmentRow>("SELECT * FROM commitments WHERE id=?", resolvedId).toArray()[0];
-      if (!cur) return undefined;
-      const nextTitle = patch.title !== undefined ? patch.title.trim() : cur.title;
-      const nextDetail = patch.detail !== undefined ? patch.detail.trim() : cur.detail;
-      const nextDue = patch.dueAt !== undefined ? patch.dueAt : cur.due_at;
-      const nextStatus = patch.status ?? cur.status;
-      const resetFired =
-        (patch.dueAt !== undefined && patch.dueAt !== cur.due_at) || (nextStatus === "active" && cur.status !== "active" && nextDue !== null && nextDue > now)
-          ? null
-          : cur.fired_at;
-      return this.sql.exec<CommitmentRow>(
-        "UPDATE commitments SET title=?,detail=?,due_at=?,status=?,fired_at=?,updated_at=? WHERE id=? RETURNING *",
-        nextTitle, nextDetail, nextDue, nextStatus, resetFired, now, resolvedId,
-      ).toArray()[0];
-    });
-    if (row) await this.armCommitmentAlarm();
-    return row ? toCommitment(row) : undefined;
-  }
-
-  async updateCommitmentStatus(id: string, status: CommitmentStatus): Promise<CommitmentRecord | undefined> {
-    return this.updateCommitment(id, { status });
-  }
-
-  private async armCommitmentAlarm(): Promise<void> {
-    const next = this.sql.exec<{ at: number | null }>(
-      "SELECT MIN(due_at) AS at FROM commitments WHERE status='active' AND fired_at IS NULL AND due_at IS NOT NULL",
-    ).one().at;
-    if (next === null) await this.ctx.storage.deleteAlarm();
-    else await this.ctx.storage.setAlarm(Math.max(Date.now() + 50, next));
-  }
-
   override async alarm(): Promise<void> {
-    await this.initialize();
-    const now = Date.now();
-    const claimed = this.ctx.storage.transactionSync(() => {
-      const due = this.sql.exec<CommitmentRow>(
-        "SELECT * FROM commitments WHERE status='active' AND fired_at IS NULL AND due_at IS NOT NULL AND due_at<=? ORDER BY due_at LIMIT 10",
-        now,
-      ).toArray();
-      for (const c of due) {
-        this.sql.exec("UPDATE commitments SET fired_at=?,updated_at=? WHERE id=? AND fired_at IS NULL", now, now, c.id);
-      }
-      return due.map(toCommitment);
-    });
-    for (const c of claimed) {
-      try {
-        await this.env.THREAD.getByName("owner").deliverAutonomous({
-          messageId: `commitment:${c.id}:${c.dueAt ?? now}`,
-          nickname: "承诺到期",
-          text: `[到期承诺提醒] 承诺 #${c.id.slice(0, 8)}「${c.title}」已到期，请评估执行或主动提醒主人，完成后调用 mind_commitment 标记办结。${c.detail ? `\n详情：${c.detail}` : ""}`,
-        });
-      } catch (e) {
-        await this.enqueueInbox({
-          channel: "qq",
-          sourceThread: "owner",
-          senderId: "mind",
-          senderLabel: "承诺到期",
-          summary: `承诺「${c.title}」已到期（唤醒主人会话失败：${e instanceof Error ? e.message : "unknown"}）`,
-        }).catch(() => {});
-      }
-    }
-    await this.armCommitmentAlarm();
-  }
-
-  async listCommitments(status?: CommitmentStatus): Promise<CommitmentRecord[]> {
-    await this.initialize();
-    const rows = status
-      ? this.sql.exec<CommitmentRow>("SELECT * FROM commitments WHERE status=? ORDER BY due_at IS NULL, due_at ASC, updated_at DESC", status).toArray()
-      : this.sql.exec<CommitmentRow>("SELECT * FROM commitments ORDER BY CASE status WHEN 'active' THEN 0 ELSE 1 END, due_at IS NULL, due_at ASC, updated_at DESC").toArray();
-    return rows.map(toCommitment);
+    await this.ctx.storage.deleteAlarm();
   }
 
   async touchConversation(thread: string, channel: ConversationRecord["channel"], title = "", personId?: string): Promise<void> {
@@ -1238,18 +1162,16 @@ export class MindDO extends DurableObject<Env> {
             personId, now,
           ).toArray().map(toMemory)
         : [];
-      return buildProjection({ memories, commitments: [], inbox: [], person }, { ...audience, personId });
+      return buildProjection({ memories, inbox: [], person }, { ...audience, personId });
     }
-    const commitments = await this.listCommitments("active");
     const inbox = await this.listInbox("unread");
-    return buildProjection({ memories: [], commitments, inbox }, audience);
+    return buildProjection({ memories: [], inbox }, audience);
   }
 
   async privacyGuardSnapshot(opts: { channel: "qq" | "email"; senderId: string; sourceThread: string }): Promise<OutboundPrivacySnapshot> {
     await this.initialize();
     const now = Date.now();
     const owner = await this.getOwnerProfile();
-    const commitments = await this.listCommitments("active");
     const inbox = await this.listInbox("unread");
     const ownerPrivateMemories = this.sql.exec<{ text: string }>(
       "SELECT text FROM memories WHERE status='active' AND visibility='owner_private' ORDER BY updated_at DESC LIMIT 40",
@@ -1277,7 +1199,6 @@ export class MindDO extends DurableObject<Env> {
     const filteredInbox = inbox.filter(i => !(i.channel === opts.channel && i.senderId.trim().toLowerCase() === senderKey));
     return {
       ownerSummary: owner.summary,
-      commitmentTitles: commitments.slice(0, 20).map(c => c.detail.trim() ? `${c.title}（${c.detail.trim()}）` : c.title),
       inboxSummaries: filteredInbox.slice(0, 10).map(i => i.summary),
       ownerPrivateMemories,
       publicSelfMemories,
@@ -1378,7 +1299,6 @@ export class MindDO extends DurableObject<Env> {
       counts: {
         people: scalar("SELECT COUNT(*) n FROM people"),
         memories: scalar("SELECT COUNT(*) n FROM memories WHERE status='active' AND (valid_until IS NULL OR valid_until>?)", now),
-        commitmentsActive: scalar("SELECT COUNT(*) n FROM commitments WHERE status='active'"),
         inboxUnread: scalar("SELECT COUNT(*) n FROM external_inbox WHERE status='unread'"),
         proposalsPending: scalar("SELECT COUNT(*) n FROM action_proposals WHERE status='pending'"),
         conversations: scalar("SELECT COUNT(*) n FROM conversations"),

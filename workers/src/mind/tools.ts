@@ -1,7 +1,7 @@
 import type { Context } from "@earendil-works/chord/context";
 import { defineExtension, defineTool, type ToolExecutionApi } from "@earendil-works/pi-durable";
 import { Type } from "typebox";
-import { parseMemoryTime, parseValidityTimeMs } from "../memory/types";
+import { parseValidityTimeMs } from "../memory/types";
 import { redactInPlace } from "../shared/redact";
 import type { MindDO } from "./do";
 import {
@@ -108,7 +108,7 @@ export function createMindOwnerTools(
       description: "在 MindDO 中检索有效记忆（支持按 domain、subject 归属主体或联系人姓名/账号自动关联；默认排除已过期条目，传 includeHistory=true 可一并检索已演进替代、合并或过期的历史记忆）。",
       parameters: Type.Object({
         query: Type.Optional(Type.String({ maxLength: 500 })),
-        domain: Type.Optional(Type.Union([Type.Literal("self"), Type.Literal("owner"), Type.Literal("person"), Type.Literal("world"), Type.Literal("project"), Type.Literal("commitment")])),
+        domain: Type.Optional(Type.Union([Type.Literal("self"), Type.Literal("owner"), Type.Literal("person"), Type.Literal("world"), Type.Literal("project")])),
         subject: Type.Optional(Type.String({ maxLength: MIND_SUBJECT_MAX })),
         personId: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
         includeExternal: Type.Optional(Type.Boolean()),
@@ -258,62 +258,6 @@ export function createMindOwnerTools(
       },
     }),
     defineTool({
-      name: "mind_commitment",
-      replay: "unsafe", callers: ["tools"] as const,
-      description: "管理 MindDO 承诺与待办（list / create / update / complete / cancel / reopen；id 支持完整 UUID 或上下文中的 #8位短ID）。",
-      parameters: Type.Object({
-        action: Type.Union([
-          Type.Literal("list"),
-          Type.Literal("create"),
-          Type.Literal("update"),
-          Type.Literal("complete"),
-          Type.Literal("cancel"),
-          Type.Literal("reopen"),
-        ]),
-        id: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
-        title: Type.Optional(Type.String({ minLength: 1, maxLength: 240 })),
-        detail: Type.Optional(Type.String({ maxLength: 2000 })),
-        dueAt: Type.Optional(Type.String({ maxLength: 64 })),
-        personId: Type.Optional(Type.String({ minLength: 1, maxLength: 64 })),
-        status: Type.Optional(Type.Union([Type.Literal("active"), Type.Literal("done"), Type.Literal("cancelled")])),
-      }, strict),
-      execute: async (args, api, ctx) => {
-        try {
-          const caller = await guard(api, ctx);
-          if (args.action === "list") return json(await mind().listCommitments(args.status ?? "active"));
-          if (args.action === "create") {
-            if (!args.title) throw new Error("mind_title_required");
-            const dueMs = args.dueAt ? parseMemoryTime(args.dueAt, "dueAt") * 1000 : null;
-            const created = await mind().createCommitment({ title: args.title, detail: args.detail, dueAt: dueMs, thread: caller.thread, personId: args.personId ?? null });
-            recordAudit("memory_write", { result: "ok", tool: "mind_commitment", op: "create" });
-            return json(created);
-          }
-          if (!args.id) throw new Error("mind_id_required");
-          if (args.action === "update") {
-            const duePatch = args.dueAt === undefined ? undefined : args.dueAt === "" ? null : parseMemoryTime(args.dueAt, "dueAt") * 1000;
-            const row = await mind().updateCommitment(args.id, {
-              ...(args.title !== undefined ? { title: args.title } : {}),
-              ...(args.detail !== undefined ? { detail: args.detail } : {}),
-              ...(duePatch !== undefined ? { dueAt: duePatch } : {}),
-              ...(args.status !== undefined ? { status: args.status } : {}),
-            });
-            if (!row) throw new Error("mind_commitment_not_found");
-            recordAudit("memory_write", { result: "ok", tool: "mind_commitment", op: "update" });
-            return json(row);
-          }
-          const targetStatus = args.action === "complete" ? "done" : args.action === "reopen" ? "active" : "cancelled";
-          const row = await mind().updateCommitmentStatus(args.id, targetStatus);
-          if (!row) throw new Error("mind_commitment_not_found");
-          recordAudit("memory_write", { result: "ok", tool: "mind_commitment", op: args.action });
-          return json(row);
-        } catch (e) {
-          const msg = e instanceof Error ? e.message : "mind_failed";
-          recordAudit("memory_write", { result: "error", tool: "mind_commitment", error: msg });
-          return err(msg);
-        }
-      },
-    }),
-    defineTool({
       name: "mind_inbox",
       replay: "unsafe", callers: ["tools"] as const,
       description: "查看并确认/忽略外部对话转达给主人的外部收件箱消息（id 支持完整 UUID 或 #8位短ID）。",
@@ -397,7 +341,7 @@ export function createMindExtension(
 ) {
   return defineExtension({
     name: "cs.mind",
-    namespace: { name: "mind", description: "MindDO unified memory, profile, people, commitments, inbox, and Tier 2 proposals" },
+    namespace: { name: "mind", description: "MindDO unified memory, profile, people, inbox, and Tier 2 proposals" },
     tools: createMindOwnerTools(mind, allowed, recallCaller, audit),
   });
 }

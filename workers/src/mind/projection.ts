@@ -1,4 +1,4 @@
-import { formatBeijingTime, formatValidityWindow } from "../memory/types";
+import { formatValidityWindow } from "../memory/types";
 import { escapeTurnContextTags } from "../prompt";
 import { redactInPlace } from "../shared/redact";
 import {
@@ -6,7 +6,6 @@ import {
   MIND_OWNER_SUMMARY_MAX,
   MIND_PROJECTION_MEMORY_CLIP,
   MIND_SELF_PERSONA_MAX,
-  type CommitmentRecord,
   type ExternalInboxItem,
   type MindMemoryRecord,
   type MindProjection,
@@ -18,7 +17,6 @@ import {
 
 export interface ProjectionData {
   memories: readonly MindMemoryRecord[];
-  commitments: readonly CommitmentRecord[];
   inbox: readonly ExternalInboxItem[];
   person?: PersonRecord;
 }
@@ -141,22 +139,18 @@ export function buildProjection(data: ProjectionData, audience: ProjectionAudien
       personText,
       memoryText: extMem.lines.length ? extMem.lines.join("\n") : undefined,
       resolvedPersonId: audience.personId,
-      counts: { memories: extMem.count, commitments: 0, inboxUnread: 0 },
+      counts: { memories: extMem.count, inboxUnread: 0 },
     };
   }
 
-  const activeCommitments = data.commitments.filter(c => c.status === "active").slice(0, 10);
   const allUnreadInbox = data.inbox.filter(i => i.status === "unread");
   const unreadInbox = allUnreadInbox.slice(0, 5);
 
   return {
-    commitmentsText: activeCommitments.length
-      ? activeCommitments.map(c => `- #${c.id.slice(0, 8)} ${clip(c.title, 120)}${c.dueAt ? `（截止 ${formatBeijingTime(c.dueAt)}）` : ""}`).join("\n")
-      : undefined,
     inboxText: unreadInbox.length
       ? `未读外部收件箱（共 ${allUnreadInbox.length} 条，用 mind_inbox 处理）：\n` +
         unreadInbox.map(i => `- #${i.id.slice(0, 8)} [${i.channel}] ${clip(i.senderLabel || i.senderId, 40)}：${clip(i.summary, 160)}`).join("\n")
       : undefined,
-    counts: { memories: 0, commitments: activeCommitments.length, inboxUnread: allUnreadInbox.length },
+    counts: { memories: 0, inboxUnread: allUnreadInbox.length },
   };
 }

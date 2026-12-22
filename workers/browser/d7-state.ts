@@ -353,14 +353,6 @@ export interface PersonItemView {
   identities?: { channel: string; externalId: string }[];
 }
 
-export interface CommitmentItemView {
-  id: string;
-  title: string;
-  detail: string;
-  dueAt: string;
-  status: "active" | "done" | "cancelled";
-}
-
 export interface SkillItemView {
   name: string;
   desc: string;
@@ -715,7 +707,7 @@ export interface D7State {
   };
 
   memory: {
-    subtab: "entries" | "mind" | "commitments" | "skills" | "threads";
+    subtab: "entries" | "mind" | "skills" | "threads";
     query: string;
     statusFilter: string;
     domainFilter: string;
@@ -733,21 +725,12 @@ export interface D7State {
       ownerSummary: string;
       personaRevision: string;
       persona: string;
-      counts: { people: number; memories: number; commitmentsActive: number; inboxUnread: number; proposalsPending: number; conversations: number };
+      counts: { people: number; memories: number; inboxUnread: number; proposalsPending: number; conversations: number };
       byVisibility: { owner_private: number; shared_with_person: number; public_self: number };
     };
     people: PersonItemView[];
     editingPersonId: string | null;
     armedDeletePersonId: string | null;
-    commitments: CommitmentItemView[];
-    commitmentDraft: {
-      open: boolean | null;
-      editingId: string | null;
-      title: string;
-      dueAtRaw: string;
-      detail: string;
-      preset: string;
-    };
     skills: SkillItemView[];
     editingSkillName: string | null;
     armedDeleteSkill: string | null;
@@ -968,7 +951,7 @@ export const TOOL_POLICY_CATALOG_DEFAULT: ToolPolicyCatalogItem[] = [
   { id: "subagent", category: "orchestration", label: "派发异步子任务", defaultAuto: true, defaultExt: true },
   { id: "update_steps", category: "orchestration", label: "维护任务进度卡", defaultAuto: false, defaultExt: false, extLocked: true },
   { id: "mind_recall", category: "mind", label: "只读检索记忆", defaultAuto: true, defaultExt: true },
-  { id: "mind_write", category: "mind", label: "写入记忆与承诺", defaultAuto: true, defaultExt: false, extLocked: true },
+  { id: "mind_write", category: "mind", label: "写入记忆与联系人", defaultAuto: true, defaultExt: false, extLocked: true },
   { id: "mind_admin", category: "mind", label: "收件箱与提案审批", defaultAuto: false, defaultExt: false, extLocked: true },
   { id: "mail_read", category: "integrations", label: "读取主人邮箱", defaultAuto: true, defaultExt: false, extLocked: true },
   { id: "mail_send", category: "integrations", label: "对外发送邮件", defaultAuto: true, defaultExt: false, extLocked: true },
@@ -1151,7 +1134,6 @@ export function createInitialState(): D7State {
         { id: "person", name: "联系人", count: 0, color: "#38bdf8" },
         { id: "world", name: "世界", count: 0, color: "#9e6bff" },
         { id: "project", name: "项目", count: 0, color: "#e85da8" },
-        { id: "commitment", name: "承诺", count: 0, color: "#ff9438" },
       ],
       items: [],
       overview: {
@@ -1160,14 +1142,12 @@ export function createInitialState(): D7State {
         ownerSummary: "",
         personaRevision: "",
         persona: "",
-        counts: { people: 0, memories: 0, commitmentsActive: 0, inboxUnread: 0, proposalsPending: 0, conversations: 1 },
+        counts: { people: 0, memories: 0, inboxUnread: 0, proposalsPending: 0, conversations: 1 },
         byVisibility: { owner_private: 0, shared_with_person: 0, public_self: 0 },
       },
       people: [],
       editingPersonId: null,
       armedDeletePersonId: null,
-      commitments: [],
-      commitmentDraft: { open: null, editingId: null, title: "", dueAtRaw: "", detail: "", preset: "" },
       skills: [],
       editingSkillName: null,
       armedDeleteSkill: null,

@@ -84,7 +84,7 @@ test('空间总览 HUD、11 模块与 Subtab 巡检、键盘返回及桌面/窄�
     events: 'left-center', cron: 'top-left', sandbox: 'top-left', mcp: 'top-right', proposals: 'right-center', diag: 'bottom-center',
   };
   const subtabChecks: Record<string, [string, string[]]> = {
-    memory: ['data-mtab', ['entries', 'mind', 'commitments', 'skills', 'threads']],
+    memory: ['data-mtab', ['entries', 'mind', 'skills', 'threads']],
     events: ['data-etab', ['sources', 'mail', 'audit']],
     mcp: ['data-mcptab', ['servers', 'cua', 'cf']],
     proposals: ['data-ptab', ['proposals', 'inbox']],

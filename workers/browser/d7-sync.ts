@@ -23,7 +23,6 @@ import type {
   ChatMessageItem,
   ChatStepItem,
   CloudflareChangeView,
-  CommitmentItemView,
   CuaDeviceView,
   D7State,
   DeliveryItemView,
@@ -133,11 +132,6 @@ export interface D7SyncController {
   deletePerson(id: string): Promise<void>;
   unlinkPersonIdentity(personId: string, channel: string, externalId: string): Promise<void>;
   mergePerson(sourceId: string, targetId: string): Promise<void>;
-  addCommitment(input: { title: string; detail?: string; dueAtRaw?: string }): Promise<void>;
-  saveCommitment(input: { title: string; detail?: string; dueAtRaw?: string }, existingId?: string): Promise<void>;
-  completeCommitment(id: string): Promise<void>;
-  cancelCommitment(id: string): Promise<void>;
-  reopenCommitment(id: string): Promise<void>;
   openSkillDetail(name: string): Promise<void>;
   saveSkill(markdown: string): Promise<void>;
   toggleSkill(name: string, enable: boolean): Promise<void>;
@@ -245,7 +239,6 @@ const DOMAINS_META: { id: string; name: string; color: string }[] = [
   { id: "person", name: "联系人", color: "#38bdf8" },
   { id: "world", name: "世界", color: "#9e6bff" },
   { id: "project", name: "项目", color: "#e85da8" },
-  { id: "commitment", name: "承诺", color: "#ff9438" },
 ];
 
 const ERROR_TEXT: Record<string, string> = {
@@ -266,13 +259,6 @@ function fmtClock(ms: number | undefined | null): string {
   const d = new Date(ms + 8 * 3600_000);
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}`;
-}
-
-function fmtDateClock(ms: number | undefined | null): string {
-  if (typeof ms !== "number" || !Number.isFinite(ms) || ms <= 0) return "—";
-  const d = new Date(ms + 8 * 3600_000);
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}`;
 }
 
 function fmtShortClock(ms: number | undefined | null): string {
@@ -1546,7 +1532,6 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       counts: {
         people: Number(counts.people ?? 0),
         memories: Number(counts.memories ?? 0),
-        commitmentsActive: Number(counts.commitmentsActive ?? 0),
         inboxUnread: Number(counts.inboxUnread ?? 0),
         proposalsPending: Number(counts.proposalsPending ?? 0),
         conversations: Number(counts.conversations ?? 1),
@@ -1661,17 +1646,6 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     });
   };
 
-  const loadCommitments = async () => {
-    const commitsRes = await readApi(G.mindCommitments, "GET", "/admin/mind/commitments");
-    state.memory.commitments = commitsRes.commitments.map((c): CommitmentItemView => ({
-      id: c.id,
-      title: c.title,
-      detail: c.detail || "",
-      dueAt: c.dueAt ? fmtDateClock(c.dueAt) : "—",
-      status: c.status,
-    }));
-  };
-
   const loadSkills = async () => {
     const myEpoch = epoch;
     const [skillsRes, srRes] = await Promise.all([
@@ -1718,7 +1692,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     }
   };
 
-  const memoryParts = () => [loadMemoryList(), loadMind(), loadPeople(), loadCommitments(), loadSkills(), loadPersona()];
+  const memoryParts = () => [loadMemoryList(), loadMind(), loadPeople(), loadSkills(), loadPersona()];
   const loadMemory = () => Promise.all(memoryParts());
 
   const loadAuditLogs = async () => {
@@ -3172,84 +3146,6 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       }
     },
 
-    async saveCommitment(input, existingId) {
-      let dueAt: number | null = null;
-      if (input.dueAtRaw?.trim()) {
-        const parsed = parseBeijingInputMs(input.dueAtRaw);
-        if (parsed === null) {
-          cb.showToast("到期时间格式无效", true);
-          return;
-        }
-        dueAt = parsed;
-      }
-      try {
-        if (existingId) {
-          await readApi(G.anyRec, "PUT", `/admin/mind/commitments/${encodeURIComponent(existingId)}`, {
-            title: input.title,
-            detail: input.detail ?? "",
-            dueAt,
-          });
-        } else {
-          await readApi(G.anyRec, "POST", "/admin/mind/commitments", {
-            title: input.title,
-            ...(input.detail ? { detail: input.detail } : {}),
-            dueAt,
-          });
-        }
-        state.memory.commitmentDraft = { open: null, editingId: null, title: "", dueAtRaw: "", detail: "", preset: "" };
-        await Promise.all([loadCommitments(), loadMind()]);
-        cb.flashCore();
-        cb.syncHudAndTopology();
-        cb.renderOpenModule("memory");
-        cb.showToast(existingId ? "承诺已更新" : "承诺已创建");
-      } catch (err) {
-        notifyError(err);
-      }
-    },
-
-    async addCommitment(input) {
-      await this.saveCommitment(input);
-    },
-
-    async completeCommitment(id: string) {
-      try {
-        await readApi(G.anyRec, "POST", `/admin/mind/commitments/${encodeURIComponent(id)}/complete`, {});
-        await Promise.all([loadCommitments(), loadMind()]);
-        cb.flashCore();
-        cb.syncHudAndTopology();
-        cb.renderOpenModule("memory");
-        cb.showToast("承诺已标记完成");
-      } catch (err) {
-        notifyError(err);
-      }
-    },
-
-    async cancelCommitment(id: string) {
-      try {
-        await readApi(G.anyRec, "POST", `/admin/mind/commitments/${encodeURIComponent(id)}/cancel`, {});
-        await Promise.all([loadCommitments(), loadMind()]);
-        cb.flashCore();
-        cb.syncHudAndTopology();
-        cb.renderOpenModule("memory");
-        cb.showToast("承诺已取消");
-      } catch (err) {
-        notifyError(err);
-      }
-    },
-
-    async reopenCommitment(id: string) {
-      try {
-        await readApi(G.anyRec, "POST", `/admin/mind/commitments/${encodeURIComponent(id)}/reopen`, {});
-        await Promise.all([loadCommitments(), loadMind()]);
-        cb.flashCore();
-        cb.syncHudAndTopology();
-        cb.renderOpenModule("memory");
-        cb.showToast("承诺已重开");
-      } catch (err) {
-        notifyError(err);
-      }
-    },
-
     async openSkillDetail(name: string) {
       state.memory.editingSkillName = name;
       const target = state.memory.skills.find((s) => s.name === name);
@@ -4215,7 +4111,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         return `IM Bridge=${state.qqHealth} · 群白名单 ${state.qq.allowGroups.length} 个 · 投递 ${state.qq.deliveries.length} 条`;
       }
       if (moduleId === "memory") {
-        return `主脑记忆 ${state.memory.overview.counts.memories || state.memory.total} 条 · 承诺 ${state.memory.commitments.filter((c) => c.status === "active").length} 项进行中`;
+        return `主脑记忆 ${state.memory.overview.counts.memories || state.memory.total} 条 · 联系人 ${state.memory.people.length || state.memory.overview.counts.people} 位`;
       }
       if (moduleId === "events") {
         return `事件源 ${state.events.sources.filter((s) => s.enabled).length}/${state.events.sources.length} 启用 · 邮箱 ${state.events.mailboxes.length} 个`;

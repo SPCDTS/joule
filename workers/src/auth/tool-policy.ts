@@ -23,7 +23,7 @@ export const EXECUTION_DOMAINS: readonly DomainMeta[] = [
     id: "autonomous",
     label: "后台自主",
     badge: "Tier 2 审批",
-    summary: "定时任务、到期承诺与提案续推回合，支持隔离子任务与高危外发挂起审批。",
+    summary: "定时任务与提案续推回合，支持隔离子任务与高危外发挂起审批。",
     isolation: "Tier 2 外发或 MCP 写入自动生成待审提案",
   },
   {
@@ -186,12 +186,12 @@ export const TOOL_POLICY_CATALOG: readonly ToolCapabilitySpec[] = [
   {
     id: "mind_write",
     category: "mind",
-    label: "写入记忆与承诺",
-    description: "向 MindDO 写入或遗忘长期记忆、读写自我与主人画像、维护联系人图谱与定时承诺。",
-    tools: ["mind_remember", "mind_forget", "mind_profile", "mind_person", "mind_commitment"],
+    label: "写入记忆与联系人",
+    description: "向 MindDO 写入或遗忘长期记忆、读写自我与主人画像、维护联系人图谱。",
+    tools: ["mind_remember", "mind_forget", "mind_profile", "mind_person"],
     codemode: true,
     defaultOwner: true, defaultAutonomous: true, defaultExternal: false,
-    externalLocked: true, lockReason: "防止外部消息篡改主人记忆、联系人图谱或写入自主唤醒承诺",
+    externalLocked: true, lockReason: "防止外部消息篡改主人记忆或联系人图谱",
   },
   {
     id: "mind_admin",

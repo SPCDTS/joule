@@ -2,7 +2,7 @@ import type { D7State, SubagentSummaryItem, TurnTraceItem } from "../d7-state";
 import type { D7SyncController } from "../d7-sync";
 
 export const MODULE_SUBTABS: Record<string, string[]> = {
-  memory: ["entries", "mind", "commitments", "skills", "threads"],
+  memory: ["entries", "mind", "skills", "threads"],
   events: ["sources", "mail", "audit"],
   mcp: ["servers", "cua", "cf"],
   proposals: ["proposals", "inbox"],
@@ -177,7 +177,6 @@ const KEY_ATTRS = [
   "data-turn",
   "data-msg-id",
   "data-req-id",
-  "data-commitment-id",
   "data-mem-id",
   "data-cron-open",
   "data-al-sel",

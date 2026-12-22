@@ -167,7 +167,7 @@ describe("admin d7-sync and api session state machine", () => {
     Object.defineProperty(globalThis, "sessionStorage", { value: orig.storage, configurable: true, writable: true });
   });
 
-  it("登录立即写入完整 SHA，首屏只请求核心接口，打开记忆模块才按需读取承诺", async () => {
+  it("登录立即写入完整 SHA，首屏只请求核心接口，打开记忆模块才按需读取记忆数据", async () => {
     const sha = "1234567890abcdef1234567890abcdef12345678";
     const probe = Promise.withResolvers<Response>(), health = Promise.withResolvers<Response>(), overview = Promise.withResolvers<Response>();
     const { sync, state, calls, getHudCommit, setOpenModule } = setupHarness(null, key => {
@@ -176,10 +176,9 @@ describe("admin d7-sync and api session state machine", () => {
       if (key === "GET /admin/health") return health.promise;
       if (key === "GET /admin/overview") return overview.promise;
       if (key === "GET /admin/skills") return new Response("down", { status: 503 });
-      if (key === "GET /admin/mind/commitments") return Response.json({ commitments: [{ id: "c1", title: "按时交付", status: "active" }] });
       if (key.startsWith("GET /admin/mind/memories")) return Response.json({ items: [], page: 1, total: 0, limit: 10 });
       if (key === "GET /admin/mind/overview") return Response.json({ self: {}, owner: {}, counts: {} });
-      if (key === "GET /admin/mind/people") return Response.json({ people: [] });
+      if (key === "GET /admin/mind/people") return Response.json({ people: [{ id: "p1", displayName: "木木", relationship: "同事", notes: "", identities: [] }] });
       if (key === "GET /admin/skill-runtime") return Response.json({ skills: [] });
       if (key === "GET /admin/persona") return Response.json({ text: "", revision: "r1" });
     });
@@ -192,9 +191,9 @@ describe("admin d7-sync and api session state machine", () => {
       expect(await login).toBe(true);
       expect(calls.map(c => c.key).sort()).toEqual(["GET /admin/health", "GET /admin/overview", "GET /admin/session", "POST /admin/live/ticket", "POST /admin/session"]);
       setOpenModule("memory");
-      state.memory.subtab = "commitments";
+      state.memory.subtab = "mind";
       await sync.loadModuleData("memory");
-      expect(state.memory.commitments.map(c => c.title)).toContain("按时交付");
+      expect(state.memory.people.map(p => p.name)).toContain("木木");
       health.resolve(healthJson("dev"));
       overview.resolve(overviewJson("b".repeat(40)));
       await flushAsync();
@@ -391,16 +390,14 @@ describe("admin d7-sync and api session state machine", () => {
     }
   });
 
-  it("总览直接填充六域与可见性精确计数，记忆筛选仅请求单接口，支持跨年承诺编辑重开与联系人合并解绑", async () => {
-    const due2027 = Date.UTC(2027, 0, 15, 1, 30);
-    let savedCommitmentBody: Record<string, unknown> | null = null;
+  it("总览直接填充五域与可见性精确计数，记忆筛选仅请求单接口，支持联系人合并解绑", async () => {
     let mergeBody: Record<string, unknown> | null = null;
     let unlinkBody: Record<string, unknown> | null = null;
     const mindOverviewPayload = {
       self: { name: "Joule", persona: "独立个人助手", boundaries: "信息墙", style: "克制" },
       owner: { summary: "工程师画像", preferences: "结论先行" },
-      counts: { people: 2, memories: 245, commitmentsActive: 1, inboxUnread: 1, proposalsPending: 2, conversations: 3 },
-      byDomain: { self: 5, owner: 80, person: 20, world: 30, project: 105, commitment: 5 },
+      counts: { people: 2, memories: 245, inboxUnread: 1, proposalsPending: 2, conversations: 3 },
+      byDomain: { self: 5, owner: 85, person: 20, world: 30, project: 105 },
       byVisibility: { owner_private: 215, shared_with_person: 25, public_self: 5 },
     };
     const { sync, state, calls } = setupHarness("memory", (key, init, path) => {
@@ -452,19 +449,9 @@ describe("admin d7-sync and api session state machine", () => {
           ],
         });
       }
-      if (key === "GET /admin/mind/commitments") {
-        return Response.json({
-          commitments: [{ id: "c-2027", title: "跨年域名续费", detail: "核对账单", status: "done", dueAt: due2027 }],
-        });
-      }
       if (key === "GET /admin/skills") return Response.json({ skills: [] });
       if (key === "GET /admin/skill-runtime") return Response.json({ skills: [] });
       if (key === "GET /admin/persona") return Response.json({ text: "", revision: "r1" });
-      if (key === "PUT /admin/mind/commitments/c-2027") {
-        savedCommitmentBody = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
-        return Response.json({ id: "c-2027", title: "跨年域名续费", detail: "核对账单", status: "done", dueAt: due2027 });
-      }
-      if (key === "POST /admin/mind/commitments/c-2027/reopen") return Response.json({ id: "c-2027", status: "active" });
       if (key === "DELETE /admin/mind/people/p-1/identities") {
         unlinkBody = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
         return Response.json({ ok: true });
@@ -482,8 +469,8 @@ describe("admin d7-sync and api session state machine", () => {
       expect(calls.some(c => c.url.includes("limit=100"))).toBe(false);
       expect(state.memory.overview.counts.memories).toBe(245);
       expect(state.memory.overview.byVisibility).toEqual({ owner_private: 215, shared_with_person: 25, public_self: 5 });
+      expect(state.memory.domains).toHaveLength(5);
       expect(state.memory.domains.find(d => d.id === "project")?.count).toBe(105);
-      expect(state.memory.commitments[0]?.dueAt).toBe("2027-01-15 09:30");
 
       calls.length = 0;
       state.memory.visFilter = "owner_private";
@@ -493,11 +480,6 @@ describe("admin d7-sync and api session state machine", () => {
       expect(state.memory.items[0]?.forgottenReason).toBe("superseded");
       expect(state.memory.items[0]?.subjectLabel).toBe("cs-agent");
       expect(state.memory.items[0]?.validUntil).toBe(1_900_000_000_000);
-
-      await sync.saveCommitment({ title: "跨年域名续费", detail: "核对账单", dueAtRaw: state.memory.commitments[0]!.dueAt }, "c-2027");
-      expect(savedCommitmentBody).toEqual({ title: "跨年域名续费", detail: "核对账单", dueAt: due2027 });
-      await sync.reopenCommitment("c-2027");
-      expect(calls.some(c => c.key === "POST /admin/mind/commitments/c-2027/reopen")).toBe(true);
 
       await sync.unlinkPersonIdentity("p-1", "qq", "30001");
       expect(unlinkBody).toEqual({ channel: "qq", externalId: "30001" });

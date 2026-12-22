@@ -209,22 +209,52 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
     expect(typeof directComplete).toBe("function");
   });
 
-  it("isolates MindDO projections across channels, migrates legacy kind/due columns, manages owner brain state, and exposes /admin/mind/* routes", async () => {
+  it("isolates MindDO projections across channels, migrates legacy schema and commitments, manages owner brain state, and exposes /admin/mind/* routes", async () => {
     const legacyStub = env.MIND.getByName("legacy-mig");
+    const legacyDue = Date.UTC(2028, 4, 20, 10, 0);
     await runInDurableObject(legacyStub, async (_i, state) => {
       state.storage.sql.exec(`
         CREATE TABLE self_identity (id TEXT PRIMARY KEY, name TEXT NOT NULL, persona TEXT NOT NULL, boundaries TEXT NOT NULL DEFAULT '', style TEXT NOT NULL DEFAULT '', updated_at INTEGER NOT NULL);
         CREATE TABLE owner_profile (id TEXT PRIMARY KEY, summary TEXT NOT NULL, preferences TEXT NOT NULL DEFAULT '', updated_at INTEGER NOT NULL);
         CREATE TABLE memories (id TEXT PRIMARY KEY, domain TEXT NOT NULL, visibility TEXT NOT NULL, trust TEXT NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL, text_norm TEXT, subject_person_id TEXT, source_thread TEXT NOT NULL, author TEXT NOT NULL, due_at INTEGER, done_at INTEGER, status TEXT NOT NULL DEFAULT 'active', forgotten_reason TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+        CREATE TABLE commitments (id TEXT PRIMARY KEY, title TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'active', due_at INTEGER, thread TEXT NOT NULL DEFAULT 'owner', person_id TEXT, fired_at INTEGER, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
         INSERT INTO self_identity(id,name,persona,boundaries,style,updated_at) VALUES('self','Joule','核心定位','严守私域','直奔主题',100);
         INSERT INTO owner_profile(id,summary,preferences,updated_at) VALUES('owner','全栈工程师','不要冗余寒暄',200);
-        INSERT INTO memories(id,domain,visibility,trust,kind,text,text_norm,subject_person_id,source_thread,author,due_at,done_at,status,forgotten_reason,created_at,updated_at) VALUES('legacy-m1','owner','owner_private','owner_direct','rule','旧规则记忆',NULL,NULL,'owner','dashboard',NULL,NULL,'active',NULL,100,100);
+        INSERT INTO memories(id,domain,visibility,trust,kind,text,text_norm,subject_person_id,source_thread,author,due_at,done_at,status,forgotten_reason,created_at,updated_at) VALUES
+          ('legacy-m1','owner','owner_private','owner_direct','rule','旧规则记忆',NULL,NULL,'owner','dashboard',NULL,NULL,'active',NULL,100,100),
+          ('legacy-m2','commitment','owner_private','owner_direct','episode','旧域待办记忆',NULL,NULL,'owner','owner',NULL,NULL,'active',NULL,120,120);
+        INSERT INTO commitments(id,title,detail,status,due_at,thread,person_id,fired_at,created_at,updated_at) VALUES
+          ('legacy-c-act','旧待办','补充细节','active',${legacyDue},'owner',NULL,NULL,150,150),
+          ('legacy-c-done','已办结待办','','done',NULL,'owner',NULL,NULL,160,160),
+          ('legacy-c-sec','含密钥 sk-legacy-secret-1234567890abcdef','','active',NULL,'owner',NULL,NULL,170,170),
+          ('legacy-c-tail-sec','长待办含尾部密钥','${"甲".repeat(2050)} sk-tail-secret-1234567890abcdef','active',${legacyDue},'owner',NULL,NULL,175,175),
+          ('legacy-c-long-due','长待办保留截止','${"乙".repeat(2050)}','active',${legacyDue},'owner',NULL,NULL,180,180);
       `);
+      await state.storage.setAlarm(Date.now() + 60_000);
     });
     const migratedSnap = await legacyStub.systemPromptSnapshot();
     expect(migratedSnap.self.persona).toBe("核心定位\n边界：严守私域\n风格：直奔主题");
     expect(migratedSnap.owner.summary).toBe("全栈工程师\n偏好：不要冗余寒暄");
-    expect(migratedSnap.ownerMemories[0]).toMatchObject({ id: "legacy-m1", text: "旧规则记忆", subject: null, validFrom: null, validUntil: null });
+    expect(migratedSnap.ownerMemories.some(m => m.id === "legacy-m1" && m.text === "旧规则记忆" && m.subject === null && m.validFrom === null && m.validUntil === null)).toBe(true);
+    const allMigrated = (await legacyStub.listMemories({ status: "all", limit: 20 })).items;
+    expect(allMigrated.find(m => m.id === "legacy-m2")).toMatchObject({ domain: "owner", subject: "待办", text: "旧域待办记忆" });
+    expect(allMigrated.find(m => m.text === "旧待办（补充细节）（原截止 2028-05-20 18:00）")).toMatchObject({
+      domain: "owner",
+      visibility: "owner_private",
+      trust: "owner_direct",
+      subject: "待办",
+      author: "migration",
+      validUntil: null,
+      createdAt: 150,
+      updatedAt: 150,
+    });
+    expect(allMigrated.some(m => m.text.includes("已办结待办"))).toBe(false);
+    expect(allMigrated.some(m => m.text.includes("sk-legacy-secret"))).toBe(false);
+    expect(allMigrated.some(m => m.text.includes("长待办含尾部密钥"))).toBe(false);
+    const longDueRow = allMigrated.find(m => m.text.startsWith("长待办保留截止"));
+    expect(longDueRow).toBeDefined();
+    expect(longDueRow!.text.length).toBeLessThanOrEqual(2000);
+    expect(longDueRow!.text.endsWith("（原截止 2028-05-20 18:00）")).toBe(true);
     await runInDurableObject(legacyStub, async (_i, state) => {
       const sCols = state.storage.sql.exec<{ name: string }>("PRAGMA table_info(self_identity)").toArray().map(c => c.name);
       const oCols = state.storage.sql.exec<{ name: string }>("PRAGMA table_info(owner_profile)").toArray().map(c => c.name);
@@ -237,6 +267,8 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
       expect(mCols).not.toContain("kind");
       expect(mCols).not.toContain("due_at");
       expect(mCols).not.toContain("done_at");
+      expect(state.storage.sql.exec("SELECT name FROM sqlite_master WHERE type='table' AND name='commitments'").toArray()).toHaveLength(0);
+      expect(await state.storage.getAlarm()).toBeNull();
     });
 
     const auth = { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" };
@@ -245,17 +277,19 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
 
     const mind = env.MIND.getByName("main");
     await mind.remember({ domain: "owner", visibility: "owner_private", trust: "owner_direct", text: "偏好深色模式", sourceThread: "owner", author: "owner" });
-    await mind.createCommitment({ title: "周五前写完周报", dueAt: Date.now() + 3600_000 });
     await runInDurableObject(mind, async (_i, state) => {
-      expect(await state.storage.getAlarm()).not.toBeNull();
+      await state.storage.setAlarm(Date.now() + 60_000);
       expect(state.storage.sql.exec("SELECT name FROM sqlite_master WHERE type='table' AND name='backfill_state'").toArray()).toHaveLength(0);
     });
+    expect(await runDurableObjectAlarm(mind)).toBe(true);
+    await runInDurableObject(mind, async (_i, state) => {
+      expect(await state.storage.getAlarm()).toBeNull();
+    });
 
-    // Owner tools + external tools end-to-end inside single owner session
     const ownerSeen = scriptedModel([
       { name: "codemode", args: { code: 'text(JSON.stringify(await tools.mind_person({ action: "upsert", displayName: "Bob", relationship: "同事", channel: "qq", externalId: "10000003" })));' } },
       { name: "codemode", args: { code: 'text(JSON.stringify(await tools.mind_remember({ domain: "self", visibility: "public_self", text: "Joule 喜欢帮助大家" })));' } },
-      { name: "codemode", args: { code: 'text(JSON.stringify(await tools.mind_commitment({ action: "create", title: "提交季度总结" })));' } },
+      { name: "codemode", args: { code: 'text(JSON.stringify(await tools.mind_remember({ domain: "owner", subject: "待办", visibility: "owner_private", text: "提交季度总结" })));' } },
       { name: "", args: {} },
     ]);
     await owner().submit(input(1, "记录联系人和待办", 10000001));
@@ -274,10 +308,8 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
     expect(extSeen.outputs.some(o => o.includes("external_turn_denied"))).toBe(true);
     expect(extSeen.outputs.join("\n")).not.toContain("工程师");
 
-    // Strict Information Wall in DO projection
     const bobProj = await mind.projectContext({ kind: "external", thread: "owner", channel: "qq", senderId: "10000003" });
     expect("ownerText" in bobProj).toBe(false);
-    expect(bobProj.commitmentsText).toBeUndefined();
     expect(bobProj.inboxText).toBeUndefined();
     expect(bobProj.memoryText).not.toContain("Joule 喜欢帮助大家");
     expect(bobProj.memoryText).toContain("Bob 最近在学 Rust");
@@ -315,9 +347,8 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
     expect((await mind.listInbox("unread"))).toHaveLength(0);
   });
 
-  it("fires due commitment via MindDO.alarm() into owner and handles Tier 2 ActionProposal lifecycle", async () => {
+  it("handles autonomous turn delivery into owner and Tier 2 ActionProposal lifecycle", async () => {
     const auth = { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" };
-    expect((await worker.fetch(new Request("https://test/admin/mind/commitments", { method: "POST", headers: auth, body: JSON.stringify({ title: "越界时间戳", dueAt: 5_000_000_000_000 }) }), { ...env, ADMIN_TOKEN: TOKEN })).status).toBe(400);
 
     const ghEndpoint = "https://mcp.github.test/mcp";
     const remote = fakeRemote(ghEndpoint);
@@ -362,25 +393,18 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
 
     vi.spyOn(BridgeDO.prototype, "deliver").mockResolvedValue({ id: "d1", createdAt: Date.now(), updatedAt: Date.now(), payloadHash: "h1", state: "sent", messageId: "m1" });
     const mind = env.MIND.getByName("main");
-    const c = await mind.createCommitment({ title: "季度财报核对", detail: "核对 Q4 发票", dueAt: Date.now() - 1000 });
-
-    expect(await runDurableObjectAlarm(mind)).toBe(true);
-    const updated = (await mind.listCommitments("active")).find(x => x.id === c.id);
-    expect(updated?.firedAt).not.toBeNull();
-    expect(await runDurableObjectAlarm(mind)).toBe(false);
+    expect(await owner().deliverAutonomous({ messageId: "run_q4_invoice", text: "季度财报核对：核对 Q4 发票", nickname: "定时任务" })).toBe("accepted");
 
     await expect.poll(async () => (await mind.listProposals("pending")).length, { timeout: 8_000 }).toBe(1);
     expect(remote.state.calls).toBe(0);
     await expect.poll(() => toolOutputs.join("\n"), { timeout: 8_000 }).toContain("action_proposal_created");
 
-    // Duplicate pending proposal with reordered keys is deduplicated and redacted
     const prop = (await mind.listProposals("pending"))[0]!;
     expect(prop.action).toMatch(/^mcp_github_create_issue_/);
     expect(prop.payloadJson).not.toContain("sk-secret1234567890abcdef");
     const deduped = await mind.createProposal({ tier: 2, action: prop.action, summary: prop.summary, payload: { title: "Q4 发票", token: "sk-secret1234567890abcdef" }, sourceThread: "owner" });
     expect(deduped.id).toBe(prop.id);
 
-    // Schedule/commitment trigger turn is visible in /admin/threads/owner/chat
     const chatRes = await worker.fetch(new Request("https://test/admin/threads/owner/chat", { headers: auth }), { ...env, ADMIN_TOKEN: TOKEN });
     const chatJson = await chatRes.json<{ messages: { role: string; source: string; text: string }[] }>();
     expect(chatJson.messages.some(m => m.role === "user" && m.source === "schedule" && m.text.includes("季度财报核对"))).toBe(true);
@@ -1223,12 +1247,14 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
     });
     await mind.clearProfileRebuildNeeded();
 
-    const com1 = await mind.createCommitment({ title: "提交年度预算" });
-    const comDup = await mind.createCommitment({ title: "  提交年度预算！ " });
-    expect(comDup.id).toBe(com1.id);
-    expect((await req(`/admin/mind/commitments/${com1.id}`, { method: "PUT", body: JSON.stringify({ title: "提交年度预算终稿", detail: "附财务表", dueAt: null }) })).status).toBe(200);
-    expect((await req(`/admin/mind/commitments/${com1.id}/complete`, { method: "POST", body: "{}" })).status).toBe(200);
-    expect((await req(`/admin/mind/commitments/${com1.id}/reopen`, { method: "POST", body: "{}" })).status).toBe(200);
+    const inboxItem = await mind.enqueueInbox({
+      channel: "qq",
+      sourceThread: "private:10000003",
+      senderId: "10000003",
+      senderLabel: "木木",
+      summary: "提醒确认年度预算终稿",
+      rawExcerpt: "预算终稿发你了",
+    });
 
     const adminOverview = await (await req("/admin/overview")).json<{ mind: { byDomain: Record<string, number>; byVisibility: Record<string, number> } }>();
     expect(adminOverview.mind.byDomain.owner).toBeGreaterThanOrEqual(4);
@@ -1277,7 +1303,7 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
             code: `
               await tools.mind_profile({ action: "update_self", persona: "我是升级后的连续统一 Joule" });
               await tools.mind_profile({ action: "update_owner", summary: "主人画像：升级版架构师" });
-              await tools.mind_commitment({ action: "complete", id: ${JSON.stringify("#" + com1.id.slice(0, 8))} });
+              await tools.mind_inbox({ action: "ack", id: ${JSON.stringify("#" + inboxItem.id.slice(0, 8))} });
               await tools.mind_remember({ id: ${JSON.stringify(pubMem.id)}, domain: "self", text: "Joule 公开原则修订版" });
               await tools.mind_remember({ domain: "owner", subject: "发布流程", visibility: "owner_private", text: "部署前必须核对回滚方案", validUntil: "2028-12-31" });
               text("updated");
@@ -1314,7 +1340,7 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
     faux.setResponses([respond]);
     vi.spyOn(models, "openModels").mockImplementation(() => { const m = createModels(); m.setProvider(faux.provider); return m; });
 
-    await owner().submitWeb("owner", crypto.randomUUID(), "我下午三点要去协和医院体检，密钥 sk-owner-chat-secret-1234567890abcdef，顺便办结预算承诺并查木木记忆");
+    await owner().submitWeb("owner", crypto.randomUUID(), "我下午三点要去协和医院体检，密钥 sk-owner-chat-secret-1234567890abcdef，顺便确认收件箱并查木木记忆");
     await expect.poll(async () => {
       const chat = await (await req("/admin/threads/owner/chat")).json<{ messages: Array<{ text: string }> }>();
       return chat.messages.some(m => m.text === "第一轮完成");
@@ -1381,11 +1407,13 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
     expect(u1Text).not.toContain("<mind-owner>");
     expect(u1Text).not.toContain("<mind-self>");
     expect(u1Text).not.toContain("<mind-memory>");
-    expect(u1Text).toContain("<mind-commitments>");
+    expect(u1Text).toContain("<external-inbox>");
+    expect(u1Text).toContain("提醒确认年度预算终稿");
     expect(u2Text).not.toContain("<mind-owner>");
     expect(u2Text).not.toContain("<mind-self>");
     expect(u2Text).not.toContain("<mind-memory>");
-    expect(u2Text).toContain("当前无待履约承诺");
+    expect(u2Text).toContain("<external-inbox>");
+    expect(u2Text).not.toContain("提醒确认年度预算终稿");
     expect(u3MumuFirst).not.toContain("<mind-owner>");
     expect(u3MumuFirst).not.toContain("<mind-self>");
     expect(u3MumuFirst).not.toContain("Joule 公开原则");

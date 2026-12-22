@@ -460,7 +460,7 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
                     isError: true,
                     output: [{
                       type: "text",
-                      text: `privacy_guard_blocked: 待发送消息疑似包含主人非公开私密信息（${check.reason}），已拦截发送；请仅基于公开信息与当前发言者本人上下文重新回复，切勿透露主人的私人画像、待办承诺、收件箱或私聊内容。`,
+                      text: `privacy_guard_blocked: 待发送消息疑似包含主人非公开私密信息（${check.reason}），已拦截发送；请仅基于公开信息与当前发言者本人上下文重新回复，切勿透露主人的私人画像、私人记忆、收件箱或私聊内容。`,
                     }],
                   };
                 }

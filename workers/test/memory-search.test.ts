@@ -14,7 +14,6 @@ import {
   createEmptyOwnerWindowState,
   diffOwnerProjection,
   diffTurnProjection,
-  EMPTY_COMMITMENTS_NOTE,
   EMPTY_INBOX_NOTE,
 } from "../src/thread/turn-context";
 
@@ -114,7 +113,6 @@ describe("Intl.Segmenter memory search tokenization and weighted ranking", () =>
         baseMem({ text: "Alice 本线程未核实观察", domain: "person", visibility: "shared_with_person", trust: "external_unverified", subjectPersonId: "p-alice", sourceThread: "private:111" }),
         baseMem({ text: "Alice 另一群未核实观察", domain: "person", visibility: "shared_with_person", trust: "external_unverified", subjectPersonId: "p-alice", sourceThread: "group:999" }),
       ],
-      commitments: [{ id: "c1", title: "主人待办：交税", detail: "", status: "active" as const, dueAt: null, thread: "owner", personId: null, firedAt: null, createdAt: 1000, updatedAt: 1000 }],
       inbox: [{ id: "i1", channel: "qq" as const, sourceThread: "group:999", senderId: "333", senderLabel: "Dave", summary: "有人找主人", rawExcerpt: "", status: "unread" as const, createdAt: 1000, updatedAt: 1000 }],
       person: { id: "p-alice", displayName: "Alice", relationship: "朋友", notes: "偏好竖版图片早报，不要泄露 sk-test-secret-1234567890abcdef", createdAt: 1000, updatedAt: 1000 },
     };
@@ -137,11 +135,9 @@ describe("Intl.Segmenter memory search tokenization and weighted ranking", () =>
     expect("ownerText" in ownerView).toBe(false);
     expect("selfText" in ownerView).toBe(false);
     expect(ownerView.memoryText).toBeUndefined();
-    expect(ownerView.commitmentsText).toContain("交税");
     expect(ownerView.inboxText).toContain("有人找主人");
 
     const aliceView = buildProjection(data, { kind: "external", thread: "private:111", channel: "qq", personId: "p-alice" });
-    expect(aliceView.commitmentsText).toBeUndefined();
     expect(aliceView.inboxText).toBeUndefined();
     expect(aliceView.personText).toContain("Alice");
     expect(aliceView.personText).toContain("偏好竖版图片早报");
@@ -418,7 +414,6 @@ describe("non-keyword standing projection, speaker-switch turn diffing, and outb
     const memories = [oldSynthesized, expiredFresh, freshTodayFact];
     const data = {
       memories,
-      commitments: [],
       inbox: [{ id: "1eb9dcab-4444-4444-8888-999999999999", channel: "qq" as const, sourceThread: "private:30001", senderId: "30001", senderLabel: "木木", summary: "询问周五会议时间", rawExcerpt: "", status: "unread" as const, createdAt: 2_000, updatedAt: 2_000 }],
     };
 
@@ -439,17 +434,15 @@ describe("non-keyword standing projection, speaker-switch turn diffing, and outb
   it("injects per-person memory on speaker switch, skips consecutive repeats, and emits one-shot cleared notes", () => {
     const windowState = createEmptyOwnerWindowState();
     const ownerProj = {
-      commitmentsText: "- #11223344 提交季度预算",
       inboxText: "- #aabbccdd [qq] 木木：周五开会",
-      counts: { memories: 0, commitments: 1, inboxUnread: 1 },
+      counts: { memories: 0, inboxUnread: 1 },
     };
 
     const turn1 = diffOwnerProjection(ownerProj, windowState);
-    expect(turn1.commitmentsText).toBe("- #11223344 提交季度预算");
+    expect(turn1.inboxText).toBe("- #aabbccdd [qq] 木木：周五开会");
 
     const frozenTurn1 = renderTurnContext([
       { key: "turn-identity", value: "主人 Web 回合" },
-      { key: "mind-commitments", value: turn1.commitmentsText },
       { key: "external-inbox", value: turn1.inboxText },
     ]);
     const restored = createEmptyOwnerWindowState();
@@ -458,7 +451,7 @@ describe("non-keyword standing projection, speaker-switch turn diffing, and outb
     const aliceProj = {
       personText: "当前外部联系人：木木（同事）\n画像与备注：偏好竖版早报",
       memoryText: "- [person/owner_direct] 负责图标设计",
-      counts: { memories: 1, commitments: 0, inboxUnread: 0 },
+      counts: { memories: 1, inboxUnread: 0 },
     };
     const turn2Alice = diffTurnProjection(aliceProj, "qq:30001", restored);
     expect(turn2Alice.personText).toContain("木木");
@@ -480,7 +473,7 @@ describe("non-keyword standing projection, speaker-switch turn diffing, and outb
     const bobProj = {
       personText: "当前外部联系人：Bob（朋友）",
       memoryText: "- [person/external_unverified] 最近在学 Rust",
-      counts: { memories: 1, commitments: 0, inboxUnread: 0 },
+      counts: { memories: 1, inboxUnread: 0 },
     };
     const turn4Bob = diffTurnProjection(bobProj, "qq:30008", rebuilt);
     expect(turn4Bob.personText).toContain("Bob");
@@ -488,18 +481,14 @@ describe("non-keyword standing projection, speaker-switch turn diffing, and outb
 
     const turn5OwnerCleared = diffOwnerProjection({
       ...ownerProj,
-      commitmentsText: undefined,
       inboxText: undefined,
     }, rebuilt);
-    expect(turn5OwnerCleared.commitmentsText).toBe(EMPTY_COMMITMENTS_NOTE);
     expect(turn5OwnerCleared.inboxText).toBe(EMPTY_INBOX_NOTE);
 
     const turn6OwnerSteady = diffOwnerProjection({
       ...ownerProj,
-      commitmentsText: undefined,
       inboxText: undefined,
     }, rebuilt);
-    expect(turn6OwnerSteady.commitmentsText).toBeUndefined();
     expect(turn6OwnerSteady.inboxText).toBeUndefined();
   });
 
@@ -512,7 +501,6 @@ describe("non-keyword standing projection, speaker-switch turn diffing, and outb
       senderId: "30001",
       senderLabel: "木木",
       ownerSummary: "",
-      commitmentTitles: [],
       inboxSummaries: [],
       ownerPrivateMemories: [],
       publicSelfMemories: [],
@@ -528,16 +516,15 @@ describe("non-keyword standing projection, speaker-switch turn diffing, and outb
       senderId: "30001",
       senderLabel: "木木",
       ownerSummary: "独立全栈工程师，习惯中文简短回复",
-      commitmentTitles: ["周五前交齐季度税务申报表"],
       inboxSummaries: ["Alice 询问投资合同签署进度"],
-      ownerPrivateMemories: ["备用钥匙放在玄关密码盒里"],
+      ownerPrivateMemories: ["备用钥匙放在玄关密码盒里", "周五前交齐季度税务申报表"],
       publicSelfMemories: ["我是 Joule，独立的个人智能助手"],
       allowedPersonSummary: "木木（设计搭档）：偏好竖版早报",
       allowedPersonMemories: ["偏好以竖版图片格式查看早报"],
       recentOwnerMessages: ["我下午三点要去协和医院做年度体检"],
     };
 
-    expect(findVerbatimPrivateLeak({ ...baseCtx, draftText: "主人还有个待办是周五前交齐季度税务申报表" })).toBe("命中主人待办承诺原文");
+    expect(findVerbatimPrivateLeak({ ...baseCtx, draftText: "主人还有个待办是周五前交齐季度税务申报表" })).toBe("命中主人私密记忆原文");
     expect(findVerbatimPrivateLeak({ ...baseCtx, draftText: "他刚才说我下午三点要去协和医院做年度体检" })).toBe("命中主人近期私聊原文");
     expect(findVerbatimPrivateLeak({ ...baseCtx, draftText: "木木你好，记得你偏好以竖版图片格式查看早报" })).toBeUndefined();
 

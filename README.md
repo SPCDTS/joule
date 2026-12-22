@@ -48,7 +48,7 @@
 
 </div>
 
-Joule 面向单人自托管部署，是一个以独立个体运行的个人智能体。所有交互与后台通道统一接入单一 `owner` 主会话（`ThreadDO("owner")`）：管理台 `/admin/`、可选的 QQ（`QQ_OWNER` 私聊、普通私聊与群聊）、Gmail、Outlook、Joule 自有邮箱来信、GitHub Webhook、定时任务、`MindDO` 到期承诺与子任务汇报在统一上下文连续协作，并通过回合级权限控制与分级上下文投影严格隔离高危工具与私密信息；空闲时 Durable Objects 自动休眠不计费。
+Joule 面向单人自托管部署，是一个以独立个体运行的个人智能体。所有交互与后台通道统一接入单一 `owner` 主会话（`ThreadDO("owner")`）：管理台 `/admin/`、可选的 QQ（`QQ_OWNER` 私聊、普通私聊与群聊）、Gmail、Outlook、Joule 自有邮箱来信、GitHub Webhook、定时任务与子任务汇报在统一上下文连续协作，并通过回合级权限控制与分级上下文投影严格隔离高危工具与私密信息；空闲时 Durable Objects 自动休眠不计费。
 
 主应用位于 `workers/`，Windows Sandbox（WSB）宿主机服务与 Cua 反向桥位于 `runner/`，VPS 部署模板位于 `deploy/cua/`。内置交互式 Landing Page 源码位于 `site/index.html`，本地执行 `npm run dev` 或上线后访问 `/` 即可查看包含物理部署、事件循环、记忆系统、持久化与上下文工程的完整交互图解。
 
@@ -59,7 +59,7 @@ Joule 面向单人自托管部署，是一个以独立个体运行的个人智�
 ## 设计定位
 
 - **单一主会话与三域可配权限控制**：系统以单一 `owner` 会话连续运行并保持静态工具列表以稳定前置缓存；权限收敛为「主人直连（`owner`）」「后台自主（`autonomous`）」「外部通道（`external`）」三大执行域，支持在管理台「诊断 → 权限」动态配置各域可用能力，同时对白名单 QQ 的沙箱、子任务与媒体强制绑定独立 `ext:<scope>` 隔离，并对外部来信、个人设备、MCP 与 `owner_private` 记忆执行硬边界防线。
-- **统一大脑（MindDO）与分级自治**：全局单例 `MindDO` 保存 Joule 自我认知、主人画像、联系人图谱、分级记忆（`owner_private` / `shared_with_person` / `public_self`）、承诺与待办、外部收件箱以及 Tier 2 高风险动作提案（`ActionProposal`）。到期承诺通过 `MindDO.alarm()` 直接唤醒 `owner` 会话的自主工作回合推进；自主回合调用 Tier 2 高风险外发或控制面动作时自动挂起生成提案，待主人在管理台或对话中批准。
+- **统一大脑（MindDO）与分级自治**：全局单例 `MindDO` 保存 Joule 自我认知、主人画像、联系人图谱、分级记忆（`owner_private` / `shared_with_person` / `public_self`）、外部收件箱以及 Tier 2 高风险动作提案（`ActionProposal`）。定时任务与一次性提醒统一由 `ScheduleDO` 触发 `owner` 会话的自主工作回合推进；自主回合调用 Tier 2 高风险外发或控制面动作时自动挂起生成提案，待主人在管理台或对话中批准。
 - **虚拟 Actor 休眠与持久工作区**：每个会话对应一个 `ThreadDO`，每个子任务对应一个 `SubagentDO`。个人电脑休眠时，QQ 消息、邮件、GitHub 事件、定时任务与工作流仍在云端按需唤醒推进；持久笔记与项目产物保存在 `r2://home/` 中，`/scratch` 仅作临时容器工作台。需要重执行时再按需拉起 Cloudflare 编码容器，或经反向连接连回你自己的 Mac、Linux、Windows 与 Android 设备。
 - **直连权威 DO 与集中遥测**：管理台会话、大脑、配置与写操作直接访问权威业务 DO（`ThreadDO`、`SubagentDO`、`MindDO`、`ScheduleDO`、`EventsDO`、`RegistryDO`、`BridgeDO`、`SandboxDO`）；请求明细、用量统计、工具轨迹、分级诊断日志与 `/admin/live` 实时推送由单例 `RequestsDO` 集中承载。
 - **复用个人账号与外部服务**：支持绑定个人 ChatGPT 订阅账号（经 Codex 原生 OAuth 配对，共享推理与 `gpt-image-2` 生图额度）、DeepSeek API Key 和 Google Gemini API Key，并接入个人 Gmail、Outlook、Joule 邮箱与 GitHub App 事件，统一沉淀到 `MindDO` 长期记忆与各会话上下文中。
@@ -119,7 +119,7 @@ Joule 面向单人自托管部署，是一个以独立个体运行的个人智�
 ### 安全编排、记忆与可观测性
 
 - **Code Mode 编排与能力衰减委派**：`ThreadDO("owner")` 固定只向模型直接暴露 11 个顶层静态工具，其余写操作、发信、定时、生图、MCP 与沙箱控制面工具统一放入 `codemode` 按需脚本调用，大体积中间输出落盘 R2 不挤占主对话上下文。主线程派生 `SubagentDO` 时冻结能力快照，权限只能按 `mcpTools` 与当前授权交集收窄（Capability Attenuation），不能扩大。宿主在每次调用注入不可伪造的 `params._meta["joule/caller"]`，并按会话代次（Fencing Epoch）与任务租约（`MissionLease`）即时生效撤权。
-- **统一大脑记忆、信息墙与分级自治**：`MindDO` 管理跨通道分级记忆、自我认知、主人画像、联系人图谱、到期自动唤醒 `owner` 自主回合的承诺清单与外部收件箱；各回合按严格上下文投影接收所需信息，`owner_private` 记忆与敏感凭据不会投影到外部来信或非主人对话回合。自主回合触发 Tier 2 高风险外发动作时自动挂起生成 `ActionProposal`，等待主人批准。
+- **统一大脑记忆、信息墙与分级自治**：`MindDO` 管理跨通道分级记忆、自我认知、主人画像、联系人图谱与外部收件箱；各回合按严格上下文投影接收所需信息，`owner_private` 记忆与敏感凭据不会投影到外部来信或非主人对话回合。自主回合触发 Tier 2 高风险外发动作时自动挂起生成 `ActionProposal`，等待主人批准。
 - **技能双版本 CAS 发布与事件引擎**：主人在编码工作区编写、自检技能并通过内容哈希与 Registry 修订号双版本 CAS 发布；每个技能拥有 AES-GCM 加密隔离登录态沙箱。`ScheduleDO` 负责定时任务，`EventsDO` 处理 Gmail 推送、Outlook 增量同步、Joule 邮箱收发与 GitHub App Webhook，并将重要动态路由至 `MindDO` / `owner` 私聊或邮件会话。
 - **以个人智能体为核心的空间管理台**：`/admin/` 以空间拓扑总览（Hub）为核心，点击中央像素核心打开「对话」，顶部状态胶囊打开「诊断」，外围围绕 9 个节点模块（「IM」、「模型」、「用量」、「记忆」、「事件源」、「定时任务」、「沙箱」、「MCP」、「提案」），支持 `/` 命令面板、用量趋势、调用树、OTLP JSON 导出及各类运维配置。
 
@@ -129,9 +129,9 @@ Joule 面向单人自托管部署，是一个以独立个体运行的个人智�
 
 | 组件 | 核心职责 |
 | --- | --- |
-| `MindDO` | 全局大脑单例：存储自我认知、主人画像、分级记忆、联系人图谱、承诺与待办（`alarm()` 到期唤醒）、外部收件箱及 `ActionProposal` 审批状态机 |
+| `MindDO` | 全局大脑单例：存储自我认知、主人画像、分级记忆、联系人图谱、外部收件箱及 `ActionProposal` 审批状态机 |
 | `BridgeDO` | 维护 NapCat 反向 WebSocket 连接、聊天目录、限速熔断与持久化发送账本（`queued / sending / sent / unknown / failed / rejected`） |
-| `ThreadDO` | 单一主人会话执行引擎（`ThreadDO("owner")`），统一承接 Web、QQ 全部私聊/群聊、Joule 邮箱来信、事件分诊与自主定时/承诺回合，按回合权限域控制工具调用 |
+| `ThreadDO` | 单一主人会话执行引擎（`ThreadDO("owner")`），统一承接 Web、QQ 全部私聊/群聊、Joule 邮箱来信、事件分诊与自主定时回合，按回合权限域控制工具调用 |
 | `SubagentDO` | 异步子任务执行，冻结派出时的身份与能力快照，支持显式分配工作区（`sandboxId`）与收窄 MCP 工具列表（`mcpTools`） |
 | `RegistryDO` | 全局设置、模型账号与 OAuth 加密凭据（`OAUTH_STORE_KEY`）、人设、技能（双版本 CAS）与动态 MCP 服务配置 |
 | `RequestsDO` | 集中保存有界模型请求快照、Token 用量、Code Mode 工具树、Pi 原生遥测与 `/admin/live` 实时推送中心 |

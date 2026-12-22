@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from '@e2e-dev/web';
 import { expect, secrets } from 'e2e';
 import { inSandbox } from '../staging-smoke.mjs';
-import { admin, authorization, request, requireModel, waitForDeploymentReady } from '../support.ts';
+import { admin, authorization, request, requireModel, setField, waitForDeploymentReady } from '../support.ts';
 import { commit, origin } from '../target.mjs';
 
 test.beforeAll(async () => {
@@ -89,28 +89,38 @@ test.describe('管理员操作', () => {
     });
   });
 
-  test('创建承诺并完成，重新载入后保留完成状态', { session: 'joule-admin' }, async ({ browser }) => {
-    const title = 'e2e-' + randomUUID();
+  test('创建记忆并遗忘，重新载入后保留遗忘状态', { session: 'joule-admin' }, async ({ browser }) => {
+    const text = 'e2e-' + randomUUID();
     await Promise.all([
-      browser.waitForResponse({ method: 'GET', url: '**/admin/mind/commitments' }),
-      browser.goto('/admin/#v=memory/memory-mind'),
+      browser.waitForResponse({ method: 'GET', url: '**/admin/mind/memories*' }),
+      browser.goto('/admin/#v=memory/entries'),
     ]);
-    const cardSelector = '#mind-commitments-list [data-commitment-id]:has(.mono:text-is("' + title + '"))';
-    const card = browser.locator(cardSelector);
-
-    await expect(browser.locator('#com-drawer summary')).toBeVisible();
-    if (await browser.locator('#com-drawer:not([open])').count()) {
-      await browser.locator('#com-drawer summary').click();
+    const drawerSummary = browser.locator('#module-stage details.fs-drawer summary');
+    await expect(drawerSummary).toBeVisible();
+    if (await browser.locator('#module-stage details.fs-drawer:not([open])').count()) {
+      await drawerSummary.click();
     }
-    await browser.locator('#com-add-in').fill(title);
-    await browser.locator('#com-save-btn').click();
-    await expect(browser.locator('#status')).toContainText('承诺已创建');
+    await browser.locator('#mem-add-in').fill(text);
+    await browser.locator('#mem-add-subject').fill('待办');
+    await browser.locator('#mem-add-form button[type="submit"]').click();
+    await expect(browser.locator('#status')).toContainText('记忆已添加');
+    await browser.locator('#mem-q').fill(text);
+    const cardSelector = '.mem-card:has(.mem-card-excerpt:text-is("' + text + '"))';
+    const card = browser.locator(cardSelector);
     await expect(card).toBeVisible();
-    await browser.locator(cardSelector + ' button:text-is("完成")').click();
-    await expect(browser.locator('#status')).toContainText('承诺已标记完成');
-    await expect(card).toContainText('已完成');
-    await browser.reload();
-    await expect(card).toContainText('已完成');
+    await browser.locator(cardSelector + ' button:text-is("遗忘")').click();
+    await expect(browser.locator('#status')).toContainText('已遗忘记忆');
+    await Promise.all([
+      browser.waitForResponse({ method: 'GET', url: '**/admin/mind/memories*' }),
+      browser.reload(),
+    ]);
+    await Promise.all([
+      browser.waitForResponse({ method: 'GET', url: '**/admin/mind/memories*' }),
+      setField(browser, '#mem-st', 'forgotten', 'change'),
+    ]);
+    await browser.locator('#mem-q').fill(text);
+    await expect(card).toBeVisible();
+    await expect(card).toContainText('手动遗忘');
   });
 });
 
