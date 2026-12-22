@@ -307,7 +307,12 @@ test('权限与配额落库、沙箱文件编辑/重命名失败保护、LayerFS
     const checkOrig = await request('/admin/threads/owner/workspace/file?key=' + encodeURIComponent(DEMO_NOTE_KEY), { headers: authorization() });
     assert.match(await checkOrig.text(), /已保存新正文/);
 
-    await browser.locator(`[data-ws="${extraSandboxId}"]`).click();
+    const extraWorkspaceUrl = new RegExp(`/admin/threads/owner/workspace\\?.*sandboxId=${encodeURIComponent(extraSandboxId).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`);
+    await Promise.all([
+      browser.waitForResponse({ method: 'GET', url: extraWorkspaceUrl }),
+      browser.locator(`[data-ws="${extraSandboxId}"]`).click(),
+    ]);
+    await expect(browser).toHaveClass(browser.locator(`[data-ws="${extraSandboxId}"]`), /is-on/);
     await expect(browser).toHaveClass(browser.locator('[data-sb-mode="scratch"]'), /is-on/);
     await Promise.all([
       browser.waitForResponse({ method: 'PUT', url: '**/admin/threads/owner/workspace/storage*' }),
@@ -338,8 +343,16 @@ test('权限与配额落库、沙箱文件编辑/重命名失败保护、LayerFS
     await expect(async () => { assert.equal(resetCalls, 1); }).toPass();
     await expect(browser.locator('.sb-reset-confirm')).toHaveCount(0);
     borrowed = true;
-    await browser.locator('[data-ws]').first().click();
-    await browser.locator(`[data-ws="${extraSandboxId}"]`).click();
+    await Promise.all([
+      browser.waitForResponse({ method: 'GET', url: /\/admin\/threads\/owner\/workspace(?:\?|$)/ }),
+      browser.locator('[data-ws]').first().click(),
+    ]);
+    await expect(browser).toHaveClass(browser.locator('[data-ws]').first(), /is-on/);
+    await Promise.all([
+      browser.waitForResponse({ method: 'GET', url: extraWorkspaceUrl }),
+      browser.locator(`[data-ws="${extraSandboxId}"]`).click(),
+    ]);
+    await expect(browser).toHaveClass(browser.locator(`[data-ws="${extraSandboxId}"]`), /is-on/);
     await expect(browser.locator('.sb-layerfs-diag')).toBeVisible();
     await expect(browser.locator('#sb-reset-layerfs')).toHaveCount(0);
 
