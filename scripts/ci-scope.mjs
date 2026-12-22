@@ -3,7 +3,7 @@ import { appendFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const documents = new Set(['README.md', 'AGENTS.md', 'CLAUDE.md', 'CONTRIBUTING.md', 'SECURITY.md']);
+const documents = new Set(['README.md', 'AGENTS.md', 'CONTRIBUTING.md', 'SECURITY.md']);
 
 export function checkScope(paths) {
   // 无法确定比较基线、首次推送或手动运行时，执行全部检查。

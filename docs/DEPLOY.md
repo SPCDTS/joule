@@ -73,7 +73,7 @@ NapCat 独立运行，在其反向 WebSocket 客户端中配置 `wss://<Worker �
 
 仅在用户明确授权发布时执行。GitHub 仓库配置 `CLOUDFLARE_API_TOKEN`、`CLOUDFLARE_ACCOUNT_ID`，部署 job 使用 `workers` environment。
 
-- 代码变更时，PR 和 main 的 CI 拆分为并行 `workers checks`（含 `typecheck`、`deploy/cua/ci` Python 单测、`test:ci`、Vitest `node` 池、`eval` 冒烟、`test:node` 及 `build`）、`browser e2e on local workerd`（运行 `npm run e2e:local` 与生产只读守卫自检）与 2-shard `workers tests`（含耗时预算汇总）；runner 或 CI 改动还会在 Windows 上运行 WSB runner 测试；纯文档改动（`docs/` 与根目录 5 个说明文件）跳过 `workers` 与浏览器检查。合并必需的 `workers check` 汇总相关检查结果。
+- 代码变更时，PR 和 main 的 CI 拆分为并行 `workers checks`（含 `typecheck`、`deploy/cua/ci` Python 单测、`test:ci`、Vitest `node` 池、`eval` 冒烟、`test:node` 及 `build`）、`browser e2e on local workerd`（运行 `npm run e2e:local` 与生产只读守卫自检）与 2-shard `workers tests`（含耗时预算汇总）；runner 或 CI 改动还会在 Windows 上运行 WSB runner 测试；纯文档改动（`docs/` 与根目录 4 个说明文件）跳过 `workers` 与浏览器检查。合并必需的 `workers check` 汇总相关检查结果。
 - 合并涉及代码的 PR 到 `main` 会启动 [release window](../.github/workflows/release-window.yml)。首个推送从工作流创建时起计时 10 分钟，期间的合并不延长窗口。纯文档推送不开窗，也不单独发布 VPS。窗口任务只在 `main` 运行，通过临时 `GITHUB_TOKEN` 的 `actions: write` 权限派发 [ci](../.github/workflows/ci.yml)，无需额外令牌。
 - 到期由 GitHub 在派发时固定当时的 `main` SHA。队列延迟可能推迟实际派发。已包含在此前候选中的推送直接跳过，包括候选检查失败的情况。新推送进入下一批。同一时间只运行一条主干发布流程，繁忙时保留最新待发布批次。
 - 每批运行完整 CI，包括 Windows 检查。`workers check`（已含本地 `workerd` 浏览器验收）通过后调用 [staging e2e](../.github/workflows/staging-e2e.yml)，并行运行合成评测和 LayerFS 预构建，两项均成功后部署至独立的测试环境并执行 `npm run e2e:staging`。远端测试环境验收成功且回传的提交号与候选一致，才会先发布 Tail Consumer、再发布生产 Worker 和沙箱、核对 [Cua VPS](../deploy/cua/README.md#通过-github-actions-发布反向桥)，最后运行零写副作用的 `npm run e2e:prod` 只读生产验收。两个环境按同一 Joule 提交分别构建，资源和 LayerFS 版本按各自档案选择。
