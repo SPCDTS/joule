@@ -154,15 +154,17 @@ export async function queryChatView(
 ) {
   if (delta?.revision !== undefined && delta.revision !== revision) delta = undefined;
   const latestReset = revision > 0
-    ? await db.get<{ generation: number; label: string; at: number }>(
-        "SELECT generation, label, at FROM session_resets WHERE generation <= ? ORDER BY generation DESC LIMIT 1",
+    ? await db.get<{ generation: number; label: string; at: number; message_id_floor: number | null }>(
+        "SELECT generation, label, at, message_id_floor FROM session_resets WHERE generation <= ? ORDER BY generation DESC LIMIT 1",
         revision,
       )
     : undefined;
-  const resetFloor = latestReset ? { generation: revision, at: latestReset.at } : undefined;
+  const resetGen = latestReset?.generation ?? revision;
+  const resetFloor = latestReset ? { generation: resetGen, at: latestReset.at } : undefined;
   const pendingSet = new Set(delta?.pending ?? []), afterSec = delta ? Math.floor(delta.after / 1000) : 0;
   const pendingQq = delta ? [...pendingSet].map(id => /^qq:(\d+)$/.exec(id)?.[1]).filter(Boolean).map(Number) : [];
   const pendingWeb = delta ? [...pendingSet].filter(id => !/^(?:qq|web-out|internal|answer|sent|agent-out):/.test(id)) : [];
+  const hasMsgFloor = latestReset?.message_id_floor !== null && latestReset?.message_id_floor !== undefined;
   const qqRows = await db.all<ChatRow>(`
     WITH recent AS (
       SELECT id FROM (SELECT id FROM messages ${delta ? "WHERE time >= ?" : ""} ORDER BY time DESC, id DESC LIMIT 100)
@@ -181,12 +183,12 @@ export async function queryChatView(
         i.message_id IS NULL
         AND COALESCE(
           (SELECT ii.session_generation FROM outbox o JOIN inbound ii ON ii.message_id=o.input_id WHERE o.message_id=m.message_id ORDER BY o.id DESC LIMIT 1),
-          CASE WHEN m.time * 1000 >= ? THEN ? ELSE -1 END
+          ${hasMsgFloor ? "CASE WHEN m.id > ? THEN ? ELSE -1 END" : "CASE WHEN m.time * 1000 >= ? THEN ? ELSE -1 END"}
         ) >= ?
       )
     )` : ""}`,
     ...(delta ? [afterSec, ...pendingQq] : []),
-    ...(latestReset ? [revision, latestReset.at, revision, revision] : []));
+    ...(latestReset ? [resetGen, hasMsgFloor ? latestReset.message_id_floor! : latestReset.at, resetGen, resetGen] : []));
   const webInRows = await db.all<ChatRow>(`
     SELECT message_id AS id, 'user' AS role, CASE WHEN mail_meta IS NOT NULL THEN 'mail' ELSE 'web' END AS source, nickname AS name, text, received_at * 1000 AS at, status, '[]' AS assets_json, turn_id AS turnId FROM (
       SELECT message_id, nickname, text, received_at, status, turn_id, mail_meta FROM (
@@ -195,15 +197,15 @@ export async function queryChatView(
       ${delta && pendingWeb.length ? `UNION SELECT message_id, nickname, text, received_at, status, turn_id, mail_meta FROM inbound WHERE reply_channel='web' AND kind='message' ${latestReset ? "AND session_generation >= ?" : ""} AND message_id IN (${pendingWeb.map(() => "?").join(",")})` : ""}
     )`,
     ...(delta ? [afterSec] : []),
-    ...(latestReset ? [revision] : []),
-    ...(delta && pendingWeb.length ? [...(latestReset ? [revision] : []), ...pendingWeb] : []));
+    ...(latestReset ? [resetGen] : []),
+    ...(delta && pendingWeb.length ? [...(latestReset ? [resetGen] : []), ...pendingWeb] : []));
   const webOutRows = await db.all<ChatRow>(`
     SELECT 'web-out:' || w.id AS id, 'assistant' AS role, 'web' AS source, '助手' AS name, w.text, w.at, NULL AS status, w.assets_json, i.turn_id AS turnId
     FROM (SELECT id, input_id, text, at, assets_json FROM web_outputs ${delta ? "WHERE at >= ?" : ""} ORDER BY at DESC, id DESC LIMIT 100) w
     LEFT JOIN inbound i ON i.message_id=w.input_id
     ${latestReset ? "WHERE ((i.message_id IS NOT NULL AND i.session_generation >= ?) OR (i.message_id IS NULL AND w.at >= ?))" : ""}`,
     ...(delta ? [delta.after] : []),
-    ...(latestReset ? [revision, latestReset.at] : []));
+    ...(latestReset ? [resetGen, latestReset.at] : []));
   const queued = (await db.get<{ n: number }>("SELECT COUNT(*) AS n FROM inbound WHERE status='queued' AND reply_channel='web'"))?.n ?? 0;
   const active = (await db.get<{ n: number }>("SELECT COUNT(*) AS n FROM inbound WHERE status='queued'"))?.n ?? 0;
   const hasTasks = await db.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pi_tasks'");
