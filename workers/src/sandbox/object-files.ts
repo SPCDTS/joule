@@ -1,6 +1,7 @@
 import { ASSET_PREFIX, FILE_MAX_BYTES } from "../media/model";
+import { applyTextEdits, type FileEdit } from "./client";
 
-const encoder = new TextEncoder(), TEMP = ".tmp/", TEMP_ROOT = `${ASSET_PREFIX}/temporary-files/`, OUTPUT_LIFETIME = 7 * 86400_000;
+const encoder = new TextEncoder(), decoder = new TextDecoder("utf-8", { ignoreBOM: true, fatal: false }), TEMP = ".tmp/", TEMP_ROOT = `${ASSET_PREFIX}/temporary-files/`, OUTPUT_LIFETIME = 7 * 86400_000;
 
 export function fileKey(value: string): string {
   const key = value.startsWith("r2://") ? value.slice(5) : value;
@@ -44,6 +45,16 @@ export class ObjectFiles {
     if (data.byteLength > FILE_MAX_BYTES) throw new Error("too_large");
     await this.bucket.put(this.objectKey(key), data);
     return { bytes: data.byteLength };
+  }
+  async edit(key: string, edits: FileEdit[]): Promise<{ replaced: number; bytes: number }> {
+    const target = persistentFileKey(key);
+    const original = await this.read(target);
+    if (original.includes(0)) throw new Error("binary_file");
+    const edited = applyTextEdits(decoder.decode(original), edits);
+    const data = encoder.encode(edited.content);
+    if (data.byteLength > FILE_MAX_BYTES) throw new Error("too_large");
+    await this.bucket.put(this.objectKey(target), data);
+    return { replaced: edited.replaced, bytes: data.byteLength };
   }
   async delete(key: string): Promise<void> { await this.bucket.delete(this.objectKey(key)); }
   async deleteAll(): Promise<{ deleted: number }> {

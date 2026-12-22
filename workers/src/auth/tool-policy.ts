@@ -70,34 +70,24 @@ export type ToolCapabilitySpec = {
 
 export const TOOL_POLICY_CATALOG: readonly ToolCapabilitySpec[] = [
   {
-    id: "send_message",
+    id: "sendIM",
     category: "messaging",
-    label: "发送消息与图片",
-    description: "向当前对话回复文本与图片（外部回合锁定原会话并自动脱敏凭据）。",
-    tools: ["send_message"],
+    label: "发送消息与附件",
+    description: "向当前对话回复纯文本、图片或文件附件（外部回合锁定原会话并自动脱敏凭据）。",
+    tools: ["sendIM"],
     defaultOwner: true, defaultAutonomous: true, defaultExternal: true,
     ownerLocked: true, externalIsolated: true,
-    externalNote: "锁定原会话且出口凭据脱敏，图片仅限本会话隔离媒体库",
+    externalNote: "锁定原会话且出口凭据脱敏，附件仅限本会话隔离空间（ext:<scope>）",
   },
   {
-    id: "send_file",
-    category: "messaging",
-    label: "发送沙箱文件",
-    description: "将沙箱或 R2 文件作为附件发回聊天窗口。",
-    tools: ["send_file"],
-    defaultOwner: true, defaultAutonomous: true, defaultExternal: true,
-    externalIsolated: true,
-    externalNote: "仅可导出当前外部会话的 ext:<scope> 文件并原路返回",
-  },
-  {
-    id: "qq_read",
+    id: "readIM",
     category: "messaging",
     label: "读取聊天与媒体",
-    description: "查询本会话聊天记录，以及取回当前会话的图片、语音与文件附件。",
-    tools: ["qq_read"],
+    description: "查询本会话聊天记录，以及取回当前会话的图片、语音与文件附件（保存到 r2://.tmp/...）。",
+    tools: ["readIM"],
     defaultOwner: true, defaultAutonomous: true, defaultExternal: true,
     externalIsolated: true,
-    externalNote: "锁定当前会话 scope，附件仅落入 ext:<scope> 隔离沙箱",
+    externalNote: "锁定当前会话 scope，附件仅落入 ext:<scope> 隔离空间",
   },
   {
     id: "generate_image",
@@ -148,7 +138,7 @@ export const TOOL_POLICY_CATALOG: readonly ToolCapabilitySpec[] = [
     category: "sandbox",
     label: "编码沙箱与文件",
     description: "在云端 Debian 容器运行脚本命令、读写编辑工作区及 R2 对象。",
-    tools: ["codemode", "bash", "read", "write", "edit", "r2_list", "r2_read", "r2_write"],
+    tools: ["codemode", "bash", "read", "write", "edit", "r2_list", "file_copy"],
     codemode: true,
     defaultOwner: true, defaultAutonomous: true, defaultExternal: true,
     externalIsolated: true,
@@ -322,9 +312,16 @@ export const DEFAULT_TOOL_POLICY: ToolPolicyConfig = {
   external: sortCaps(TOOL_POLICY_CATALOG.filter(c => c.defaultExternal).map(c => c.id)),
 };
 
+const LEGACY_CAPABILITY_MAP: Record<string, string> = {
+  send_message: "sendIM",
+  send_file: "sendIM",
+  qq_read: "readIM",
+};
+const mapLegacyCaps = (ids: readonly string[]) => ids.map(id => LEGACY_CAPABILITY_MAP[id] ?? id);
+
 export function normalizeToolPolicy(raw?: Partial<ToolPolicyConfig> | null): ToolPolicyConfig {
-  const autoBase = raw?.autonomous ?? DEFAULT_TOOL_POLICY.autonomous;
-  const extBase = raw?.external ?? DEFAULT_TOOL_POLICY.external;
+  const autoBase = mapLegacyCaps(raw?.autonomous ?? DEFAULT_TOOL_POLICY.autonomous);
+  const extBase = mapLegacyCaps(raw?.external ?? DEFAULT_TOOL_POLICY.external);
   return {
     owner: sortCaps(TOOL_POLICY_CATALOG.map(c => c.id)),
     autonomous: sortCaps(autoBase.filter(id => !CAPABILITY_BY_ID.get(id)?.autonomousLocked)),
@@ -366,13 +363,12 @@ export function hasAnyCodemodeCapability(policy: ToolPolicyConfig, domain: Execu
 export function formatExternalTurnCapabilities(policy: ToolPolicyConfig): string {
   const enabled: string[] = ["纯文字对话"];
   const disabled: string[] = ["沙箱池管理", "全局进度卡", "写入主人记忆", "收件箱与提案", "主人邮箱", "个人设备与 MCP", "定时任务", "加密技能登录态与发布", "控制面与运维"];
-  if (isCapabilityEnabled(policy, "external", "send_message")) enabled.push("send_message(final:true) 回复当前会话（仅当前会话且自动脱敏）");
-  if (isCapabilityEnabled(policy, "external", "qq_read")) enabled.push("qq_read 查阅本会话历史、图片与附件");
+  if (isCapabilityEnabled(policy, "external", "sendIM")) enabled.push("sendIM(final:true) 回复当前会话文本与附件（仅当前会话且自动脱敏）");
+  if (isCapabilityEnabled(policy, "external", "readIM")) enabled.push("readIM 查阅本会话历史、单条消息与附件");
   else disabled.unshift("读取图片/附件与历史");
   if (isCapabilityEnabled(policy, "external", "coding")) enabled.push("codemode 独立隔离沙箱（ext:<scope>）运行脚本与处理文件");
   else disabled.unshift("文件读写与沙箱脚本");
-  if (isCapabilityEnabled(policy, "external", "send_file")) enabled.push("send_file 发送隔离沙箱文件");
-  if (isCapabilityEnabled(policy, "external", "generate_image")) enabled.push("generate_image（经 codemode 调用并在本会话隔离媒体空间生图，用 send_message(images) 发送）");
+  if (isCapabilityEnabled(policy, "external", "generate_image")) enabled.push("generate_image（经 codemode 调用并在本会话隔离空间生成 r2://.tmp/... 图片，用 sendIM(attachments) 发送）");
   else disabled.unshift("生成图片");
   if (isCapabilityEnabled(policy, "external", "web_search")) enabled.push("联网搜索");
   else disabled.unshift("联网搜索");

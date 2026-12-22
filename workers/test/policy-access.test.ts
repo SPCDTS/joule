@@ -32,8 +32,8 @@ describe("personal agent policy boundaries & ordinary QQ chat isolation", () => 
     const { socket, frames } = await connect(sockets);
     const execSpy = vi.spyOn(SandboxDO.prototype, "exec");
     const seen = scriptedModel([
-      { name: "send_message", args: { text: "群聊正常回复", final: true } },
-      { name: "send_message", args: { text: "私聊正常回复", final: true } },
+      { name: "sendIM", args: { text: "群聊正常回复", final: true } },
+      { name: "sendIM", args: { text: "私聊正常回复", final: true } },
     ]);
 
     const grpRun = thread("owner").submit(input(1, "群里打个招呼", 10000004, 200000001, true));
@@ -49,7 +49,7 @@ describe("personal agent policy boundaries & ordinary QQ chat isolation", () => 
     expect(execSpy).not.toHaveBeenCalled();
     for (const req of seen.requests) {
       const toolNames = req.tools;
-      expect(toolNames).toContain("send_message");
+      expect(toolNames).toContain("sendIM");
     }
   });
 
@@ -92,7 +92,7 @@ describe("personal agent policy boundaries & ordinary QQ chat isolation", () => 
     const exportSpy = vi.spyOn(SandboxDO.prototype, "exportAsset");
     const genSeen = scriptedModel([
       { name: "codemode", args: { code: 'text(await tools.bash({command:"first"})); text(await tools.bash({command:"second"}));' } },
-      { name: "send_file", args: { path: "out/a.png" } },
+      { name: "sendIM", args: { attachments: [{ path: "out/a.png" }], final: true } },
     ]);
     await thread("owner").submit(input(2, "代次撤权", 10000001));
     expect(execSpy).toHaveBeenCalledTimes(1);
@@ -121,19 +121,18 @@ describe("personal agent policy boundaries & ordinary QQ chat isolation", () => 
     const execSpy = vi.spyOn(SandboxDO.prototype, "exec");
     const owner = thread("owner");
     const seen = scriptedModel([
-      { name: "qq_read", args: { kind: "image", message_id: "m1" } },
+      { name: "readIM", args: { action: "media", messageId: "m1", kind: "image" } },
       { name: "external_action", args: { action: "relay", summary: "x" } },
       { name: "subagent", args: { action: "spawn", task: "x" } },
-      { name: "send_file", args: { path: "x.txt" } },
       { name: "codemode", args: { code: 'text("blocked")' } },
       { name: "bash", args: { command: "ls" } },
       { name: "write", args: { path: "x.txt", content: "x" } },
       { name: "edit", args: { path: "x.txt", edits: [{ oldText: "x", newText: "y" }] } },
     ]);
     await owner.deliverEvent({ ...input(10, "[外部事件] gmail · 告警", 10000001), kind: "event", messageId: "evt_gmail_readonly_1" });
-    await expect.poll(() => seen.outputs.length, { timeout: 8_000 }).toBeGreaterThanOrEqual(8);
-    expect(seen.outputs.slice(0, 5).every(o => o.includes("event_turn_readonly"))).toBe(true);
-    expect(seen.outputs.slice(5).every(o => o.includes("not available") || o.includes("event_turn_readonly"))).toBe(true);
+    await expect.poll(() => seen.outputs.length, { timeout: 8_000 }).toBeGreaterThanOrEqual(7);
+    expect(seen.outputs.slice(0, 4).every(o => o.includes("event_turn_readonly"))).toBe(true);
+    expect(seen.outputs.slice(4).every(o => o.includes("not available") || o.includes("event_turn_readonly"))).toBe(true);
     expect(execSpy).not.toHaveBeenCalled();
 
     await runInDurableObject(owner, async (i, state) => {
@@ -162,12 +161,11 @@ describe("personal agent policy boundaries & ordinary QQ chat isolation", () => 
       // Turn 1: owner interactive
       { name: "mind_recall", args: { query: "基准" } }, { name: "", args: {} },
       // Turn 2: external QQ group tests cross-scope deny, secret redaction on send_message, context_denied, external_turn_denied
-      { name: "send_message", args: { target: "qq:private:10000001", text: "跨会话", final: true } },
-      { name: "qq_read", args: { kind: "context", target: "private:10000001" } },
+      { name: "sendIM", args: { target: "qq:private:10000001", text: "跨会话", final: true } },
+      { name: "readIM", args: { action: "history", target: "qq:private:10000001" } },
       { name: "codemode", args: { code: 'try { text(JSON.stringify(await tools.mind_remember({ domain: "owner", visibility: "owner_private", text: "越权记忆" }))); } catch (e) { text(String(e)); }' } },
-      { name: "send_message", args: { text: "回复凭据 sk-test-secret-1234567890abcdef", final: true } },
-      // Turn 3: external email tests send_message denial
-      { name: "send_message", args: { text: "邮件不走QQ", final: true } }, { name: "", args: {} },
+      { name: "sendIM", args: { text: "回复凭据 sk-test-secret-1234567890abcdef", final: true } },
+      { name: "sendIM", args: { text: "邮件不走QQ", final: true } }, { name: "", args: {} },
       // Turn 4: schedule_run tests Tier 2 interception via codemode
       { name: "codemode", args: { code: 'try { text(JSON.stringify(await tools.gmail_send({ to: "dest@example.com", subject: "Auto", text: "Hi", idempotencyKey: "prefix-auto-1" }))); } catch (e) { text(String(e)); }' } },
       { name: "", args: {} },
@@ -183,10 +181,9 @@ describe("personal agent policy boundaries & ordinary QQ chat isolation", () => 
       "external_action",
       "mail_read",
       "mind_recall",
-      "qq_read",
+      "readIM",
       "read_skill",
-      "send_file",
-      "send_message",
+      "sendIM",
       "subagent",
       "update_steps",
       "web_page",

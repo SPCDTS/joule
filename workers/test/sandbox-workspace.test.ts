@@ -260,11 +260,11 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     const writeSpy = vi.spyOn(host.client, "writeFile");
 
     const seen = scriptedModel([
-      { name: "codemode", args: { code: `text(await tools.r2_write({key:"reports/a.txt",content:"独立对象"})); text(await tools.r2_read({sandboxId:${JSON.stringify(res.id)},key:"reports/a.txt",path:"/scratch/local.txt"}));` } }, { name: "", args: {} },
-      { name: "codemode", args: { code: 'text(JSON.stringify(await tools.read({workspace:"group:200000001",path:"r2://shared.txt"})))' } }, { name: "", args: {} },
-      { name: "codemode", args: { code: 'let out = ""; try { out += JSON.stringify(await tools.r2_read({key:"reports/a.txt"})); } catch (e) { out += "rerr:" + String(e); } out += "|" + JSON.stringify(await tools.r2_write({key:"trial.txt",content:"私聊文件"})); text(out);' } }, { name: "", args: {} },
-      { name: "codemode", args: { code: 'try { text(await tools.r2_write({key:"blocked.txt",content:"禁用"})); } catch (e) { text(String(e)); }' } },
-      { name: "send_file", args: { path: "r2://trial.txt" } },
+      { name: "codemode", args: { code: `text(await tools.write({path:"r2://reports/a.txt",content:"独立对象"})); text(await tools.file_copy({fromSandboxId:${JSON.stringify(res.id)},from:"r2://reports/a.txt",to:"/scratch/local.txt"}));` } }, { name: "", args: {} },
+      { name: "codemode", args: { code: 'text(JSON.stringify(await tools.read({workspace:"qq:group:200000001",path:"r2://shared.txt"})))' } }, { name: "", args: {} },
+      { name: "codemode", args: { code: 'let out = ""; try { out += JSON.stringify(await tools.read({path:"r2://reports/a.txt"})); } catch (e) { out += "rerr:" + String(e); } out += "|" + JSON.stringify(await tools.write({path:"r2://trial.txt",content:"私聊文件"})); text(out);' } }, { name: "", args: {} },
+      { name: "codemode", args: { code: 'try { text(await tools.write({path:"r2://blocked.txt",content:"禁用"})); } catch (e) { text(String(e)); }' } },
+      { name: "sendIM", args: { attachments: [{ path: "r2://trial.txt" }], final: true } },
     ]);
 
     const owner = env.THREAD.getByName("owner");
@@ -289,7 +289,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
 
     // When coding + send_file are disabled in external toolPolicy, r2_write & send_file are denied
     const pol = await env.REGISTRY.getByName("main").toolPolicy();
-    await env.REGISTRY.getByName("main").putToolPolicy({ ...pol.value, external: pol.value.external.filter(id => id !== "coding" && id !== "send_file") }, pol.revision);
+    await env.REGISTRY.getByName("main").putToolPolicy({ ...pol.value, external: pol.value.external.filter(id => id !== "coding" && id !== "sendIM") }, pol.revision);
     const exported = vi.spyOn(SandboxDO.prototype, "exportAsset");
     await owner.submit(input(4, "策略关闭后禁用工作区与导出", 10000003));
     expect(seen.outputs.slice(-2).join("\n")).toContain("external_turn_denied");
@@ -879,23 +879,22 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
         async getFile() { return ""; },
       },
       canWriteWorkspace: async () => true,
+      storeObject: async () => {},
       storeFile: async (path, bytes) => { savedAttachments.push({ path, bytes: bytes.byteLength }); },
       allowed: async () => true,
       repository: async () => ({ async put() { throw new Error("unused"); } }) as never,
       lookup: async () => [{ kind: "file", ordinal: 1, name: "doc.txt", fileId: "f1" }],
-      sandbox: async () => ({ async exportAsset() { throw new Error("unused"); } }),
-      deliver: async () => ({ status: "sent" }),
     });
-    const qqRead = mediaExt.tools!.find(t => t.name === "qq_read")!;
-    const att1 = await qqRead.execute({ kind: "attachment", message_id: "m1", ordinal: 1, path: "in/doc.txt" } as never, { taskId: "a1", conversationId: "owner" } as never, BACKGROUND_CONTEXT);
-    const att2 = await qqRead.execute({ kind: "attachment", message_id: "m1", ordinal: 1, path: "/workspace/in/doc2.txt" } as never, { taskId: "a2", conversationId: "owner" } as never, BACKGROUND_CONTEXT);
+    const readIM = mediaExt.tools!.find(t => t.name === "readIM")!;
+    const att1 = await readIM.execute({ action: "media", messageId: "m1", ordinal: 1, saveTo: "in/doc.txt" } as never, { taskId: "a1", conversationId: "owner" } as never, BACKGROUND_CONTEXT);
+    const att2 = await readIM.execute({ action: "media", messageId: "m1", ordinal: 1, saveTo: "/workspace/in/doc2.txt" } as never, { taskId: "a2", conversationId: "owner" } as never, BACKGROUND_CONTEXT);
     expect(att1.isError).not.toBe(true);
     expect(att2.isError).not.toBe(true);
     expect(savedAttachments).toEqual([
       { path: "in/doc.txt", bytes: 9 },
       { path: "/workspace/in/doc2.txt", bytes: 9 },
     ]);
-    const deniedOut = await qqRead.execute({ kind: "attachment", message_id: "m1", ordinal: 1, path: "/out/doc.txt" } as never, { taskId: "a3", conversationId: "owner" } as never, BACKGROUND_CONTEXT);
+    const deniedOut = await readIM.execute({ action: "media", messageId: "m1", ordinal: 1, saveTo: "/out/doc.txt" } as never, { taskId: "a3", conversationId: "owner" } as never, BACKGROUND_CONTEXT);
     expect(deniedOut.isError).toBe(true);
 
     const skillDirCalls: string[] = [];
@@ -1118,10 +1117,10 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
             'const contents = await Promise.all(listed.files.map(f => tools.read({ path: f.path })));',
             'let dirReadErr = "", r2DirErr = "", conflictErr = "";',
             'try { await tools.read({ path: "r2://materials/" }); } catch (e) { dirReadErr = String(e); }',
-            'try { await tools.r2_read({ key: "materials/" }); } catch (e) { r2DirErr = String(e); }',
+            'try { await tools.file_copy({ from: "r2://materials/", to: "/scratch/x" }); } catch (e) { r2DirErr = String(e); }',
             `const childList = await tools.r2_list({ sandboxId: ${JSON.stringify(childRes.id)}, prefix: "reports/" });`,
-            'const groupList = await tools.r2_list({ workspace: "group:200000001", prefix: "shared/" });',
-            `try { await tools.r2_list({ workspace: "group:200000001", sandboxId: ${JSON.stringify(childRes.id)} }); } catch (e) { conflictErr = String(e); }`,
+            'const groupList = await tools.r2_list({ workspace: "qq:group:200000001", prefix: "shared/" });',
+            `try { await tools.r2_list({ workspace: "qq:group:200000001", sandboxId: ${JSON.stringify(childRes.id)} }); } catch (e) { conflictErr = String(e); }`,
             'text(JSON.stringify({ listed, contents: contents.map(c => c.text), dirReadErr, r2DirErr, childKeys: childList.files.map(f => f.key), groupKeys: groupList.files.map(f => f.key), conflictErr }));',
           ].join("\n"),
         },
@@ -5696,5 +5695,79 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
   it("quantifies queue/setup/execute/commit timings, serializes shared container reads while keeping r2:// and isolated sandboxes parallel, and isolates timeout/rollback across scratch and layerfs", async () => {
     await checkWorkspaceQueueTiming();
     await checkWorkspaceRollbackIsolation();
+  });
+
+  it("supports direct write/edit on durable r2:// without waking container, rejects r2://.tmp/, and copies files with file_copy across directions and sandboxes", async () => {
+    const sbx = env.SANDBOX.getByName("owner");
+    const host = sandboxRuntimeFixture();
+    await runInDurableObject(sbx, inst => {
+      Object.assign((inst as unknown as { workspace: { deps: Record<string, unknown> } }).workspace.deps, {
+        runtime: host.client, resetRuntime: host.reset, runtimeReady: host.ready,
+      });
+    });
+    const childRes = await env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner").create("owner", "copy-src", {});
+    const childSbx = env.SANDBOX.getByName(childRes.name);
+    await childSbx.writeObject("r2://home/from-child.bin", Uint8Array.from([0, 1, 2, 255]));
+    const tmpRef = temporaryFileRef("out/artifact.txt");
+    await sbx.writeObject(tmpRef, "temp-payload");
+    await sbx.writeObject("r2://home/binary.bin", Uint8Array.from([1, 0, 2]));
+    const runSpy = vi.spyOn(SandboxDO.prototype, "run");
+
+    const seen = scriptedModel([
+      {
+        name: "codemode",
+        args: {
+          code: [
+            'const w = await tools.write({ path: "r2://home/doc.txt", content: "hello world\\nsecond line" });',
+            'const e = await tools.edit({ path: "r2://home/doc.txt", edits: [{ oldText: "world", newText: "joule" }] });',
+            'const r = await tools.read({ path: "r2://home/doc.txt" });',
+            `let wTmpErr = "", eTmpErr = "", eBinErr = "", eMissErr = "";`,
+            `try { await tools.write({ path: ${JSON.stringify(tmpRef)}, content: "no" }); } catch (err) { wTmpErr = String(err); }`,
+            `try { await tools.edit({ path: ${JSON.stringify(tmpRef)}, edits: [{ oldText: "temp", newText: "x" }] }); } catch (err) { eTmpErr = String(err); }`,
+            'try { await tools.edit({ path: "r2://home/binary.bin", edits: [{ oldText: "a", newText: "b" }] }); } catch (err) { eBinErr = String(err); }',
+            'try { await tools.edit({ path: "r2://home/doc.txt", edits: [{ oldText: "missing", newText: "x" }] }); } catch (err) { eMissErr = String(err); }',
+            'text(JSON.stringify({ w, e, text: r.text, wTmpErr, eTmpErr, eBinErr, eMissErr }));',
+          ].join("\n"),
+        },
+      },
+      { name: "", args: {} },
+      {
+        name: "codemode",
+        args: {
+          code: [
+            `const c1 = await tools.file_copy({ from: ${JSON.stringify(tmpRef)}, to: "r2://home/promoted.txt" });`,
+            'const c2 = await tools.file_copy({ from: "r2://home/promoted.txt", to: "/scratch/copied.txt" });',
+            'const c3 = await tools.file_copy({ from: "/scratch/copied.txt", to: "r2://home/roundtrip.txt" });',
+            `const c4 = await tools.file_copy({ fromSandboxId: ${JSON.stringify(childRes.id)}, from: "r2://home/from-child.bin", to: "r2://home/from-child.bin" });`,
+            'let toTmpErr = "";',
+            `try { await tools.file_copy({ from: "/scratch/copied.txt", to: ${JSON.stringify(tmpRef)} }); } catch (err) { toTmpErr = String(err); }`,
+            'text(JSON.stringify({ c1, c2, c3, c4, toTmpErr }));',
+          ].join("\n"),
+        },
+      },
+      { name: "", args: {} },
+    ]);
+
+    const owner = env.THREAD.getByName("owner");
+    await owner.submit(input(61, "测试 r2 write/edit", 10000001));
+    const r1Raw = seen.outputs[0]!;
+    const r1 = JSON.parse(r1Raw.slice(r1Raw.indexOf("{"))) as { text: string; wTmpErr: string; eTmpErr: string; eBinErr: string; eMissErr: string };
+    expect(r1.text).toContain("hello joule");
+    expect(r1.wTmpErr).toContain("invalid_request");
+    expect(r1.eTmpErr).toContain("invalid_request");
+    expect(r1.eBinErr).toContain("binary_file");
+    expect(r1.eMissErr).toContain("edit_not_found");
+    expect(runSpy).not.toHaveBeenCalled();
+
+    await owner.submit(input(62, "测试 file_copy", 10000001));
+    const r2Raw = seen.outputs[1]!;
+    const r2 = JSON.parse(r2Raw.slice(r2Raw.indexOf("{"))) as { c1: { bytes: number }; c2: { bytes: number }; c3: { bytes: number }; c4: { bytes: number }; toTmpErr: string };
+    expect(r2.c1.bytes).toBe(12);
+    expect(r2.c2.bytes).toBe(12);
+    expect(r2.c3.bytes).toBe(12);
+    expect(r2.c4.bytes).toBe(4);
+    expect(r2.toTmpErr).toContain("invalid_request");
+    expect(new TextDecoder().decode(await sbx.readObject("r2://home/roundtrip.txt"))).toBe("temp-payload");
+    expect(Array.from(await sbx.readObject("r2://home/from-child.bin"))).toEqual([0, 1, 2, 255]);
   });
 });

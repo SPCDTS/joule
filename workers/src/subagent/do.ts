@@ -4,7 +4,7 @@ import type { SqliteExecutor } from "@earendil-works/chord/sqlite";
 import { defineExtension, defineTool, GenerationTask, hook, LiveDoc, section, ToolTask, type Submission } from "@earendil-works/pi-durable";
 import { DurableObjectSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { agentSendTool, fingerprint, importFiles, redactReport, sendAgent, verifyMessage, type AgentMessage, type AgentReceipt, type AgentSend } from "../communication/service";
-import { QQ_CONTEXT_DESCRIPTION, QQ_CONTEXT_PARAMETERS } from "../context";
+import { SUBAGENT_READ_IM_DESCRIPTION, SUBAGENT_READ_IM_PARAMETERS } from "../context";
 import type { Env } from "../env";
 import { DEFAULT_TOOL_POLICY, isCapabilityEnabled, type ToolPolicyConfig } from "../auth/tool-policy";
 import { createSubagentCapabilityHost, installDelegatedCapabilities } from "../mcp/delegated";
@@ -32,11 +32,11 @@ const SUBAGENT_RULE = "你是主 agent 派出的子 agent，负责独立把任�
   "- 阶段同步：长耗时多阶段任务完成用户关心的关键阶段产出、或遇到明显卡点/切换方案时，可用 agent_send 给父会话发一句简短阶段进展（勿每小步刷屏，也不替代最终回答）。\n" +
   "- 沙箱约束：云端沙箱中不要下载大型工具链（如 typescript/@types）或克隆完整仓库；仅在缺少用户操作/外部授权或触及安全边界时中止并写明原因与已验证事实。\n" +
   "- 结果交付：将最终结果完整写在最终回答里（宿主会自动交回父会话）；结束前整理需保留的产物路径与引用。\n" +
-  "- 权限边界：不能联系用户、写记忆或安排定时；qq_context 与 mind_recall 只读派出你的会话；获授权时可通过 Code Mode 使用分配的沙箱工作区与 MCP 工具。";
+  "- 权限边界：不能联系用户、写记忆或安排定时；readIM（仅 history/message）与 mind_recall 只读派出你的会话；获授权时可通过 Code Mode 使用分配的沙箱工作区与 MCP 工具。";
 type InboxStatus = "queued" | "running" | "answered" | "reported" | "cancelled";
 type InboxRow = { request_id: string; text: string; received_at: number; status: InboxStatus; answer: string | null; outcome: "done" | "failed" | null; answered_at?: number; when_busy?: "followUp" | "steer" | null };
 const state = (meta: SubagentMeta): SubagentState => ({ status: meta.status, version: meta.version });
-const parentFollowupText = (m: AgentMessage, paths: string[]) => [m.text, paths.length ? "已保存到私有对象（可用 read 或 r2_read 读取）：\n" + paths.join("\n") : ""].filter(Boolean).join("\n");
+const parentFollowupText = (m: AgentMessage, paths: string[]) => [m.text, paths.length ? "已保存到私有对象（可用 read 或 file_copy 读取）：\n" + paths.join("\n") : ""].filter(Boolean).join("\n");
 const subagentInputContent = (row: InboxRow) => appendTurnContext(row.text, [{ key: "time", value: `现在是北京时间 ${formatBeijingTime(row.received_at)}。` }]);
 
 export class SubagentDO extends DurableObject<Env> {
@@ -337,7 +337,7 @@ export class SubagentDO extends DurableObject<Env> {
         registry.install(defineExtension({
           name: "cs-subagent",
           sections: [
-            section("agent-session", () => "agentSessionId=" + subagentName(meta.parent, meta.id) + "；父会话 agentSessionId=" + meta.parent + "。同 sandboxId 子 agent 共享容器串行队列，容器读写 /scratch 或 /workspace 会与同组长命令排队，而 r2:// 读写（r2_list/r2_read/read）不进容器队列可并发读取；在长任务达成关键里程碑、遇明显卡点或需向父会话传递工作区文件时可用 agent_send 发给父会话（不会直接发 QQ，由父会话决定是否同步主人）。"),
+            section("agent-session", () => "agentSessionId=" + subagentName(meta.parent, meta.id) + "；父会话 agentSessionId=" + meta.parent + "。同 sandboxId 子 agent 共享容器串行队列，容器读写 /scratch 或 /workspace 会与同组长命令排队，而 r2:// 读写（r2_list/read/write/edit）不进容器队列可并发访问；在长任务达成关键里程碑、遇明显卡点或需向父会话传递工作区文件时可用 agent_send 发给父会话（不会直接发 QQ，由父会话决定是否同步主人）。"),
             section("subagent", () => SUBAGENT_RULE + "\n" + SUBAGENT_PROGRESS_RULE + "\n" + WEB_RULE + "\n" + PI_SAFETY_RULE),
           ],
           hooks: [
@@ -368,11 +368,19 @@ export class SubagentDO extends DurableObject<Env> {
           ],
           tools: [
             agentSendTool(async (args, seed) => this.sendAgentMessage(args, seed)), createWebPageTool(),
-            defineTool({ name: "qq_context", description: QQ_CONTEXT_DESCRIPTION, parameters: QQ_CONTEXT_PARAMETERS, replay: "safe", execute: async opts => ({ output: [{ type: "text", text: await parent().subagentContext(meta.id, opts) }] }) }),
+            defineTool({ name: "readIM", description: SUBAGENT_READ_IM_DESCRIPTION, parameters: SUBAGENT_READ_IM_PARAMETERS, replay: "safe", execute: async opts => {
+              if (opts.action === "history") {
+                if (opts.messageId !== undefined) return { isError: true, output: [{ type: "text", text: "invalid_request：action='history' 不接受 messageId。" }] };
+                return { output: [{ type: "text", text: await parent().subagentContext(meta.id, { ...(opts.query !== undefined ? { query: opts.query } : {}), ...(opts.limit !== undefined ? { limit: opts.limit } : {}), ...(opts.before !== undefined ? { before: opts.before } : {}) }) }] };
+              }
+              if (!opts.messageId) return { isError: true, output: [{ type: "text", text: "invalid_request：action='message' 必须提供 messageId。" }] };
+              if (opts.query !== undefined || opts.limit !== undefined || opts.before !== undefined) return { isError: true, output: [{ type: "text", text: "invalid_request：action='message' 不接受 query、limit 或 before。" }] };
+              return { output: [{ type: "text", text: await parent().subagentContext(meta.id, { message_id: opts.messageId }) }] };
+            } }),
             defineTool({ name: "mind_recall", description: "在 MindDO 统一大脑中只读检索记忆（外部会话仅返回公开及对本人可见条目）。", parameters: Type.Object({ query: Type.Optional(Type.String({ maxLength: 500 })), domain: Type.Optional(Type.Union([Type.Literal("self"), Type.Literal("owner"), Type.Literal("person"), Type.Literal("world"), Type.Literal("project"), Type.Literal("commitment")])), limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 50 })) }, { additionalProperties: false }), replay: "safe", execute: async args => { const r = await parent().subagentMemory(meta.id, args); return { ...(r.error ? { isError: true } : {}), output: [{ type: "text", text: r.text }] }; } }),
           ].map(tool => ({ ...tool, callers: ["model"] as const })),
         }));
-        if (meta.capabilities?.coding) registry.install(objectFileTools(async (_api, _c, sandboxId) => { if (sandboxId !== undefined) throw new Error("permission_denied"); if (!(await parent().validateSubagentAccess(meta.id))?.capabilities.coding) throw new Error("permission_denied"); return files(); }));
+        if (meta.capabilities?.coding) registry.install(objectFileTools(async (_api, _c, sandboxId) => { if (sandboxId !== undefined) throw new Error("permission_denied"); if (!(await parent().validateSubagentAccess(meta.id))?.capabilities.coding) throw new Error("permission_denied"); return files(); }, undefined, { allowContainerWrite: () => !meta.capabilities?.readOnly }));
         delegated = installDelegatedCapabilities(registry, createSubagentCapabilityHost(parent), meta.id, meta.capabilities ?? {});
       },
       executionEnv: async target => { const a = await parent().validateSubagentAccess(meta.id); if (a?.capabilities.coding) return workspaceExecutionEnv({ id: "cloudflare:" + this.env.SANDBOX.idFromName(a.sandboxName ?? a.sandbox?.name ?? subagentName(meta.parent, meta.id)), cwd: target.cwd ?? a.capabilities.mountPath ?? workspaceRootFor(a.sandbox?.storage ?? "scratch"), readOnly: Boolean(a.capabilities.readOnly), files: async () => files() }); },

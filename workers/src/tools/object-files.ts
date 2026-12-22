@@ -1,19 +1,17 @@
 import type { Context } from "@earendil-works/chord/context";
 import { defineExtension, defineTool, type ToolExecutionApi, type ToolExecutionResult } from "@earendil-works/pi-durable";
 import { Type } from "typebox";
-import { SandboxReadOutput, readToolResult } from "./coding";
-import { decodeFileRead, formatSandboxFailure, isLoggableSandboxFailure, isUnexpectedSandboxFailure, normalizeToolPath, sandboxFailure, type SandboxFailure } from "../sandbox/client";
+import { formatSandboxFailure, isLoggableSandboxFailure, isUnexpectedSandboxFailure, normalizeGroupWorkspace, normalizeToolPath, sandboxFailure, type SandboxFailure } from "../sandbox/client";
 import { ResourceIdSchema } from "../sandbox/resources";
 import { persistentFileKey } from "../sandbox/object-files";
 import type { SandboxDO } from "../sandbox/do";
 
 type Access = Pick<SandboxDO, "readObject" | "writeObject" | "readBlob" | "writeFile" | "listObjects">;
-type ObjectToolName = "r2_list" | "r2_read" | "r2_write";
+type ObjectToolName = "r2_list" | "file_copy";
 type ObjectFileToolOptions = {
   listWorkspace?(input: { workspace: string; prefix?: string; limit?: number }, api: ToolExecutionApi, context: Context): ReturnType<Access["listObjects"]>;
+  allowContainerWrite?: boolean | ((api: ToolExecutionApi, context: Context) => boolean | Promise<boolean>);
 };
-const key = Type.String({ minLength: 1, description: "Private R2 object key or r2:// reference returned by a tool" });
-const path = Type.String({ minLength: 1, description: "File path under sandbox /scratch, /workspace, or /out" });
 const R2ListOutput = Type.Object({
   files: Type.Array(Type.Object({
     key: Type.String(),
@@ -25,13 +23,18 @@ const R2ListOutput = Type.Object({
   totalBytes: Type.Integer({ minimum: 0 }),
   truncated: Type.Boolean(),
 }, { additionalProperties: false });
+const FileCopyOutput = Type.Object({
+  from: Type.String(),
+  to: Type.String(),
+  bytes: Type.Integer({ minimum: 0 }),
+}, { additionalProperties: false });
 const reply = (text: string): ToolExecutionResult => ({ output: [{ type: "text", text }] });
 const formatObjectToolError = (tool: ObjectToolName, code: SandboxFailure, error?: unknown): string => {
-  if (tool === "r2_read" && code === "is_directory") {
-    return `${code}：这是 r2:// 目录前缀；请改用 r2_list({prefix}) 列出目录内容，严禁反复试猜文件名。`;
+  if (tool === "file_copy" && code === "is_directory") {
+    return `${code}：这是 r2:// 目录前缀；请指定精确文件路径或用 r2_list({prefix}) 列出目录内容。`;
   }
-  if (tool === "r2_read" && code === "not_found") {
-    return `${code}：对象不存在；若是目录或不确定文件名，请先用 r2_list({prefix}) 列出目录，不要猜测文件名。`;
+  if (tool === "file_copy" && code === "not_found") {
+    return `${code}：源文件不存在；若是 r2:// 目录或不确定文件名，请先用 r2_list({prefix}) 列出目录。`;
   }
   if (isUnexpectedSandboxFailure(code) || code === "workspace_quota" || code === "layerfs_unconfigured") {
     return formatSandboxFailure(code, error);
@@ -58,25 +61,23 @@ export function objectFileTools(
       return { ...reply(formatObjectToolError(tool, code, error)), isError: true };
     }
   };
-  const run = (tool: ObjectToolName, api: ToolExecutionApi, context: Context, fn: (store: Access) => Promise<ToolExecutionResult>, sandboxId?: string, readKey?: string) =>
-    guard(tool, api, context, async () => fn(await access(api, context, sandboxId, readKey)), sandboxId);
   return defineExtension({
     name: "cs.object-files",
     tools: [
       defineTool({ name: "r2_list", callers: ["tools"], replay: "safe", structuredOutputSchema: R2ListOutput,
-        description: "List private R2 objects under an optional prefix or directory (e.g., 'home/notes/' or 'r2://home/'; omit prefix or pass '' / 'r2://' for root). Always call r2_list first when inspecting or inventorying a workspace or r2:// directory instead of guessing filenames. Owner direct turns may pass sandboxId or workspace='group:<id>' to list another authorized workspace.",
+        description: "List private R2 objects under an optional prefix or directory (e.g., 'home/notes/' or 'r2://home/'; omit prefix or pass '' / 'r2://' for root). Always call r2_list first when inspecting or inventorying a workspace or r2:// directory instead of guessing filenames. Owner direct turns may pass sandboxId or workspace='qq:group:<id>' to list another authorized workspace.",
         parameters: Type.Object({
           prefix: Type.Optional(Type.String({ maxLength: 1024, description: "Optional R2 key prefix or directory path (include trailing '/' for a directory, e.g., 'home/notes/')" })),
           limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 1000, description: "Maximum number of files to return (default 500, max 1000)" })),
           sandboxId: Type.Optional(ResourceIdSchema),
-          workspace: Type.Optional(Type.String({ pattern: "^group:[1-9][0-9]{0,19}$", description: "Owner-only target group workspace for r2:// objects; omitted lists the current sandbox" })),
+          workspace: Type.Optional(Type.String({ pattern: "^(?:qq:)?group:[1-9][0-9]{0,19}$", description: "Owner-only target group workspace for r2:// objects; omitted lists the current sandbox" })),
         }, { additionalProperties: false }),
         execute: (args, api, context) => guard("r2_list", api, context, async () => {
           if (args.workspace !== undefined && args.sandboxId !== undefined) throw new Error("invalid_request");
           let listed: Awaited<ReturnType<Access["listObjects"]>>;
           if (args.workspace !== undefined) {
             if (!options?.listWorkspace) throw new Error("permission_denied");
-            listed = await options.listWorkspace({ workspace: args.workspace, prefix: args.prefix, limit: args.limit }, api, context);
+            listed = await options.listWorkspace({ workspace: normalizeGroupWorkspace(args.workspace), prefix: args.prefix, limit: args.limit }, api, context);
           } else {
             const store = await access(api, context, args.sandboxId);
             listed = await store.listObjects(args.prefix, args.limit);
@@ -89,32 +90,45 @@ export function objectFileTools(
           };
           return { ...reply(JSON.stringify(payload)), structuredOutput: payload };
         }, args.sandboxId) }),
-      defineTool({ name: "r2_read", callers: ["tools"], replay: "safe", structuredOutputSchema: SandboxReadOutput,
-        description: "Read a private R2 object as text or image (requires an exact key, not a directory—use r2_list to discover keys in a directory). Owner turns may specify sandboxId to read from another workspace. Pass path to copy raw bytes into sandbox /scratch for bash.",
-        parameters: Type.Object({ key, sandboxId: Type.Optional(ResourceIdSchema), path: Type.Optional(path), offset: Type.Optional(Type.Integer({ minimum: 1 })), limit: Type.Optional(Type.Integer({ minimum: 1 })) }, { additionalProperties: false }),
-        execute: (args, api, context) => run("r2_read", api, context, async store => {
-          if (args.key.endsWith("/")) throw new Error("is_directory");
-          const bytes = await store.readObject(args.key);
-          if (args.path !== undefined) {
-            const target = normalizeToolPath(args.path), destination = args.sandboxId ? await access(api, context) : store;
-            await destination.writeFile(target, bytes, `r2-import:${api.taskId}`);
-            const text = `Copied ${bytes.length} bytes to ${target}`;
-            return { ...reply(text), structuredOutput: { kind: "text", text } };
+      defineTool({ name: "file_copy", callers: ["tools"], replay: "unsafe", structuredOutputSchema: FileCopyOutput,
+        description: "Losslessly copy a binary or text file between container paths (/scratch, /workspace, /out, or relative) and private R2 storage (r2://...). Writing to r2:// requires a durable path outside reserved r2://.tmp/. Owner turns may pass fromSandboxId and/or sandboxId to copy across authorized workspaces.",
+        parameters: Type.Object({
+          from: Type.String({ minLength: 1, maxLength: 1024, description: "Source path (container path or r2://...)" }),
+          to: Type.String({ minLength: 1, maxLength: 1024, description: "Destination path (container path or durable r2://...)" }),
+          fromSandboxId: Type.Optional(ResourceIdSchema),
+          sandboxId: Type.Optional(ResourceIdSchema),
+        }, { additionalProperties: false }),
+        execute: (args, api, context) => guard("file_copy", api, context, async () => {
+          const fromIsR2 = args.from.startsWith("r2://");
+          const toIsR2 = args.to.startsWith("r2://");
+          if (fromIsR2 && args.from.endsWith("/")) throw new Error("is_directory");
+          if (toIsR2 && args.to.endsWith("/")) throw new Error("is_directory");
+          if (!toIsR2 && options?.allowContainerWrite !== undefined) {
+            const allowed = typeof options.allowContainerWrite === "function"
+              ? await options.allowContainerWrite(api, context)
+              : options.allowContainerWrite;
+            if (!allowed) throw new Error("readonly_workspace");
           }
-          return readToolResult(decodeFileRead(bytes, args));
-        }, args.sandboxId, args.path === undefined ? args.key : undefined) }),
-      defineTool({ name: "r2_write", callers: ["tools"], replay: "unsafe",
-        description: "Store text under a private R2 key, or upload an existing /scratch file via path (provide exactly one of content or path). Objects persist across container restarts; .tmp/ keys are reserved for temporary outputs.",
-        parameters: Type.Object({ key, content: Type.Optional(Type.String()), path: Type.Optional(path) }, { additionalProperties: false }),
-        execute: (args, api, context) => run("r2_write", api, context, async store => {
-          if (args.content !== undefined && args.path !== undefined) throw new Error("invalid_request");
-          let data: string | Uint8Array;
-          if (args.content !== undefined) data = args.content;
-          else if (args.path !== undefined) data = (await store.readBlob(normalizeToolPath(args.path))).bytes;
-          else throw new Error("invalid_request");
-          const k = persistentFileKey(args.key);
-          return reply(JSON.stringify({ key: k, path: "r2://" + k, bytes: (await store.writeObject(k, data)).bytes }));
-        }) }),
+          const srcSandboxId = args.fromSandboxId ?? args.sandboxId;
+          const dstSandboxId = args.sandboxId;
+          const source = await access(api, context, srcSandboxId, fromIsR2 ? args.from : undefined);
+          const destination = srcSandboxId === dstSandboxId ? source : await access(api, context, dstSandboxId);
+          const bytes = fromIsR2
+            ? await source.readObject(args.from)
+            : (await source.readBlob(normalizeToolPath(args.from))).bytes;
+          let resolvedTo: string;
+          let writtenBytes: number;
+          if (toIsR2) {
+            const key = persistentFileKey(args.to);
+            resolvedTo = `r2://${key}`;
+            writtenBytes = (await destination.writeObject(key, bytes)).bytes;
+          } else {
+            resolvedTo = normalizeToolPath(args.to);
+            writtenBytes = (await destination.writeFile(resolvedTo, bytes, `copy:${api.taskId}`)).bytes;
+          }
+          const payload = { from: fromIsR2 ? args.from : normalizeToolPath(args.from), to: resolvedTo, bytes: writtenBytes };
+          return { ...reply(JSON.stringify(payload)), structuredOutput: payload };
+        }, args.sandboxId ?? args.fromSandboxId) }),
     ],
   });
 }

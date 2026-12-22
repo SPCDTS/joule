@@ -198,9 +198,9 @@ describe("admin routes, session, settings, alerts and web chat", () => {
       const text = typeof last?.content === "string" ? last.content : JSON.stringify(last?.content);
       if (text.includes("步骤")) return fauxAssistantMessage([
         fauxToolCall("update_steps", { steps: [{ title: "收集数据", status: "in_progress" }] }),
-        fauxToolCall("send_message", { text: "步进完成", final: true }),
+        fauxToolCall("sendIM", { text: "步进完成", final: true }),
       ], { stopReason: "toolUse" });
-      if (text.includes("网页")) return fauxAssistantMessage(fauxToolCall("send_message", { text: "记得海风", final: true }), { stopReason: "toolUse" });
+      if (text.includes("网页")) return fauxAssistantMessage(fauxToolCall("sendIM", { text: "记得海风", final: true }), { stopReason: "toolUse" });
       return fauxAssistantMessage("收到");
     });
 
@@ -394,7 +394,7 @@ describe("admin routes, session, settings, alerts and web chat", () => {
     // Locked items attempted in PUT are stripped by normalization; CAS mismatch returns 409
     const stale = await admin("PUT", "/admin/tool-policy", {
       expected: "0".repeat(16),
-      value: { owner: [], autonomous: ["send_message"], external: ["send_message"] },
+      value: { owner: [], autonomous: ["sendIM"], external: ["sendIM"] },
     });
     expect(stale.status).toBe(409);
 
@@ -404,17 +404,17 @@ describe("admin routes, session, settings, alerts and web chat", () => {
       {
         expected: snap.revision,
         value: {
-          owner: ["send_message"],
-          autonomous: ["send_message", "subagent", "control_plane", "skill_publish"],
-          external: ["send_message", "qq_read", "control_plane", "mind_write"],
+          owner: ["sendIM"],
+          autonomous: ["sendIM", "subagent", "control_plane", "skill_publish"],
+          external: ["sendIM", "readIM", "control_plane", "mind_write"],
         },
       },
     );
     expect(updated.ok).toBe(true);
     expect(updated.current.revision).not.toBe(snap.revision);
     expect(updated.current.value.owner).toHaveLength(snap.catalog.length);
-    expect(updated.current.value.autonomous).toEqual(["send_message", "subagent"]);
-    expect(updated.current.value.external).toEqual(["send_message", "qq_read"]);
+    expect(updated.current.value.autonomous).toEqual(["sendIM", "subagent"]);
+    expect(updated.current.value.external).toEqual(["sendIM", "readIM"]);
 
     const reloaded = await adminJson<typeof updated["current"]>("GET", "/admin/tool-policy");
     expect(reloaded.value).toEqual(updated.current.value);

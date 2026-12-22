@@ -1166,7 +1166,7 @@ describe("chat-cards parsers, prose formatter, and archive summarizer", () => {
           "[定时任务] 晨间巡检 · 计划时间 12-09 08:30（北京时间）· 农历冬月初九 第 12 次 · 创建者 owner · 目标会话 qq:group:12345",
           "检查昨日错误日志并汇总。",
           "[最近运行] 12-08 08:30 sent",
-          "[说明] 这是定时任务，不是用户消息。需要通知主人时省略 target 调用 send_message(final:true)。",
+          "[说明] 这是定时任务，不是用户消息。需要通知主人时省略 target 调用 sendIM(final:true)。",
         ].join("\n"),
       }),
     );
@@ -1319,12 +1319,12 @@ describe("chat-cards parsers, prose formatter, and archive summarizer", () => {
       id: 11,
       kind: "pi.tool-result",
       reset: false,
-      messages: [{ role: "toolResult", toolName: "send_message", text: "ok [Turn Context] secret" }],
+      messages: [{ role: "toolResult", toolName: "sendIM", text: "ok [Turn Context] secret" }],
     });
     expect(toolSummary).toEqual({
       kindLabel: "工具结果",
       toneClass: "is-tool",
-      roleSummary: "send_message",
+      roleSummary: "sendIM",
       preview: "ok",
     });
 

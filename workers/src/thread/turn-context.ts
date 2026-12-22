@@ -218,9 +218,9 @@ export async function turnContextSections(
   if (mail) {
     identity = `本回合来自 Joule 自有邮箱来信（收件箱：${mail.mailbox}，发件方：${mail.sender}，主题：${mail.subject || "无主题"}）。本回合处于外部通道受限模式：特权工具已锁定，仅可调用 web_page 读取公开网页或通过 external_action（action='note' / 'relay' / 'mail_reply'）记观察、转达主人或原路回信；禁止且不得对外宣称支持文件读写、沙箱脚本、联网搜索、生图、设备/MCP 或定时任务；请保持得体并避免泄露主人私密资料或凭据。`;
   } else if (row.kind === "schedule") {
-    identity = "本回合是 Joule 后台自主任务（定时 / 到期承诺 / 提案续推）。可执行已授权工具（如 MindDO 记忆与承诺、沙箱、隔离子任务、只读工具、send_message）；调用 Tier 2 高影响工具时运行时会自动拦截并生成待主人审批提案。需要通知主人时调用 send_message，无需打扰则直接结束。";
+    identity = "本回合是 Joule 后台自主任务（定时 / 到期承诺 / 提案续推）。可执行已授权工具（如 MindDO 记忆与承诺、沙箱、隔离子任务、只读工具、sendIM）；调用 Tier 2 高影响工具时运行时会自动拦截并生成待主人审批提案。需要通知主人时调用 sendIM，无需打扰则直接结束。";
   } else if (row.kind === "agent") {
-    identity = `本回合是子 agent(${row.agent_from}) 的阶段通信（非最终汇报），${isWeb(row) ? "入口：管理台网页；" : ""}继承原任务租约：若包含用户关心的新阶段产出或卡点变化，可先调 send_message(final:false) 简短同步一句进度给用户，再继续协调/沙箱操作/记任务记忆（禁改画像/常驻规则或控制面），勿提前宣告结束或暂停。`
+    identity = `本回合是子 agent(${row.agent_from}) 的阶段通信（非最终汇报），${isWeb(row) ? "入口：管理台网页；" : ""}继承原任务租约：若包含用户关心的新阶段产出或卡点变化，可先调 sendIM(final:false) 简短同步一句进度给用户，再继续协调/沙箱操作/记任务记忆（禁改画像/常驻规则或控制面），勿提前宣告结束或暂停。`
       + (principal && isExternalIsolated(principal) ? ` ${formatExternalTurnCapabilities(activePolicy)}` : "");
   } else if (row.kind === "event") {
     identity = EVENT_TURN_IDENTITY;
@@ -245,7 +245,7 @@ export async function turnContextSections(
   } else {
     const remind = row.kind === "message" && replyGuardEnabled(await deps.loadSettings(), deps.env);
     identity = isWeb(row)
-      ? "当前与你对话的是主人（入口：Web）；你拥有完整主人能力，当前会话：" + ns + "；默认答复展示在 Web，仅当主人明确要求发往 QQ 时通过 target 发送。" + (remind ? "直接输出文字对方不可见，需要回复时请调用 send_message。" : "")
+      ? "当前与你对话的是主人（入口：Web）；你拥有完整主人能力，当前会话：" + ns + "；默认答复展示在 Web，仅当主人明确要求发往 QQ 时通过 target 发送。" + (remind ? "直接输出文字对方不可见，需要回复时请调用 sendIM。" : "")
       : turnIdentity({ userId: row.user_id, nickname: row.nickname, target: targetOf(row), scopeName: row.scope_name }, owners.includes(row.user_id), remind)
         + (principal?.domain === "external" ? ` ${formatExternalTurnCapabilities(activePolicy)}` : "");
   }
@@ -257,17 +257,17 @@ export async function turnContextSections(
     const media = await recallMedia(deps.database, scopeOf(targetOf(row)), row.platform_message_id).catch(() => []);
     if (!media.length) return undefined;
     const id = row.platform_message_id, idJson = JSON.stringify(id);
-    if (principal?.domain === "external" && !isCapabilityEnabled(activePolicy, "external", "qq_read")) {
-      return `本条 QQ 消息（message_id: ${id}）包含媒体占位符；当前外部执行域已关闭图片/附件提取，请仅结合文本内容回复或请对方文字描述。`;
+    if (principal?.domain === "external" && !isCapabilityEnabled(activePolicy, "external", "readIM")) {
+      return `本条 QQ 消息（messageId: ${id}）包含媒体占位符；当前外部执行域已关闭图片/附件提取，请仅结合文本内容回复或请对方文字描述。`;
     }
     const images = media.filter(m => m.kind === "image").length, others = media.length - images;
     if (images > 0 && others > 0) {
-      return `本条 QQ 消息（message_id: ${id}）包含 ${images} 张图片与 ${others} 个附件。查看图片请直接调用 qq_read(kind="image", message_id=${idJson})，读取附件请调用 qq_read(kind="attachment", message_id=${idJson})（多件可传 ordinal）。`;
+      return `本条 QQ 消息（messageId: ${id}）包含 ${images} 张图片与 ${others} 个附件。查看图片请直接调用 readIM(action="media", messageId=${idJson}, kind="image")，读取附件请调用 readIM(action="media", messageId=${idJson})（可传 kind/ordinal）。`;
     }
     if (images > 0) {
-      return `本条 QQ 消息（message_id: ${id}）包含 ${images} 张图片。如需查看图片内容，请直接调用 qq_read(kind="image", message_id=${idJson})${images > 1 ? "（可传 ordinal 指定第几张）" : ""}，不要直接回复看不到图片。`;
+      return `本条 QQ 消息（messageId: ${id}）包含 ${images} 张图片。如需查看图片内容，请直接调用 readIM(action="media", messageId=${idJson}, kind="image")${images > 1 ? "（可传 ordinal 指定第几张）" : ""}，不要直接回复看不到图片。`;
     }
-    return `本条 QQ 消息（message_id: ${id}）包含 ${others} 个附件。如需读取附件，请直接调用 qq_read(kind="attachment", message_id=${idJson})${others > 1 ? "（可传 ordinal 指定第几个）" : ""}。`;
+    return `本条 QQ 消息（messageId: ${id}）包含 ${others} 个附件。如需读取附件，请直接调用 readIM(action="media", messageId=${idJson})${others > 1 ? "（可传 kind/ordinal 指定）" : ""}。`;
   };
   const [activeSteps, turnMedia, groupContext, mindProjection] = await Promise.all([
     principal && canUseSteps(principal, activePolicy) && row.session_generation === generation ? loadActiveThreadSteps(deps.ctx.storage, generation) : Promise.resolve(undefined),
@@ -276,7 +276,7 @@ export async function turnContextSections(
       if (isWeb(row) || mail || row.kind !== "message" || row.chat_kind !== "group" || !row.chat_id || !row.platform_message_id) {
         return undefined;
       }
-      if (principal?.domain === "external" && !isCapabilityEnabled(activePolicy, "external", "qq_read")) {
+      if (principal?.domain === "external" && !isCapabilityEnabled(activePolicy, "external", "readIM")) {
         return undefined;
       }
       return recentGroupAmbientContext(deps.database, {

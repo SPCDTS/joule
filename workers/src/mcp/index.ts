@@ -10,7 +10,8 @@ import { cuaCards } from "../cua/contracts";
 import { cuaCallIsReadOnly, cuaOutput, cuaQueryAllowed, cuaResult, cuaSubject, cuaTools, isCuaDeviceOperation, isCuaTool } from "../cua/discovery";
 import { finishCuaSetup } from "../cua/pairing";
 import type { Env } from "../env";
-import { MediaRepository } from "../media/repository";
+import { cleanFileName } from "../media/model";
+import { temporaryFileRef } from "../sandbox/object-files";
 import { digest, environmentCallAllowed, intersectEnvironments, isEnvironmentTool, isOAuthServer, jsonBytes, MCP_CONFIG, noEnvironments, serverDigest, toolNames, type CatalogTool, type EnvironmentAccess, type McpConfig, type McpServerConfig } from "./config";
 import { discover, oauthErrorCode } from "./oauth";
 import { McpPolicyError, McpPolicyStore, mcpCallerScope, sameMcpOrigin, type McpAuthority, type McpCapabilitySnapshot, type McpToolSelection } from "./policy";
@@ -410,7 +411,13 @@ export class ThreadMcp {
         for (const r of read.contents) {
           if ("text" in r) content.push({ type: "resource", resource: r });
           else if (/^image\/(png|jpeg|webp|gif)$/.test(r.mimeType ?? "") && Buffer.byteLength(r.blob, "base64") <= 4 * 1024 * 1024) content.push({ type: "image", data: r.blob, mimeType: r.mimeType });
-          else content.push({ type: "text", text: "[MCP 私有附件] " + JSON.stringify(await new MediaRepository({ bucket: this.env.ASSETS, scope: origin.scope }).put({ bytes: new Uint8Array(Buffer.from(r.blob, "base64")), mime: r.mimeType, kind: "file", name: new URL(r.uri).pathname.split("/").at(-1) || "mcp-resource" })) });
+          else {
+            const bytes = new Uint8Array(Buffer.from(r.blob, "base64"));
+            const name = cleanFileName(new URL(r.uri).pathname.split("/").at(-1) || "mcp-resource");
+            const path = temporaryFileRef(`mcp/${crypto.randomUUID().slice(0, 8)}-${name}`);
+            await this.env.SANDBOX.getByName(origin.scope).writeObject(path, bytes);
+            content.push({ type: "text", text: "[MCP 私有附件] " + JSON.stringify({ path, name, bytes: bytes.byteLength, mime: r.mimeType ?? "application/octet-stream" }) });
+          }
         }
         return convertMcpResult({ content }, undefined, this.config.limits);
       });

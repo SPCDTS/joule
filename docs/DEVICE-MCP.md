@@ -15,7 +15,7 @@ Joule 通过名为 `cua` 的反向 MCP 访问自托管的 Cua Spaces。设备卡
 
 后四项沿用 Cua 原生工具名。在控制机为目标设备启用执行路由后，还需在管理台「MCP → MCP」重新点击「探测」并启用对应工具。管理员可在工具列表中为 `call_tool` 与 `space_job` 切换「只读」标志，从而将其收敛为仅查询模式；`list_spaces` 与 `list_tools` 固定只读，`space_bash` 与 `space_write` 固定读写执行。普通 QQ 群聊、外部私聊、外部邮件与被动事件回合均不开放 Cua 设备执行能力。
 
-为避免把控制机（VPS）本地文件系统暴露给会话或触发上游 `local:<name>` 同名复用与递归删除子树风险，反向桥刻意不向模型开放宿主传文件工具（`upload`、`download`、`send_file`）及原生生命周期工具（`create_space`、`delete_space`、`remove_space`、`add_space` 等）。设备端回复图片时，可将结果中的 `structuredContent.imageId` 放入 `send_message.images` 回传聊天窗口。遇到执行结果未知（`outcome_unknown`），先通过查询状态确认再决定下一步，切勿盲目重复写操作。
+为避免把控制机（VPS）本地文件系统暴露给会话或触发上游 `local:<name>` 同名复用与递归删除子树风险，反向桥刻意不向模型开放宿主传文件工具（`upload`、`download`、`send_file`）及原生生命周期工具（`create_space`、`delete_space`、`remove_space`、`add_space` 等）。设备端回复图片时，可将结果中的 `structuredContent.imagePath`（`r2://.tmp/...`）放入 `sendIM.attachments`、`generate_image.images` 或 `read` 使用。遇到执行结果未知（`outcome_unknown`），先通过查询状态确认再决定下一步，切勿盲目重复写操作。
 
 ## 控制端与设备
 

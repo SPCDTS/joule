@@ -246,8 +246,8 @@ describe("models, OAuth, providers, compaction and model_manage", () => {
       const toolRes = t.messages.findLast(m => m.role === "toolResult");
       if (toolRes?.role === "toolResult" && toolRes.toolName === "codemode") {
         const resText = toolRes.content.filter(b => b.type === "text").map(b => b.text).join("");
-        const assetId = JSON.parse(resText.slice(resText.indexOf("{"))).image.id as string;
-        return fauxAssistantMessage(fauxToolCall("send_message", { text: "已生成", images: [assetId], final: true }), { stopReason: "toolUse" });
+        const imagePath = JSON.parse(resText.slice(resText.indexOf("{"))).path as string;
+        return fauxAssistantMessage(fauxToolCall("sendIM", { text: "已生成", attachments: [{ path: imagePath }], final: true }), { stopReason: "toolUse" });
       }
       return fauxAssistantMessage("done");
     };
@@ -450,7 +450,7 @@ describe("models, OAuth, providers, compaction and model_manage", () => {
       input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10,
       tiers: [{ inputTokensAbove: 272_000, input: 16, output: 60, cacheRead: 0.8, cacheWrite: 20 }],
     });
-    const tools = ["subagent", "send_message"].map(name => ({ name, description: name, parameters: { type: "object", properties: {} } }));
+    const tools = ["subagent", "sendIM"].map(name => ({ name, description: name, parameters: { type: "object", properties: {} } }));
     const context = normalizeContext({ tools, messages: [{ role: "user", content: "并发派发", timestamp: 1 }] });
     let request!: Request;
     const codex = CODEX_SPEC.create({ fetch: async (url, init) => {

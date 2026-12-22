@@ -141,7 +141,7 @@ describe("skill state runtime, publishing and scoped grants", () => {
       outputs: [{ path: "out.txt", bytes: 6, data: encoder.encode("result") }],
     });
     const runSeen = scriptedModel([
-      { name: "codemode", args: { code: 'const s=await tools.skill_bash({skill:"shop",command:"test"});text(await tools.r2_read({key:s.outputs[0].path}));' } }, { name: "", args: {} },
+      { name: "codemode", args: { code: 'const s=await tools.skill_bash({skill:"shop",command:"test"});text(JSON.stringify(await tools.read({path:s.outputs[0].path})));' } }, { name: "", args: {} },
       { name: "codemode", args: { code: 'try{await tools.skill_bash({skill:"shop",command:"denied"})}catch(e){text(String(e))}' } }, { name: "", args: {} },
       { name: "codemode", args: { code: 'try{await tools.skill_state_list({skill:"shop"})}catch(e){text(String(e))}' } }, { name: "", args: {} },
     ]);
@@ -339,33 +339,33 @@ describe("skill state runtime, publishing and scoped grants", () => {
         // Turn 1: read body + attachment v1 (succeeds)
         (_r, round) => round === 0
           ? fauxAssistantMessage([fauxToolCall("read_skill", { name: "read-test" }), fauxToolCall("read_skill", { name: "read-test", path: "notes.txt" })], { stopReason: "toolUse" })
-          : fauxAssistantMessage(fauxToolCall("send_message", { text: "正文与附件v1读取完成", final: true }), { stopReason: "toolUse" }),
+          : fauxAssistantMessage(fauxToolCall("sendIM", { text: "正文与附件v1读取完成", final: true }), { stopReason: "toolUse" }),
         // Turn 2: read updated attachment v2 (succeeds)
         (_r, round) => round === 0
           ? fauxAssistantMessage(fauxToolCall("read_skill", { name: "read-test", path: "notes.txt" }), { stopReason: "toolUse" })
-          : fauxAssistantMessage(fauxToolCall("send_message", { text: "附件v2读取完成", final: true }), { stopReason: "toolUse" }),
+          : fauxAssistantMessage(fauxToolCall("sendIM", { text: "附件v2读取完成", final: true }), { stopReason: "toolUse" }),
         // Turn 3: disabled skill -> read attachment (fails)
         (_r, round) => round === 0
           ? fauxAssistantMessage(fauxToolCall("read_skill", { name: "read-test", path: "notes.txt" }), { stopReason: "toolUse" })
-          : fauxAssistantMessage(fauxToolCall("send_message", { text: "附件读取失败：已停用", final: true }), { stopReason: "toolUse" }),
+          : fauxAssistantMessage(fauxToolCall("sendIM", { text: "附件读取失败：已停用", final: true }), { stopReason: "toolUse" }),
         // Turn 4: disabled skill -> read body (fails)
         (_r, round) => round === 0
           ? fauxAssistantMessage(fauxToolCall("read_skill", { name: "read-test" }), { stopReason: "toolUse" })
-          : fauxAssistantMessage(fauxToolCall("send_message", { text: "正文读取失败：已停用", final: true }), { stopReason: "toolUse" }),
+          : fauxAssistantMessage(fauxToolCall("sendIM", { text: "正文读取失败：已停用", final: true }), { stopReason: "toolUse" }),
         // Turn 5: re-enabled skill -> parallel read existing attachment + missing attachment in same round
         (_r, round) => round === 0
           ? fauxAssistantMessage([fauxToolCall("read_skill", { name: "read-test", path: "notes.txt" }), fauxToolCall("read_skill", { name: "read-test", path: "missing.txt" })], { stopReason: "toolUse" })
-          : fauxAssistantMessage(fauxToolCall("send_message", { text: "已读到现有附件并报告 missing.txt 缺失", final: true }), { stopReason: "toolUse" }),
+          : fauxAssistantMessage(fauxToolCall("sendIM", { text: "已读到现有附件并报告 missing.txt 缺失", final: true }), { stopReason: "toolUse" }),
         // Turn 6: subagent reads valid + missing attachment
         (_r, round) => round === 0
           ? fauxAssistantMessage(fauxToolCall("subagent", { action: "spawn", task: "子任务读取技能与缺失附件" }), { stopReason: "toolUse" })
-          : fauxAssistantMessage(fauxToolCall("send_message", { text: "已派出子任务读取技能", final: true }), { stopReason: "toolUse" }),
-        () => fauxAssistantMessage(fauxToolCall("send_message", { text: "子任务技能读取汇报已收到", final: true }), { stopReason: "toolUse" }),
+          : fauxAssistantMessage(fauxToolCall("sendIM", { text: "已派出子任务读取技能", final: true }), { stopReason: "toolUse" }),
+        () => fauxAssistantMessage(fauxToolCall("sendIM", { text: "子任务技能读取汇报已收到", final: true }), { stopReason: "toolUse" }),
         // Turn 7: subagent reads disabled skill
         (_r, round) => round === 0
           ? fauxAssistantMessage(fauxToolCall("subagent", { action: "spawn", task: "子任务读取已停用技能" }), { stopReason: "toolUse" })
-          : fauxAssistantMessage(fauxToolCall("send_message", { text: "已派出子任务检查停用技能", final: true }), { stopReason: "toolUse" }),
-        () => fauxAssistantMessage(fauxToolCall("send_message", { text: "停用技能子任务汇报已收到", final: true }), { stopReason: "toolUse" }),
+          : fauxAssistantMessage(fauxToolCall("sendIM", { text: "已派出子任务检查停用技能", final: true }), { stopReason: "toolUse" }),
+        () => fauxAssistantMessage(fauxToolCall("sendIM", { text: "停用技能子任务汇报已收到", final: true }), { stopReason: "toolUse" }),
       ],
       child: [
         (_r, round) => round === 0

@@ -138,7 +138,7 @@ describe("schedules, chat tools and maintenance cron", () => {
     // Owner schedule creation via unified "owner" actor & web-delivered schedule run count as sent
     const webSched = await directory().create({ name: "Web 晨报", prompt: "生成无QQ晨报", conversation: "owner", rule: daily }, "owner");
     expect(webSched.conversation).toBe("owner");
-    scriptedModel([{ name: "send_message", args: { text: "Web 定时完成", final: true } }]);
+    scriptedModel([{ name: "sendIM", args: { text: "Web 定时完成", final: true } }]);
     const ownerThread = env.THREAD.getByName("owner"), fk = `${webSched.id}@${Date.now()}`;
     await directory().recordRun(webSched.id, { fire_key: fk, fire_at: Date.now(), status: "queued" });
     await ownerThread.submit({
@@ -152,12 +152,12 @@ describe("schedules, chat tools and maintenance cron", () => {
     // owner schedule runs with schedule_control + attachment source; legacy group schedules can be paused/deleted by owner
     const { socket: workSock, frames: workFrames } = await connect(sockets);
     const pngBytes = Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82]);
-    const savedImg = await new MediaRepository({ bucket: env.ASSETS, scope: "owner" }).put({ bytes: pngBytes, mime: "image/png", name: "report.png", kind: "image" });
+    await env.SANDBOX.getByName("owner").writeObject("r2://home/report.png", pngBytes);
     const workSched = await directory().create({ name: "后台工作流", prompt: "执行后台检查并汇报", conversation: "owner", rule: daily }, "owner");
     await evictDurableObject(ownerThread);
     scriptedModel([
       { name: "codemode", args: { code: 'text(JSON.stringify(await tools.schedule_control({ action: "pause", reason: "检查完成自动暂停" })));' } },
-      { name: "send_message", args: { text: "后台检查已完成", images: [savedImg.id], final: true } },
+      { name: "sendIM", args: { text: "后台检查已完成", attachments: [{ path: "r2://home/report.png" }], final: true } },
     ]);
     expect(await directory().runNow(workSched.id, "owner")).toMatchObject({ status: "queued" });
     const workNotice = await action(workFrames, 0, "send_private_msg");
@@ -215,8 +215,8 @@ describe("schedules, chat tools and maintenance cron", () => {
     await ownerThread.ingest(input(50, "昨日群聊已播报内容", 10000004, 200000001));
     const sched = await directory().create({ name: "群早报", prompt: "读取群历史并发送早报", conversation: "owner", rule: daily }, "qq:10000001");
     const seen = scriptedModel([
-      { name: "qq_read", args: { kind: "context", target: "group:200000001" } },
-      { name: "send_message", args: { target: "qq:group:200000001", text: "今日早报 sk-test-secret-1234567890abcdef", final: true } },
+      { name: "readIM", args: { action: "history", target: "qq:group:200000001" } },
+      { name: "sendIM", args: { target: "qq:group:200000001", text: "今日早报 sk-test-secret-1234567890abcdef", final: true } },
     ]);
 
     expect(await directory().runNow(sched.id, "qq:10000001")).toMatchObject({ status: "queued" });
@@ -264,7 +264,7 @@ describe("schedules, chat tools and maintenance cron", () => {
     // Firing the due one-shot lunar schedule delivers lunar date context and transitions status to completed
     await evictDurableObject(env.THREAD.getByName("owner"));
     const { socket, frames } = await connect(sockets);
-    const fired = scriptedModel([{ name: "send_message", args: { text: "年夜提醒已送达", final: true } }]);
+    const fired = scriptedModel([{ name: "sendIM", args: { text: "年夜提醒已送达", final: true } }]);
     await runInDurableObject(directory(), (_i, s) => {
       const yesterday = beijingUtcMsToLunar(Date.now() - 86_400_000)!;
       const pastRule = JSON.stringify({ kind: "lunar", freq: "once", year: yesterday.year, month: yesterday.month, day: yesterday.day, ...(yesterday.isLeap ? { is_leap: true } : {}), hour: 9, minute: 0 });

@@ -14,7 +14,7 @@ import { assertSharedSubmountCapacity, commitFailureDiagDetail, decodeFileRead, 
 import { layerfsConfigured } from "../sandbox/layerfs-gateway";
 import { isValidLayerfsCommitRef, snapshotBranchName, subagentBranchName } from "../sandbox/layerfs-identity";
 import { resourceSandboxName } from "../sandbox/resources";
-import { fileKey } from "../sandbox/object-files";
+import { fileKey, persistentFileKey } from "../sandbox/object-files";
 import type { WorkspaceOperation, WorkspaceRunResult } from "../sandbox/workspace";
 import { classifyError, logDiag } from "../shared/diagnostics";
 import { sha256Hex } from "../shared/hash";
@@ -95,7 +95,7 @@ export class ThreadSubagentRuntime {
   }
   async subagentContext(id: string, options: RecallOptions): Promise<string> {
     const v = await this.verifiedChild(id); if (!v) throw new Error("subagent_unknown");
-    if (v.domain !== "owner" && !isCapabilityEnabled(await this.deps.loadToolPolicy(), v.domain, "qq_read")) throw new Error("permission_denied");
+    if (v.domain !== "owner" && !isCapabilityEnabled(await this.deps.loadToolPolicy(), v.domain, "readIM")) throw new Error("permission_denied");
     const scope = v.domain === "external" ? scopeOf(v.access.origin.target) : v.access.scope;
     const excludeMessageIds = v.source.kind === "message" && !isWeb(v.source) && !isInboundMail(v.source) && scope === scopeOf(targetOf(v.source))
       ? await turnInboundMessageIds(this.deps.database, v.source.turn_id, v.source.platform_message_id)
@@ -233,7 +233,7 @@ export class ThreadSubagentRuntime {
     }
     if (operation.kind === "read" && access && !access.capabilities.coding) { try { return this.committedReadResult(decodeFileRead((await this.subagentReadBlob(id, operation.path)).bytes, operation)); } catch { return errOut("delegation_denied"); } }
     if (!access?.capabilities.coding) return errOut("delegation_denied");
-    if (access.capabilities.readOnly && (operation.kind === "write" || operation.kind === "edit")) {
+    if (access.capabilities.readOnly && (operation.kind === "write" || operation.kind === "edit") && !operation.path.startsWith("r2://")) {
       return errOut(formatSandboxFailure("readonly_workspace"));
     }
     const logFailure = (tool: string, code: SandboxFailure, error?: unknown, extra?: Record<string, string | number | boolean | null>, issues?: unknown) => {
@@ -263,6 +263,22 @@ export class ThreadSubagentRuntime {
       if (operation.path.endsWith("/")) return errOut("is_directory：这是 r2:// 目录前缀；请改用 r2_list({prefix}) 列出目录内容。");
       try { return this.committedReadResult(decodeFileRead(await sandbox.readObject("r2://" + fileKey(operation.path)), operation)); }
       catch (e) { const code = sandboxFailure(e); logFailure("subagent_read", code, e); return errOut(code); }
+    }
+    if (operation.kind === "write" && operation.path.startsWith("r2://")) {
+      if (operation.path.endsWith("/")) return errOut("is_directory：这是 r2:// 目录前缀。");
+      try {
+        const key = persistentFileKey(operation.path);
+        const { bytes } = await sandbox.writeObject(key, operation.content);
+        return { output: [{ type: "text", text: `Successfully wrote ${bytes} bytes to r2://${key}` }] };
+      } catch (e) { const code = sandboxFailure(e); logFailure("subagent_write", code, e); return errOut(code); }
+    }
+    if (operation.kind === "edit" && operation.path.startsWith("r2://")) {
+      if (operation.path.endsWith("/")) return errOut("is_directory：这是 r2:// 目录前缀。");
+      try {
+        const key = persistentFileKey(operation.path);
+        const { replaced } = await sandbox.editObject(key, operation.edits);
+        return { output: [{ type: "text", text: `Successfully replaced ${replaced} block(s) in r2://${key}.` }] };
+      } catch (e) { const code = sandboxFailure(e); logFailure("subagent_edit", code, e); return errOut(code); }
     }
     let op: WorkspaceOperation;
     try { op = operation.kind === "write" ? { kind: "write", path: normalizeToolPath(operation.path), text: operation.content } : operation.kind === "exec" ? { kind: "exec", command: operation.command, ...(operation.cwd !== undefined ? { cwd: normalizeToolPath(operation.cwd) } : {}), timeoutMs: operation.timeoutMs } : { ...operation, path: normalizeToolPath(operation.path) }; }

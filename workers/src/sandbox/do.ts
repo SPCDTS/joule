@@ -1531,6 +1531,7 @@ export class SandboxDO extends DurableObject<Env> {
   async writeFile(path: string, content: string | Uint8Array, operationId?: string, turn?: { turnId?: string; turnFirst?: boolean; mountKey?: string }): Promise<{ bytes: number }> { const r = await this.result(typeof content === "string" ? { kind: "write", path, text: content } : { kind: "writeBytes", path, data: content }, operationId, turn); if (!("bytes" in r)) throw new Error("sandbox_error"); return r; }
   readObject(key: string) { return this.objects.read(key); }
   writeObject(key: string, content: string | Uint8Array) { return this.objects.write(key, content); }
+  editObject(key: string, edits: FileEdit[]) { return this.objects.edit(key, edits); }
   deleteObject(key: string) { return this.objects.delete(key); }
   listObjects(prefix?: string, limit?: number) { return this.objects.list(prefix, limit); }
   createOutputPrefix(prefix = "output-") { return Promise.resolve(this.objects.outputPrefix(prefix)); }
@@ -2851,9 +2852,12 @@ export class SandboxDO extends DurableObject<Env> {
       }), { touchContainerIdle: true });
     }));
   }
-  async exportAsset(path: string, scope: string, name?: string): Promise<AssetRef> {
+  async exportAsset(path: string, scope: string, name?: string, as: "auto" | "image" | "file" = "auto"): Promise<AssetRef> {
     const file = path.startsWith("r2://") ? { bytes: await this.readObject(path), name: path.split("/").at(-1)! } : await this.readBlob(path);
-    return new MediaRepository({ bucket: this.env.ASSETS, scope }).put({ ...file, name: name ?? file.name, kind: imageMime(file.bytes) ? "image" : "file" });
+    const detectedImage = Boolean(imageMime(file.bytes));
+    if (as === "image" && !detectedImage) throw new Error("unsupported_image");
+    const kind = as === "file" ? "file" : as === "image" ? "image" : detectedImage ? "image" : "file";
+    return new MediaRepository({ bucket: this.env.ASSETS, scope }).put({ ...file, name: name ?? file.name, kind });
   }
   async status(): Promise<SandboxStatus> {
     await this.reconcileIdleIfExpired().catch(() => {});

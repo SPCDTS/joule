@@ -20,7 +20,7 @@ const PARAMETERS = Type.Object({
   model: Type.Optional(Type.Object({ ...ModelSelectionSchema.properties }, { additionalProperties: false, description: "目标模型 { provider, id, reasoningEffort? }；必须来自 list 返回的 available=true 供应商模型列表。" })),
   inheritSelf: Type.Optional(Type.Boolean({ description: "仅当 target='subagent'（未传 subagentId）或 target='background' 时可用：传 true 清除独立默认模型，恢复自动跟随上层模型。" })),
   subagentId: Type.Optional(Type.String({ pattern: `^${SUBAGENT_ID}$`, description: "可选（配合 target='subagent' 与 model）：仅切换本会话指定子 agent 实例的模型，不改全局默认。" })),
-  replyGuard: Type.Optional(Type.Boolean({ description: "可选：开关主会话防漏发回复兜底（默认开启：用户消息回合若直接输出文字却漏调 send_message 时自动追问一次）。可单独传或与模型切换同传。" })),
+  replyGuard: Type.Optional(Type.Boolean({ description: "可选：开关主会话防漏发回复兜底（默认开启：用户消息回合若直接输出文字却漏调 sendIM 时自动追问一次）。可单独传或与模型切换同传。" })),
 }, { additionalProperties: false });
 const jsonOut = (v: unknown, isError = false): ToolExecutionResult => ({ ...(isError ? { isError: true } : {}), output: [{ type: "text", text: typeof v === "string" ? v : JSON.stringify(v) }] });
 

@@ -283,7 +283,7 @@ const PARAMETERS = Type.Object({
   })),
   force: Type.Optional(Type.Boolean({ description: "reclaim 可选：强制回收未合并分支或 blocked_unknown / blocked_pinned 工作区（运行中子 agent 仍需先 cancel）" })),
 }, { additionalProperties: false });
-const DESCRIPTION = "管理后台独立上下文子 agent（spawn 派出 / message 追问 / set_model 切换模型 / list 查看 / cancel 取消 / diff 查看分支变更 / merge 单项或按 ids 顺序合并到父分支，遇错即停 / reclaim 卸载并回收分支或快照）。多个独立子任务可在同一轮内并行多次调用 spawn；spawn 立即返回，结果以“[子 agent 完成]”自动唤醒父回合，勿轮询 list，本轮无后续工具时用 send_message(final:true) 结束等待。运行中紧急纠偏或同步契约变更用 message(mode=\"steer\")。同一 sandboxId 的共享非分支工作区按队列串行执行；多子任务并行修改同一 LayerFS 仓库请传 sandbox=\"branch\"，只读审查或对照请传 sandbox=\"snapshot\"。默认 sandboxPlacement=\"shared\"，每容器 1 个父挂载，未回收的共享分支和快照合计最多 16 个。满额请先 reclaim 或显式传 sandboxPlacement=\"isolated\"。完成后分别用 diff / merge / reclaim 校验、合并并回收。完全独立的 scratch/layerfs 工作区可传 sandbox=\"isolated\"。跨子任务共享只读定稿产物可用 r2://（不进容器队列）。子 agent 不能发 QQ、改权限/模型或发布技能。";
+const DESCRIPTION = "管理后台独立上下文子 agent（spawn 派出 / message 追问 / set_model 切换模型 / list 查看 / cancel 取消 / diff 查看分支变更 / merge 单项或按 ids 顺序合并到父分支，遇错即停 / reclaim 卸载并回收分支或快照）。多个独立子任务可在同一轮内并行多次调用 spawn；spawn 立即返回，结果以“[子 agent 完成]”自动唤醒父回合，勿轮询 list，本轮无后续工具时用 sendIM(final:true) 结束等待。运行中紧急纠偏或同步契约变更用 message(mode=\"steer\")。同一 sandboxId 的共享非分支工作区按队列串行执行；多子任务并行修改同一 LayerFS 仓库请传 sandbox=\"branch\"，只读审查或对照请传 sandbox=\"snapshot\"。默认 sandboxPlacement=\"shared\"，每容器 1 个父挂载，未回收的共享分支和快照合计最多 16 个。满额请先 reclaim 或显式传 sandboxPlacement=\"isolated\"。完成后分别用 diff / merge / reclaim 校验、合并并回收。完全独立的 scratch/layerfs 工作区可传 sandbox=\"isolated\"。跨子任务共享只读定稿产物可用 r2://（不进容器队列）。子 agent 不能发 QQ、改权限/模型或发布技能。";
 
 export class ParentSubagents {
   private readonly cancellingTools = new Set<string>();
@@ -742,7 +742,7 @@ export class ParentSubagents {
       const seq = (row.watch_seq ?? 0) + 1;
       const liveSummary = child === "unreachable" ? "" : formatSubagentLiveSummary(now, { createdAt: row.created_at, progress: child.progress, activityAt: child.activityAt, live: child.live });
       if (decision.action === "progress") {
-        const detail = `${liveSummary}。\n子任务仍在正常推进中。请用 send_message(final:false) 简短同步一句当前进展给用户，勿重复前面已说明过的限制，发完继续等待子任务完成（不要取消或宣告结束）。`;
+        const detail = `${liveSummary}。\n子任务仍在正常推进中。请用 sendIM(final:false) 简短同步一句当前进展给用户，勿重复前面已说明过的限制，发完继续等待子任务完成（不要取消或宣告结束）。`;
         await this.host.wake(this.input(row, identity, reportKey(row.id, `watch-progress@${seq}`), watchReportText("progress", row.id, row.task, detail)));
         await this.host.db.run("UPDATE subagents SET watch_seq=?,last_progress_at=?,watch_alert_at=? WHERE id=?", seq, now, now, row.id);
         await this.host.audit("subagent_watch", { id: row.id, action: "progress", idleMs: decision.idleMs, seq });

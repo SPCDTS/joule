@@ -35,7 +35,7 @@ const scheduleParameters = Type.Object({
 }, { additionalProperties: false });
 const controlParameters = Type.Object({ action: Type.Union([Type.Literal("pause"), Type.Literal("complete")]), reason: Type.String({ minLength: 1, maxLength: 500 }) }, { additionalProperties: false });
 const DESCRIPTIONS = {
-  schedule: "管理当前会话的定时任务（主人或有定时授权者可用，被授权者仅能管理自己创建的任务）。create 需 name/prompt/rule；list 不带其他字段；update 需 id 及待改字段；pause/resume/delete/run_now 需 id。rule 传公历单次 at、公历循环 rrule（不含 DTSTART，可选 start 默认当前），或农历 lunar（freq 为 yearly/monthly/once，time 传北京时间 HH:mm；yearly 默认 leap='skip'，monthly 默认 leap='include'，循环规则遇到小月无三十自动落在廿九，once 传 is_leap 指定闰月）。触发时 prompt 在本会话执行，须写明要做什么及何时调 send_message（无新内容需静默时写明）。resume 跳过已错过的触发，run_now 不影响下次触发。",
+  schedule: "管理当前会话的定时任务（主人或有定时授权者可用，被授权者仅能管理自己创建的任务）。create 需 name/prompt/rule；list 不带其他字段；update 需 id 及待改字段；pause/resume/delete/run_now 需 id。rule 传公历单次 at、公历循环 rrule（不含 DTSTART，可选 start 默认当前），或农历 lunar（freq 为 yearly/monthly/once，time 传北京时间 HH:mm；yearly 默认 leap='skip'，monthly 默认 leap='include'，循环规则遇到小月无三十自动落在廿九，once 传 is_leap 指定闰月）。触发时 prompt 在本会话执行，须写明要做什么及何时调 sendIM（无新内容需静默时写明）。resume 跳过已错过的触发，run_now 不影响下次触发。",
   schedule_control: "仅限定时触发回合内使用：暂停（pause）或完成（complete，不再后续触发但保留本轮）当前定时任务并说明原因。",
 };
 const STATUS_TEXT = { active: "启用", paused: "暂停", completed: "已完成" } as const;

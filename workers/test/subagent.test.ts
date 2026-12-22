@@ -96,7 +96,7 @@ describe("SubagentDO lifecycle, steer, timeout, and read-only views", () => {
       { text: "已追问" },
       { text: "全部完成" },
     ], [
-      { tool: "qq_context", args: {} },
+      { tool: "readIM", args: { action: "history" } },
       { text: "阶段一完成", after: ready.promise },
       { text: "阶段二完成" },
     ]);
@@ -185,13 +185,13 @@ describe("SubagentDO lifecycle, steer, timeout, and read-only views", () => {
     const hold = gate();
     twoModels([
       spawn("正常完成的网页只读子任务", { summary: "正常完成轨迹验证" }),
-      { tool: "send_message", args: { text: "已派出正常子任务", final: true } },
-      { tool: "send_message", args: { text: "正常结果已交付：42", final: true } },
+      { tool: "sendIM", args: { text: "已派出正常子任务", final: true } },
+      { tool: "sendIM", args: { text: "正常结果已交付：42", final: true } },
       spawn("短期限超时网页只读子任务", { summary: "超时轨迹验证", timeoutMs: 1000 }),
-      { tool: "send_message", args: { text: "已派出限时子任务", final: true } },
-      { tool: "send_message", args: { text: "超时结果已交付：任务超时已取消", final: true } },
+      { tool: "sendIM", args: { text: "已派出限时子任务", final: true } },
+      { tool: "sendIM", args: { text: "超时结果已交付：任务超时已取消", final: true } },
     ], [
-      { tool: "qq_context", args: {} },
+      { tool: "readIM", args: { action: "history" } },
       { text: "子任务核对答案 42" },
       { text: "迟到的子任务回答", after: hold.promise },
     ]);
@@ -218,7 +218,7 @@ describe("SubagentDO lifecycle, steer, timeout, and read-only views", () => {
           observations: { id: string; kind: string; actor: string; turn: string; label: string; dispatch: string }[];
         }>();
         const hasChild = trace.observations.some(o => o.actor === sub1.id);
-        const sendObs = trace.observations.find(o => o.kind === "tool" && o.actor === "thread" && o.turn === report1Row!.turn_id && o.label === "send_message");
+        const sendObs = trace.observations.find(o => o.kind === "tool" && o.actor === "thread" && o.turn === report1Row!.turn_id && o.label === "sendIM");
         expect(hasChild).toBe(true);
         expect(sendObs).toBeDefined();
         sendTool1Id = sendObs!.id;
@@ -262,7 +262,7 @@ describe("SubagentDO lifecycle, steer, timeout, and read-only views", () => {
           observations: { id: string; kind: string; actor: string; turn: string; label: string; dispatch: string }[];
         }>();
         const hasChild = trace.observations.some(o => o.actor === sub2.id);
-        const sendObs = trace.observations.find(o => o.kind === "tool" && o.actor === "thread" && o.turn === timeoutRow!.turn_id && o.label === "send_message");
+        const sendObs = trace.observations.find(o => o.kind === "tool" && o.actor === "thread" && o.turn === timeoutRow!.turn_id && o.label === "sendIM");
         expect(hasChild).toBe(true);
         expect(sendObs?.dispatch).toBe(timeoutRow!.message_id);
         sendTool2Id = sendObs!.id;
@@ -319,7 +319,7 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
       spawn("全能力并检查撤销"),
       { text: "已续派" },
     ], [
-      { tool: "codemode", args: { code: 'text(JSON.stringify(ALL_TOOLS.map(t=>t.name))); text(await tools.bash({command:"pwd",timeout:120})); text(JSON.stringify(await tools.r2_write({key:"out.txt",content:"ok"})));' } },
+      { tool: "codemode", args: { code: 'text(JSON.stringify(ALL_TOOLS.map(t=>t.name))); text(await tools.bash({command:"pwd",timeout:120})); text(JSON.stringify(await tools.write({path:"r2://out.txt",content:"ok"})));' } },
       { text: "子 1 完成" },
       { tool: "codemode", args: { code: 'text(JSON.stringify(ALL_TOOLS.map(t=>t.name))); text(await tools.bash({command:"id"}));' } },
       { tool: "codemode", after: revokeGate.promise, args: { code: 'text(await tools.bash({command:"after-revoke"}));' } },
@@ -462,7 +462,7 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
       { text: "已派出停滞测试" },
       { text: "收到停滞告警" },
     ], [
-      { tool: "qq_context", args: {}, progress: "【进度】正在核对上下文快照" },
+      { tool: "readIM", args: { action: "history" }, progress: "【进度】正在核对上下文快照" },
       { tool: "agent_send", args: { to: "owner", text: "阶段一已完成，继续下一阶段" } },
       { text: "任务最终完成" },
       { text: "不会返回", after: stallHold.promise },
@@ -477,12 +477,12 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
       const liveStatus = await child("owner", sub.id).status();
       expect(subOpenSpy).not.toHaveBeenCalled();
       expect(liveStatus?.live?.phase).toBe("tool");
-      expect(liveStatus?.live?.toolName).toBe("qq_context");
+      expect(liveStatus?.live?.toolName).toBe("readIM");
       expect(liveStatus?.live?.toolStartedAt).toBeTypeOf("number");
       subOpenSpy.mockRestore();
 
       expect(await thread("owner").submit(input(2, "啥进度", 10000001))).toEqual({ status: "done" });
-      const listOut = outputs.parent.find(o => o.includes("当前阶段：执行工具 qq_context"));
+      const listOut = outputs.parent.find(o => o.includes("当前阶段：执行工具 readIM"));
       expect(listOut).toBeDefined();
       expect(listOut).toContain("最近活动：");
 
@@ -493,7 +493,7 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
       await vi.waitFor(async () => expect(await rows("owner", "SELECT 1 FROM inbound WHERE kind='subagent' AND status='done'")).toHaveLength(1), { timeout: 8_000 });
       const firstWatch = (await rows<{ text: string }>("owner", "SELECT text FROM inbound WHERE kind='subagent' ORDER BY rowid"))[0]!;
       expect(firstWatch.text).toMatch(/^\[子 agent 进度巡检\] id=/);
-      expect(firstWatch.text).toContain("执行工具 qq_context");
+      expect(firstWatch.text).toContain("执行工具 readIM");
 
       // Immediate second checkWatch within cooldown does not duplicate alert
       await rows("owner", "UPDATE subagents SET last_watch_at=? WHERE id=?", now - WATCH_INTERVAL_MS - 1_000, sub.id);
@@ -506,7 +506,7 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
       toolGate.open();
       await vi.waitFor(async () => expect(await rows("owner", "SELECT 1 FROM inbound WHERE kind='agent' AND status='done'")).toHaveLength(1), { timeout: 8_000 });
       const stageTurn = seen.parent.find(s => s.user.includes("阶段一已完成，继续下一阶段"));
-      expect(stageTurn?.identity).toContain("send_message");
+      expect(stageTurn?.identity).toContain("sendIM");
       const afterMilestone = (await rows<{ last_progress_at: number | null }>("owner", "SELECT last_progress_at FROM subagents WHERE id=?", sub.id))[0]!;
       expect(afterMilestone.last_progress_at).toBeGreaterThanOrEqual(beforeMilestone);
 
@@ -645,12 +645,12 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
             'const hasR2List = ALL_TOOLS.some(t => t.name === "r2_list");',
             'const listed = await tools.r2_list({ prefix: "inbox-notes/" });',
             'const bodies = await Promise.all(listed.files.map(f => tools.read({ path: f.path })));',
-            'const r2Bodies = await Promise.all(listed.files.map(f => tools.r2_read({ key: f.key })));',
+            'const r2Bodies = await Promise.all(listed.files.map(f => tools.read({ path: f.path })));',
             'let dirErr = "", wsErr = "", sbxErr = "";',
             'try { await tools.read({ path: "r2://inbox-notes/" }); } catch (e) { dirErr = String(e); }',
-            'try { await tools.r2_list({ workspace: "group:200000001" }); } catch (e) { wsErr = String(e); }',
+            'try { await tools.r2_list({ workspace: "qq:group:200000001" }); } catch (e) { wsErr = String(e); }',
             'try { await tools.r2_list({ sandboxId: "sbx:11111111-1111-4111-8111-111111111111" }); } catch (e) { sbxErr = String(e); }',
-            'text(JSON.stringify({ hasR2List, keys: listed.files.map(f => f.key), texts: bodies.map(b => JSON.parse(b.text).result.text), r2Texts: r2Bodies.map(b => b.text), dirErr, wsErr, sbxErr }));',
+            'text(JSON.stringify({ hasR2List, keys: listed.files.map(f => f.key), texts: bodies.map(b => JSON.parse(b.text).result.text), r2Texts: r2Bodies.map(b => JSON.parse(b.text).result.text), dirErr, wsErr, sbxErr }));',
           ].join("\n"),
         },
       },
@@ -661,7 +661,7 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
           code: [
             'const listed = await tools.r2_list({});',
             'let wsErr = "";',
-            'try { await tools.r2_list({ workspace: "group:200000001" }); } catch (e) { wsErr = String(e); }',
+            'try { await tools.r2_list({ workspace: "qq:group:200000001" }); } catch (e) { wsErr = String(e); }',
             'text(JSON.stringify({ keys: listed.files.map(f => f.key), wsErr }));',
           ].join("\n"),
         },
@@ -3632,5 +3632,87 @@ describe("子任务批量合并", () => {
     expect(multiTarget.details).toMatchObject({ succeeded: 3, failed: 0, items });
     expect(multiTarget.output?.[0]).toMatchObject({ text: expect.stringContaining("合并已成功持久化") });
     expect(await audits()).toMatchObject(items);
+  });
+
+  it("narrows subagent readIM to history/message and enforces readOnly container guard on file_copy while allowing r2:// writes", async () => {
+    const contextCalls: unknown[] = [];
+    const writeCalls: string[] = [];
+    const writeObjCalls: string[] = [];
+    const editObjCalls: string[] = [];
+    const reg = createRegistry();
+    const host = {
+      validateSubagentAccess: async () => ({
+        authority: { scope: "owner", kind: "subagent" as const, actor: "10000001", owner: true, generation: 0, replyChannel: "qq" as const, subagentId: "s-ro" },
+        capabilities: { coding: true, readOnly: true, mountPath: "/workspace" },
+      }),
+      subagentMcp: async () => ({ output: [] }),
+      subagentSkill: async () => ({ output: [] }),
+      subagentSkillList: async () => ({ output: [] }),
+      subagentSkillBash: async () => ({ output: [] }),
+      subagentCoding: async (_id: string, op: { kind: string; path?: string }) => {
+        if (op.kind === "write" && op.path) writeCalls.push(op.path);
+        return { output: [{ type: "text" as const, text: "ok" }] };
+      },
+    };
+    const delegated = installDelegatedCapabilities(reg, host, "s-ro", { coding: true, readOnly: true, mountPath: "/workspace" });
+    try {
+      const { objectFileTools } = await import("../src/tools/object-files");
+      reg.install(objectFileTools(
+        async () => ({
+          readObject: async () => new TextEncoder().encode("r2-data"),
+          writeObject: async key => { writeObjCalls.push(key); return { bytes: 7 }; },
+          readBlob: async () => ({ bytes: new TextEncoder().encode("ro-data"), mime: "text/plain", name: "a.txt" }),
+          writeFile: async () => { throw new Error("should_not_write_container"); },
+          listObjects: async () => ({ files: [], totalBytes: 0, truncated: false }),
+        }),
+        undefined,
+        { allowContainerWrite: () => false },
+      ));
+      const toolMap = new Map(reg.snapshot().tools().map(({ tool }) => [tool.name, tool]));
+      expect(toolMap.has("r2_read")).toBe(false);
+      expect(toolMap.has("r2_write")).toBe(false);
+      expect(toolMap.has("file_copy")).toBe(true);
+      const copyTool = toolMap.get("file_copy")!;
+      const deniedCopy = await copyTool.execute({ from: "r2://home/a.txt", to: "/workspace/a.txt" } as never, { taskId: "c1", conversationId: "s" } as never, {} as never);
+      expect(deniedCopy.isError).toBe(true);
+      expect(JSON.stringify(deniedCopy)).toContain("readonly_workspace");
+      const allowedCopy = await copyTool.execute({ from: "/workspace/a.txt", to: "r2://home/exported.txt" } as never, { taskId: "c2", conversationId: "s" } as never, {} as never);
+      expect(allowedCopy.isError).not.toBe(true);
+      expect(writeObjCalls).toEqual(["home/exported.txt"]);
+
+      await seedThreadInput("owner", 10000001, 9001, "turn-ro");
+      await runInDurableObject(env.SANDBOX.getByName("owner"), async sbx => {
+        await sbx.writeObject("r2://home/sub-doc.txt", "before");
+      });
+      await runInDurableObject(thread("owner"), async inst => {
+        const subRt = (inst as unknown as { subagentHost: ThreadSubagentRuntime }).subagentHost;
+        const accessSpy = vi.spyOn(subRt as unknown as { subagentAccess: () => Promise<unknown> }, "subagentAccess").mockResolvedValue({
+          authority: { scope: "owner", kind: "subagent", actor: "10000001", owner: true, generation: 0, replyChannel: "qq", subagentId: "s-ro" },
+          capabilities: { coding: true, readOnly: true, mountPath: "/workspace" },
+          sandboxName: "owner",
+        });
+        const wsRes = await subRt.subagentCoding("s-ro", { kind: "write", operationId: "op1", path: "r2://home/sub-doc.txt", content: "alpha beta" });
+        expect(wsRes.isError).not.toBe(true);
+        const editRes = await subRt.subagentCoding("s-ro", { kind: "edit", operationId: "op2", path: "r2://home/sub-doc.txt", edits: [{ oldText: "beta", newText: "gamma" }] });
+        expect(editRes.isError).not.toBe(true);
+        editObjCalls.push("ok");
+        const containerDeny = await subRt.subagentCoding("s-ro", { kind: "write", operationId: "op3", path: "/workspace/denied.txt", content: "nope" });
+        expect(containerDeny.isError).toBe(true);
+        expect(JSON.stringify(containerDeny)).toContain("readonly_workspace");
+        accessSpy.mockRestore();
+      });
+      expect(editObjCalls).toEqual(["ok"]);
+      expect(new TextDecoder().decode(await env.SANDBOX.getByName("owner").readObject("r2://home/sub-doc.txt"))).toBe("alpha gamma");
+      expect(writeCalls).toEqual([]);
+      expect(contextCalls).toEqual([]);
+
+      const { SUBAGENT_READ_IM_PARAMETERS } = await import("../src/context");
+      expect(Check(SUBAGENT_READ_IM_PARAMETERS, { action: "history", query: "hi" })).toBe(true);
+      expect(Check(SUBAGENT_READ_IM_PARAMETERS, { action: "message", messageId: "m1" })).toBe(true);
+      expect(Check(SUBAGENT_READ_IM_PARAMETERS, { action: "media", messageId: "m1" })).toBe(false);
+      expect(Check(SUBAGENT_READ_IM_PARAMETERS, { action: "history", target: "qq:group:200000001" })).toBe(false);
+    } finally {
+      await delegated.close();
+    }
   });
 });

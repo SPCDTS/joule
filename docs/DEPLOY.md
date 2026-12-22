@@ -63,10 +63,10 @@ NapCat 独立运行，在其反向 WebSocket 客户端中配置 `wss://<Worker �
 
 - **旧存储对象升级边界**：由 `v2.0.0-cf.1`（提交 `dad89e87`）初始化的存储对象在 `"commit"` 表中使用 `author` 列，历史 `change_log` 与 R2 快照中也保存 `"author"` 字段，新版（例如 `SPCDTS/layerfs` 提交 `b948a70e`）则使用 `caller` 列，且两版均声明 `schema_version = 1`。`SPCDTS/layerfs` 不支持对旧存储对象执行原地升级。禁止用新版客户端或未带旧表结构的 `layerfs-store-worker` 直接接入由 `v2.0.0-cf.1` 初始化的旧 `LayerfsStoreDO` 实例。
 - **存量工作区迁移步骤**：从 `v2.0.0-cf.1` 升级至新版客户端与 `layerfs-store-worker` 时，应先一次性导出文件，再切换全新存储实例并重建工作区：
-  1. **导出需要保留的文件**：在旧版本环境中，将 `/workspace` 内需要保留的文件通过 `r2_write` 写入 `r2://home/...` 持久存储，或从管理台「沙箱」下载到本地。
+  1. **导出需要保留的文件**：在旧版本环境中，将 `/workspace` 内需要保留的文件通过 `write` 或 `file_copy` 写入 `r2://home/...` 持久存储，或从管理台「沙箱」下载到本地。
   2. **回收隔离沙箱并重置既有 LayerFS 存储**：先删除非默认临时或隔离 LayerFS 沙箱（在管理台「沙箱」删除隔离池或调用 `sandbox_delete`，`SandboxDO.purge()` 会清理旧 R2 前缀并轮转 `store_epoch`）。对于默认工作区或需要保留工作区 ID 与 `r2://` 持久文件的既有 `layerfs` 沙箱，确认没有运行中子任务或未回收分支与快照后，在管理台「沙箱」点击「重置 LayerFS 存储」并确认（对应 `POST /admin/threads/:thread/workspace/reset-layerfs`）。该操作会卸载并销毁容器、清空旧 `storeKey` 下的 LayerFS 对象与提交历史、保留 `r2://` 持久文件与 `/scratch` 备份，并将 `store_epoch` 加 1 以切换到全新的 `storeKey` 与独立 `LayerfsStoreDO` 实例。如需彻底更换外部存储服务实例，也可同步修改 `deployments/<档案>.json` 中绑定的 `layerfs-store` Worker 服务名或使用独立前缀。
   3. **升级服务端与沙箱镜像**：部署新版 `layerfs-store-worker` 与配套版本的 LayerFS 沙箱容器镜像。
-  4. **初始化新存储实例并导入文件**：升级完成后首次读写 `/workspace` 时会在新 `storeKey` 上按新版 `caller` 表结构初始化全新 `LayerfsStoreDO` 实例。随后通过 `r2_read` 或管理台「沙箱」上传将此前导出的文件写回 `/workspace`。
+  4. **初始化新存储实例并导入文件**：升级完成后首次读写 `/workspace` 时会在新 `storeKey` 上按新版 `caller` 表结构初始化全新 `LayerfsStoreDO` 实例。随后通过 `file_copy` 或管理台「沙箱」上传将此前导出的文件写回 `/workspace`。
 - **新建工作区与回滚边界**：在空 R2 前缀和尚未初始化的 `LayerfsStoreDO` 存储对象上，可直接配套部署新版客户端镜像与同提交 `layerfs-store-worker`。一旦新版客户端开始写入新 `storeKey`，不可再将 `layerfs-store-worker` 或客户端降级回 `v2.0.0-cf.1` 继续读写同一存储对象。需要保留独立验证或回退路径时，应创建新的隔离工作区或绑定独立的测试存储服务与测试 R2 桶。
 
 ## 发布

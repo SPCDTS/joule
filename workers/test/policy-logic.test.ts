@@ -119,17 +119,19 @@ describe("QQ routing & PolicyPrincipal", () => {
 
     // Dynamic policy overrides + normalization + tool lookup
     const normalized = normalizeToolPolicy({
-      autonomous: ["send_message", "skill_publish", "control_plane", "external_action", "sandbox_manage"],
-      external: ["send_message", "mind_write", "control_plane", "unknown_tool"],
+      autonomous: ["send_message", "send_file", "qq_read", "skill_publish", "control_plane", "external_action", "sandbox_manage"],
+      external: ["send_message", "qq_read", "mind_write", "control_plane", "unknown_tool"],
     });
-    expect(normalized.autonomous).toEqual(["send_message"]);
-    expect(normalized.external).toEqual(["send_message"]);
-    expect(normalized.owner.length).toBeGreaterThanOrEqual(20);
+    expect(normalized.autonomous).toEqual(["sendIM", "readIM"]);
+    expect(normalized.external).toEqual(["sendIM", "readIM"]);
+    expect(normalized.owner.length).toBeGreaterThanOrEqual(19);
 
+    const minimal = normalizeToolPolicy({ autonomous: ["sendIM"], external: ["sendIM"] });
     expect(canUseCoding(extQq, normalized)).toBe(false);
     expect(canOrchestrateSubagents(extQq, normalized)).toBe(false);
     expect(canOrchestrateSubagents(auto, normalized)).toBe(false);
-    expect(canUseMedia(extQq, "media_recall", normalized)).toBe(false);
+    expect(canUseMedia(extQq, "media_recall", normalized)).toBe(true);
+    expect(canUseMedia(extQq, "media_recall", minimal)).toBe(false);
     expect(hasAnyCodemodeCapability(normalized, "external")).toBe(false);
     expect(hasAnyCodemodeCapability(DEFAULT_TOOL_POLICY, "external")).toBe(true);
 
@@ -141,11 +143,20 @@ describe("QQ routing & PolicyPrincipal", () => {
     expect(capabilityForToolName("r2_list")).toBe("coding");
     expect(isToolAllowedInDomain(DEFAULT_TOOL_POLICY, "external", "bash")).toBe(true);
     expect(isToolAllowedInDomain(DEFAULT_TOOL_POLICY, "external", "r2_list")).toBe(true);
+    expect(isToolAllowedInDomain(DEFAULT_TOOL_POLICY, "external", "file_copy")).toBe(true);
+    expect(isToolAllowedInDomain(DEFAULT_TOOL_POLICY, "external", "sendIM")).toBe(true);
+    expect(isToolAllowedInDomain(DEFAULT_TOOL_POLICY, "external", "readIM")).toBe(true);
+    expect(isToolAllowedInDomain(DEFAULT_TOOL_POLICY, "external", "send_message")).toBe(false);
+    expect(isToolAllowedInDomain(DEFAULT_TOOL_POLICY, "external", "send_file")).toBe(false);
+    expect(isToolAllowedInDomain(DEFAULT_TOOL_POLICY, "external", "qq_read")).toBe(false);
+    expect(isToolAllowedInDomain(DEFAULT_TOOL_POLICY, "external", "r2_read")).toBe(false);
+    expect(isToolAllowedInDomain(DEFAULT_TOOL_POLICY, "external", "r2_write")).toBe(false);
     expect(isToolAllowedInDomain(DEFAULT_TOOL_POLICY, "external", "mind_remember")).toBe(false);
     expect(isToolAllowedInDomain(normalized, "external", "bash")).toBe(false);
     expect(isToolAllowedInDomain(normalized, "external", "r2_list")).toBe(false);
+    expect(isToolAllowedInDomain(normalized, "external", "file_copy")).toBe(false);
     expect(formatExternalTurnCapabilities(DEFAULT_TOOL_POLICY)).toContain("ext:<scope>");
-    expect(formatExternalTurnCapabilities(DEFAULT_TOOL_POLICY)).toContain("generate_image（经 codemode 调用并在本会话隔离媒体空间生图，用 send_message(images) 发送）");
+    expect(formatExternalTurnCapabilities(DEFAULT_TOOL_POLICY)).toContain("generate_image（经 codemode 调用并在本会话隔离空间生成 r2://.tmp/... 图片，用 sendIM(attachments) 发送）");
     expect(formatExternalTurnCapabilities(normalized)).toContain("文件读写与沙箱脚本");
     expect(PI_SAFETY_RULE).toContain("外部通道隔离模式");
     expect(PI_SAFETY_RULE).toContain("以 <turn-identity> 声明的本回合可用与锁定能力为准");

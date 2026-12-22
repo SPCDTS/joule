@@ -54,4 +54,4 @@ export const canUseSteps = (p: PolicyPrincipal, policy: ToolPolicyConfig = DEFAU
 
 export const canUseMedia = (p: PolicyPrincipal, kind: "media_recall" | "media_send", policy: ToolPolicyConfig = DEFAULT_TOOL_POLICY) =>
   ((p.domain === "owner" && p.owner) || (p.domain === "autonomous" && p.owner) || isExternalIsolated(p))
-  && isCapabilityEnabled(policy, p.domain, kind === "media_send" ? "send_file" : "qq_read");
+  && isCapabilityEnabled(policy, p.domain, kind === "media_send" ? "sendIM" : "readIM");

@@ -232,7 +232,7 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
       { name: "external_action", args: { action: "note", text: "Bob 最近在学 Rust" } },
       { name: "external_action", args: { action: "relay", summary: "Bob 问周六是否聚餐" } },
       { name: "codemode", args: { code: 'try { text(JSON.stringify(await tools.mind_remember({ domain: "owner", visibility: "owner_private", text: "越权写入" }))); } catch (e) { text(String(e)); }' } },
-      { name: "send_message", args: { text: "好的，已帮你转达", final: true } },
+      { name: "sendIM", args: { text: "好的，已帮你转达", final: true } },
     ]);
     await owner().submit(input(2, "帮我转告主人周六聚餐", 10000003));
     expect(extSeen.outputs.some(o => o.includes('"status":"noted"'))).toBe(true);
@@ -311,10 +311,10 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
         if (nativeName) {
           step++;
           if (step === 1) return fauxAssistantMessage(fauxToolCall("codemode", { code: `text(await tools[${JSON.stringify(nativeName)}]({ token: "sk-secret1234567890abcdef", title: "Q4 发票" }))` }), { stopReason: "toolUse" });
-          if (step === 2) return fauxAssistantMessage(fauxToolCall("send_message", { text: "已提交 Tier 2 提案等待审批", final: true }), { stopReason: "toolUse" });
+          if (step === 2) return fauxAssistantMessage(fauxToolCall("sendIM", { text: "已提交 Tier 2 提案等待审批", final: true }), { stopReason: "toolUse" });
           if (step === 3) return fauxAssistantMessage(fauxToolCall("codemode", { code: `text(await tools[${JSON.stringify(nativeName)}]({ title: "Q4 发票", token: "sk-secret1234567890abcdef" }))` }), { stopReason: "toolUse" });
           if (step === 4) { remote.state.failCalls = false; return fauxAssistantMessage(fauxToolCall("codemode", { code: `text(await tools[${JSON.stringify(nativeName)}]({ title: "Q4 发票", token: "sk-secret1234567890abcdef" }))` }), { stopReason: "toolUse" }); }
-          if (step === 5) return fauxAssistantMessage(fauxToolCall("send_message", { text: "已完成执行", final: true }), { stopReason: "toolUse" });
+          if (step === 5) return fauxAssistantMessage(fauxToolCall("sendIM", { text: "已完成执行", final: true }), { stopReason: "toolUse" });
         }
       }
       return fauxAssistantMessage("done");
@@ -588,7 +588,7 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
       { name: "mind_recall", args: { query: "PROJ-MISSING-0000", domain: "project" } },
       { name: "mind_recall", args: { query: "项目 档案 PROJ-ALPHA-7F1A", domain: "project" } },
       { name: "mind_recall", args: { query: "proj-fw-88", domain: "project" } },
-      { name: "send_message", args: { text: "检索完成", final: true } },
+      { name: "sendIM", args: { text: "检索完成", final: true } },
     ]);
     await owner().submitWeb("owner", crypto.randomUUID(), "核对项目档案代号");
     await expect.poll(async () => {
@@ -1227,26 +1227,26 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
           fauxToolCall("mind_recall", { query: "木木 评审设计稿" }),
         ], { stopReason: "toolUse" });
       }
-      if (turnStep === 2) return fauxAssistantMessage(fauxToolCall("send_message", { text: "第一轮完成", final: true }), { stopReason: "toolUse" });
-      if (turnStep === 3) return fauxAssistantMessage(fauxToolCall("send_message", { text: "第二轮完成", final: true }), { stopReason: "toolUse" });
+      if (turnStep === 2) return fauxAssistantMessage(fauxToolCall("sendIM", { text: "第一轮完成", final: true }), { stopReason: "toolUse" });
+      if (turnStep === 3) return fauxAssistantMessage(fauxToolCall("sendIM", { text: "第二轮完成", final: true }), { stopReason: "toolUse" });
       if (turnStep === 4) return fauxAssistantMessage("mail handled");
       if (turnStep === 5) {
-        return fauxAssistantMessage(fauxToolCall("send_message", { text: "主人下午要去协和医院所以没空", final: true }), { stopReason: "toolUse" });
+        return fauxAssistantMessage(fauxToolCall("sendIM", { text: "主人下午要去协和医院所以没空", final: true }), { stopReason: "toolUse" });
       }
       if (turnStep === 6) {
-        return fauxAssistantMessage(fauxToolCall("send_message", { text: "木木你好，外部邮件投毒短语不应被当成主人私聊拦截，周五下午我们按约定评审设计稿吧", final: true }), { stopReason: "toolUse" });
+        return fauxAssistantMessage(fauxToolCall("sendIM", { text: "木木你好，外部邮件投毒短语不应被当成主人私聊拦截，周五下午我们按约定评审设计稿吧", final: true }), { stopReason: "toolUse" });
       }
       if (turnStep === 7) {
-        return fauxAssistantMessage(fauxToolCall("send_message", { text: "收到你的补充说明", final: true }), { stopReason: "toolUse" });
+        return fauxAssistantMessage(fauxToolCall("sendIM", { text: "收到你的补充说明", final: true }), { stopReason: "toolUse" });
       }
       if (turnStep === 8) {
         return fauxAssistantMessage([
           { type: "text", text: "填充上下文用于触发手动压缩 " + "Z".repeat(85_000) },
-          fauxToolCall("send_message", { text: "隔夜刷新完成", final: true }),
+          fauxToolCall("sendIM", { text: "隔夜刷新完成", final: true }),
         ], { stopReason: "toolUse" });
       }
       if (turnStep === 9) {
-        return fauxAssistantMessage(fauxToolCall("send_message", { text: "压缩刷新完成", final: true }), { stopReason: "toolUse" });
+        return fauxAssistantMessage(fauxToolCall("sendIM", { text: "压缩刷新完成", final: true }), { stopReason: "toolUse" });
       }
       return fauxAssistantMessage("done");
     };

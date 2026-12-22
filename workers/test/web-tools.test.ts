@@ -53,7 +53,7 @@ describe("web_page fetch", () => {
 describe("DeepSeek 服务端搜索", () => {
   const provider = deepseekProvider(), transport = withDeepSeekSearch(provider, openAIResponsesApi());
   const context = normalizeContext({ messages: [{ role: "user", content: "查官方文档", timestamp: 1 }],
-    tools: [{ name: "send_message", description: "发送消息", parameters: { type: "object", properties: {} } }] });
+    tools: [{ name: "sendIM", description: "发送消息", parameters: { type: "object", properties: {} } }] });
 
   it.each(provider.getModels())("$id 在同一次模型请求中声明联网和普通工具", async model => {
     let request: Request | undefined;
@@ -65,7 +65,7 @@ describe("DeepSeek 服务端搜索", () => {
     expect(result.stopReason).toBe("stop");
     expect(request?.url).toBe("https://api.deepseek.com/responses");
     const body = await request!.json<{ tools: { type: string; name?: string }[] }>();
-    expect(body.tools.map(t => t.name ?? t.type)).toEqual(["send_message", model.id === "deepseek-flash" ? "deepseek_web_search" : "web_search"]);
+    expect(body.tools.map(t => t.name ?? t.type)).toEqual(["sendIM", model.id === "deepseek-flash" ? "deepseek_web_search" : "web_search"]);
   });
 
   it("截断后保留诊断，续轮按原顺序回传已完成搜索及来源，普通请求走 Chat Completions", async () => {

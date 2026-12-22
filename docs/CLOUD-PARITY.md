@@ -54,9 +54,9 @@ BridgeDO 是 QQ 唯一发送事实源，RegistryDO 保存授权、人设、技�
 - `MediaRepository`（`workers/src/media/repository.ts`）固定作用域，单资产上限 10 MiB，`AssetRef = { id, scope, sha256, bytes, mime, name, kind }`（`image | file | audio | video`）。`issueUrl` 签发 5 分钟（最长 600 秒）单对象随机票据 `/media/object?token=...`，不含管理口令或原始 scope；`POST /media/assets/<scope>` 与 `GET /media/assets/<scope>/<id>` 媒体上传下载要求管理员鉴权（Bearer 或 `HttpOnly` 会话票据）。
 - 图片、音频、视频可与文字同条发送；普通文件走独立 `upload_group_file / upload_private_file` intent（成功 ACK 允许无 `messageId`）。
 - 本机 NapCat 启用 `enableLocalFile2Url: true` 后，Bridge 从 `get_file` 和 `get_image` 接收并校验文件字节，普通文件优先使用消息中的 `file_id`。单附件上限为 10 MiB。下载 HTTP(S) 链接时逐跳检查公网地址。
-- `qq_read(kind="attachment")` 在可写会话中默认将附件保存为私有 R2 对象 `r2://.tmp/<时间戳>/attachments/<内容哈希>/<文件名>`。传 `/scratch/...`、`/workspace/...` 或相对路径会保存进当前容器工作台。一条消息有多个附件时用 `ordinal` 选择文件。
-- `qq_read(kind="image")` 返回图片内容和会话私有资产引用；`qq_read(kind="context")` 查询会话历史消息。当外部域启用 `qq_read` 时，群聊被 `@` 或引用触发的新回合会自动在 `<group-context>` 冻结注入本群自上次触发以来最近 2 小时内最多 12 条未撤回旁白消息（先脱敏后截断，总长上限 1,400 字），更早记录与单条完整原文仍由 `qq_read(kind="context")` 按需查询。仅有媒体读取权限的回合仍可通过 `qq_read(kind="attachment")` 获取私有引用。历史消息中已有的私有资产按原会话读取。
-- `createMediaExtension` 注册 `qq_read` 和 `send_file`，由宿主 `lookupHostMedia` 校验当前 scope 与目标，每次最多解析 5 个附件。
+- `readIM(action="media")` 默认将图片、文件、语音与视频保存为私有 R2 对象 `r2://.tmp/<时间戳>/attachments/<内容哈希>/<文件名>` 并返回 `path`（可直接交给 `read`、`generate_image` 或 `sendIM`）。可写会话传入 `saveTo`（`/scratch/...`、`/workspace/...` 或相对路径）时会同时复制到当前容器工作台。一条消息有多个附件时用 `kind` 或 `ordinal` 选择文件。
+- `readIM(action="history"|"message")` 查询会话历史消息或单条消息全文及其引用原文（主人直接消息或定时任务可传 `target="qq:group:ID"` 或 `"qq:private:ID"`）。当外部域启用 `readIM` 时，群聊被 `@` 或引用触发的新回合会自动在 `<group-context>` 冻结注入本群自上次触发以来最近 2 小时内最多 12 条未撤回旁白消息（先脱敏后截断，总长上限 1,400 字），更早记录与单条完整原文仍由 `readIM(action="history"|"message")` 按需查询。
+- `createMediaExtension` 注册 `readIM`，由宿主 `lookupHostMedia` 校验当前 scope 与目标，每次最多解析 5 个附件；`sendIM` 由线程运行时统一注册，支持纯文本与最多 10 个附件混合发送（Web 合并为单条输出，QQ 自动将正文与图片合并发送、文件逐个独立上传）。
 
 ### 3.2 沙箱工作区与持久文件
 
@@ -88,7 +88,7 @@ BridgeDO 是 QQ 唯一发送事实源，RegistryDO 保存授权、人设、技�
     - **批量回收**。仅非外部来源的主人会话可调用 `subagent(action="reclaim", id="…")` 或 `subagent(action="reclaim", ids=[...])`。两者必须选一。`ids` 须包含 1 至 16 个互不重复的子任务 ID。参数不合规时整批拒绝。Joule 按输入顺序逐项执行单项回收检查，单项失败仍继续，已回收项幂等跳过。`force=true` 对整批生效，不能绕过运行中任务、活动引用和身份检查。
     - **回收耗时**。每项分别记录预检 `preflightMs`、核验 `verifyMs`、卸载或停止容器 `detachMs`、移除分支 `removeBranchMs`、清理资源 `cleanupResourceMs` 与总耗时 `totalMs`。核验和移除分支时，父工作区历史操作的排队时间累计到 `historyQueueWaitMs`，计入总耗时，从对应阶段扣除。批量调用另计整批 `totalMs`，不含模型轮次间隔。详见[管理台计时说明](ADMIN-CONSOLE.md#layerfs-提交状态与分段计时)。
     - **遗留占用恢复**。Joule 以 Store 的 `gc_intent` 记录为准核验分支范围。预览中提供的范围字段也须一致。仅在占用记录有效、持有者身份一致且已证实停止时，才尝试非强制结算。释放前再次核对证据。持有者仍在运行或无法证实已停止时，保留占用并返回诊断。
-  - 完全独立的空环境仍可传 `subagent(action="spawn", sandbox="isolated", sandboxStorage?)` 或调用 `sandbox_create` 分配各自独立 `sandboxId`。跨子任务共享只读定稿输入或导出产物时可使用 `r2://`（`r2_list`、`r2_read` 与 `read({path:"r2://..."})`），该路径直接访问 R2 `ObjectFiles`，不进入容器串行队列也不唤醒容器。`scratch` 持久化快照为整包 `.tar.zst` 归档，`LayerfsStoreDO` 仅提供打包块同步与提交接口，二者均不支持在容器外按单文件直接读取未导出工作树。
+  - 完全独立的空环境仍可传 `subagent(action="spawn", sandbox="isolated", sandboxStorage?)` 或调用 `sandbox_create` 分配各自独立 `sandboxId`。跨子任务共享只读定稿输入或导出产物时可使用 `r2://`（`r2_list`、`read`、`write`、`edit` 与 `file_copy`），该路径直接访问 R2 `ObjectFiles`，不进入容器串行队列也不唤醒容器。`scratch` 持久化快照为整包 `.tar.zst` 归档，`LayerfsStoreDO` 仅提供打包块同步与提交接口，二者均不支持在容器外按单文件直接读取未导出工作树。
 - **双模式工作区与资源回收**：`/scratch` 备份到期（48 小时）与运行中容器的空闲停机期限均由 `SandboxDO` alarm 统一驱动触发（`layerfs` 模式下不安排 `/scratch` 48 小时清理，仅保留运行中容器的空闲停机闹钟）；单轮 `gc`（默认 dry-run）清理过期归档与超期操作结果对象，在 `layerfs` 模式下还会向 `LayerfsStoreDO` 发起 `/v1/gc/run` 并触发 `LayerfsQuotaDO` 对账。通过 `sandbox_create({label?,storage?})` 创建的隔离沙箱共占 256 个槽位，任务结束后可由主 agent 调用 `sandbox_delete({sandboxId})` 或在管理台「沙箱」一键回收（先停止容器并清空 `/scratch`、LayerFS 前缀对象、`LayerfsQuotaDO` 账本与 `r2://` 对象再删除登记，非借用工作区同步递增 `store_epoch`；默认工作区或仍有运行中子任务的沙箱禁止删除）。对于需要保留工作区 ID 与 `r2://` 持久文件的非借用 `layerfs` 工作区（包括默认工作区），可在无运行中子任务与未回收分支或快照时，通过管理台「重置 LayerFS 存储」（`POST /admin/threads/:thread/workspace/reset-layerfs`）清空旧 `storeKey` 的 LayerFS 对象与提交历史、保留 `r2://` 持久对象与 `/scratch` 备份，并递增 `store_epoch` 切换到全新 `LayerfsStoreDO` 实例；借用父 Store 的子沙箱禁止调用 `reset-layerfs`。
 - **活动保温、定向非阻塞预启动与拆分遥测**：
   - **基线对照组**：保留 `SandboxDO.IDLE_MS`（3 分钟）作为基础空闲停机时间；`keepalive` 与 `prewarm` 默认关闭，开启与调参前先在真实测试环境对照延迟与额外容器秒数。
@@ -103,10 +103,10 @@ BridgeDO 是 QQ 唯一发送事实源，RegistryDO 保存授权、人设、技�
 主会话及获准使用相应工作区的子 agent 可以通过 Code Mode 访问独立的 R2 文件存储。同一个 Cloudflare 工作区资源使用同一个私有 key 前缀。容器工作台（`/scratch` 或 `/workspace`）和 `r2://` 持久对象单独保存。
 
 - `r2_list({prefix?,limit?,sandboxId?,workspace?})` 零唤醒列出有权读取的 `r2://` 持久对象目录（保留目录前缀末尾 `/`，支持 `""`、`r2://`、`/`、`.` 作为根目录，拦截 `.tmp` 与 `.tmp/`），返回 `{files:[{key,path,bytes,uploadedAt}],count,totalBytes,truncated}`。主人直连交互回合还可传 `sandboxId` 或 `workspace:"group:<id>"` 列出对应工作区。
-- `r2_write({key,content})` 保存文本；`r2_write({key,path})` 将当前工作台中的文件上传到该 key 持久保存。建议长期文档统一保存到 `home/...` 前缀（即 `r2://home/...`）。
-- `r2_read({key})` 直接读取文本或图片；`r2_read({key,path:"in/file.bin"})` 将原始字节复制进当前工作台供 `bash` 打开。两处副本后续独立修改。
-- `image(block)` 和超长输出自动写入 `r2://.tmp/<时间戳>/codemode/...`，不唤醒 Linux 容器。系统每小时从 R2 清理一批已超过七天的自动输出和默认 QQ 附件，每批最多 1000 个，资源退出后仍可回收。`r2_write` 写入的自选 key 长期保存；`.tmp/` 为系统保留前缀。要保留自动产物，可用 `r2_read({key,path})` 取入 `/scratch`，再用 `r2_write({key:"home/notes/...",path})` 存为 `r2://home/` 持久对象，也可在管理台「沙箱」模块查看或删除。
-- 主 agent 可以通过 `send_file({path:"r2://..."})` 转发原始文件。子 agent 汇报其资源 ID 和引用，主人可用 `r2_list({sandboxId,prefix?})` 或 `r2_read({sandboxId,key})` 核对内容再发送。指定 `path` 时，副本写入调用方自己的 `/scratch`。
+- `write({path:"r2://...",content})` 与 `edit({path:"r2://...",edits})` 直接写入或局部编辑持久 R2 对象（拒绝保留前缀 `r2://.tmp/`，不唤醒容器）。建议长期文档统一保存到 `r2://home/...`。
+- `read({path:"r2://..."})` 直接读取文本或图片；`file_copy({from,to,fromSandboxId?,sandboxId?})` 在 `r2://` 与容器路径（`/scratch`、`/workspace`、`/out` 或相对路径）之间无损复制二进制或文本文件。两处副本后续独立修改。
+- `image(block)` 和超长输出自动写入 `r2://.tmp/<时间戳>/codemode/...`，不唤醒 Linux 容器。系统每小时从 R2 清理一批已超过七天的自动输出和默认 QQ 附件，每批最多 1000 个，资源退出后仍可回收。`write` 写入的自选 key 长期保存；`.tmp/` 为系统保留前缀。要保留自动产物，可用 `file_copy({from:"r2://.tmp/...",to:"r2://home/notes/..."})` 存为持久对象，也可在管理台「沙箱」模块查看或删除。
+- 主 agent 可以通过 `sendIM({attachments:[{path:"r2://...",as?}]})` 转发原始文件或图片。子 agent 汇报其资源 ID 和引用，主人可用 `r2_list({sandboxId,prefix?})` 或 `read({sandboxId,path:"r2://..."})` 核对内容再发送。需要复制到调用方容器时用 `file_copy({fromSandboxId,from,to})`。
 
 ### Skill 专属加密登录态沙箱与信任边界
 
@@ -124,7 +124,7 @@ BridgeDO 是 QQ 唯一发送事实源，RegistryDO 保存授权、人设、技�
 - 主线程复用 `ThreadMcp` 连接、目录缓存与队列；子 agent 只保存派出时的有界目录快照（`catalogJson`），所有 MCP 调用经父线程 `SubagentCapabilityHost`（`workers/src/mcp/delegated.ts`）代理并重核父 scope、当前 `generation` 与取消状态。目录快照只能缩小权限，不能扩大。
 - 派出参数支持可选 `mcpTools: [{ server, tools }]` 收窄原始工具名，可选 `sandboxId`（来自 `sandbox_list` / `sandbox_create`，省略继承父默认工作区；同一 ID 共享 `/scratch` 与 `r2://` 并共用容器串行队列）或 `sandbox="isolated"`（搭配可选 `sandboxStorage="scratch" | "layerfs"`，仅主人直连且开启 `sandbox_manage` 时可用，在派发时自动分配独立隔离工作区；任务完成后可用 `sandbox_delete` 回收隔离沙箱）。子 agent 没有发送、鉴权、技能发布、跨线程写入或继续派出子 agent 的工具。
 - 宿主在 `tools/call` 的 `params._meta["joule/caller"]` 注入不可伪造的调用 scope（以及 Windows MCP 的授权环境范围 `environments`），模型工具参数不能覆盖。
-- 自托管 Cua 通过 `list_spaces` 和 `list_tools`（`service=driver`）展示设备目录及其 Driver 工具契约（仅限主人工作线程与授权子任务）。`call_tool` 返回的合法截图写入调用方私有 R2 并附带 `structuredContent.imageId` / `imageIds`，可用于 `send_message.images`。
+- 自托管 Cua 通过 `list_spaces` 和 `list_tools`（`service=driver`）展示设备目录及其 Driver 工具契约（仅限主人工作线程与授权子任务）。`call_tool` 返回的合法截图写入调用方私有 R2（`r2://.tmp/...`）并附带 `structuredContent.imagePath` / `imagePaths`，可用于 `sendIM.attachments`、`generate_image.images` 或 `read`。
 - Cloudflare 编码沙箱和独立 Windows Sandbox MCP 依据各自的执行权限运行任务。`/scratch` 归档与 `r2://` 持久对象属于会话的 Cloudflare 编码沙箱。取消、超时或停止子任务时，宿主同步撤销子任务权限、阻断后续调度与排队工作区操作，并按 `operationId` 向所属 `SandboxDO` 与容器助手（`abortExec`）发送进程组终止与未提交变更清理；正在提交或已提交的操作保留持久化一致性而不回滚。调用返回与 `RequestsDO` 工具轨迹明确区分取消后续调度、已请求中止、已确认终止及结果未知（未收到执行端确认时提示仍可能有副作用）。停止子任务后仍需对已经提交的 WSB 命令显式取消并等待确认。
 
 ### 4.2 资源、图片与统一返回契约
