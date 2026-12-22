@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from '@e2e-dev/web';
 import { expect, secrets } from 'e2e';
 import { inSandbox } from '../staging-smoke.mjs';
-import { admin, authorization, request, requireModel, waitForDeploymentReady } from '../support.ts';
+import { admin, authorization, request, requireModel, setField, waitForDeploymentReady } from '../support.ts';
 import { commit, origin } from '../target.mjs';
 
 test.beforeAll(async () => {
@@ -110,8 +110,14 @@ test.describe('管理员操作', () => {
     await expect(card).toBeVisible();
     await browser.locator(cardSelector + ' button:text-is("遗忘")').click();
     await expect(browser.locator('#status')).toContainText('已遗忘记忆');
-    await browser.reload();
-    await browser.locator('#mem-st').selectOption('forgotten');
+    await Promise.all([
+      browser.waitForResponse({ method: 'GET', url: '**/admin/mind/memories*' }),
+      browser.reload(),
+    ]);
+    await Promise.all([
+      browser.waitForResponse({ method: 'GET', url: '**/admin/mind/memories*' }),
+      setField(browser, '#mem-st', 'forgotten', 'change'),
+    ]);
     await browser.locator('#mem-q').fill(text);
     await expect(card).toBeVisible();
     await expect(card).toContainText('手动遗忘');
