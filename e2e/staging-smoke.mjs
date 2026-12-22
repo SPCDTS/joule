@@ -7,14 +7,39 @@ const workspace = thread + '/workspace';
 const resources = workspace + '/resources';
 
 // 只回收本次新建的资源。保留默认工作区和已有实验数据。
-export async function inSandbox(api, storage, run) {
+export async function inSandbox(api, storage, run, wait = delay) {
   const label = 'release-' + randomUUID();
   const item = await api(resources, 'POST', { label, storage });
   assert.match(item.id, /^sbx:[a-f0-9-]{36,64}$/);
   assert.ok(item.label === label && item.storage === storage && item.isDefault === false);
   const cleanup = async () => {
-    const result = await api(resources + '/' + item.id, 'DELETE');
-    assert.equal(result.deleted, true);
+    const deleteResource = async () => {
+      const result = await api(resources + '/' + item.id, 'DELETE');
+      assert.equal(result.deleted, true);
+    };
+    try {
+      await deleteResource();
+      return;
+    } catch (error) {
+      if (!/HTTP 409\b/.test(error?.message ?? '')) throw error;
+      const children = await api(thread + '/subagents');
+      const active = Array.isArray(children)
+        ? children.filter(child => child?.sandboxId === item.id && child?.status === 'running' && typeof child?.id === 'string')
+        : [];
+      if (!active.length) throw error;
+      for (const child of active) {
+        await api('/admin/subagents/' + encodeURIComponent(child.id) + '/cancel?thread=owner', 'POST');
+      }
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          await deleteResource();
+          return;
+        } catch (retryError) {
+          if (!/HTTP 409\b/.test(retryError?.message ?? '') || attempt === 2) throw retryError;
+          await wait(500);
+        }
+      }
+    }
   };
   try {
     await run(item.id);

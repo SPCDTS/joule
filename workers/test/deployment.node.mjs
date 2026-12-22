@@ -174,6 +174,61 @@ test("staging 沙箱保留验收和清理错误", async () => {
   await assert.rejects(exercise(false, true), error => error === cleanup);
 });
 
+test("staging 沙箱清理遇 409 时仅取消绑定本沙箱的运行中子任务并重试删除", async () => {
+  const sbxId = "sbx:" + "b".repeat(36), otherSbx = "sbx:" + "c".repeat(36);
+  const targetChild = randomUUID(), doneChild = randomUUID(), otherChild = randomUUID();
+  const primary = new Error("未收到本次子任务的网页回报");
+  const conflict = new Error(`DELETE /admin/threads/owner/workspace/resources/${sbxId} HTTP 409`);
+  const cancelled = [];
+  let deletes = 0;
+  const runCase = (activeMatches, clearAfterCancel) => inSandbox(async (path, method, body) => {
+    if (method === "POST" && path === "/admin/threads/owner/workspace/resources") {
+      return { ...body, id: sbxId, isDefault: false };
+    }
+    if (method === "DELETE") {
+      deletes++;
+      if (deletes === 1 || !clearAfterCancel) throw conflict;
+      return { deleted: true };
+    }
+    if (path === "/admin/threads/owner/subagents") {
+      return [
+        { id: targetChild, sandboxId: sbxId, status: activeMatches ? "running" : "done" },
+        { id: doneChild, sandboxId: sbxId, status: "done" },
+        { id: otherChild, sandboxId: otherSbx, status: "running" },
+      ];
+    }
+    if (method === "POST" && path.startsWith("/admin/subagents/")) {
+      cancelled.push(path);
+      return { id: targetChild, status: "cancelled" };
+    }
+    assert.fail(`${method} ${path}`);
+  }, "layerfs", async () => { throw primary; }, async () => {});
+
+  await assert.rejects(runCase(true, true), error => error === primary);
+  assert.deepEqual(cancelled, [`/admin/subagents/${targetChild}/cancel?thread=owner`]);
+  assert.equal(deletes, 2);
+
+  cancelled.length = 0;
+  deletes = 0;
+  await assert.rejects(runCase(false, false), error => {
+    assert.equal(error.cause, primary);
+    assert.deepEqual(error.errors, [primary, conflict]);
+    return true;
+  });
+  assert.deepEqual(cancelled, []);
+  assert.equal(deletes, 1);
+
+  cancelled.length = 0;
+  deletes = 0;
+  await assert.rejects(runCase(true, false), error => {
+    assert.equal(error.cause, primary);
+    assert.deepEqual(error.errors, [primary, conflict]);
+    return true;
+  });
+  assert.deepEqual(cancelled, [`/admin/subagents/${targetChild}/cancel?thread=owner`]);
+  assert.equal(deletes, 4);
+});
+
 const thread = "/admin/threads/owner", sandboxId = "sbx:" + "a".repeat(36);
 const wait = async () => {}, options = { timeoutMs: 50 };
 const reply = (turnId, text) => ({ role: "assistant", source: "web", turnId, text, at: 101 });
