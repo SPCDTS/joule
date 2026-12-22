@@ -935,7 +935,7 @@ export const CLOUDFLARE_INSTRUCTIONS =
   `- ${OUT_ROOT}：交付物出口；bash 正常退出后自动将其中文件转存 7 天 r2://.tmp/... 并清空，返回的 r2:// 引用可直接传 send_file({path,sandboxId?}) 发送（最多 10 文件 / 总计 20MiB）。\n` +
   `- /tmp：纯临时缓存（默认 scratch 模式下 UV_CACHE_DIR 在此，LayerFS 模式下缓存保留在 ${WORKSPACE_ROOT}）。\n` +
   `Code Mode 无内置 fetch/fs，请写脚本经 bash 执行；bash / write / edit 直接返回纯文本字符串（非 {content:[...]}，直接 text(out) 输出），而 read 返回 {kind:"text",text} 或 {kind:"image",image}（分别用 text(result.text) / image(result.image) 输出）。清点工作区或只提供目录时，先用 r2_list（r2://）或 bash 的 ls（容器目录）列出有权读取的内容，严禁反复猜测不存在的文件名；若当前工具或路径仅支持按精确文件名读取而无法列目录，尽早说明并请用户提供文件清单。遇 workspace_setup_failed 时工作区准备未完成、命令尚未执行，可按返回步骤排查或重试；遇 workspace_quota / persistence_failed / operation_unknown 时容器已重置回滚，不得宣称成功，也不可盲目重跑有副作用命令。`;
-export const CLOUDFLARE_RESOURCE_INSTRUCTIONS = " 用 sandbox_list 查看可用工作区；主人可用 sandbox_create({label?,storage?}) 创建新的独立工作区（scratch 为 48h 暂存 /scratch，layerfs 为持久化 /workspace），或在派发并行子任务时给 subagent.spawn 传 sandbox=\"branch\" / \"snapshot\"（同一 LayerFS 仓库多分支/只读快照并发，完成后用 diff/merge/reclaim 管理）或 sandbox=\"isolated\"（全新独立工作区，结束后用 sandbox_delete({sandboxId}) 回收释放配额）。";
+export const CLOUDFLARE_RESOURCE_INSTRUCTIONS = " 用 sandbox_list 查看可用工作区；主人可用 sandbox_create({label?,storage?}) 创建独立工作区（scratch 为 48h 暂存 /scratch，layerfs 为持久化 /workspace），不用时用 sandbox_delete({sandboxId}) 释放配额；子任务工作区派生（branch/snapshot/isolated）与回收参数见 subagent 工具说明。";
 export const CLOUDFLARE_DELEGATED_INSTRUCTIONS =
   `沙箱工具 read / write / edit / bash 仅经 Code Mode 调用，路由至父 agent 分配的工作区（轻量 Debian 沙箱，单条命令最长 ${EXEC_MAX_TIMEOUT_MS / 1000} 秒，勿安装大型工具链如 typescript/@types 或克隆整库；超时应拆步或改轻量检查，不反复重跑）：\n` +
   `- ${SCRATCH_ROOT} 或 ${WORKSPACE_ROOT}（默认 cwd）：取决于工作区存储模式（scratch 为停机恢复/48h 过期，layerfs 为永久持久化）；同 sandboxId 的 agent 共享此目录且容器读写/命令按工作区串行互斥（避免读到未提交半成品或受超时回滚影响）。\n` +

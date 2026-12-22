@@ -217,8 +217,11 @@ describe("watch formatting helpers", () => {
 
     expect(CODEMODE_ROUTING_RULE).toContain("并行");
     expect(SEND_RULE).toContain("update_steps");
+    expect(SEND_RULE).toContain("严禁传 final:true");
+    expect(DELEGATION_RULE).toContain("高噪声");
     expect(DELEGATION_RULE).toContain("空输出结束本轮");
     expect(DELEGATION_RULE).toContain('subagent(action="merge", ids=[...])');
+    expect(DELEGATION_RULE).not.toContain("合计最多 16 个");
 
     const baseRow = {
       kind: "subagent" as const,
