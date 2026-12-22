@@ -66,7 +66,20 @@ describe("MCP config, schema, catalog & result conversion", () => {
     expect(convertMcpResult({ content: [], structuredContent: { ok: 1 } }, outSchema, DEFAULT_MCP_LIMITS).isError).toBe(true);
 
     expect(cuaMcpInstructions(false)).toContain("主人会话免管理台审批");
+    expect(cuaMcpInstructions(false)).toContain("subagent(action='spawn')");
+    expect(cuaMcpInstructions(false)).toContain("structuredContent.imageId");
     expect(cuaMcpInstructions(true)).toContain("暂停并回报父会话由主人确认");
+    expect(cuaMcpInstructions(true)).not.toContain("subagent(action='spawn')");
+    for (const delegated of [false, true]) {
+      const text = cuaMcpInstructions(delegated);
+      expect(text).toContain("android_press_back");
+      expect(text).not.toMatch(/(?<!android_)press_back/);
+      expect(text).toContain("android_tap");
+      expect(text).toContain("android_get_screen_state(annotate:true)");
+      expect(text).toContain("android_get_screen_state(include_screenshot:true)");
+      expect(text).toContain("image(block)");
+      expect(text).toContain("send_message.images");
+    }
   });
 });
 

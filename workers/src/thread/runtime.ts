@@ -424,10 +424,10 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
           createWebPageTool(),
           host.skills.tool(),
           defineTool({
-            name: "send_message", replay: "unsafe", description: "向用户发送消息。用户只能看到 text 中的纯文本与 images 中的图片。每次调用必须显式传入 final：任务全部完成，或已派出 subagent 且本轮不再继续调查询/计算工具时传 true（允许同轮与 update_steps / send_file / subagent 派发并行，会在全部成功发送后直接结束本轮，切勿再输出内部确认文字）；中间进度消息或发完仍需在同回合继续调查询/工作区工具时传 false。",
+            name: "send_message", replay: "unsafe", description: "向用户发送消息。用户只能看到 text 中的纯文本与 images 中的图片。每次调用必须显式传入 final：仅当任务全部完成、需要用户决策，或已派出 subagent 且本轮不再继续调查询/计算/设备工具时才传 true（允许同轮与 update_steps / send_file / subagent 派发并行，会在全部成功发送后直接结束本轮，切勿再输出内部确认文字）；中间进度消息、或正文承诺“我现在去找/先去查/找到再发”等本回合仍需继续调工具时必须传 false。",
             parameters: Type.Object({
               text: Type.String({ maxLength: 4000, description: "展示给用户的纯文本正文（配 images 时可留空）。不用 Markdown 链接或内部检索引用标记。" }),
-              final: Type.Boolean({ description: "必填：true 表示本批工具都成功后直接结束本回合（适用任务已完成，或已派出 subagent 等异步结果；允许与 update_steps / send_file / subagent 派发同轮并行，勿再输出内部总结）；false 表示中间进度消息或发完仍需在同回合继续调工具。" }),
+              final: Type.Boolean({ description: "必填：true 会在本批工具都成功后立即终止本回合，仅用于任务已完成、需等用户决策或已派出 subagent 等待异步结果（允许与 update_steps / send_file / subagent 派发同轮并行，勿再输出内部总结）；若正文表示本回合还要继续查找/操作，严禁传 true，请传 false。" }),
               images: Type.Optional(Type.Array(Type.String({ pattern: "^[a-f0-9]{64}$" }), { maxItems: 5, description: "当前会话已有的图片资产 ID，最多 5 个；邮件、事件或子 agent 直传不可用，已接收的附件请用 send_file。" })),
               target: Type.Optional(Type.String({ pattern: "^qq:(group|private):[1-9][0-9]{0,19}$", description: "默认回复当前通道（Web 回合省略时只展示在 Web）。指定 QQ 目标用 qq:group:ID 或 qq:private:ID（主人直接消息或定时任务回合需发往指定 QQ 时填写）。" })),
             }, { additionalProperties: false }),

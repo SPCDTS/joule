@@ -1116,13 +1116,14 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
           code: [
             'const listed = await tools.r2_list({ prefix: "materials/" });',
             'const contents = await Promise.all(listed.files.map(f => tools.read({ path: f.path })));',
-            'let dirReadErr = "", r2DirErr = "", conflictErr = "";',
+            'let dirReadErr = "", r2DirErr = "", conflictErr = "", tmpListErr = "";',
             'try { await tools.read({ path: "r2://materials/" }); } catch (e) { dirReadErr = String(e); }',
             'try { await tools.r2_read({ key: "materials/" }); } catch (e) { r2DirErr = String(e); }',
+            'try { await tools.r2_list({ prefix: "r2://.tmp/" }); } catch (e) { tmpListErr = String(e); }',
             `const childList = await tools.r2_list({ sandboxId: ${JSON.stringify(childRes.id)}, prefix: "reports/" });`,
             'const groupList = await tools.r2_list({ workspace: "group:200000001", prefix: "shared/" });',
             `try { await tools.r2_list({ workspace: "group:200000001", sandboxId: ${JSON.stringify(childRes.id)} }); } catch (e) { conflictErr = String(e); }`,
-            'text(JSON.stringify({ listed, contents: contents.map(c => c.text), dirReadErr, r2DirErr, childKeys: childList.files.map(f => f.key), groupKeys: groupList.files.map(f => f.key), conflictErr }));',
+            'text(JSON.stringify({ listed, contents: contents.map(c => c.text), dirReadErr, r2DirErr, tmpListErr, childKeys: childList.files.map(f => f.key), groupKeys: groupList.files.map(f => f.key), conflictErr }));',
           ].join("\n"),
         },
       },
@@ -1171,6 +1172,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
       contents: string[];
       dirReadErr: string;
       r2DirErr: string;
+      tmpListErr: string;
       childKeys: string[];
       groupKeys: string[];
       conflictErr: string;
@@ -1187,6 +1189,8 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     expect(ownerSummary.dirReadErr).toContain("r2_list");
     expect(ownerSummary.r2DirErr).toContain("is_directory");
     expect(ownerSummary.r2DirErr).toContain("r2_list");
+    expect(ownerSummary.tmpListErr).toContain("invalid_request");
+    expect(ownerSummary.tmpListErr).toContain("不支持 r2_list 枚举");
     expect(ownerSummary.childKeys).toEqual(["reports/q4.txt"]);
     expect(ownerSummary.groupKeys).toEqual(["shared/agenda.md"]);
     expect(ownerSummary.conflictErr).toContain("invalid_request");

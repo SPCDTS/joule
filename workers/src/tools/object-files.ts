@@ -26,7 +26,16 @@ const R2ListOutput = Type.Object({
   truncated: Type.Boolean(),
 }, { additionalProperties: false });
 const reply = (text: string): ToolExecutionResult => ({ output: [{ type: "text", text }] });
-const formatObjectToolError = (tool: ObjectToolName, code: SandboxFailure, error?: unknown): string => {
+const isTempPrefix = (prefix?: string): boolean => {
+  if (!prefix) return false;
+  const stripped = prefix.startsWith("r2://") ? prefix.slice(5) : prefix;
+  const trimmed = stripped.replace(/^\/+/, "");
+  return trimmed === ".tmp" || trimmed.startsWith(".tmp/");
+};
+const formatObjectToolError = (tool: ObjectToolName, code: SandboxFailure, error?: unknown, prefix?: string): string => {
+  if (tool === "r2_list" && code === "invalid_request" && isTempPrefix(prefix)) {
+    return `${code}：r2://.tmp/ 是临时交付物目录，不支持 r2_list 枚举；请用 r2_list 列出持久目录（如 home/ 或省略 prefix），或直接使用工具返回的具体 r2://.tmp/... 路径。`;
+  }
   if (tool === "r2_read" && code === "is_directory") {
     return `${code}：这是 r2:// 目录前缀；请改用 r2_list({prefix}) 列出目录内容，严禁反复试猜文件名。`;
   }
@@ -50,12 +59,13 @@ export function objectFileTools(
     context: Context,
     work: () => Promise<ToolExecutionResult>,
     sandboxId?: string,
+    prefix?: string,
   ): Promise<ToolExecutionResult> => {
     try { return await work(); }
     catch (error) {
       const code = sandboxFailure(error);
       if (isLoggableSandboxFailure(code, error)) await Promise.resolve(onError?.({ tool, code, error, ...(sandboxId ? { sandboxId } : {}) }, api, context)).catch(() => {});
-      return { ...reply(formatObjectToolError(tool, code, error)), isError: true };
+      return { ...reply(formatObjectToolError(tool, code, error, prefix)), isError: true };
     }
   };
   const run = (tool: ObjectToolName, api: ToolExecutionApi, context: Context, fn: (store: Access) => Promise<ToolExecutionResult>, sandboxId?: string, readKey?: string) =>
@@ -64,7 +74,7 @@ export function objectFileTools(
     name: "cs.object-files",
     tools: [
       defineTool({ name: "r2_list", callers: ["tools"], replay: "safe", structuredOutputSchema: R2ListOutput,
-        description: "List private R2 objects under an optional prefix or directory (e.g., 'home/notes/' or 'r2://home/'; omit prefix or pass '' / 'r2://' for root). Always call r2_list first when inspecting or inventorying a workspace or r2:// directory instead of guessing filenames. Owner direct turns may pass sandboxId or workspace='group:<id>' to list another authorized workspace.",
+        description: "List private R2 objects under an optional prefix or directory (e.g., 'home/notes/' or 'r2://home/'; omit prefix or pass '' / 'r2://' for root; r2://.tmp/ temporary outputs cannot be listed). Always call r2_list first when inspecting or inventorying a workspace or r2:// directory instead of guessing filenames. Owner direct turns may pass sandboxId or workspace='group:<id>' to list another authorized workspace.",
         parameters: Type.Object({
           prefix: Type.Optional(Type.String({ maxLength: 1024, description: "Optional R2 key prefix or directory path (include trailing '/' for a directory, e.g., 'home/notes/')" })),
           limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 1000, description: "Maximum number of files to return (default 500, max 1000)" })),
@@ -88,7 +98,7 @@ export function objectFileTools(
             truncated: listed.truncated,
           };
           return { ...reply(JSON.stringify(payload)), structuredOutput: payload };
-        }, args.sandboxId) }),
+        }, args.sandboxId, args.prefix) }),
       defineTool({ name: "r2_read", callers: ["tools"], replay: "safe", structuredOutputSchema: SandboxReadOutput,
         description: "Read a private R2 object as text or image (requires an exact key, not a directory—use r2_list to discover keys in a directory). Owner turns may specify sandboxId to read from another workspace. Pass path to copy raw bytes into sandbox /scratch for bash.",
         parameters: Type.Object({ key, sandboxId: Type.Optional(ResourceIdSchema), path: Type.Optional(path), offset: Type.Optional(Type.Integer({ minimum: 1 })), limit: Type.Optional(Type.Integer({ minimum: 1 })) }, { additionalProperties: false }),
