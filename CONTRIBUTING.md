@@ -11,7 +11,7 @@ npm run install:workers
 npm run check
 ```
 
-根目录命令检查 `workers/` 和 `runner/`，各自依赖由各自的 lockfile 固定；`e2e/` 同样拥有独立 lockfile，按需执行 `npm --prefix e2e ci`。每个 worktree 独立安装依赖，Windows 上可用 `scripts/wt.ps1 rm <名称>` 清理 worktree（会自动先断开旧 `node_modules` 链接）。
+根目录命令检查 `workers/` 和 `runner/`，各自依赖由各自的 lockfile 固定；`e2e/` 同样拥有独立 lockfile，按需执行 `npm --prefix e2e ci`。每个 worktree 独立安装依赖，Windows 上可用 `scripts/wt.ps1 rm <名称>` 清理 worktree；清理老 worktree 前请先手动检查并断开指向主工作区的 `node_modules` 目录链接，避免递归误删共享依赖。
 
 日常单模块改动先运行 `npm run typecheck` 和相关测试，例如 `npm run test:related -- src/github/app.ts`；路径相对 `workers/`。也可直接指定测试文件：`npm test -- test/github-user-auth.test.ts`。相关测试根据静态 import 关系选择，涉及共享入口、DO 生命周期、配置或跨模块行为时运行完整 `npm run check`。纯说明文档无需运行代码测试。
 
@@ -42,7 +42,7 @@ PR 的 `ci` 工作流并行运行静态与单测检查、2 分片 `workers` 测�
 
 ## 提交与 PR
 
-1. 从最新 main 创建功能分支，按变更性质使用语义前缀（`feat/`、`fix/`、`docs/`、`refactor/`、`test/`、`chore/`、`ci/`）。Windows 可用 `scripts/wt.ps1 new <前缀/名称>` 创建 worktree。
+1. 从最新 main 创建功能分支，按变更性质使用语义前缀（`feat/`、`fix/`、`docs/`、`refactor/`、`test/`、`chore/`、`ci/`）。Windows 可用 `scripts/wt.ps1 new <前缀/名称>` 创建 `<主工作区>-wt-<名称>` worktree（另允许 `codex/` 前缀，省略前缀默认 `feat/`）。
 2. 完成一个逻辑变更，运行相关检查，核对暂存区不含凭据、私有数据或无关文件。
 3. 推送功能分支，使用已获授权的 GitHub 身份按 [.github/pull_request_template.md](.github/pull_request_template.md) 创建 PR：重点写明背景与原因、关键方案取舍（为何如此设计）、对外行为与影响范围，以及实际验证与未覆盖边界；不逐文件复述 diff，小改动按需精简。
 4. 等待 GitHub Actions 的 `workers check` 成功，再由获授权的人通过 GitHub 合并。main 禁止直接推送、强推和删除。
