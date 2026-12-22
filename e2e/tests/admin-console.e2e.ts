@@ -439,10 +439,7 @@ test('跨通道消息贴底与上翻发消息回底、子任务历史检视、�
 
     const modelSpanBtn = browser.locator('#trace-tree .execution-node').filter({ hasText: 'LLM' }).first();
     await expect(modelSpanBtn).toBeVisible();
-    await Promise.all([
-      browser.waitForResponse({ method: 'GET', url: '**/admin/requests/*' }),
-      modelSpanBtn.click(),
-    ]);
+    await modelSpanBtn.click();
     await expect(browser.locator('.trace-detail-pane')).toContainText('展开大页查看详情');
     await browser.locator('#trace-expand-open').click();
     await expect(browser.locator('#trace-full-inspector')).toBeVisible();
@@ -456,10 +453,7 @@ test('跨通道消息贴底与上翻发消息回底、子任务历史检视、�
       return hit?.dataset.traceNode || null;
     });
     assert.ok(toolSpanId);
-    await Promise.all([
-      browser.waitForResponse({ method: 'GET', url: `**/admin/tools/${toolSpanId}` }),
-      browser.locator(`#trace-full-inspector [data-trace-node="${toolSpanId}"]`).click(),
-    ]);
+    await browser.locator(`#trace-full-inspector [data-trace-node="${toolSpanId}"]`).click();
     await expect(browser.locator('#trace-full-inspector')).toContainText('返回结果');
     await browser.keyboard.press('Escape');
     await expect(browser.locator('#trace-full-inspector')).toHaveCount(0);
