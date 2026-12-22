@@ -128,6 +128,89 @@ export interface TurnSpanItem {
   detail: Record<string, unknown>;
 }
 
+export interface TraceSpanContextMessage {
+  role: string;
+  text: string;
+  toolName?: string;
+  toolCallId?: string;
+  isError?: boolean;
+  chars?: number;
+  truncated?: boolean;
+}
+
+export interface TraceSpanModelDetail {
+  kind: "model";
+  status: "loaded";
+  detailAvailable: boolean;
+  responseAvailable: boolean;
+  id: string;
+  provider: string;
+  model: string;
+  actor: string;
+  purpose: string;
+  thread: string;
+  statusText: string;
+  startedAt: string;
+  durationMs: number | null;
+  ttftMs: number | null;
+  firstEventMs: number | null;
+  alarmWaitMs: number | null;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  cacheRead: number | null;
+  cacheWrite: number | null;
+  reasoningTokens: number | null;
+  costUsd: number | null;
+  contextWindow: number;
+  stopReason?: string;
+  error?: string;
+  system: string;
+  systemChars: number;
+  systemTruncated: boolean;
+  messageCount: number;
+  omittedMessages: number;
+  contextTruncated: boolean;
+  messages: TraceSpanContextMessage[];
+  responseText: string;
+  responseChars: number;
+  responseTruncated: boolean;
+  responseBlocks: { kind: string; start: number; end: number; id?: string; name?: string }[];
+  declaredTools: { name: string; text: string; chars?: number; truncated?: boolean }[];
+  tools: { id: string; callId: string; name: string; status: string; detailAvailable?: boolean }[];
+}
+
+export interface TraceSpanToolDetail {
+  kind: "tool";
+  status: "loaded";
+  detailAvailable: boolean;
+  id: string;
+  name: string;
+  statusText: string;
+  actor: string;
+  callId: string;
+  startedAt: string;
+  durationMs: number | null;
+  argumentsText: string;
+  argumentsChars: number;
+  argumentsTruncated: boolean;
+  resultText: string;
+  resultChars: number;
+  resultTruncated: boolean;
+  structuredResultText: string;
+  structuredResultChars: number;
+  structuredResultTruncated: boolean;
+  dispatchActor?: string;
+  cancellation?: Record<string, unknown>;
+}
+
+export type TraceSpanDetailEntry =
+  | { kind: "model"; status: "loading" }
+  | { kind: "model"; status: "error"; error: string }
+  | TraceSpanModelDetail
+  | { kind: "tool"; status: "loading" }
+  | { kind: "tool"; status: "error"; error: string }
+  | TraceSpanToolDetail;
+
 export interface TurnTraceItem {
   thread: string;
   turnId: string;
@@ -509,6 +592,9 @@ export interface D7State {
     activeTraceTurnId: string | null;
     traceIssuesOnly: boolean;
     selectedSpanId: string | null;
+    traceDetailExpanded: boolean;
+    traceDetailContextLimit: number;
+    traceSpanDetails: Record<string, TraceSpanDetailEntry>;
     turnRunning: boolean;
     compacting: boolean;
     switchCompacting: boolean;
@@ -912,6 +998,9 @@ export function createInitialState(): D7State {
       activeTraceTurnId: null,
       traceIssuesOnly: false,
       selectedSpanId: null,
+      traceDetailExpanded: false,
+      traceDetailContextLimit: 24,
+      traceSpanDetails: {},
       turnRunning: false,
       compacting: false,
       switchCompacting: false,

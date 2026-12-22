@@ -3,8 +3,6 @@ import type {
   ChatStepItem,
   D7State,
   SubagentSummaryItem,
-  TurnSpanItem,
-  TurnTraceItem,
 } from "../d7-state";
 import {
   formatChatProse,
@@ -14,6 +12,12 @@ import {
   type ParsedEventBatch,
   type ParsedEventItem,
 } from "./chat-cards";
+import {
+  isSpanDetailFetchable,
+  renderTraceDrawer,
+  renderTraceFullInspector,
+  resolveSelectedSpan,
+} from "./chat-trace";
 import {
   alignChatStreamAfterResize,
   buildTurnOtlpJson,
@@ -114,26 +118,6 @@ function formatBytes(raw: number): string {
   if (n < 1024) return `${n} B`;
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
   return `${(n / (1024 * 1024)).toFixed(2)} MB`;
-}
-
-function formatTokens(raw: number): string {
-  const n = Math.max(0, Number(raw) || 0);
-  if (n < 1000) return String(n);
-  if (n < 1_000_000) return `${(n / 1000).toFixed(1)}k`;
-  return `${(n / 1_000_000).toFixed(2)}M`;
-}
-
-function formatDuration(ms: number): string {
-  const n = Math.max(0, Number(ms) || 0);
-  if (n < 1000) return `${Math.round(n)}ms`;
-  return `${(n / 1000).toFixed(2)}s`;
-}
-
-function formatCost(usd: number): string {
-  const n = Math.max(0, Number(usd) || 0);
-  if (n === 0) return "$0.00";
-  if (n < 0.01) return `$${n.toFixed(4)}`;
-  return `$${n.toFixed(2)}`;
 }
 
 function shortId(id: string, len = 10): string {
@@ -352,11 +336,6 @@ function stepSymbol(status: ChatStepItem["status"]): string {
   if (status === "in_progress") return "●";
   if (status === "skipped") return "−";
   return "○";
-}
-
-function spanDepth(span: TurnSpanItem): number {
-  if (!span.parent) return 0;
-  return span.parent.startsWith("tool/") ? 2 : 1;
 }
 
 function renderStepCard(steps: readonly ChatStepItem[]): string {
@@ -815,83 +794,6 @@ function renderSubagentMenu(
     </details>`;
 }
 
-function isSpanIssue(span: TurnSpanItem): boolean {
-  if (span.status === "error" || span.status === "failed") return true;
-  if (!span.detail || typeof span.detail !== "object" || Array.isArray(span.detail)) return false;
-  if (!("cancellation" in span.detail)) return false;
-  const cancel = span.detail.cancellation;
-  if (!cancel || typeof cancel !== "object" || Array.isArray(cancel)) return false;
-  const confirmation = "confirmation" in cancel ? cancel.confirmation : undefined;
-  const mayHaveSideEffects = "mayHaveSideEffects" in cancel ? cancel.mayHaveSideEffects : undefined;
-  return confirmation === "unknown" || mayHaveSideEffects === true;
-}
-
-function renderTraceDrawer(trace: TurnTraceItem, ch: D7State["chat"]): string {
-  const visibleSpans = ch.traceIssuesOnly ? trace.spans.filter(isSpanIssue) : trace.spans;
-  const selSpan = trace.spans.find((s) => s.id === ch.selectedSpanId) || visibleSpans[0] || null;
-  const dur = Math.max(1, trace.durationMs);
-
-  return `
-    <aside class="chat-trace-drawer" aria-label="OTLP 回合轨迹">
-      <div class="chat-trace-head">
-        <div class="chat-trace-title">
-          <span class="p-pip ${trace.failures > 0 ? "red" : ""}"></span>
-          <span>轨迹 · ${escapeHtml(shortId(trace.turnId, 14))}</span>
-        </div>
-        <div class="m-row-right">
-          <button type="button" class="px-btn sm ${ch.traceIssuesOnly ? "danger" : ""}" id="trace-issues">异常</button>
-          <button type="button" class="px-btn sm accent" id="trace-otlp">↓ OTLP</button>
-          <button type="button" class="px-btn sm" id="trace-close" aria-label="关闭轨迹">×</button>
-        </div>
-      </div>
-      <div class="chat-trace-metrics">
-        <div class="chat-trace-stat">
-          <span class="hw-kpi-lbl">耗时</span>
-          <span class="mono ${trace.failures > 0 ? "is-err" : ""}">${formatDuration(trace.durationMs)}</span>
-        </div>
-        <div class="chat-trace-stat">
-          <span class="hw-kpi-lbl">请求 / 工具</span>
-          <span class="mono">${trace.requests} / ${trace.tools}</span>
-        </div>
-        <div class="chat-trace-stat">
-          <span class="hw-kpi-lbl">IN / OUT</span>
-          <span class="mono">${formatTokens(trace.inTok)} / ${formatTokens(trace.outTok)}</span>
-        </div>
-        <div class="chat-trace-stat">
-          <span class="hw-kpi-lbl">缓存 / 成本</span>
-          <span class="mono">${formatTokens(trace.cachedTok)} · ${formatCost(trace.costUsd)}</span>
-        </div>
-      </div>
-      <div class="trace-tree" id="trace-tree">
-        ${
-          visibleSpans
-            .map((s) => {
-              const leftPct = Math.max(0, Math.min(96, (s.startMs / dur) * 100)).toFixed(1);
-              const widthPct = Math.max(5, Math.min(100, ((s.endMs - s.startMs) / dur) * 100)).toFixed(1);
-              const isErr = isSpanIssue(s);
-              const barCls = isErr ? "err" : s.status === "running" || s.status === "aborted" ? "warn" : "";
-              const padLeft = spanDepth(s) === 2 ? 20 : spanDepth(s) === 1 ? 12 : 6;
-              return `
-                <button type="button" class="m-tree-item trace-node-btn execution-node ${selSpan?.id === s.id ? "is-on" : ""}" style="padding-left:${padLeft}px" data-trace-node="${escapeHtml(s.id)}">
-                  <span class="p-pip ${isErr ? "red" : s.status === "running" || s.status === "aborted" ? "amber" : ""}"></span>
-                  <span class="trace-node-title ${isErr ? "is-err" : ""}">${escapeHtml(s.title)}</span>
-                  <span class="trace-bar-track"><span class="trace-bar-fill ${barCls}" style="left:${leftPct}%;width:${widthPct}%"></span></span>
-                  <span class="trace-node-dur">${s.endMs - s.startMs}ms</span>
-                </button>`;
-            })
-            .join("") || `<div class="muted trace-empty-line">当前筛选无异常 Span</div>`
-        }
-      </div>
-      <div class="m-inline-detail trace-detail-pane">
-        ${
-          selSpan
-            ? `<div class="trace-detail-head"><span>${escapeHtml(selSpan.id)}</span><span>${escapeHtml(selSpan.kind)} · ${escapeHtml(selSpan.status)} · ${selSpan.startMs}..${selSpan.endMs}ms</span></div><pre class="chat-code trace-detail-pre">${escapeHtml(JSON.stringify(selSpan.detail, null, 2))}</pre>`
-            : `<span class="muted">无可选 Span 节点</span>`
-        }
-      </div>
-    </aside>`;
-}
-
 function adjustTextareaHeight(fieldEl: HTMLTextAreaElement): void {
   fieldEl.style.height = "auto";
   fieldEl.style.height = `${Math.min(132, Math.max(24, fieldEl.scrollHeight))}px`;
@@ -909,6 +811,7 @@ export function renderChat(el: HTMLElement, state: D7State, ctx: ModCtx): void {
   const msgs = ch.messagesByThread[activeThread.key] || [];
   const allSubs = activeThread.subagents;
   const trace = ch.activeTraceTurnId ? ch.turnTraces[ch.activeTraceTurnId] ?? null : null;
+  const traceExpanded = Boolean(trace && ch.traceDetailExpanded);
   const historyState = ch.historyByThread[activeThread.key];
   const chatBusyLabel = ch.switchCompacting ? "切换模型压缩中" : ch.compacting ? "压缩中" : ch.turnRunning ? "回复中" : "";
   const chatBusy = Boolean(chatBusyLabel);
@@ -922,6 +825,7 @@ export function renderChat(el: HTMLElement, state: D7State, ctx: ModCtx): void {
     <button type="button" class="px-btn sm ${ch.historyOpen ? "accent" : ""}" id="chat-history-btn">归档历史</button>
     <button type="button" class="px-btn sm" id="chat-compact"${ch.compacting || ch.switchCompacting ? " disabled" : ""}>${ch.switchCompacting ? "切模型压缩中" : ch.compacting ? "压缩中…" : "压缩"}</button>
     ${ch.turnRunning ? `<button type="button" class="px-btn sm danger" id="chat-stop">停止</button>` : ""}
+    ${traceExpanded ? `<button type="button" class="px-btn sm accent" id="chat-trace-back">返回对话</button>` : ""}
     ${ch.viewingSubagentId ? `<button type="button" class="px-btn sm accent" id="chat-back-parent">返回父会话</button>` : ""}`;
 
   const stageMainCls = `chat-stage-main${isBrbFiring ? " is-brb-firing" : ""}`;
@@ -1064,15 +968,19 @@ export function renderChat(el: HTMLElement, state: D7State, ctx: ModCtx): void {
         <button type="button" class="px-btn sm danger chat-brb-btn ${isResetArmed ? "is-armed" : ""}" id="chat-reset">${isResetArmed ? "确认清空" : "归档清空"}</button>
       </div>
     </div>
-    <div class="fs-canvas is-fill ${trace ? "has-trace" : ""} m-stagger" style="--row-i:2">
-      ${stageMainHtml}
-      ${trace ? renderTraceDrawer(trace, ch) : ""}
+    <div class="fs-canvas is-fill ${traceExpanded ? "has-trace-full" : trace ? "has-trace" : ""} m-stagger" style="--row-i:2">
+      ${
+        traceExpanded && trace
+          ? renderTraceFullInspector(trace, ch)
+          : `${stageMainHtml}${trace ? renderTraceDrawer(trace, ch) : ""}`
+      }
     </div>`,
   );
 
   el.querySelector("#chat-back-parent")?.addEventListener("click", () => {
     closeSubagentMenu(el);
     ch.viewingSubagentId = null;
+    ch.traceDetailExpanded = false;
     ch._scrollToBottom = true;
     ch._followBottom = true;
     ctx.refresh();
@@ -1084,6 +992,7 @@ export function renderChat(el: HTMLElement, state: D7State, ctx: ModCtx): void {
       ch.activeThread = nextKey;
       ch.viewingSubagentId = null;
       ch.activeTraceTurnId = null;
+      ch.traceDetailExpanded = false;
       ch.historyOpen = false;
       ch.resetArmedAt = null;
       ch._scrollToBottom = true;
@@ -1097,6 +1006,7 @@ export function renderChat(el: HTMLElement, state: D7State, ctx: ModCtx): void {
     ch.historyOpen = !ch.historyOpen;
     if (ch.historyOpen) {
       ch.viewingSubagentId = null;
+      ch.traceDetailExpanded = false;
       void ctx.sync.loadThreadHistory(activeThread.key, false);
     } else {
       ch._scrollToBottom = true;
@@ -1145,31 +1055,71 @@ export function renderChat(el: HTMLElement, state: D7State, ctx: ModCtx): void {
       if (scope && id && name) void ctx.sync.downloadChatAsset(scope, id, name);
     }),
   );
+  const selectAndLoadSpan = (spanId: string, expand = false): void => {
+    ch.selectedSpanId = spanId;
+    ch.traceDetailContextLimit = 24;
+    if (expand) ch.traceDetailExpanded = true;
+    ctx.refresh({ sync: true });
+    const targetSpan = trace?.spans.find((s) => s.id === spanId) ?? null;
+    if (isSpanDetailFetchable(targetSpan)) {
+      void ctx.sync.loadTraceSpanDetail(targetSpan.id, targetSpan.kind);
+    }
+  };
+
   el.querySelectorAll<HTMLElement>("[data-open-trace]").forEach((node) =>
     node.addEventListener("click", () => {
       const tid = node.dataset.openTrace!;
       if (ch.activeTraceTurnId === tid) {
         ch.activeTraceTurnId = null;
         ch.selectedSpanId = null;
+        ch.traceDetailExpanded = false;
         ctx.refresh();
         return;
       }
       const cached = ch.turnTraces[tid];
       if (cached) {
         ch.activeTraceTurnId = tid;
-        ch.selectedSpanId = cached.spans[0]?.id || null;
+        ch.traceDetailExpanded = false;
+        ch.traceDetailContextLimit = 24;
+        const firstSpan = cached.spans[0] ?? null;
+        ch.selectedSpanId = firstSpan?.id || null;
         ctx.refresh();
+        if (isSpanDetailFetchable(firstSpan)) {
+          void ctx.sync.loadTraceSpanDetail(firstSpan.id, firstSpan.kind);
+        }
         return;
       }
       ch.selectedSpanId = null;
+      ch.traceDetailExpanded = false;
       void ctx.sync.openTurnTrace(tid, activeThread.key);
     }),
   );
   el.querySelector("#trace-close")?.addEventListener("click", () => {
     ch.activeTraceTurnId = null;
     ch.selectedSpanId = null;
+    ch.traceDetailExpanded = false;
     ctx.refresh();
   });
+  const collapseFullTrace = (): void => {
+    ch.traceDetailExpanded = false;
+    ch._scrollToBottom = false;
+    ctx.refresh({ sync: true });
+  };
+  el.querySelector("#trace-expand-close")?.addEventListener("click", collapseFullTrace);
+  el.querySelector("#chat-trace-back")?.addEventListener("click", collapseFullTrace);
+  const expandFullTrace = (): void => {
+    if (!trace) return;
+    ch.traceDetailExpanded = true;
+    const sel = resolveSelectedSpan(trace, ch);
+    ctx.refresh({ sync: true });
+    if (isSpanDetailFetchable(sel)) {
+      void ctx.sync.loadTraceSpanDetail(sel.id, sel.kind);
+    }
+  };
+  el.querySelector("#trace-expand-open")?.addEventListener("click", expandFullTrace);
+  el.querySelectorAll<HTMLElement>("[data-trace-expand]").forEach((node) =>
+    node.addEventListener("click", expandFullTrace),
+  );
   el.querySelector("#trace-issues")?.addEventListener("click", () => {
     ch.traceIssuesOnly = !ch.traceIssuesOnly;
     ctx.refresh();
@@ -1180,12 +1130,33 @@ export function renderChat(el: HTMLElement, state: D7State, ctx: ModCtx): void {
     downloadBlob(`${trace.turnId}.otlp.json`, buildTurnOtlpJson(trace), "application/json");
     ctx.toast("已导出 OTLP");
   });
-  el.querySelectorAll<HTMLElement>("[data-trace-node]").forEach((node) =>
+  el.querySelectorAll<HTMLElement>("[data-trace-node]").forEach((node) => {
     node.addEventListener("click", () => {
-      ch.selectedSpanId = node.dataset.traceNode!;
-      ctx.refresh();
+      selectAndLoadSpan(node.dataset.traceNode!);
+    });
+    node.addEventListener("dblclick", () => {
+      selectAndLoadSpan(node.dataset.traceNode!, true);
+    });
+  });
+  el.querySelectorAll<HTMLElement>("[data-trace-jump-span]").forEach((node) =>
+    node.addEventListener("click", () => {
+      const targetId = node.dataset.traceJumpSpan;
+      if (targetId) selectAndLoadSpan(targetId);
     }),
   );
+  el.querySelectorAll<HTMLElement>("[data-trace-detail-retry]").forEach((node) =>
+    node.addEventListener("click", () => {
+      const id = node.dataset.traceDetailRetry;
+      const kind = node.dataset.traceDetailKind;
+      if (id && (kind === "model" || kind === "tool")) {
+        void ctx.sync.loadTraceSpanDetail(id, kind, true);
+      }
+    }),
+  );
+  el.querySelector("#trace-ctx-more")?.addEventListener("click", () => {
+    ch.traceDetailContextLimit += 30;
+    ctx.refresh({ sync: true });
+  });
   el.querySelector("#chat-compact")?.addEventListener("click", () => {
     closeSubagentMenu(el);
     ctx.pulseCore();

@@ -686,6 +686,290 @@ describe("admin d7-sync and api session state machine", () => {
     expect(state.chat.historyOpen).toBe(false);
     expect(state.chat.viewingSubagentId).toBe("sub-12345678");
   });
+
+  it("按需拉取并缓存轨迹中 LLM 请求与工具调用详情，支持错误重试并跳过非 UUID 节点", async () => {
+    const reqId = "11111111-2222-4333-8444-555555555555";
+    const toolId = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+    let failTool = true;
+    let reqHits = 0;
+    let toolHits = 0;
+
+    const { sync, state } = setupHarness("chat", (key) => {
+      if (key.startsWith("GET /admin/threads/owner/trace?turn=t-trace")) {
+        return Response.json({
+          thread: "owner",
+          turnId: "t-trace",
+          started: 10_000,
+          last: 12_500,
+          requests: 1,
+          tools: 1,
+          children: 0,
+          failures: 0,
+          running: 0,
+          input: 1200,
+          output: 180,
+          cached: 800,
+          cacheInput: 1200,
+          cost: 0.012,
+          truncated: false,
+          observations: [
+            {
+              id: reqId,
+              kind: "model",
+              actor: "thread",
+              turn: "t-trace",
+              inputId: "web:1",
+              label: "openai-codex/gpt-5",
+              status: "done",
+              started: 10_050,
+              ended: 11_400,
+              input: 1200,
+              output: 180,
+              cached: 800,
+              written: 0,
+              reasoning: 40,
+              cost: 0.012,
+              firstEvent: 210,
+              firstToken: 280,
+              alarmWait: 30,
+              stopReason: "toolUse",
+              callId: "",
+              calls: ["call-1"],
+              parentCall: "",
+              dispatch: "",
+            },
+            {
+              id: toolId,
+              kind: "tool",
+              actor: "thread",
+              turn: "t-trace",
+              inputId: "web:1",
+              label: "codemode",
+              status: "done",
+              started: 11_450,
+              ended: 12_200,
+              input: null,
+              output: null,
+              cached: null,
+              written: null,
+              reasoning: null,
+              cost: null,
+              firstEvent: null,
+              firstToken: null,
+              alarmWait: null,
+              callId: "call-1",
+              calls: [],
+              parentCall: "",
+              dispatch: "",
+            },
+          ],
+        });
+      }
+      if (key === `GET /admin/requests/${reqId}`) {
+        reqHits += 1;
+        return Response.json({
+          detailAvailable: true,
+          responseAvailable: true,
+          request: {
+            id: reqId,
+            thread: "owner",
+            actor: "thread",
+            purpose: "conversation",
+            startedAt: 10_050,
+            endedAt: 11_400,
+            provider: "openai-codex",
+            model: "gpt-5",
+            status: "done",
+            inputTokens: 1200,
+            outputTokens: 180,
+            cacheRead: 800,
+            cacheWrite: 0,
+            reasoningTokens: 40,
+            costUsd: 0.012,
+            ttftMs: 280,
+            firstEventMs: 210,
+            alarmWaitMs: 30,
+            durationMs: 1350,
+            contextWindow: 128_000,
+            stopReason: "toolUse",
+            toolCalls: [{ id: "call-1", name: "codemode" }],
+          },
+          context: {
+            system: { text: "You are Joule.", chars: 14, truncated: false },
+            messages: [
+              { role: "user", text: "查一下轨迹详情", chars: 7, truncated: false },
+            ],
+            tools: [{ name: "codemode", text: "{\"type\":\"object\"}", chars: 17, truncated: false }],
+            messageCount: 1,
+            toolCount: 1,
+            omittedMessages: 0,
+            truncated: false,
+            chars: { system: 14, messages: 7, tools: 17 },
+          },
+          response: {
+            text: "正在执行脚本查询",
+            chars: 8,
+            truncated: false,
+            blocks: [{ kind: "text", start: 0, end: 8 }],
+          },
+          tools: [{ id: toolId, callId: "call-1", name: "codemode", status: "done", detailAvailable: true }],
+        });
+      }
+      if (key === `GET /admin/tools/${toolId}`) {
+        toolHits += 1;
+        if (failTool) {
+          return new Response(JSON.stringify({ error: "unavailable" }), {
+            status: 503,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        return Response.json({
+          id: toolId,
+          name: "codemode",
+          status: "done",
+          actor: "thread",
+          callId: "call-1",
+          startedAt: 11_450,
+          endedAt: 12_200,
+          detailAvailable: true,
+          arguments: { text: "{\"code\":\"return 42;\"}", chars: 21, truncated: false },
+          result: { text: "42", chars: 2, truncated: false },
+        });
+      }
+    });
+
+    await sync.openTurnTrace("t-trace", "owner");
+    await Promise.resolve();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(reqHits).toBe(1);
+    const modelEntry = state.chat.traceSpanDetails[reqId];
+    expect(modelEntry).toMatchObject({
+      kind: "model",
+      status: "loaded",
+      detailAvailable: true,
+      system: "You are Joule.",
+      responseText: "正在执行脚本查询",
+      messageCount: 1,
+      tools: [{ id: toolId, name: "codemode", status: "done" }],
+    });
+
+    await sync.loadTraceSpanDetail(reqId, "model");
+    expect(reqHits).toBe(1);
+
+    await sync.loadTraceSpanDetail("tool-unk", "tool");
+    expect(state.chat.traceSpanDetails["tool-unk"]).toBeUndefined();
+
+    await sync.loadTraceSpanDetail(toolId, "tool");
+    expect(toolHits).toBe(1);
+    expect(state.chat.traceSpanDetails[toolId]).toMatchObject({
+      kind: "tool",
+      status: "error",
+    });
+
+    failTool = false;
+    await sync.loadTraceSpanDetail(toolId, "tool", true);
+    expect(toolHits).toBe(2);
+    expect(state.chat.traceSpanDetails[toolId]).toMatchObject({
+      kind: "tool",
+      status: "loaded",
+      detailAvailable: true,
+      name: "codemode",
+      argumentsText: "{\"code\":\"return 42;\"}",
+      resultText: "42",
+      durationMs: 750,
+    });
+  });
+
+  it("快速切换 A→B→A 与 force 重试时不被旧请求的取消回调清掉或卡死在加载态，并限制缓存容量", async () => {
+    const idA = "10000000-0000-4000-8000-000000000001";
+    const idB = "10000000-0000-4000-8000-000000000002";
+    let aCalls = 0;
+    let bCalls = 0;
+    const makeToolJson = (id: string, out: string) =>
+      Response.json({
+        id,
+        name: "codemode",
+        status: "done",
+        actor: "thread",
+        callId: `c-${id.slice(-4)}`,
+        startedAt: 1000,
+        endedAt: 1200,
+        detailAvailable: true,
+        arguments: { text: "{}", chars: 2, truncated: false },
+        result: { text: out, chars: out.length, truncated: false },
+      });
+
+    const { sync, state } = setupHarness("chat", (key, init) => {
+      if (key === `GET /admin/tools/${idA}`) {
+        aCalls += 1;
+        const attempt = aCalls;
+        return new Promise<Response>((resolve, reject) => {
+          const signal = init?.signal;
+          if (signal?.aborted) {
+            reject(new DOMException("Aborted", "AbortError"));
+            return;
+          }
+          const onAbort = () => reject(new DOMException("Aborted", "AbortError"));
+          signal?.addEventListener("abort", onAbort, { once: true });
+          setTimeout(() => {
+            signal?.removeEventListener("abort", onAbort);
+            resolve(makeToolJson(idA, `A-result-${attempt}`));
+          }, 15);
+        });
+      }
+      if (key === `GET /admin/tools/${idB}`) {
+        bCalls += 1;
+        return new Promise<Response>((resolve, reject) => {
+          const signal = init?.signal;
+          const onAbort = () => reject(new DOMException("Aborted", "AbortError"));
+          signal?.addEventListener("abort", onAbort, { once: true });
+          setTimeout(() => {
+            signal?.removeEventListener("abort", onAbort);
+            resolve(makeToolJson(idB, `B-result-${bCalls}`));
+          }, 15);
+        });
+      }
+      if (key.startsWith("GET /admin/tools/20000000-0000-4000-8000-")) {
+        const id = key.slice("GET /admin/tools/".length);
+        return makeToolJson(id, `ok-${id.slice(-2)}`);
+      }
+    });
+
+    const pA1 = sync.loadTraceSpanDetail(idA, "tool");
+    const pB1 = sync.loadTraceSpanDetail(idB, "tool");
+    const pA2 = sync.loadTraceSpanDetail(idA, "tool");
+    await Promise.all([pA1, pB1, pA2]);
+    expect(aCalls).toBe(2);
+    expect(bCalls).toBe(1);
+    expect(state.chat.traceSpanDetails[idA]).toMatchObject({
+      kind: "tool",
+      status: "loaded",
+      resultText: "A-result-2",
+    });
+    expect(state.chat.traceSpanDetails[idB]).toBeUndefined();
+
+    const pForce1 = sync.loadTraceSpanDetail(idA, "tool", true);
+    const pB2 = sync.loadTraceSpanDetail(idB, "tool");
+    const pForce2 = sync.loadTraceSpanDetail(idA, "tool", true);
+    await Promise.all([pForce1, pB2, pForce2]);
+    expect(aCalls).toBe(4);
+    expect(state.chat.traceSpanDetails[idA]).toMatchObject({
+      kind: "tool",
+      status: "loaded",
+      resultText: "A-result-4",
+    });
+
+    for (let i = 1; i <= 36; i++) {
+      const id = `20000000-0000-4000-8000-${String(i).padStart(12, "0")}`;
+      await sync.loadTraceSpanDetail(id, "tool");
+    }
+    expect(Object.keys(state.chat.traceSpanDetails).length).toBeLessThanOrEqual(32);
+    expect(state.chat.traceSpanDetails["20000000-0000-4000-8000-000000000036"]).toMatchObject({
+      status: "loaded",
+      resultText: "ok-36",
+    });
+    expect(state.chat.traceSpanDetails[idA]).toBeUndefined();
+  });
 });
 
 describe("chat-cards parsers, prose formatter, and archive summarizer", () => {

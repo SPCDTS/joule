@@ -46,6 +46,7 @@ import type {
   ScheduleRuleSpec,
   SkillItemView,
   SubagentHistoryEntry,
+  TraceSpanDetailEntry,
   TurnSpanItem,
   TurnTraceItem,
 } from "./d7-state";
@@ -83,6 +84,7 @@ export interface D7SyncController {
   openSubagent(id: string, threadKey?: string): Promise<void>;
   cancelSubagent(id: string, threadKey?: string): Promise<void>;
   openTurnTrace(turnId: string, threadKey?: string): Promise<void>;
+  loadTraceSpanDetail(spanId: string, kind: "model" | "tool", force?: boolean): Promise<void>;
   downloadChatAsset(scope: string, id: string, name: string): Promise<void>;
   saveModel(patch: {
     model?: { provider: string; id: string; reasoningEffort?: string };
@@ -396,6 +398,10 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
   const dirtyTopics = new Set<string>();
   const inFlightModuleLoad = new Map<string, Promise<void>>();
   const inFlightOptimisticIds = new Set<string>();
+  const MAX_TRACE_SPAN_DETAILS = 32;
+  const traceSpanDetailOrder: string[] = [];
+  let activeTraceDetailSpanId: string | null = null;
+  let activeTraceDetailEntry: TraceSpanDetailEntry | null = null;
   const channelRequests = new Map<string, { path: string; controller: AbortController; promise: Promise<unknown> }>();
 
   const isCancelled = (err: unknown): boolean =>
@@ -1061,8 +1067,15 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
           input: obs.input,
           output: obs.output,
           cached: obs.cached,
+          ...(obs.written !== null ? { written: obs.written } : {}),
+          ...(obs.reasoning !== null ? { reasoning: obs.reasoning } : {}),
+          ...(obs.cost !== null ? { cost: obs.cost } : {}),
+          ...(obs.firstEvent !== null ? { firstEvent: obs.firstEvent } : {}),
           firstToken: obs.firstToken,
           alarmWait: obs.alarmWait,
+          ...(obs.callId ? { callId: obs.callId } : {}),
+          ...(obs.dispatchActor ? { dispatchActor: obs.dispatchActor } : {}),
+          ...(obs.timing ? { timing: obs.timing } : {}),
           ...(obs.stopReason ? { stopReason: obs.stopReason } : {}),
           ...(obs.error ? { error: obs.error } : {}),
           ...(obs.cancellation ? { cancellation: obs.cancellation } : {}),
@@ -1089,6 +1102,166 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     state.chat.activeTraceTurnId = turnId;
     if (spans.length && (!state.chat.selectedSpanId || !spans.some((s) => s.id === state.chat.selectedSpanId))) {
       state.chat.selectedSpanId = spans[0]!.id;
+    }
+  };
+
+  const recordTraceSpanDetail = (spanId: string, entry: TraceSpanDetailEntry) => {
+    state.chat.traceSpanDetails[spanId] = entry;
+    const prevIdx = traceSpanDetailOrder.indexOf(spanId);
+    if (prevIdx !== -1) traceSpanDetailOrder.splice(prevIdx, 1);
+    traceSpanDetailOrder.push(spanId);
+    while (traceSpanDetailOrder.length > MAX_TRACE_SPAN_DETAILS) {
+      const evictIdx = traceSpanDetailOrder.findIndex(
+        (id) => id !== spanId && id !== activeTraceDetailSpanId && id !== state.chat.selectedSpanId,
+      );
+      if (evictIdx === -1) break;
+      const [evictedId] = traceSpanDetailOrder.splice(evictIdx, 1);
+      if (evictedId) delete state.chat.traceSpanDetails[evictedId];
+    }
+  };
+
+  const loadTraceSpanDetail = async (spanId: string, kind: "model" | "tool", force = false) => {
+    if (!/^[0-9a-f-]{36}$/.test(spanId)) return;
+    const existing = state.chat.traceSpanDetails[spanId];
+    if (!force && existing?.status === "loaded") return;
+    if (!force && activeTraceDetailSpanId === spanId && existing === activeTraceDetailEntry) return;
+    if (
+      activeTraceDetailSpanId &&
+      activeTraceDetailSpanId !== spanId &&
+      state.chat.traceSpanDetails[activeTraceDetailSpanId] === activeTraceDetailEntry
+    ) {
+      delete state.chat.traceSpanDetails[activeTraceDetailSpanId];
+    }
+    if (force) abortChannel("traceSpanDetail");
+    const myEpoch = epoch;
+    const loadingEntry: TraceSpanDetailEntry = { kind, status: "loading" };
+    activeTraceDetailSpanId = spanId;
+    activeTraceDetailEntry = loadingEntry;
+    state.chat.traceSpanDetails[spanId] = loadingEntry;
+    cb.renderOpenModule("chat");
+    try {
+      if (kind === "model") {
+        const d = await readChannel("traceSpanDetail", G.requestDetail, `/admin/requests/${encodeURIComponent(spanId)}`);
+        myEpoch.throwIfAborted();
+        const req = d.request;
+        const ctx = d.context;
+        const resp = d.response;
+        const sysText = extractRequestPartText(ctx?.system);
+        const rawMsgs = ctx?.messages ?? [];
+        const messages = rawMsgs.map((m) => ({
+          role: isStr(m.role) ? m.role : "msg",
+          text: extractRequestPartText(m),
+          ...(isStr(m.toolName) ? { toolName: m.toolName } : {}),
+          ...(isStr(m.toolCallId) ? { toolCallId: m.toolCallId } : {}),
+          ...(typeof m.isError === "boolean" ? { isError: m.isError } : {}),
+          ...(isNum(m.chars) ? { chars: m.chars } : {}),
+          ...(typeof m.truncated === "boolean" ? { truncated: m.truncated } : {}),
+        }));
+        const respText = extractRequestPartText(resp);
+        const declaredTools = (ctx?.tools ?? []).map((t) => ({
+          name: t.name,
+          text: extractRequestPartText(t),
+          ...(isNum(t.chars) ? { chars: t.chars } : {}),
+          ...(typeof t.truncated === "boolean" ? { truncated: t.truncated } : {}),
+        }));
+        const tools = (d.tools ?? []).map((t) => ({
+          id: t.id,
+          callId: t.callId,
+          name: t.name,
+          status: t.status,
+          ...(typeof t.detailAvailable === "boolean" ? { detailAvailable: t.detailAvailable } : {}),
+        }));
+        recordTraceSpanDetail(spanId, {
+          kind: "model",
+          status: "loaded",
+          detailAvailable: d.detailAvailable,
+          responseAvailable: Boolean(d.responseAvailable ?? resp),
+          id: req.id,
+          provider: req.provider,
+          model: requestModelKey(req.provider, req.model) || req.model,
+          actor: req.actor || "thread",
+          purpose: req.purpose || "conversation",
+          thread: req.thread || "owner",
+          statusText: req.status || "done",
+          startedAt: fmtClock(req.startedAt),
+          durationMs: req.durationMs ?? (req.endedAt ? Math.max(0, req.endedAt - req.startedAt) : null),
+          ttftMs: req.ttftMs ?? null,
+          firstEventMs: req.firstEventMs ?? null,
+          alarmWaitMs: req.alarmWaitMs ?? null,
+          inputTokens: req.inputTokens ?? null,
+          outputTokens: req.outputTokens ?? null,
+          cacheRead: req.cacheRead ?? null,
+          cacheWrite: req.cacheWrite ?? null,
+          reasoningTokens: req.reasoningTokens ?? null,
+          costUsd: typeof req.costUsd === "number" && Number.isFinite(req.costUsd) ? req.costUsd : null,
+          contextWindow: req.contextWindow ?? 0,
+          ...(req.stopReason ? { stopReason: req.stopReason } : {}),
+          ...(req.error ? { error: req.error } : {}),
+          system: sysText,
+          systemChars: ctx?.system?.chars ?? sysText.length,
+          systemTruncated: Boolean(ctx?.system?.truncated),
+          messageCount: ctx?.messageCount ?? rawMsgs.length,
+          omittedMessages: ctx?.omittedMessages ?? 0,
+          contextTruncated: Boolean(ctx?.truncated),
+          messages,
+          responseText: respText,
+          responseChars: resp?.chars ?? respText.length,
+          responseTruncated: Boolean(resp?.truncated),
+          responseBlocks: Array.isArray(resp?.blocks) ? resp.blocks : [],
+          declaredTools,
+          tools,
+        });
+      } else {
+        const d = await readChannel("traceSpanDetail", G.toolDetail, `/admin/tools/${encodeURIComponent(spanId)}`);
+        myEpoch.throwIfAborted();
+        const argsText = extractRequestPartText(d.arguments);
+        const resText = extractRequestPartText(d.result);
+        const structText = extractRequestPartText(d.structuredResult);
+        recordTraceSpanDetail(spanId, {
+          kind: "tool",
+          status: "loaded",
+          detailAvailable: Boolean(d.detailAvailable),
+          id: d.id,
+          name: d.name,
+          statusText: d.status || "done",
+          actor: d.actor || "thread",
+          callId: d.callId || "",
+          startedAt: fmtClock(d.startedAt),
+          durationMs: typeof d.endedAt === "number" ? Math.max(0, d.endedAt - d.startedAt) : null,
+          argumentsText: argsText,
+          argumentsChars: d.arguments?.chars ?? argsText.length,
+          argumentsTruncated: Boolean(d.arguments?.truncated),
+          resultText: resText,
+          resultChars: d.result?.chars ?? resText.length,
+          resultTruncated: Boolean(d.result?.truncated),
+          structuredResultText: structText,
+          structuredResultChars: d.structuredResult?.chars ?? structText.length,
+          structuredResultTruncated: Boolean(d.structuredResult?.truncated),
+          ...(d.dispatch?.actor ? { dispatchActor: d.dispatch.actor } : {}),
+          ...(d.cancellation ? { cancellation: d.cancellation as unknown as Record<string, unknown> } : {}),
+        });
+      }
+      cb.renderOpenModule("chat");
+    } catch (err) {
+      if (isCancelled(err)) {
+        if (myEpoch === epoch && state.chat.traceSpanDetails[spanId] === loadingEntry) {
+          delete state.chat.traceSpanDetails[spanId];
+        }
+        return;
+      }
+      if (myEpoch === epoch && state.chat.traceSpanDetails[spanId] === loadingEntry) {
+        state.chat.traceSpanDetails[spanId] = {
+          kind,
+          status: "error",
+          error: err instanceof Error ? err.message : "加载详情失败",
+        };
+        cb.renderOpenModule("chat");
+      }
+    } finally {
+      if (activeTraceDetailEntry === loadingEntry) {
+        activeTraceDetailSpanId = null;
+        activeTraceDetailEntry = null;
+      }
     }
   };
 
@@ -2200,6 +2373,9 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     dirtyTopics.clear();
     inFlightModuleLoad.clear();
     inFlightOptimisticIds.clear();
+    traceSpanDetailOrder.length = 0;
+    activeTraceDetailSpanId = null;
+    activeTraceDetailEntry = null;
     for (const url of blobUrls.values()) URL.revokeObjectURL(url);
     blobUrls.clear();
     mcpRawRows = [];
@@ -2337,6 +2513,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         state.chat._followBottom = true;
       }
       state.chat.activeThread = tKey;
+      state.chat.traceDetailExpanded = false;
       try {
         await loadChat(tKey);
         cb.syncHudAndTopology();
@@ -2532,6 +2709,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         }
         state.chat.subagentHistories[id] = entries;
         state.chat.historyOpen = false;
+        state.chat.traceDetailExpanded = false;
         state.chat.viewingSubagentId = id;
         cb.renderOpenModule("chat");
       } catch (err) {
@@ -2557,12 +2735,21 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     async openTurnTrace(turnId: string, threadKey = state.chat.activeThread || "owner") {
       const tKey = threadKey || "owner";
       try {
+        state.chat.traceDetailExpanded = false;
+        state.chat.traceDetailContextLimit = 24;
         await loadTurnTrace(turnId, tKey);
         cb.renderOpenModule("chat");
+        const loaded = state.chat.turnTraces[turnId];
+        const sel = loaded?.spans.find((s) => s.id === state.chat.selectedSpanId) ?? loaded?.spans[0] ?? null;
+        if (sel && (sel.kind === "model" || sel.kind === "tool")) {
+          void loadTraceSpanDetail(sel.id, sel.kind);
+        }
       } catch (err) {
         notifyError(err);
       }
     },
+
+    loadTraceSpanDetail,
 
     async downloadChatAsset(scope: string, id: string, name: string) {
       await adminDownload(`/media/assets/${encodeURIComponent(scope)}/${encodeURIComponent(id)}`, name).catch(notifyError);

@@ -435,9 +435,32 @@ test('跨通道消息贴底与上翻发消息回底、子任务历史检视、�
       return Boolean(mainRect && drawerRect && sendBtn && mainRect.right <= drawerRect.left && (hit === sendBtn || sendBtn.contains(hit)));
     }), true);
     const allNodes = await browser.locator('#trace-tree .execution-node').count();
+    assert.ok(allNodes > 1);
+
+    const modelSpanBtn = browser.locator('#trace-tree .execution-node').filter({ hasText: 'LLM' }).first();
+    await expect(modelSpanBtn).toBeVisible();
+    await modelSpanBtn.click();
+    await expect(browser.locator('.trace-detail-pane')).toContainText('展开大页查看详情');
+    await browser.locator('#trace-expand-open').click();
+    await expect(browser.locator('#trace-full-inspector')).toBeVisible();
+    await expect(browser.locator('#trace-full-inspector')).toContainText('System Prompt');
+    await expect(browser.locator('#trace-full-inspector')).toContainText('模型输出');
+
+    const toolSpanId = await browser.evaluate(() => {
+      const uuidRe = /^[0-9a-f-]{36}$/;
+      const nodes = [...document.querySelectorAll<HTMLElement>('#trace-full-inspector #trace-tree [data-trace-node]')];
+      const hit = nodes.find((el) => el.textContent?.includes('TOOL') && uuidRe.test(el.dataset.traceNode || ''));
+      return hit?.dataset.traceNode || null;
+    });
+    assert.ok(toolSpanId);
+    await browser.locator(`#trace-full-inspector [data-trace-node="${toolSpanId}"]`).click();
+    await expect(browser.locator('#trace-full-inspector')).toContainText('返回结果');
+    await browser.keyboard.press('Escape');
+    await expect(browser.locator('#trace-full-inspector')).toHaveCount(0);
+    await expect(browser.locator('.chat-trace-drawer')).toBeVisible();
+
     await browser.locator('#trace-issues').click();
     await expect(browser.locator('#trace-tree .execution-node')).toHaveCount(1);
-    assert.ok(allNodes > 1);
     await browser.locator('[data-trace-node="tool-unk"]').click();
     await expect(browser.locator('.trace-detail-pane')).toContainText('mayHaveSideEffects');
     await browser.locator('#chat-reset').click();

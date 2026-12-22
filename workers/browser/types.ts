@@ -49,7 +49,23 @@ export interface RequestsPage { requests: RequestRecord[]; next?: number }
 export interface ContextSnapshot { system: TextPart; messages: (MessagePart & { role: string; toolName?: string; toolCallId?: string; isError?: boolean })[]; tools: (TextPart & { name: string })[]; messageCount: number; toolCount: number; omittedMessages: number; truncated: boolean; chars: { system: number; messages: number; tools: number } }
 export interface RequestToolSummary { id: string; callId: string; parentCallId?: string; name: string; status: string; detailAvailable?: boolean }
 export interface RequestDetail { request: RequestRecord; detailAvailable: boolean; bodyDeferred?: boolean; responseAvailable?: boolean; context?: ContextSnapshot; response?: MessagePart; tools?: RequestToolSummary[] }
-export interface ToolDetail { id: string; name: string; status: string; startedAt: number; endedAt?: number | null; arguments?: TextPart; result?: TextPart; structuredResult?: TextPart; detailAvailable?: boolean }
+export interface ToolDetail {
+  id: string;
+  name: string;
+  status: string;
+  thread?: string;
+  actor?: string;
+  callId?: string;
+  parentCallId?: string;
+  dispatch?: { actor: string; inputId: string };
+  cancellation?: ToolCancellationInfo;
+  startedAt: number;
+  endedAt?: number | null;
+  arguments?: TextPart;
+  result?: TextPart;
+  structuredResult?: TextPart;
+  detailAvailable?: boolean;
+}
 export interface Usage {
   summary: { inputTokens: number; outputTokens: number; requests: number; failed: number; running: number; measured: number; cacheRead: number; cacheInputTokens: number; cacheMeasured: number; avgDuration: number | null; reasoningTokens?: number; costUsd?: number | null; costMeasured?: number; avgTtft?: number | null; avgFirstEvent?: number | null; durationP50?: number | null; durationP95?: number | null; doneCount?: number };
   series: { inputTokens: number; outputTokens: number; at: number }[]; models: { inputTokens: number; outputTokens: number; model: string; requests: number; costUsd?: number | null; costMeasured?: number; reasoningTokens?: number }[];
