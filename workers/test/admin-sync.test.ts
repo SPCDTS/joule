@@ -1118,6 +1118,7 @@ describe("admin d7-sync and api session state machine", () => {
     state.chat.historyByThread.owner = {
       entries: [{ id: 1, kind: "pi.user", reset: false, messages: [{ role: "user", text: "旧缓存" }] }],
     };
+    state.chat.viewingSubagentId = "sub-1";
     state.chat.activeTraceTurnId = "turn:old";
     state.chat.selectedSpanId = "span-1";
     state.chat.traceDetailExpanded = true;
@@ -1132,6 +1133,7 @@ describe("admin d7-sync and api session state machine", () => {
       atMs: resetAt,
     });
     expect(state.chat.historyByThread.owner).toBeUndefined();
+    expect(state.chat.viewingSubagentId).toBeNull();
     expect(state.chat.activeTraceTurnId).toBeNull();
     expect(state.chat.selectedSpanId).toBeNull();
     expect(state.chat.traceDetailExpanded).toBe(false);

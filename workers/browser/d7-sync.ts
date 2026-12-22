@@ -2688,6 +2688,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         abortChannel("chatThread");
         delete state.chat.historyByThread[tKey];
         if (tKey === (state.chat.activeThread || "owner")) {
+          state.chat.viewingSubagentId = null;
           state.chat.activeTraceTurnId = null;
           state.chat.selectedSpanId = null;
           state.chat.traceDetailExpanded = false;

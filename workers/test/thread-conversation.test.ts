@@ -165,6 +165,11 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
     const t = thread("owner");
     expect(await t.submit(input(1, "归档前内容", 10000001))).toEqual({ status: "done" });
 
+    const preResetSec = Math.floor(Date.now() / 1000);
+    await runInDurableObject(t, (_i, s) => {
+      s.storage.sql.exec("INSERT INTO messages (scope, message_id, time, user_id, nickname, is_self, text) VALUES ('private:10000001', 'unlinked-pre-reset', ?, '10000000', 'Joule', 1, '同秒归档前无关联')", preResetSec);
+    });
+
     const cancelSpy = vi.spyOn(BridgeDO.prototype, "cancelQueued").mockResolvedValue({ cancelled: 0 });
     const resetRes = await t.resetSession("owner", "req-1", "阶段归档");
     expect(resetRes).toEqual({ status: "reset", generation: 1 });
@@ -173,6 +178,13 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
     const archivedView = await t.chatView("owner");
     expect(archivedView.messages).toEqual([]);
     expect(archivedView.lastReset).toMatchObject({ label: "阶段归档", generation: 1, at: expect.any(Number) });
+
+    await runInDurableObject(t, (_i, s) => {
+      s.storage.sql.exec("INSERT INTO messages (scope, message_id, time, user_id, nickname, is_self, text) VALUES ('private:10000001', 'unlinked-post-reset', ?, '10000000', 'Joule', 1, '同秒归档后回显')", Math.floor(archivedView.lastReset!.at / 1000));
+    });
+    const sameSecView = await t.chatView("owner");
+    expect(sameSecView.messages.some(m => m.text === "同秒归档后回显")).toBe(true);
+    expect(sameSecView.messages.some(m => m.text === "同秒归档前无关联")).toBe(false);
 
     // Idempotent same requestId, conflict on different label
     expect(await t.resetSession("owner", "req-1", "阶段归档")).toEqual({ status: "reset", generation: 1 });

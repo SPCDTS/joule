@@ -142,6 +142,7 @@ export class ThreadDO extends DurableObject<Env> {
       if (subWsCols.size > 0 && !subWsCols.has("reclaim_phase")) await tx.exec("ALTER TABLE subagent_workspaces ADD COLUMN reclaim_phase TEXT DEFAULT 'none'");
       for (const [n, d] of [["turn_id", "TEXT"], ["delivery_id", "TEXT"], ["input_id", "TEXT"]] as const) if (!outCols.has(n)) await tx.exec(`ALTER TABLE outbox ADD COLUMN ${n} ${d}`);
       if (!(await cols("web_outputs")).has("assets_json")) await tx.exec("ALTER TABLE web_outputs ADD COLUMN assets_json TEXT NOT NULL DEFAULT '[]'");
+      if (!(await cols("session_resets")).has("message_id_floor")) await tx.exec("ALTER TABLE session_resets ADD COLUMN message_id_floor INTEGER");
       await tx.exec(`CREATE UNIQUE INDEX IF NOT EXISTS outbox_delivery ON outbox(delivery_id); CREATE INDEX IF NOT EXISTS outgoing_intents_input ON outgoing_intents(input_id); CREATE INDEX IF NOT EXISTS inbound_turn ON inbound(turn_id); CREATE INDEX IF NOT EXISTS outbox_turn ON outbox(turn_id); CREATE INDEX IF NOT EXISTS inbound_platform ON inbound(platform_message_id,user_id,chat_kind,chat_id); CREATE INDEX IF NOT EXISTS outbox_message ON outbox(message_id); CREATE INDEX IF NOT EXISTS events_kind_at ON events(kind, at DESC); CREATE INDEX IF NOT EXISTS inbound_status_channel ON inbound(status, reply_channel); CREATE INDEX IF NOT EXISTS inbound_web_recent ON inbound(received_at DESC, message_id DESC) WHERE reply_channel='web' AND kind='message'; CREATE INDEX IF NOT EXISTS web_outputs_at ON web_outputs(at DESC, id DESC);`);
       await dropLegacyProjections(tx);
       await tx.run("UPDATE subagents SET revoked=1 WHERE revoked=0 AND COALESCE(json_extract(origin_json,'$.sourceInputId'),'')=''");
@@ -876,7 +877,11 @@ export class ThreadDO extends DurableObject<Env> {
       await this.env.BRIDGE.getByName("napcat").cancelQueued({ thread, generation: gen });
       await Promise.all((await this.subagents.list()).filter(i => i.status === "running").map(i => this.subagents.cancel(i.id)));
       await Promise.all([this.cancelPrewarms(), this.ctx.storage.delete(ACTIVE_WORKSPACE_KEY)]);
-      await this.database.transaction(async tx => { await tx.run("INSERT INTO session_resets VALUES (?,?,?,?,'pending')", requestId, gen + 1, normalized, Date.now()); await tx.run("UPDATE session_state SET generation=? WHERE id=1", gen + 1); });
+      await this.database.transaction(async tx => {
+        const msgFloor = (await tx.get<{ id: number }>("SELECT COALESCE(MAX(id), 0) AS id FROM messages"))?.id ?? 0;
+        await tx.run("INSERT INTO session_resets (request_id, generation, label, at, status, message_id_floor) VALUES (?,?,?,?,'pending',?)", requestId, gen + 1, normalized, Date.now(), msgFloor);
+        await tx.run("UPDATE session_state SET generation=? WHERE id=1", gen + 1);
+      });
       await this.recoverSessionReset(runtime.root); await this.audit("session_reset", { requestId, generation: gen + 1 });
       notifyAdmin(this.env, this.ctx, { topics: ["chat", "subagents"], thread, actor: "thread" });
       return { status: "reset", generation: gen + 1 };
