@@ -407,11 +407,16 @@ test('跨通道消息贴底与上翻发消息回底、子任务历史检视、�
     assert.deepEqual(await browser.evaluate(() => {
       const reportCard = document.querySelector('.chat-msg.chat-card-subagent');
       const reportTurn = reportCard?.closest('.chat-turn');
+      const assistantCard = reportTurn?.querySelector('.chat-msg.is-assistant');
+      const reportRect = reportCard?.getBoundingClientRect();
+      const assistantRect = assistantCard?.getBoundingClientRect();
       return {
         isSystem: Boolean(reportCard?.classList.contains('is-system') && !reportCard.classList.contains('is-user')),
+        isRight: Boolean(reportCard?.classList.contains('is-right')),
+        rightOfAssistant: Boolean(reportRect && assistantRect && reportRect.left > assistantRect.left),
         nodes: reportTurn ? [...reportTurn.querySelectorAll('.chat-turn-node')].map(n => n.textContent?.trim()) : [],
       };
-    }), { isSystem: true, nodes: ['01', '02'] });
+    }), { isSystem: true, isRight: true, rightOfAssistant: true, nodes: ['01', '02'] });
 
     await browser.locator('#chat-sub-pop > summary').click();
     assert.equal(await browser.evaluate(() => Boolean(document.getElementById('chat-sub-pop')?.hasAttribute('open'))), true);
@@ -562,14 +567,33 @@ test('跨通道消息贴底与上翻发消息回底、子任务历史检视、�
     await expect(browser.locator('#chat-history-panel')).toContainText('第二页归档记录');
     await browser.locator('#chat-history-close').click();
 
-    let compactMode: 'real' | 'compacting' | 'switch' | 'active' = 'compacting';
+    let compactMode: 'real' | 'compacting' | 'switch' | 'active' | 'archived' = 'compacting';
     await browser.route('**/admin/threads/owner/chat*', async route => {
       if (route.request.method !== 'GET' || compactMode === 'real') return route.continue();
+      if (compactMode === 'archived') {
+        return route.fulfill({
+          status: 200,
+          json: {
+            messages: [],
+            revision: 9,
+            delta: false,
+            active: 0,
+            compacting: false,
+            switchCompacting: false,
+            lastReset: { label: '手动归档 17:45', at: Date.now(), generation: 9 },
+          },
+        });
+      }
       const res = await route.fetch(), raw: unknown = await res.json(), base = isRecord(raw) ? raw : {};
       const patch = compactMode === 'compacting' ? { compacting: true, switchCompacting: false, active: 0 }
         : compactMode === 'switch' ? { compacting: true, switchCompacting: true, active: 1 }
           : { compacting: false, switchCompacting: false, active: 1 };
       await route.fulfill({ status: 200, json: { ...base, ...patch } });
+    });
+    await browser.route('**/admin/threads/owner/reset', async route => {
+      if (route.request.method !== 'POST') return route.continue();
+      compactMode = 'archived';
+      await route.fulfill({ status: 200, json: { status: 'reset', generation: 9 } });
     });
     await browser.route('**/admin/threads/owner/progress*', async route => {
       if (compactMode !== 'active') return route.continue();
@@ -594,6 +618,14 @@ test('跨通道消息贴底与上翻发消息回底、子任务历史检视、�
     await expect(browser.locator('.chat-step-summary').first()).toHaveText('1/2 步骤');
     await expect(browser.locator('.chat-steps').first()).toContainText('检索日志');
     await expect(browser.locator('.chat-steps').first()).toContainText('汇总诊断');
+    await browser.locator('#chat-reset').click();
+    await expect(browser.locator('#chat-reset')).toHaveText('确认清空');
+    await browser.locator('#chat-reset').click();
+    await expect(browser.locator('.chat-archived-plate')).toContainText('会话已归档');
+    await expect(browser.locator('#chat-open-archive')).toBeVisible();
+    await browser.locator('#chat-open-archive').click();
+    await expect(browser.locator('#chat-history-panel')).toBeVisible();
+    await browser.locator('#chat-history-close').click();
     compactMode = 'real';
 
     let sawErrorFilter = false;

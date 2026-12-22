@@ -34,15 +34,18 @@ import {
   type ModCtx,
 } from "./shared";
 
-type SourceIconKind = "github" | "mail" | "subagent" | "schedule" | "seal" | "agent" | "qq" | "web";
+type SourceIconKind = "github" | "gmail" | "outlook" | "mail" | "subagent" | "schedule" | "seal" | "agent" | "qq" | "web";
 
 type StreamBlock = { kind: "turn"; turnId: string } | { kind: "message"; msg: ChatMessageItem };
 
 interface CardPresentation {
   roleClasses: "is-user user" | "is-assistant assistant" | "is-system system";
+  side: "left" | "right";
   variantClass:
     | ""
     | "chat-card-github"
+    | "chat-card-gmail"
+    | "chat-card-outlook"
     | "chat-card-mail"
     | "chat-card-subagent"
     | "chat-card-schedule"
@@ -51,7 +54,7 @@ interface CardPresentation {
     | "chat-card-agent";
   iconKind: SourceIconKind;
   badgeText: string;
-  badgeTone: "is-qq" | "is-web" | "is-mail" | "is-github" | "is-system";
+  badgeTone: "is-qq" | "is-web" | "is-mail" | "is-gmail" | "is-outlook" | "is-github" | "is-system";
   authorLabel: string;
   subLabel: string;
 }
@@ -127,7 +130,13 @@ function shortId(id: string, len = 10): string {
 function renderSourceIcon(kind: SourceIconKind): string {
   switch (kind) {
     case "github":
-      return `<svg class="chat-src-icon" width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 1.2a6.8 6.8 0 0 0-2.15 13.25c.34.06.46-.15.46-.33v-1.16c-1.89.41-2.29-.91-2.29-.91-.31-.78-.75-.99-.75-.99-.62-.42.05-.41.05-.41.68.05 1.04.7 1.04.7.6 1.04 1.59.74 1.98.56.06-.44.24-.74.43-.91-1.51-.17-3.1-.75-3.1-3.36 0-.74.26-1.35.7-1.83-.07-.17-.3-.86.07-1.8 0 0 .57-.18 1.87.7a6.5 6.5 0 0 1 3.4 0c1.3-.88 1.87-.7 1.87-.7.37.94.14 1.63.07 1.8.44.48.7 1.09.7 1.83 0 2.62-1.59 3.19-3.11 3.36.25.21.46.63.46 1.27v1.88c0 .18.12.4.47.33A6.8 6.8 0 0 0 8 1.2Z"/></svg>`;
+      return `<svg class="chat-src-icon is-brand" width="15" height="15" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="7.4" fill="#21262D" stroke="#30363D" stroke-width="1"/><path fill="#F0F6FC" d="M8 2.3a5.7 5.7 0 0 0-1.8 11.1c.28.05.39-.12.39-.27v-.98c-1.58.34-1.92-.76-1.92-.76-.26-.66-.63-.83-.63-.83-.52-.35.04-.35.04-.35.57.04.87.59.87.59.51.87 1.33.62 1.66.47.05-.37.2-.62.36-.76-1.26-.14-2.59-.63-2.59-2.81 0-.62.22-1.13.59-1.53-.06-.14-.26-.72.06-1.51 0 0 .48-.15 1.56.59a5.4 5.4 0 0 1 2.85 0c1.09-.74 1.56-.59 1.56-.59.31.79.11 1.37.06 1.51.37.4.59.91.59 1.53 0 2.19-1.33 2.67-2.6 2.81.2.18.39.53.39 1.07v1.58c0 .15.1.33.39.27A5.7 5.7 0 0 0 8 2.3Z"/></svg>`;
+    case "gmail":
+      return `<svg class="chat-src-icon is-brand" width="16" height="14" viewBox="0 0 24 18" aria-hidden="true"><path fill="#4285F4" d="M2 18h3.5V8.7L0 4.6V16a2 2 0 0 0 2 2Z"/><path fill="#34A853" d="M18.5 18H22a2 2 0 0 0 2-2V4.6l-5.5 4.1V18Z"/><path fill="#FBBC04" d="M18.5 2v6.7L24 4.6V2.5a2.5 2.5 0 0 0-4-2L18.5 2Z"/><path fill="#EA4335" d="M5.5 8.7V2L12 6.9 18.5 2v6.7L12 13.6 5.5 8.7Z"/><path fill="#C5221F" d="M0 2.5v2.1l5.5 4.1V2L4 .5a2.5 2.5 0 0 0-4 2Z"/></svg>`;
+    case "outlook":
+      return `<svg class="chat-src-icon is-brand" width="16" height="15" viewBox="0 0 24 22" aria-hidden="true"><rect x="8.5" y="2" width="14.5" height="17" rx="2" fill="#0364B8"/><path fill="#28A8EA" d="M23 11.2 15.8 15.8 8.5 11.2V17a2 2 0 0 0 2 2H21a2 2 0 0 0 2-2v-5.8Z"/><path fill="#50D9FF" d="M21 2H10.5a2 2 0 0 0-2 2v1.2l7.3 4.6L23 5.2V4a2 2 0 0 0-2-2Z"/><path fill="#1490DF" d="M8.5 5.2v6l7.3 4.6L23 11.2v-6l-7.2 4.6-7.3-4.6Z"/><rect x="1" y="4.5" width="12.5" height="12.5" rx="2.2" fill="#0364B8" stroke="#50D9FF" stroke-opacity="0.35" stroke-width="0.8"/><circle cx="7.25" cy="10.75" r="3.4" fill="none" stroke="#FFFFFF" stroke-width="1.9"/></svg>`;
+    case "qq":
+      return `<svg class="chat-src-icon is-brand" width="15" height="16" viewBox="0 0 24 26" aria-hidden="true"><ellipse cx="12" cy="14" rx="7.6" ry="8.4" fill="#1F2937"/><ellipse cx="12" cy="16.4" rx="5.1" ry="5.5" fill="#F8FAFC"/><circle cx="9.2" cy="9.4" r="1.45" fill="#F8FAFC"/><circle cx="14.8" cy="9.4" r="1.45" fill="#F8FAFC"/><circle cx="9.5" cy="9.4" r="0.7" fill="#0F172A"/><circle cx="14.5" cy="9.4" r="0.7" fill="#0F172A"/><path fill="#FFAE00" d="M8.3 11.9c2.2-1.1 5.2-1.1 7.4 0-1.1 1.6-2.4 2.2-3.7 2.2s-2.6-.6-3.7-2.2Z"/><path fill="#EB1923" d="M4.6 13.7c2.4 1.6 12.4 1.6 14.8 0l-.5 2.4c-2.5 1.3-11.3 1.3-13.8 0l-.5-2.4Z"/><path fill="#EB1923" d="M8 15.8h2.6l-.8 4.4-1.8-.9V15.8Z"/><ellipse cx="8.5" cy="23.2" rx="3.1" ry="1.5" fill="#FFAE00"/><ellipse cx="15.5" cy="23.2" rx="3.1" ry="1.5" fill="#FFAE00"/></svg>`;
     case "mail":
       return `<svg class="chat-src-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round" aria-hidden="true"><rect x="1.8" y="3.3" width="12.4" height="9.4" rx="1.2"/><path d="M2.3 4.2 8 8.6l5.7-4.4"/></svg>`;
     case "subagent":
@@ -138,8 +147,6 @@ function renderSourceIcon(kind: SourceIconKind): string {
       return `<svg class="chat-src-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round" aria-hidden="true"><path d="M8 1.6 13.4 3.8v4.3c0 3.2-2.2 5.4-5.4 6.4-3.2-1-5.4-3.2-5.4-6.4V3.8L8 1.6Z"/><path d="m5.6 8.1 1.7 1.7 3.2-3.3"/></svg>`;
     case "agent":
       return `<svg class="chat-src-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 5.4h10.5l-2.4-2.3M13.5 10.6H3l2.4 2.3"/></svg>`;
-    case "qq":
-      return `<svg class="chat-src-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round" aria-hidden="true"><path d="M2.2 3.2h11.6v8H6.4l-3.2 2.4v-2.4h-1V3.2Z"/><path d="M5.4 7.2h.01M8 7.2h.01M10.6 7.2h.01" stroke-width="1.9" stroke-linecap="round"/></svg>`;
     case "web": {
       return `<svg class="chat-src-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1.8" y="2.6" width="12.4" height="10.8" rx="1.2"/><path d="m4.4 6 2.4 2-2.4 2M8.4 10.2h3"/></svg>`;
     }
@@ -156,8 +163,33 @@ function resolveCardPresentation(m: ChatMessageItem, card: ParsedChatCard): Card
       const srcLower = card.batch.source.toLowerCase();
       const isGh = srcLower === "github";
       if (card.batch.isMail) {
+        if (srcLower === "gmail") {
+          return {
+            roleClasses: "is-system system",
+            side: "right",
+            variantClass: "chat-card-gmail",
+            iconKind: "gmail",
+            badgeText: "GMAIL",
+            badgeTone: "is-gmail",
+            authorLabel: "Gmail 邮件批次",
+            subLabel: "",
+          };
+        }
+        if (srcLower === "outlook") {
+          return {
+            roleClasses: "is-system system",
+            side: "right",
+            variantClass: "chat-card-outlook",
+            iconKind: "outlook",
+            badgeText: "OUTLOOK",
+            badgeTone: "is-outlook",
+            authorLabel: "Outlook 邮件批次",
+            subLabel: "",
+          };
+        }
         return {
           roleClasses: "is-system system",
+          side: "right",
           variantClass: "chat-card-mail",
           iconKind: "mail",
           badgeText: "MAIL",
@@ -168,6 +200,7 @@ function resolveCardPresentation(m: ChatMessageItem, card: ParsedChatCard): Card
       }
       return {
         roleClasses: "is-system system",
+        side: "right",
         variantClass: "chat-card-github",
         iconKind: isGh ? "github" : "seal",
         badgeText: isGh ? "GITHUB" : "EVENT",
@@ -178,20 +211,45 @@ function resolveCardPresentation(m: ChatMessageItem, card: ParsedChatCard): Card
     }
     case "inbound_mail": {
       const srcLower = String(m.source || "mail").toLowerCase();
-      const channelSub = srcLower === "outlook" ? "Outlook" : srcLower === "gmail" ? "Gmail" : "Joule 邮箱";
+      if (srcLower === "gmail") {
+        return {
+          roleClasses: "is-system system",
+          side: "right",
+          variantClass: "chat-card-gmail",
+          iconKind: "gmail",
+          badgeText: "GMAIL",
+          badgeTone: "is-gmail",
+          authorLabel: card.sender || m.name || "外部来信",
+          subLabel: "Gmail",
+        };
+      }
+      if (srcLower === "outlook") {
+        return {
+          roleClasses: "is-system system",
+          side: "right",
+          variantClass: "chat-card-outlook",
+          iconKind: "outlook",
+          badgeText: "OUTLOOK",
+          badgeTone: "is-outlook",
+          authorLabel: card.sender || m.name || "外部来信",
+          subLabel: "Outlook",
+        };
+      }
       return {
         roleClasses: "is-system system",
+        side: "right",
         variantClass: "chat-card-mail",
         iconKind: "mail",
         badgeText: "MAIL",
         badgeTone: "is-mail",
         authorLabel: card.sender || m.name || "外部来信",
-        subLabel: channelSub,
+        subLabel: "Joule 邮箱",
       };
     }
     case "subagent_report":
       return {
         roleClasses: "is-system system",
+        side: "right",
         variantClass: "chat-card-subagent",
         iconKind: "subagent",
         badgeText: "SUBAGENT",
@@ -202,6 +260,7 @@ function resolveCardPresentation(m: ChatMessageItem, card: ParsedChatCard): Card
     case "schedule":
       return {
         roleClasses: "is-system system",
+        side: "right",
         variantClass: "chat-card-schedule",
         iconKind: "schedule",
         badgeText: "CRON",
@@ -212,6 +271,7 @@ function resolveCardPresentation(m: ChatMessageItem, card: ParsedChatCard): Card
     case "commitment":
       return {
         roleClasses: "is-system system",
+        side: "right",
         variantClass: "chat-card-commitment",
         iconKind: "seal",
         badgeText: "COMMIT",
@@ -222,6 +282,7 @@ function resolveCardPresentation(m: ChatMessageItem, card: ParsedChatCard): Card
     case "proposal":
       return {
         roleClasses: "is-system system",
+        side: "right",
         variantClass: "chat-card-proposal",
         iconKind: "seal",
         badgeText: "PROPOSAL",
@@ -232,6 +293,7 @@ function resolveCardPresentation(m: ChatMessageItem, card: ParsedChatCard): Card
     case "agent_comm":
       return {
         roleClasses: "is-system system",
+        side: card.direction === "in" ? "right" : "left",
         variantClass: "chat-card-agent",
         iconKind: "agent",
         badgeText: "AGENT",
@@ -245,6 +307,7 @@ function resolveCardPresentation(m: ChatMessageItem, card: ParsedChatCard): Card
       if (card.isSystem) {
         return {
           roleClasses: "is-system system",
+          side: m.role === "user" ? "right" : "left",
           variantClass: "",
           iconKind: "seal",
           badgeText: "SYSTEM",
@@ -256,6 +319,7 @@ function resolveCardPresentation(m: ChatMessageItem, card: ParsedChatCard): Card
       if (m.role === "user") {
         return {
           roleClasses: "is-user user",
+          side: "right",
           variantClass: "",
           iconKind: isQq ? "qq" : "web",
           badgeText: isQq ? "IM" : "WEB",
@@ -266,6 +330,7 @@ function resolveCardPresentation(m: ChatMessageItem, card: ParsedChatCard): Card
       }
       return {
         roleClasses: "is-assistant assistant",
+        side: "left",
         variantClass: "",
         iconKind: card.alertTag ? "seal" : isQq ? "qq" : "web",
         badgeText: isQq ? "IM" : "WEB",
@@ -289,14 +354,14 @@ function deriveTurnOriginChip(firstMsg: ChatMessageItem | undefined): { label: s
     case "event_batch": {
       const bSrc = card.batch.source.toLowerCase();
       if (bSrc === "github") return { label: "GITHUB", toneClass: "is-github" };
-      if (bSrc === "outlook") return { label: "OUTLOOK", toneClass: "is-mail" };
-      if (bSrc === "gmail") return { label: "GMAIL", toneClass: "is-mail" };
+      if (bSrc === "outlook") return { label: "OUTLOOK", toneClass: "is-outlook" };
+      if (bSrc === "gmail") return { label: "GMAIL", toneClass: "is-gmail" };
       if (card.batch.isMail) return { label: "MAIL", toneClass: "is-mail" };
       return { label: card.batch.source.toUpperCase() || "EVENT", toneClass: "is-system" };
     }
     case "inbound_mail":
-      if (normSrc === "outlook") return { label: "OUTLOOK", toneClass: "is-mail" };
-      if (normSrc === "gmail") return { label: "GMAIL", toneClass: "is-mail" };
+      if (normSrc === "outlook") return { label: "OUTLOOK", toneClass: "is-outlook" };
+      if (normSrc === "gmail") return { label: "GMAIL", toneClass: "is-gmail" };
       return { label: "MAIL", toneClass: "is-mail" };
     case "subagent_report":
       return { label: "子任务", toneClass: "is-subagent" };
@@ -311,7 +376,8 @@ function deriveTurnOriginChip(firstMsg: ChatMessageItem | undefined): { label: s
     case "standard":
       if (normSrc === "qq") return { label: "IM", toneClass: "is-qq" };
       if (normSrc === "github") return { label: "GITHUB", toneClass: "is-github" };
-      if (normSrc === "outlook") return { label: "OUTLOOK", toneClass: "is-mail" };
+      if (normSrc === "outlook") return { label: "OUTLOOK", toneClass: "is-outlook" };
+      if (normSrc === "gmail") return { label: "GMAIL", toneClass: "is-gmail" };
       if (normSrc === "schedule") return { label: "定时", toneClass: "is-schedule" };
       if (normSrc === "subagent") return { label: "子任务", toneClass: "is-subagent" };
       if (card.isSystem) return { label: normSrc.toUpperCase() || "SYSTEM", toneClass: "is-system" };
@@ -359,6 +425,14 @@ function renderStepCard(steps: readonly ChatStepItem[]): string {
     </details>`;
 }
 
+function githubActionTone(tag: string): string {
+  const t = tag.trim().toLowerCase();
+  if (t === "merged") return "is-merged";
+  if (t === "success" || t === "approved" || t === "opened" || t === "published" || t === "released") return "is-ok";
+  if (t === "failure" || t === "request changes" || t === "timed_out" || t === "closed") return "is-err";
+  return "";
+}
+
 function renderEventBatchItem(it: ParsedEventItem, isMail: boolean): string {
   if (isMail) {
     return `
@@ -386,7 +460,7 @@ function renderEventBatchItem(it: ParsedEventItem, isMail: boolean): string {
               ? `<span class="chat-mail-ref" title="${escapeHtml(it.ref)}">${escapeHtml(it.shortRef)}</span>`
               : ""
         }
-        ${it.actionTag ? `<span class="chat-event-action">${escapeHtml(it.actionTag)}</span>` : ""}
+        ${it.actionTag ? `<span class="chat-event-action ${githubActionTone(it.actionTag)}">${escapeHtml(it.actionTag)}</span>` : ""}
         ${it.actor ? `<span class="chat-event-actor">${escapeHtml(it.actor)}</span>` : ""}
         ${it.time ? `<span class="chat-event-time mono muted">${escapeHtml(it.time)}</span>` : ""}
       </div>
@@ -620,6 +694,8 @@ function renderMessageBubble(
     "chat-msg",
     "chat-message",
     pres.roleClasses,
+    pres.side === "right" && pres.roleClasses !== "is-user user" ? "is-right" : "",
+    pres.side === "left" && pres.roleClasses === "is-system system" ? "is-left" : "",
     pres.variantClass,
     isFocused ? "is-trace-focused" : "",
     isEntering ? "is-msg-entering" : "",
@@ -890,17 +966,35 @@ export function renderChat(el: HTMLElement, state: D7State, ctx: ModCtx): void {
       </div>`;
   } else {
     const isLoadFailed = Boolean(ch.loadFailedThreads?.[activeThread.key]);
+    const lastReset = ch.lastResetByThread?.[activeThread.key] ?? null;
+    const archiveDivider = lastReset
+      ? `<div class="chat-archive-divider">
+          <span class="chat-archive-divider-line" aria-hidden="true"></span>
+          <span class="chat-archive-divider-pill">
+            <span>已归档 · ${escapeHtml(lastReset.label)} · ${escapeHtml(lastReset.at)}</span>
+            <button type="button" class="chat-archive-divider-link" id="chat-open-archive">查看归档历史 →</button>
+          </span>
+          <span class="chat-archive-divider-line" aria-hidden="true"></span>
+        </div>`
+      : "";
     const streamContent = msgs.length
-      ? renderMessageStreamItems(msgs, ch.activeTraceTurnId, ch.turnRunning, enteringIds)
+      ? `${archiveDivider}${renderMessageStreamItems(msgs, ch.activeTraceTurnId, ch.turnRunning, enteringIds)}`
       : !isThreadLoaded
         ? isLoadFailed
           ? renderLoadErrorPlate()
           : renderLoadingSkeleton()
-        : emptyPlateHTML(
-            "CHAT_STANDBY",
-            "暂无对话消息",
-            isOwnerThread ? "发送消息给 Joule，或等待新消息" : "外部会话只读预览",
-          );
+        : lastReset
+          ? `<div class="hw-empty-plate chat-archived-plate">
+              <span class="hw-empty-code">SESSION_ARCHIVED</span>
+              <span class="hw-empty-title">会话已归档，当前上下文已清空</span>
+              <span class="hw-empty-meta">${escapeHtml(lastReset.label)} · ${escapeHtml(lastReset.at)} · 归档前记录保留在「归档历史」</span>
+              <button type="button" class="px-btn sm accent" id="chat-open-archive">查看归档历史</button>
+            </div>`
+          : emptyPlateHTML(
+              "CHAT_STANDBY",
+              "暂无对话消息",
+              isOwnerThread ? "发送消息给 Joule，或等待新消息" : "外部会话只读预览",
+            );
     const composeClasses = [
       "stage-joule-form",
       "chat-compose",
@@ -1023,6 +1117,13 @@ export function renderChat(el: HTMLElement, state: D7State, ctx: ModCtx): void {
     ch._scrollToBottom = true;
     ch._followBottom = true;
     ctx.refresh();
+  });
+  el.querySelector("#chat-open-archive")?.addEventListener("click", () => {
+    closeSubagentMenu(el);
+    ch.historyOpen = true;
+    ch.viewingSubagentId = null;
+    ch.traceDetailExpanded = false;
+    void ctx.sync.loadThreadHistory(activeThread.key, false);
   });
   el.querySelector("#chat-history-older")?.addEventListener("click", () => {
     void ctx.sync.loadThreadHistory(activeThread.key, true);

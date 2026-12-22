@@ -108,6 +108,13 @@ export interface SubagentHistoryEntry {
   text?: string;
 }
 
+export interface ChatLastResetItem {
+  label: string;
+  at: string;
+  atMs: number;
+  generation: number;
+}
+
 export interface ArchivedHistoryEntry {
   id: number;
   kind: string;
@@ -631,6 +638,7 @@ export interface D7State {
     drafts: Record<string, string>;
     threads: ChatThreadItem[];
     messagesByThread: Record<string, ChatMessageItem[]>;
+    lastResetByThread: Record<string, ChatLastResetItem | null>;
     historyByThread: Record<string, { entries: ArchivedHistoryEntry[]; next?: string }>;
     subagentHistories: Record<string, SubagentHistoryEntry[]>;
     turnTraces: Record<string, TurnTraceItem>;
@@ -1040,6 +1048,7 @@ export function createInitialState(): D7State {
         },
       ],
       messagesByThread: { owner: [] },
+      lastResetByThread: {},
       historyByThread: {},
       subagentHistories: {},
       turnTraces: {},

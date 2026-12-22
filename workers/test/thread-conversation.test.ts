@@ -170,6 +170,10 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
     expect(resetRes).toEqual({ status: "reset", generation: 1 });
     expect(cancelSpy).toHaveBeenCalledWith({ thread: "owner", generation: 0 });
 
+    const archivedView = await t.chatView("owner");
+    expect(archivedView.messages).toEqual([]);
+    expect(archivedView.lastReset).toMatchObject({ label: "阶段归档", generation: 1, at: expect.any(Number) });
+
     // Idempotent same requestId, conflict on different label
     expect(await t.resetSession("owner", "req-1", "阶段归档")).toEqual({ status: "reset", generation: 1 });
     expect(await t.resetSession("owner", "req-1", "改名冲突")).toEqual({ error: "request_conflict" });
@@ -193,6 +197,10 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
     expect(await t.submit(input(2, "新会话消息", 10000001))).toEqual({ status: "done" });
     const genRows = await rows<{ session_generation: number }>("owner", "SELECT session_generation FROM inbound ORDER BY rowid");
     expect(genRows.map(r => r.session_generation)).toEqual([0, 2]);
+    const postResetView = await t.chatView("owner");
+    expect(postResetView.lastReset).toMatchObject({ label: "管理台归档", generation: 2 });
+    expect(postResetView.messages.some(m => m.text.includes("新会话消息"))).toBe(true);
+    expect(postResetView.messages.some(m => m.text.includes("归档前内容"))).toBe(false);
 
     // replyGuard injects continuation prompt when model outputs bare text without send_message
     const sSnap = await (await admin("GET", "/admin/settings")).json<{ value: Record<string, unknown>; revision: string }>();

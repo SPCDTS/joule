@@ -1091,6 +1091,52 @@ describe("admin d7-sync and api session state machine", () => {
     expect(emptyLoaded.system).toBe("(未保留系统提示词快照)");
     expect(emptyLoaded.systemSections).toBeUndefined();
   });
+
+  it("resetChat 清空当前消息流、写入 lastResetByThread 并清理轨迹展开态与归档缓存", async () => {
+    const resetAt = Date.UTC(2026, 11, 22, 9, 0, 0);
+    const { state, sync } = setupHarness("chat", (key) => {
+      if (key === "POST /admin/threads/owner/reset") {
+        return Response.json({ status: "reset", generation: 3 });
+      }
+      if (key.startsWith("GET /admin/threads/owner/chat")) {
+        return Response.json({
+          messages: [],
+          revision: 3,
+          delta: false,
+          active: 0,
+          lastReset: { label: "手动归档 17:00", at: resetAt, generation: 3 },
+        });
+      }
+      if (key === "GET /admin/threads/owner/subagents") {
+        return Response.json([]);
+      }
+      return Response.json({ ok: true });
+    });
+    state.chat.messagesByThread.owner = [
+      { id: "m-old", source: "web", role: "user", at: "16:59", text: "归档前消息" },
+    ];
+    state.chat.historyByThread.owner = {
+      entries: [{ id: 1, kind: "pi.user", reset: false, messages: [{ role: "user", text: "旧缓存" }] }],
+    };
+    state.chat.activeTraceTurnId = "turn:old";
+    state.chat.selectedSpanId = "span-1";
+    state.chat.traceDetailExpanded = true;
+    state.chat.historyOpen = true;
+
+    await sync.resetChat("owner");
+
+    expect(state.chat.messagesByThread.owner).toEqual([]);
+    expect(state.chat.lastResetByThread.owner).toMatchObject({
+      label: "手动归档 17:00",
+      generation: 3,
+      atMs: resetAt,
+    });
+    expect(state.chat.historyByThread.owner).toBeUndefined();
+    expect(state.chat.activeTraceTurnId).toBeNull();
+    expect(state.chat.selectedSpanId).toBeNull();
+    expect(state.chat.traceDetailExpanded).toBe(false);
+    expect(state.chat.historyOpen).toBe(false);
+  });
 });
 
 describe("chat-cards parsers, prose formatter, and archive summarizer", () => {
