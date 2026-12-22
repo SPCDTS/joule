@@ -514,8 +514,16 @@ function renderFullModelBody(
           ? `<div class="trace-alert-box is-warn"><div class="trace-alert-title">详情快照不可用</div><div class="trace-alert-body">该请求的完整上下文快照已超过保留期或因空间上限被回收，当前仅保留统计元数据。</div></div>`
           : `
             <details class="px-fold trace-ctx-fold" id="trace-sys-fold-${escapeHtml(span.id)}" ${d.system ? "open" : ""}>
-              <summary><span>System Prompt</span><span class="mono muted">${fmtCount(d.systemChars)} 字符${d.systemTruncated ? " · 已截断" : ""}</span></summary>
-              ${d.system ? `<pre class="trace-code-block">${escapeHtml(d.system)}</pre>` : `<div class="muted trace-empty-note">未捕获 System Prompt</div>`}
+              <summary><span>System Prompt</span><span class="mono muted">${fmtCount(d.systemChars)} 字符${d.systemTruncated ? " · 快照已截断" : ""}</span></summary>
+              ${
+                d.system
+                  ? `<pre class="trace-code-block is-system">${escapeHtml(d.system)}</pre>${
+                      d.systemTruncated
+                        ? `<div class="trace-trunc-note">仅观测快照截断：当前保留 ${fmtCount(d.system.length)} / ${fmtCount(d.systemChars)} 字符，不影响实际发给模型的完整 System Prompt。</div>`
+                        : ""
+                    }`
+                  : `<div class="muted trace-empty-note">未捕获 System Prompt</div>`
+              }
             </details>
             ${
               totalCaptured > 0
