@@ -151,7 +151,7 @@ http://127.0.0.1:18281 {
 | `space_bash` | 在设备运行任意 Shell 命令（Linux/macOS `/bin/sh -c`，Windows `cmd.exe /C`），默认 30s、最长 50s | `timeout` 在 bridge/Worker 内强限 1–50s；超长命令请改用 `space_job` |
 | `space_job` | 后台长任务管理（`start`/`status`/`logs`/`cancel`/`list`） | **上游仅支持 Linux/macOS**（Windows 由上游拒绝）；已移除跨线程通知参数 `notify`/`wake` |
 | `space_write` | 原子写文本到指定绝对路径并自动创建父目录（底层走 `FilesystemService` 上传） | 单次 `content` UTF-8 ≤ 256 KiB |
-| `call_tool` | 透传 `service="driver"` 的完整桌面工具与参数（查询、截图、点击、键入、窗口控制等） | 返回的截图（PNG/JPEG/WebP/GIF）经魔数校验并自动存入当前会话媒体库，给出 `imageId`/`imageIds` |
+| `call_tool` | 透传 `service="driver"` 的完整桌面工具与参数（查询、截图、点击、键入、窗口控制等） | 返回的截图（PNG/JPEG/WebP/GIF）经魔数校验并自动写入当前会话临时对象存储（`r2://.tmp/...`），返回 `imagePath`/`imagePaths` |
 
 先在管理台核对设备在线状态，再进入「MCP → MCP」为 `cua` **重新点击「探测」并启用**所需工具。如果从仅开放目录或只读窗口的旧版本升级，未重新探测直接启用 `space_bash` 或完整 `call_tool` 会返回 `probe_required`。重新探测新契约后启用即可；管理员也可随时为 `call_tool` 或 `space_job` 开启「只读」限制，将已有授权收紧回只读模式（并自动使旧子任务快照失效）。普通 QQ 群聊、外部私聊、外部邮件与被动事件回合不可调用上述设备工具。
 
