@@ -3,14 +3,17 @@ import { Check } from "typebox/value";
 import type { DurableObjectSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import type { AdminCursor } from "./shared/pagination";
 import { digest } from "./mcp/config";
-import { canDeliverCrossScope, type PolicyPrincipal } from "./auth/policy";
+import { canDeliverCrossScope, canDeliverToOwnerDirect, type PolicyPrincipal } from "./auth/policy";
 import { markMessageRecalled, recordMessage } from "./context";
 import type { Env } from "./env";
 import type { AssetRef } from "./media/repository";
 import { ownerIds, scopeOf, type InboundInput, type Target } from "./policy";
 import { notifyAdmin } from "./requests/live-hub";
 import { logDiag } from "./shared/diagnostics";
-import { isInboundMail, isWeb, isWebAdmin, targetOf, type InboundRow } from "./thread/model";
+import { isInboundMail, isWeb, targetOf, type InboundRow } from "./thread/model";
+
+const isOwnerPrivateTarget = (env: Env, target: Target) =>
+  target.kind === "private" && ownerIds(env).includes(target.userId);
 
 const strict = { additionalProperties: false };
 const DeliverySourceSchema = Type.Object({ thread: Type.Literal("owner"), inputId: Type.String({ minLength: 1, maxLength: 200 }), generation: Type.Integer({ minimum: 0 }), scope: Type.String({ pattern: "^(owner|web:owner|(group|private):[1-9][0-9]{0,19})$" }) }, strict);
@@ -123,7 +126,10 @@ export class ThreadDeliveryHost {
         notifyAdmin(this.deps.env, this.deps.ctx, { topics: ["chat"], thread, actor: "thread" });
         return { status: "sent", message_id: outputId };
       }
-      if (input.kind !== "message" || !isWebAdmin(input)) return { status: "rejected", reason: "web_reply_only" };
+      const p = await this.deps.resolvePolicyPrincipal(input);
+      if (!p || !((p.admin && canDeliverCrossScope(p)) || (isOwnerPrivateTarget(this.deps.env, options.target) && canDeliverToOwnerDirect(p)))) {
+        return { status: "rejected", reason: "web_reply_only" };
+      }
     }
     const target = options.target ?? targetOf(input), id = thread + ":" + input.session_generation + ":" + outputId;
     const rawScope = scopeOf(targetOf(input)), source: DeliverySource = { thread: "owner", inputId: input.message_id, generation: input.session_generation, scope: isWeb(input) ? "owner" : rawScope };
@@ -143,11 +149,16 @@ export class ThreadDeliveryHost {
     if (!input || input.revoked || input.session_generation !== source.generation || isInboundMail(input)) return false;
     const expectedScope = isWeb(input) ? "owner" : scopeOf(targetOf(input));
     if (source.scope !== expectedScope && source.scope !== scopeOf(targetOf(input))) return false;
-    if (isWeb(input)) { const p = await this.deps.resolvePolicyPrincipal(input); return !!p?.admin && canDeliverCrossScope(p) && (p.owner || scopeOf(target) === source.scope); }
-    if (input.user_id === input.self_id) return false;
+    if (isWeb(input)) {
+      const p = await this.deps.resolvePolicyPrincipal(input);
+      if (!p) return false;
+      if (isOwnerPrivateTarget(this.deps.env, target)) return canDeliverToOwnerDirect(p);
+      return !!p.admin && canDeliverCrossScope(p) && (p.owner || scopeOf(target) === source.scope);
+    }
+    if (input.self_id && input.user_id === input.self_id) return false;
     if (scopeOf(target) === scopeOf(targetOf(input))) return true;
     const p = await this.deps.resolvePolicyPrincipal(input);
-    return !!p && canDeliverCrossScope(p);
+    return !!p && (canDeliverCrossScope(p) || (isOwnerPrivateTarget(this.deps.env, target) && canDeliverToOwnerDirect(p)));
   }
   async projectDelivery(receipt: Delivery): Promise<void> {
     const currentNs = await this.deps.namespace(); let crossTarget: { ns: string; message: InboundInput } | undefined; let sentInserted = false;

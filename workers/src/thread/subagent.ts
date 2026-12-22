@@ -371,7 +371,7 @@ export class ThreadSubagentRuntime {
   }
   async subagentListObjects(id: string, prefix?: string, limit?: number) { return (await this.subagentWorkspaceFiles(id)).listObjects(prefix, limit); }
   async subagentReportSource(input: InboundRow | undefined) {
-    if (input?.kind !== "subagent" || input.revoked || !input.turn_id || input.user_id === input.self_id || input.session_generation !== await this.deps.sessionGeneration()) return;
+    if (input?.kind !== "subagent" || input.revoked || !input.turn_id || (Boolean(input.self_id) && input.user_id === input.self_id) || input.session_generation !== await this.deps.sessionGeneration()) return;
     const sourceId = subagentIdOfReport(input.message_id), sourceAccess = sourceId ? await this.subagentAccess(sourceId, true) : undefined;
     if (!sourceId || !sourceAccess) return;
     const owner = isWebAdmin(input) ? this.deps.ctx.id.equals(this.deps.env.THREAD.idFromName("owner")) : ownerIds(this.deps.env).includes(input.user_id) || (input.user_id === "owner" && sourceAccess.authority.owner);

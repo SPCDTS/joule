@@ -1,7 +1,7 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { describe, expect, it, vi } from "vitest";
 import {
-  canDeliverCrossScope, canManageControlPlane, canOrchestrateSubagents,
+  canDeliverCrossScope, canDeliverToOwnerDirect, canManageControlPlane, canOrchestrateSubagents,
   canUseCoding, canUseMedia, canUseSkillRuntime, canUseSteps, isExternalIsolated, type PolicyPrincipal,
 } from "../src/auth/policy";
 import {
@@ -100,6 +100,13 @@ describe("QQ routing & PolicyPrincipal", () => {
     expect(canManageControlPlane(base)).toBe(true);
     expect(canManageControlPlane(cont)).toBe(false);
     expect(canManageControlPlane(auto)).toBe(false);
+    expect(canDeliverToOwnerDirect(base)).toBe(true);
+    expect(canDeliverToOwnerDirect(cont)).toBe(true);
+    expect(canDeliverToOwnerDirect(auto)).toBe(true);
+    expect(canDeliverToOwnerDirect({ ...auto, owner: false })).toBe(false);
+    expect(canDeliverToOwnerDirect(extQq)).toBe(false);
+    expect(canDeliverToOwnerDirect(extMail)).toBe(false);
+    expect(canDeliverToOwnerDirect(extEvent)).toBe(false);
     expect(canDeliverCrossScope(base)).toBe(true);
     expect(canDeliverCrossScope(auto)).toBe(true);
     expect(canDeliverCrossScope({ ...auto, owner: false })).toBe(false);
@@ -111,7 +118,9 @@ describe("QQ routing & PolicyPrincipal", () => {
     expect(canUseSteps(auto)).toBe(false);
     expect(canUseSteps(extQq)).toBe(false);
     expect(canUseMedia(cont, "media_recall")).toBe(true);
+    expect(canUseMedia(cont, "media_send")).toBe(true);
     expect(canUseMedia(auto, "media_send")).toBe(true);
+    expect(canUseMedia(auto, "media_send", normalizeToolPolicy({ autonomous: [], external: [] }))).toBe(false);
     expect(canUseMedia(extQq, "media_recall")).toBe(true);
     expect(canUseMedia(extQq, "media_send")).toBe(true);
     expect(canUseMedia(extMail, "media_recall")).toBe(false);
