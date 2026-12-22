@@ -500,13 +500,11 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
                 const fileRefs = refs.filter(r => r.kind === "file");
                 if (outText.trim() || imageRefs.length > 0) {
                   const destTarget = to ?? targetOf(input);
-                  const sameScopeQq = !isWeb(input) && (!to || scopeOf(to) === scopeOf(targetOf(input)));
+                  const sameScopeQq = !isWeb(input) && !isInboundMail(input) && (!to || scopeOf(to) === scopeOf(targetOf(input)));
                   let qqText = outText;
                   if (sameScopeQq) {
-                    const [live, pendingWork] = await Promise.all([
-                      api.snapshot(LiveDoc, api.conversationId, c),
-                      host.imPendingWork(input, destTarget),
-                    ]);
+                    const live = await api.snapshot(LiveDoc, api.conversationId, c);
+                    const pendingWork = await host.imPendingWork(input, destTarget);
                     const otherSlots = (live?.tools ?? []).filter(t => t.taskId !== api.taskId);
                     const callById = new Map<string, Extract<Extract<Message, { role: "assistant" }>["content"][number], { type: "toolCall" }>>();
                     if (otherSlots.some(t => t.name === "subagent")) {

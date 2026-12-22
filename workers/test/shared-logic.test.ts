@@ -21,7 +21,7 @@ import { buildPairingPayload } from "../src/cua/pairing";
 import { BASH_OUTPUT_MAX_BYTES, classifyContainerExit, commitFailureDiagDetail, extractCommitFailure, extractWorkspaceSetupFailure, formatBashOutput, formatSandboxFailure, isLoggableSandboxFailure, parseCommitFailure, parseWorkspaceSetupFailure, SandboxError, workspaceSetupDiagDetail, type CommitFailure, type WorkspaceSetupFailure } from "../src/sandbox/client";
 import { createEmptyTimingState, MAX_WARM_BUCKET_SAMPLES, parseLayerfsTimingState, recordColdSample, recordWarmSample, summarizeWarmTiming } from "../src/sandbox/startup";
 import { isWorkspaceRunContended, workspaceQueueWaitMs, WorkspaceTimingTracker } from "../src/sandbox/timing";
-import { appendImStatusLine, formatImStatusLine, IM_MAX_TEXT_CHARS, resolveImSessionFooterState } from "../src/send-clean";
+import { appendImStatusLine, formatImStatusLine, IM_MAX_TEXT_CHARS, resolveImSessionFooterState, stripImStatusLine } from "../src/send-clean";
 import { classifyError } from "../src/shared/diagnostics";
 import { beijingUtcMsToLunar, formatLunarRuleZh, lunarDateLabelAt, lunarToBeijingUtcMs, missedLunarFires, nextLunarFireAt, validateLunarRule } from "../src/shared/lunar";
 import { requestModelKey } from "../src/shared/model-key";
@@ -896,5 +896,20 @@ describe("IM session status footer helpers", () => {
     expect(dedupTruncated.length).toBeLessThanOrEqual(IM_MAX_TEXT_CHARS);
     expect(dedupTruncated.endsWith("…\n\n✓ 状态：已结束")).toBe(true);
     expect(dedupTruncated.split("✓ 状态：已结束")).toHaveLength(2);
+
+    const emojiBoundaryBody = `${"x".repeat(IM_MAX_TEXT_CHARS - 12)}😀尾`;
+    const emojiTruncated = appendImStatusLine(emojiBoundaryBody, { kind: "stopped" });
+    expect(emojiTruncated.length).toBeLessThanOrEqual(IM_MAX_TEXT_CHARS);
+    expect(emojiTruncated.endsWith("…\n\n✓ 状态：已结束")).toBe(true);
+    const bodyPart = emojiTruncated.slice(0, emojiTruncated.indexOf("…\n\n✓ 状态：已结束"));
+    expect(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(bodyPart)).toBe(false);
+
+    expect(stripImStatusLine("答复完成\n\n⏳ 状态：运行中")).toBe("答复完成");
+    expect(stripImStatusLine("已派工\n\n⏳ 状态：后台运行中")).toBe("已派工");
+    expect(stripImStatusLine("已派工\n\n⏳ 状态：后台运行中（2 个子任务）")).toBe("已派工");
+    expect(stripImStatusLine("全部完成\n\n✓ 状态：已结束")).toBe("全部完成");
+    expect(stripImStatusLine("✓ 状态：已结束")).toBe("");
+    expect(stripImStatusLine("⏳ 状态：后台运行中（1 个子任务）")).toBe("");
+    expect(stripImStatusLine("普通文本说明状态：运行中 不是尾注")).toBe("普通文本说明状态：运行中 不是尾注");
   });
 });

@@ -6,6 +6,7 @@ import type { SqliteDatabase, SqliteExecutor } from "@earendil-works/chord/sqlit
 import type { MindDO } from "../mind/do";
 import { normalizeMindSubject, type MindDomain, type MindMemoryRecord, type MindTrust, type MindVisibility, type PersonRecord } from "../mind/types";
 import { ownerIds } from "../policy";
+import { stripImStatusLine } from "../send-clean";
 import { containsSecret } from "../shared/redact";
 import { isInboundMail, isOwnerDirectMessage, type InboundRow } from "../thread/model";
 import { beijingWeekday, formatBeijingTime, formatValidityWindow, MEMORY_SUBJECT_MAX, MEMORY_TEXT_MAX, parseValidityTimeMs } from "./types";
@@ -100,7 +101,10 @@ function parseItemValidity(item: Pick<ExtractItem, "valid_from" | "valid_until">
 }
 function buildMaterial(inputs: readonly InboundRow[], outputs: readonly { text: string; sent_at: number }[]) {
   const MAX = 12_000, clip = (s: string) => s.length > 2000 ? s.slice(0, 2000) + "…" : s, nick = (s: string) => neutral(oneLine(s.replace(/[\[\]<>\p{Cc}]/gu, " "), 40));
-  const lines = [...inputs.map(r => ({ at: r.received_at * 1000, body: clip(r.text.trim()), label: `${nick(r.nickname || r.user_id)}(${r.user_id}) message_id:${nick(r.platform_message_id)}` })), ...outputs.map(r => ({ at: r.sent_at, body: clip(r.text.trim()), label: "我" }))].sort((a, b) => a.at - b.at);
+  const lines = [
+    ...inputs.map(r => ({ at: r.received_at * 1000, body: clip(r.text.trim()), label: `${nick(r.nickname || r.user_id)}(${r.user_id}) message_id:${nick(r.platform_message_id)}` })),
+    ...outputs.map(r => ({ at: r.sent_at, body: clip(stripImStatusLine(r.text).trim()), label: "我" })).filter(l => l.body.length > 0),
+  ].sort((a, b) => a.at - b.at);
   let text = "", bodies = "", chars = 0, truncated = false;
   for (const line of lines) {
     const rendered = `[${line.label}] ${neutral(line.body)}`, room = MAX - text.length - (text ? 1 : 0);

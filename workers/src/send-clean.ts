@@ -48,21 +48,34 @@ export function resolveImSessionFooterState(input: {
   return { kind: "stopped" };
 }
 
+const IM_STATUS_LINE_RE = /(?:^|\r?\n\r?\n)(?:⏳ 状态：(?:运行中|后台运行中(?:（\d+ 个子任务）)?)|✓ 状态：已结束)\s*$/;
+
+function sliceCodeUnitsSafe(text: string, maxChars: number): string {
+  if (maxChars <= 0) return "";
+  if (text.length <= maxChars) return text;
+  const code = text.charCodeAt(maxChars - 1);
+  return code >= 0xd800 && code <= 0xdbff ? text.slice(0, maxChars - 1) : text.slice(0, maxChars);
+}
+
+export function stripImStatusLine(text: string): string {
+  return text.replace(IM_STATUS_LINE_RE, "").trimEnd();
+}
+
 export function appendImStatusLine(text: string, state: ImSessionFooterState, maxChars = IM_MAX_TEXT_CHARS): string {
   const line = formatImStatusLine(state);
   const body = text.trimEnd();
-  if (!body) return line.slice(0, maxChars);
+  if (!body) return sliceCodeUnitsSafe(line, maxChars);
   const sep = "\n\n";
   if (body.endsWith(line)) {
     if (body.length <= maxChars) return body;
     const stripped = body.slice(0, body.length - line.length).trimEnd();
-    if (!stripped) return line.slice(0, maxChars);
+    if (!stripped) return sliceCodeUnitsSafe(line, maxChars);
     const budget = Math.max(0, maxChars - sep.length - line.length - 1);
-    return budget > 0 ? `${stripped.slice(0, budget).trimEnd()}…${sep}${line}` : line.slice(0, maxChars);
+    return budget > 0 ? `${sliceCodeUnitsSafe(stripped, budget).trimEnd()}…${sep}${line}` : sliceCodeUnitsSafe(line, maxChars);
   }
   if (body.length + sep.length + line.length <= maxChars) return `${body}${sep}${line}`;
   const budget = Math.max(0, maxChars - sep.length - line.length - 1);
-  return budget > 0 ? `${body.slice(0, budget).trimEnd()}…${sep}${line}` : line.slice(0, maxChars);
+  return budget > 0 ? `${sliceCodeUnitsSafe(body, budget).trimEnd()}…${sep}${line}` : sliceCodeUnitsSafe(line, maxChars);
 }
 
 export function cleanOutgoing(text: string): string {
