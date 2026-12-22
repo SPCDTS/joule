@@ -126,7 +126,7 @@ export interface D7SyncController {
   forgetMemoryItem(id: string): Promise<void>;
   restoreMemoryItem(id: string): Promise<void>;
   consolidateMemory(): Promise<void>;
-  saveMindSelf(input: { name: string; persona: string }): Promise<void>;
+  saveMindSelf(input: { persona: string }): Promise<void>;
   saveMindOwner(input: { summary: string }): Promise<void>;
   addPerson(input: { id?: string; displayName: string; relationship?: string; channel?: string; externalId?: string; notes?: string }): Promise<void>;
   deletePerson(id: string): Promise<void>;
@@ -137,7 +137,6 @@ export interface D7SyncController {
   toggleSkill(name: string, enable: boolean): Promise<void>;
   deleteSkill(name: string): Promise<void>;
   clearSkillRuntime(name: string): Promise<void>;
-  savePersona(text: string): Promise<void>;
   loadEvents(): Promise<void>;
   toggleSource(id: string, currentlyPaused: boolean): Promise<void>;
   saveSourceSettings(sourceId: string, settings: SourceSettings): Promise<boolean>;
@@ -358,7 +357,6 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
   let fallbackBackoff = 2500;
   let epoch = sessionSignal();
   let mcpRawRows: { server: { id: string; enabled: boolean; transport: { kind?: string; url: string; headers: Record<string, string> }; credential: { kind: string; scope?: string }; resourceAllow: string[] }; revision: string }[] = [];
-  let personaRevision = "absent";
   let githubRaw: {
     revision: string;
     value: {
@@ -1524,11 +1522,8 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     const prevVis = state.memory.overview.byVisibility;
     const vis = overview.byVisibility;
     state.memory.overview = {
-      selfName: typeof overview.self?.name === "string" && overview.self.name ? overview.self.name : "Joule",
       selfPersona: typeof overview.self?.persona === "string" ? overview.self.persona : "",
       ownerSummary: typeof overview.owner?.summary === "string" ? overview.owner.summary : "",
-      personaRevision,
-      persona: state.memory.overview.persona,
       counts: {
         people: Number(counts.people ?? 0),
         memories: Number(counts.memories ?? 0),
@@ -1623,13 +1618,6 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     applyMindOverview(overview);
   };
 
-  const loadPersona = async () => {
-    const persona = await readApi(G.persona, "GET", "/admin/persona").catch(fallback(null));
-    if (!persona) return;
-    personaRevision = state.memory.overview.personaRevision = persona.revision || "absent";
-    state.memory.overview.persona = persona.text || "";
-  };
-
   const loadPeople = async () => {
     const peopleRes = await readApi(G.mindPeople, "GET", "/admin/mind/people");
     state.memory.people = peopleRes.people.map((p): PersonItemView => {
@@ -1692,7 +1680,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     }
   };
 
-  const memoryParts = () => [loadMemoryList(), loadMind(), loadPeople(), loadSkills(), loadPersona()];
+  const memoryParts = () => [loadMemoryList(), loadMind(), loadPeople(), loadSkills()];
   const loadMemory = () => Promise.all(memoryParts());
 
   const loadAuditLogs = async () => {
@@ -2409,7 +2397,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     for (const url of blobUrls.values()) URL.revokeObjectURL(url);
     blobUrls.clear();
     mcpRawRows = [];
-    personaRevision = cuaRevision = "absent";
+    cuaRevision = "absent";
     hasAuthoritativeDomains = false;
     githubRaw = null;
     settingsRaw = null;
@@ -3215,27 +3203,6 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         await loadSkills();
         cb.renderOpenModule("memory");
         cb.showToast(`已清空 ${name} 状态`);
-      } catch (err) {
-        notifyError(err);
-      }
-    },
-
-    async savePersona(text: string) {
-      try {
-        const res = await readApi(G.anyRec, "PUT", "/admin/persona", {
-          text,
-          expected: personaRevision,
-        });
-        if (isRec(res.value) && G.persona(res.value)) {
-          personaRevision = res.value.revision;
-          state.memory.overview.personaRevision = personaRevision;
-          state.memory.overview.persona = res.value.text;
-        } else {
-          await loadPersona();
-        }
-        cb.flashCore();
-        cb.renderOpenModule("memory");
-        cb.showToast("已保存系统人设");
       } catch (err) {
         notifyError(err);
       }

@@ -35,7 +35,7 @@ import { RETENTION_MS, subagentName } from "./subagent/model";
 import { ParentSubagents, SUBAGENT_SCHEMA } from "./subagent/parent";
 import { AGENT_WAKE, RECOVERY_MS, RUNTIME_WAKE, canCoalesceSubagentRows, dropLegacyProjections, isInboundMail, isLifecycleSubagentReport, isWeb, isWebAdmin, profileOf, subagentIdOfReport, targetOf, turnOrigin, type InboundRow, type SubagentBatchMeta, type TurnResult } from "./thread/model";
 import { ThreadPolicy } from "./thread/policy";
-import { applyToolProfile, openThreadRuntime, readAnswerText, type Runtime } from "./thread/runtime";
+import { applyToolProfile, MIND_SYSTEM_ACTIVE_AT_KEY, openThreadRuntime, readAnswerText, type Runtime } from "./thread/runtime";
 import { ThreadSubagentRuntime } from "./thread/subagent";
 import { injectTurnContexts, prepareTurnContexts, type PreparedTurnContext, type TurnContextDeps } from "./thread/turn-context";
 import { modelHistory, queryChatView, queryEvents, queryMcpHealth } from "./thread/views";
@@ -127,12 +127,13 @@ export class ThreadDO extends DurableObject<Env> {
       const cols = (t: string) => tx.all<{ name: string }>(`PRAGMA table_info(${t})`).then(r => new Set(r.map(c => c.name))), inCols = await cols("inbound");
       for (const [name, def] of Object.entries({
         chat_kind: "TEXT NOT NULL DEFAULT 'private'", chat_id: "TEXT NOT NULL DEFAULT ''", nickname: "TEXT NOT NULL DEFAULT ''", self_id: "TEXT NOT NULL DEFAULT ''",
-        scope_name: "TEXT NOT NULL DEFAULT ''", platform_message_id: "TEXT NOT NULL DEFAULT ''", when_busy: "TEXT", turn_id: "TEXT", persona_text: "TEXT",
+        scope_name: "TEXT NOT NULL DEFAULT ''", platform_message_id: "TEXT NOT NULL DEFAULT ''", when_busy: "TEXT", turn_id: "TEXT",
         session_generation: "INTEGER NOT NULL DEFAULT 0", kind: "TEXT NOT NULL DEFAULT 'message'", reply_channel: "TEXT NOT NULL DEFAULT 'qq'", admitted_at: "INTEGER",
         agent_from: "TEXT", agent_hash: "TEXT", agent_files: "TEXT", agent_authority: "TEXT", mission_id: "TEXT", turn_context: "TEXT", workspace_epoch: "TEXT", revoked: "INTEGER NOT NULL DEFAULT 0",
         mail_meta: "TEXT",
         coalesced_into: "TEXT",
       })) if (!inCols.has(name)) await tx.exec(`ALTER TABLE inbound ADD COLUMN ${name} ${def}`);
+      if (inCols.has("persona_text")) await tx.exec("ALTER TABLE inbound DROP COLUMN persona_text");
       const subCols = await cols("subagents"), outCols = await cols("outbox"), subWsCols = await cols("subagent_workspaces");
       for (const [n, d] of [["summary", "TEXT"], ["mission_id", "TEXT"], ["revoked", "INTEGER NOT NULL DEFAULT 0"], ["last_watch_at", "INTEGER"], ["last_progress_at", "INTEGER"], ["watch_alert_at", "INTEGER"], ["watch_seq", "INTEGER NOT NULL DEFAULT 0"], ["cancel_detail_json", "TEXT"]] as const) if (!subCols.has(n)) await tx.exec(`ALTER TABLE subagents ADD COLUMN ${n} ${d}`);
       if (subWsCols.size > 0 && !subWsCols.has("parent_branch")) await tx.exec("ALTER TABLE subagent_workspaces ADD COLUMN parent_branch TEXT");
@@ -146,6 +147,9 @@ export class ThreadDO extends DurableObject<Env> {
       await tx.run("UPDATE subagents SET revoked=1 WHERE revoked=0 AND COALESCE(json_extract(origin_json,'$.sourceInputId'),'')=''");
       await tx.run("UPDATE inbound SET chat_id=user_id WHERE chat_id=''"); await tx.run("UPDATE inbound SET platform_message_id=message_id WHERE platform_message_id=''");
     });
+  }
+  async invalidateMindSystemPrompt(): Promise<void> {
+    await this.ctx.storage.delete(MIND_SYSTEM_ACTIVE_AT_KEY);
   }
   async chatView(thread: string, delta?: { after: number; pending: string[]; revision?: number }) { await this.initialize(); await this.bindNamespace(thread); return queryChatView(this.database, await this.sessionGeneration(), delta, { switchCompacting: Boolean(this.switchCompacting) }); }
   async stats() {
@@ -252,7 +256,6 @@ export class ThreadDO extends DurableObject<Env> {
       mcp.syncConfig(await this.env.REGISTRY.getByName("main").mcpConfig(ns)),
       this.loadToolPolicy(true),
     ]);
-    if (row.persona_text === null) await this.database.run("UPDATE inbound SET persona_text=? WHERE message_id=? AND persona_text IS NULL", (await this.env.REGISTRY.getByName("main").persona()).text, row.message_id);
     let whenBusy = row.when_busy;
     if (!whenBusy) {
       const inbox = await harness.snapshot(InboxDoc, root.id, context), active = await this.currentInput(harness, harness, root.id, context);

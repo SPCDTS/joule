@@ -351,10 +351,9 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
       <div class="fs-canvas is-fill m-stagger" style="--row-i:2">
         <div class="fs-hero">
           <div class="fs-hero-metrics">
-            ${fsHeroMetricHTML("自我主体", ov.selfName || "Joule", ov.selfPersona ? `System Prompt · ${ov.selfPersona.length} 字` : "System Prompt · 默认", "accent")}
+            ${fsHeroMetricHTML("自我设定", ov.selfPersona ? `${ov.selfPersona.length} 字` : "默认", "System Prompt <mind-self>", "accent")}
             ${fsHeroMetricHTML("记忆索引", String(activeTotal), `5 域合计 ${totalDom} 条`)}
             ${fsHeroMetricHTML("人物档案", String(mem.people.length || ov.counts.people), "MindDO 身份图谱")}
-            ${fsHeroMetricHTML("系统人设", (ov.personaRevision || "absent").slice(0, 8), "RegistryDO Persona")}
           </div>
           <div class="m-row-right" style="flex-wrap:wrap;gap:6px">
             <button type="button" class="px-btn sm ${ov.counts.inboxUnread > 0 ? "accent" : ""}" id="mind-jump-inbox">外部收件箱 ${ov.counts.inboxUnread} →</button>
@@ -367,38 +366,27 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
               <div class="fs-card-head">
                 <div>
                   <span class="fs-card-title">自我设定 · MindDO Self</span>
-                  <div class="mono muted" style="font-size:10.5px">常驻 System Prompt &lt;mind-self&gt;（含最多 3 条公开自我原则；压缩、重置或闲置后同步刷新，请勿填写主人私密资料）</div>
+                  <div class="mono muted" style="font-size:10.5px">常驻 System Prompt &lt;mind-self&gt;（管理台保存后下一轮立即生效，请勿填写主人私密资料）</div>
                 </div>
                 <button type="button" class="px-btn sm accent" id="mind-self-save">保存自我</button>
               </div>
-              <label class="mem-field-lbl">名字<input class="px-input" id="mind-self-name" value="${escapeHtml(ov.selfName)}" placeholder="Joule"></label>
               <label class="mem-field-lbl">
                 <span class="hw-slot-top"><span>自我设定（统一身份、表达风格与行为边界）</span>${formatBudgetHint(ov.selfPersona.length, SELF_PERSONA_BUDGET)}</span>
-                <textarea class="px-textarea mem-mind-ta" id="mind-self-persona" placeholder="Joule 的自我定位、风格与对外隐私边界…">${escapeHtml(ov.selfPersona)}</textarea>
+                <textarea class="px-textarea mem-mind-ta" id="mind-self-persona" maxlength="${SELF_PERSONA_BUDGET}" placeholder="Joule 的自我定位、风格与对外隐私边界…">${escapeHtml(ov.selfPersona)}</textarea>
               </label>
             </div>
             <div class="fs-card">
               <div class="fs-card-head">
                 <div>
                   <span class="fs-card-title">主人画像 · MindDO Owner</span>
-                  <div class="mono muted" style="font-size:10.5px">常驻 System Prompt &lt;mind-owner&gt;（含长期画像与近期未合入新记忆，附外部回合禁透边界；过期/遗忘后自动脱离旧摘要重算）</div>
+                  <div class="mono muted" style="font-size:10.5px">常驻 System Prompt &lt;mind-owner&gt;（含长期画像与近期未合入新记忆，附外部回合禁透边界；管理台保存后下一轮立即生效，过期/遗忘后自动脱离旧摘要重算）</div>
                 </div>
                 <button type="button" class="px-btn sm accent" id="mind-owner-save">保存画像</button>
               </div>
               <label class="mem-field-lbl">
                 <span class="hw-slot-top"><span>主人摘要（夜间自动合成）</span>${formatBudgetHint(ov.ownerSummary.length, OWNER_SUMMARY_BUDGET)}</span>
-                <textarea class="px-textarea mem-mind-ta" id="mind-owner-summary" placeholder="主人长期身份与关注领域摘要…">${escapeHtml(ov.ownerSummary)}</textarea>
+                <textarea class="px-textarea mem-mind-ta" id="mind-owner-summary" maxlength="${OWNER_SUMMARY_BUDGET}" placeholder="主人长期身份与关注领域摘要…">${escapeHtml(ov.ownerSummary)}</textarea>
               </label>
-            </div>
-            <div class="fs-card">
-              <div class="fs-card-head">
-                <div>
-                  <span class="fs-card-title">全局系统人设 · RegistryDO (${escapeHtml((ov.personaRevision || "absent").slice(0, 8))})</span>
-                  <div class="mono muted" style="font-size:10.5px">静态注入会话 System Prompt persona 段（区别于 MindDO 动态自我认知）</div>
-                </div>
-                <button type="button" class="px-btn sm accent" id="mind-persona-save">保存人设</button>
-              </div>
-              <textarea class="px-textarea mem-mind-ta" id="mind-persona-in" placeholder="可选全局 System Prompt 人设指令…">${escapeHtml(ov.persona)}</textarea>
             </div>
           </div>
           <div class="fs-stream m-scroll-pane" data-scroll-key="mind-domains">
@@ -882,7 +870,6 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
     el.querySelector("#mind-self-save")?.addEventListener("click", (e) => {
       ctx.burst(e.currentTarget as Element);
       void ctx.sync.saveMindSelf({
-        name: el.querySelector<HTMLInputElement>("#mind-self-name")?.value.trim() || "Joule",
         persona: el.querySelector<HTMLTextAreaElement>("#mind-self-persona")?.value || "",
       });
     });
@@ -891,10 +878,6 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
       void ctx.sync.saveMindOwner({
         summary: el.querySelector<HTMLTextAreaElement>("#mind-owner-summary")?.value || "",
       });
-    });
-    el.querySelector("#mind-persona-save")?.addEventListener("click", (e) => {
-      ctx.burst(e.currentTarget as Element);
-      void ctx.sync.savePersona(el.querySelector<HTMLTextAreaElement>("#mind-persona-in")?.value || "");
     });
     el.querySelectorAll<HTMLElement>("[data-person-mem]").forEach((btn) => {
       btn.addEventListener("click", () => {

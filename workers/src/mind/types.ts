@@ -26,7 +26,6 @@ export function isMemoryValidAt(m: { validUntil?: number | null }, now = Date.no
 
 export type SelfIdentity = {
   id: "self";
-  name: string;
   persona: string;
   updatedAt: number;
 };

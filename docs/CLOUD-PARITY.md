@@ -24,7 +24,7 @@
 
 ## 2. 权限、发送账本与运维契约
 
-BridgeDO 是 QQ 唯一发送事实源，RegistryDO 保存授权、人设、技能 CAS 与运维设置。以下均为内部 RPC，模型只能调用 Thread 安装的工具。
+BridgeDO 是 QQ 唯一发送事实源，RegistryDO 保存授权、技能 CAS 与运维设置。以下均为内部 RPC，模型只能调用 Thread 安装的工具。
 
 ### 2.1 发送账本与恢复
 
@@ -38,11 +38,11 @@ BridgeDO 是 QQ 唯一发送事实源，RegistryDO 保存授权、人设、技�
   - `cancelQueued({ thread, generation })` 将旧代次 `queued` 置为 `rejected` 并保留墓碑；容量回收前原子推进 `minimumOperationAt` 水位。
 - `chats(refresh?)`（5 分钟缓存）、`getMessage`、`getFileAttachment` / `getImage` / `getRecord` / `getFile` 为只读查询接口（历史消息查询仅在 `reconcile(id)` 内部使用）；跨目标发送授权**不授予**历史读取权限。
 
-### 2.2 统一主人权限、人设、技能与运维配置
+### 2.2 统一主人权限、技能与运维配置
 
 - **单主人与隔离通道**：管理台 `admin:web` 与可选的 `QQ_OWNER` 统一识别为主人（`workers/src/identity.ts`）。已移除外部多租户能力授权、`ScheduleDO` 非主人调度及跨主线程 `agent_send`；普通 QQ `group:<id>` 与 `private:<id>` 保留纯对话并严格零高危工具。
 - **分级自治与提案（`ActionProposal`）**：`autonomous` 后台自主回合支持 Tier 0/1 工具自动执行，Tier 2 高风险外发、控制面操作与 MCP 写工具调用由 `beforeTool` 自动拦截并写入 `MindDO` 的 `action_proposals` 队列，待主人确认后放行；自主子任务仅继承只读 MCP 工具，不可绕过提案审批执行写操作。
-- **人设与技能 CAS**：`persona` / `setPersona` 与 memory profile 独立；`skillRevision` / `skillPublish(input, expected | "absent")` 原子 CAS，所有变更递增独立修订防 ABA。
+- **技能 CAS**：`skillRevision` / `skillPublish(input, expected | "absent")` 原子 CAS，所有变更递增独立修订防 ABA（自我设定已统一收敛至 `MindDO.self_identity`）。
 - **运维配置与告警**：`opsSettings` / `putOpsSettings` 独立 CAS，管理发送限速（默认每会话 6/分、60/时、全局 30/分、熔断 60/10 分）、告警节流（同类 10 分钟、owner 私聊 30 分钟）、各线程保留期与整理开关，以及 `sandbox` 生命周期与实验对照配置（`keepalive` 与 `prewarm` 默认均关闭，支持 `SANDBOX_KEEPALIVE_ENABLED`、`SANDBOX_PREWARM_ENABLED`；`inlineCommit` 默认开启、支持 `SANDBOX_INLINE_COMMIT=0` 切回双调用；`scratchInstance` 默认 `lite`、支持 `SANDBOX_SCRATCH_INSTANCE=basic` 并在下次冷启动生效）。修改 `PUT /admin/ops-settings` 时同步失效 `owner` 与隔离沙箱的策略缓存。`Thread` 回合结算调用 `recordTurn`；网页来源告警仅在管理台展示。5 分钟 Cron 驱动 `Bridge.tick()` 与 `Registry.opsTick()`。
 
 ## 3. 私有媒体、持久工作区与 Code Mode 文件环境

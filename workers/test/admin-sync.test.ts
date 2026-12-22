@@ -180,7 +180,6 @@ describe("admin d7-sync and api session state machine", () => {
       if (key === "GET /admin/mind/overview") return Response.json({ self: {}, owner: {}, counts: {} });
       if (key === "GET /admin/mind/people") return Response.json({ people: [{ id: "p1", displayName: "木木", relationship: "同事", notes: "", identities: [] }] });
       if (key === "GET /admin/skill-runtime") return Response.json({ skills: [] });
-      if (key === "GET /admin/persona") return Response.json({ text: "", revision: "r1" });
     });
     try {
       const login = sync.submitLogin("good-token");
@@ -394,7 +393,7 @@ describe("admin d7-sync and api session state machine", () => {
     let mergeBody: Record<string, unknown> | null = null;
     let unlinkBody: Record<string, unknown> | null = null;
     const mindOverviewPayload = {
-      self: { name: "Joule", persona: "独立个人助手", boundaries: "信息墙", style: "克制" },
+      self: { persona: "独立个人助手" },
       owner: { summary: "工程师画像", preferences: "结论先行" },
       counts: { people: 2, memories: 245, inboxUnread: 1, proposalsPending: 2, conversations: 3 },
       byDomain: { self: 5, owner: 85, person: 20, world: 30, project: 105 },
@@ -451,7 +450,6 @@ describe("admin d7-sync and api session state machine", () => {
       }
       if (key === "GET /admin/skills") return Response.json({ skills: [] });
       if (key === "GET /admin/skill-runtime") return Response.json({ skills: [] });
-      if (key === "GET /admin/persona") return Response.json({ text: "", revision: "r1" });
       if (key === "DELETE /admin/mind/people/p-1/identities") {
         unlinkBody = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
         return Response.json({ ok: true });

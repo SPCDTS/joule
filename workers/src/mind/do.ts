@@ -12,6 +12,8 @@ import type { SemanticConsolidationMutation } from "./semantic";
 import {
   MIND_DOMAINS,
   MIND_MEMORY_TEXT_MAX,
+  MIND_OWNER_SUMMARY_MAX,
+  MIND_SELF_PERSONA_MAX,
   MIND_VISIBILITIES,
   normalizeMindSubject,
   type ActionProposalRecord,
@@ -34,7 +36,7 @@ import {
   type SelfIdentity,
 } from "./types";
 
-type SelfRow = { id: string; name: string; persona: string; updated_at: number };
+type SelfRow = { id: string; persona: string; updated_at: number };
 type OwnerRow = { id: string; summary: string; updated_at: number };
 type PersonRow = { id: string; display_name: string; relationship: string; notes: string; created_at: number; updated_at: number };
 type IdentityRow = { id: string; person_id: string; channel: PersonChannel; external_id: string; created_at: number };
@@ -67,8 +69,8 @@ const toProposal = (r: ProposalRow): ActionProposalRecord => ({
 });
 
 const toSelf = (r: SelfRow | undefined): SelfIdentity => r
-  ? { id: "self", name: r.name, persona: r.persona, updatedAt: r.updated_at }
-  : { id: "self", name: "Joule", persona: "", updatedAt: 0 };
+  ? { id: "self", persona: r.persona, updatedAt: r.updated_at }
+  : { id: "self", persona: "", updatedAt: 0 };
 
 const toOwner = (r: OwnerRow | undefined): OwnerProfile => r
   ? { id: "owner", summary: r.summary, updatedAt: r.updated_at }
@@ -130,12 +132,18 @@ export class MindDO extends DurableObject<Env> {
       this.sql.exec(MIND_SCHEMA);
       this.sql.exec("DROP TABLE IF EXISTS backfill_state;");
       const selfCols = new Set(this.sql.exec<{ name: string }>("PRAGMA table_info(self_identity)").toArray().map(c => c.name));
-      if (selfCols.has("boundaries") || selfCols.has("style")) {
+      if (selfCols.has("name") || selfCols.has("boundaries") || selfCols.has("style")) {
         this.ctx.storage.transactionSync(() => {
-          const legacySelf = this.sql.exec<{ id: string; persona: string; boundaries?: string; style?: string }>("SELECT * FROM self_identity WHERE id='self'").toArray()[0];
+          const legacySelf = this.sql.exec<{ id: string; name?: string; persona: string; boundaries?: string; style?: string }>("SELECT * FROM self_identity WHERE id='self'").toArray()[0];
           if (legacySelf) {
+            const customName = legacySelf.name?.trim();
+            const personaBody = legacySelf.persona.trim();
+            const namePrefix = customName && customName !== "Joule" && !containsSecret(customName) && !personaBody.startsWith(`自我称呼：${customName}`)
+              ? `自我称呼：${customName}`
+              : "";
             const mergedPersona = [
-              legacySelf.persona.trim(),
+              namePrefix,
+              personaBody,
               legacySelf.boundaries?.trim() ? `边界：${legacySelf.boundaries.trim()}` : "",
               legacySelf.style?.trim() ? `风格：${legacySelf.style.trim()}` : "",
             ].filter(Boolean).join("\n");
@@ -143,6 +151,7 @@ export class MindDO extends DurableObject<Env> {
               this.sql.exec("UPDATE self_identity SET persona=? WHERE id='self'", mergedPersona);
             }
           }
+          if (selfCols.has("name")) this.sql.exec("ALTER TABLE self_identity DROP COLUMN name");
           if (selfCols.has("boundaries")) this.sql.exec("ALTER TABLE self_identity DROP COLUMN boundaries");
           if (selfCols.has("style")) this.sql.exec("ALTER TABLE self_identity DROP COLUMN style");
         });
@@ -270,22 +279,24 @@ export class MindDO extends DurableObject<Env> {
 
   async getSelf(): Promise<SelfIdentity> {
     await this.initialize();
-    return toSelf(this.sql.exec<SelfRow>("SELECT id, name, persona, updated_at FROM self_identity WHERE id='self'").toArray()[0]);
+    return toSelf(this.sql.exec<SelfRow>("SELECT id, persona, updated_at FROM self_identity WHERE id='self'").toArray()[0]);
   }
 
-  async updateSelf(patch: { name?: string; persona?: string }): Promise<SelfIdentity> {
+  async updateSelf(patch: { persona?: string }): Promise<SelfIdentity> {
     await this.initialize();
-    guardSecret(patch.name, patch.persona);
+    guardSecret(patch.persona);
+    if (patch.persona !== undefined && patch.persona.length > MIND_SELF_PERSONA_MAX) {
+      throw new Error("mind_self_persona_too_long");
+    }
     const cur = await this.getSelf(), now = Date.now();
     const next: SelfIdentity = {
       id: "self",
-      name: (patch.name ?? cur.name).trim() || "Joule",
       persona: patch.persona ?? cur.persona,
       updatedAt: now,
     };
     this.sql.exec(
-      "INSERT INTO self_identity(id,name,persona,updated_at) VALUES('self',?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,persona=excluded.persona,updated_at=excluded.updated_at",
-      next.name, next.persona, now,
+      "INSERT INTO self_identity(id,persona,updated_at) VALUES('self',?,?) ON CONFLICT(id) DO UPDATE SET persona=excluded.persona,updated_at=excluded.updated_at",
+      next.persona, now,
     );
     return next;
   }
@@ -298,6 +309,9 @@ export class MindDO extends DurableObject<Env> {
   async updateOwnerProfile(patch: { summary?: string }): Promise<OwnerProfile> {
     await this.initialize();
     guardSecret(patch.summary);
+    if (patch.summary !== undefined && patch.summary.length > MIND_OWNER_SUMMARY_MAX) {
+      throw new Error("mind_owner_summary_too_long");
+    }
     const cur = await this.getOwnerProfile(), now = Date.now();
     const summaryChanged = patch.summary !== undefined && patch.summary !== cur.summary;
     const nextUpdatedAt = summaryChanged || (patch.summary !== undefined && cur.updatedAt === 0) ? now : cur.updatedAt;
@@ -312,19 +326,13 @@ export class MindDO extends DurableObject<Env> {
   async systemPromptSnapshot(): Promise<{
     self: SelfIdentity;
     owner: OwnerProfile;
-    publicSelfMemories: MindMemoryRecord[];
     ownerMemories: MindMemoryRecord[];
   }> {
     await this.initialize();
     const now = Date.now();
-    const publicSelfMemories = this.sql.exec<MemoryRow>(
-      "SELECT * FROM memories WHERE status='active' AND visibility='public_self' AND trust IN ('owner_direct','joule_verified') AND (valid_until IS NULL OR valid_until>?) ORDER BY updated_at DESC LIMIT 6",
-      now,
-    ).toArray().map(toMemory);
     return {
-      self: toSelf(this.sql.exec<SelfRow>("SELECT id, name, persona, updated_at FROM self_identity WHERE id='self'").toArray()[0]),
+      self: toSelf(this.sql.exec<SelfRow>("SELECT id, persona, updated_at FROM self_identity WHERE id='self'").toArray()[0]),
       owner: toOwner(this.sql.exec<OwnerRow>("SELECT id, summary, updated_at FROM owner_profile WHERE id='owner'").toArray()[0]),
-      publicSelfMemories,
       ownerMemories: this.collectOwnerSystemMemories(now),
     };
   }

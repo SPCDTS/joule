@@ -144,7 +144,6 @@ export interface MailSummary { id: string; at: number; status: string; sender: s
 export interface MailSettings { domain: string; configured: boolean; addresses: string[] }
 export interface MailPage { messages: MailSummary[]; next: number | null }
 export interface MailDetail { message: MailSummary; text: string; attachments: string[] }
-export interface Persona { text: string; revision: string }
 export interface MaintenanceOverride { rawDays?: number; rawHardMaxDays?: number; summaryDays?: number; eventsDays?: number; consolidate?: boolean }
 export interface SandboxLifecyclePolicy {
   keepalive: { enabled: boolean; idleMs: number; activeWindowMs: number; minRecentOps: number; maxConsecutiveExtensions: number; maxExtraRuntimeMs: number; storageScope: "all" | "layerfs" };
@@ -317,7 +316,7 @@ export type AdminLiveTopic = "chat" | "subagents" | "usage" | "health" | "alert"
 export interface AdminLiveNotice { type: "invalidate"; topics: AdminLiveTopic[]; thread?: string; actor?: string; at: number }
 export interface AdminLiveTicket { ticket: string; expiresAt: number }
 
-export interface MindSelfIdentity { name: string; persona: string; updatedAt: number }
+export interface MindSelfIdentity { persona: string; updatedAt: number }
 export interface MindOwnerProfile { summary: string; updatedAt: number }
 export interface MindOverview {
   self: MindSelfIdentity;
@@ -403,7 +402,6 @@ export const G = {
   schedules: (v: unknown): v is Schedule[] => isArr(v) && v.every(x => isRec(x) && isStr(x.id) && isStr(x.name)),
   sources: asRec<Sources>(r => isArr(r.sources) && isRec(r.github) && isRec(r.watch) && isArr(r.runs)),
   events: asRec<{ events: AuditEvent[]; next?: number }>(r => isArr(r.events)),
-  persona: asRec<Persona>(r => isStr(r.text) && isStr(r.revision)),
   toolPolicy: asRec<ToolPolicySnapshot>(r => isRec(r.value) && isRec(r.defaults) && isStr(r.revision) && isArr(r.domains) && isArr(r.categories) && isArr(r.catalog)),
   ops: asRec<OpsSnapshot>(r => isRec(r.value) && isStr(r.revision)),
   alerts: asRec<{ alerts: AlertItem[]; next?: string }>(r => isArr(r.alerts)),
