@@ -24,12 +24,26 @@ export async function inSandbox(api, storage, run, wait = delay) {
       if (!/HTTP 409\b/.test(error?.message ?? '')) throw error;
       const children = await api(thread + '/subagents');
       const active = Array.isArray(children)
-        ? children.filter(child => child?.sandboxId === item.id && child?.status === 'running' && typeof child?.id === 'string')
+        ? children.filter(child =>
+          child?.status === 'running'
+          && typeof child?.id === 'string'
+          && child.id.length > 0
+          && (
+            child?.sandboxId === item.id
+            || child?.workspace?.sandboxId === item.id
+            || child?.workspace?.parentSandboxId === item.id
+          ))
         : [];
       if (!active.length) throw error;
+      let firstCancelError;
       for (const child of active) {
-        await api('/admin/subagents/' + encodeURIComponent(child.id) + '/cancel?thread=owner', 'POST');
+        try {
+          await api('/admin/subagents/' + encodeURIComponent(child.id) + '/cancel?thread=owner', 'POST');
+        } catch (cancelError) {
+          firstCancelError ??= cancelError;
+        }
       }
+      if (firstCancelError) throw firstCancelError;
       for (let attempt = 0; attempt < 3; attempt++) {
         try {
           await deleteResource();

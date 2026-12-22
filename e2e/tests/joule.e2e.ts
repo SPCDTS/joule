@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from '@e2e-dev/web';
 import { expect, secrets } from 'e2e';
 import { inSandbox } from '../staging-smoke.mjs';
-import { admin, authorization, request, requireModel, setField, waitForDeploymentReady } from '../support.ts';
+import { admin, authorization, controlVal, request, requireModel, setField, waitForDeploymentReady } from '../support.ts';
 import { commit, origin } from '../target.mjs';
 
 test.beforeAll(async () => {
@@ -91,7 +91,9 @@ test.describe('管理员操作', () => {
 
   test('创建记忆并遗忘，重新载入后保留遗忘状态', { session: 'joule-admin' }, async ({ browser }) => {
     const text = 'e2e-' + randomUUID();
-    const queryUrl = new RegExp('/admin/mind/memories\\?.*q=' + encodeURIComponent(text));
+    const encodedText = encodeURIComponent(text);
+    const queryUrl = new RegExp('/admin/mind/memories\\?.*q=' + encodedText + '(?:&|$)');
+    const forgottenQueryUrl = new RegExp('/admin/mind/memories(?=\\?)(?=.*[?&]status=forgotten(?:&|$))(?=.*[?&]q=' + encodedText + '(?:&|$))');
     await Promise.all([
       browser.waitForResponse({ method: 'GET', url: '**/admin/mind/memories*' }),
       browser.goto('/admin/#v=memory/entries'),
@@ -110,6 +112,7 @@ test.describe('管理员操作', () => {
     ]);
     assert.equal(created.status, 201, '创建记忆请求');
     await expect(browser.locator('#status')).toContainText('记忆已添加');
+    await expect(async () => { assert.equal(await controlVal(browser, 'mem-add-in'), ''); }).toPass();
     await Promise.all([
       browser.waitForResponse({ method: 'GET', url: queryUrl }),
       browser.locator('#mem-q').fill(text),
@@ -132,7 +135,7 @@ test.describe('管理员操作', () => {
       setField(browser, '#mem-st', 'forgotten', 'change'),
     ]);
     await Promise.all([
-      browser.waitForResponse({ method: 'GET', url: queryUrl }),
+      browser.waitForResponse({ method: 'GET', url: forgottenQueryUrl }),
       browser.locator('#mem-q').fill(text),
     ]);
     await expect(card).toBeVisible();

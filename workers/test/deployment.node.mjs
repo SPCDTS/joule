@@ -227,6 +227,55 @@ test("staging 沙箱清理遇 409 时仅取消绑定本沙箱的运行中子任�
   });
   assert.deepEqual(cancelled, [`/admin/subagents/${targetChild}/cancel?thread=owner`]);
   assert.equal(deletes, 4);
+
+  const wsChild = randomUUID(), parentWsChild = randomUUID();
+  const firstCancelFailure = new Error("POST /admin/subagents/cancel HTTP 500");
+  const wsCancelled = [];
+  let wsDeletes = 0;
+  const runWorkspaceCase = (failFirstCancel) => inSandbox(async (path, method, body) => {
+    if (method === "POST" && path === "/admin/threads/owner/workspace/resources") {
+      return { ...body, id: sbxId, isDefault: false };
+    }
+    if (method === "DELETE") {
+      wsDeletes++;
+      if (wsDeletes === 1) throw conflict;
+      return { deleted: true };
+    }
+    if (path === "/admin/threads/owner/subagents") {
+      return [
+        { id: "", sandboxId: sbxId, status: "running" },
+        { id: wsChild, workspace: { sandboxId: sbxId }, status: "running" },
+        { id: parentWsChild, workspace: { parentSandboxId: sbxId }, status: "running" },
+        { id: otherChild, workspace: { sandboxId: otherSbx }, status: "running" },
+      ];
+    }
+    if (method === "POST" && path.startsWith("/admin/subagents/")) {
+      wsCancelled.push(path);
+      if (failFirstCancel && wsCancelled.length === 1) throw firstCancelFailure;
+      return { status: "cancelled" };
+    }
+    assert.fail(`${method} ${path}`);
+  }, "layerfs", async () => { throw primary; }, async () => {});
+
+  await assert.rejects(runWorkspaceCase(false), error => error === primary);
+  assert.deepEqual(wsCancelled, [
+    `/admin/subagents/${wsChild}/cancel?thread=owner`,
+    `/admin/subagents/${parentWsChild}/cancel?thread=owner`,
+  ]);
+  assert.equal(wsDeletes, 2);
+
+  wsCancelled.length = 0;
+  wsDeletes = 0;
+  await assert.rejects(runWorkspaceCase(true), error => {
+    assert.equal(error.cause, primary);
+    assert.deepEqual(error.errors, [primary, firstCancelFailure]);
+    return true;
+  });
+  assert.deepEqual(wsCancelled, [
+    `/admin/subagents/${wsChild}/cancel?thread=owner`,
+    `/admin/subagents/${parentWsChild}/cancel?thread=owner`,
+  ]);
+  assert.equal(wsDeletes, 1);
 });
 
 const thread = "/admin/threads/owner", sandboxId = "sbx:" + "a".repeat(36);
