@@ -91,4 +91,14 @@ test("真实模型出口限定目的地、请求数、重定向与输出，密�
   assert.equal(JSON.parse(init.body).max_tokens, 2048);
   assert.equal(gateway.exhausted(), true);
   assert.equal((await modelGateway({ ...cfg, live: false }, () => assert.fail()).fetch(request(url))).status, 403);
+  const encodedGateway = modelGateway(cfg, async () => new Response("data: ok\n\n", {
+    status: 200,
+    headers: { "content-type": "text/event-stream", "content-encoding": "br", "content-length": "999", "transfer-encoding": "chunked" },
+  }));
+  const decoded = await encodedGateway.fetch(request(url));
+  assert.equal(decoded.headers.get("content-type"), "text/event-stream");
+  assert.equal(decoded.headers.get("content-encoding"), null);
+  assert.equal(decoded.headers.get("content-length"), null);
+  assert.equal(decoded.headers.get("transfer-encoding"), null);
+  assert.equal(await decoded.text(), "data: ok\n\n");
 });
