@@ -173,7 +173,8 @@ export class MindDO extends DurableObject<Env> {
           "SELECT id, text, subject FROM memories WHERE domain='commitment'",
         ).toArray();
         for (const r of legacyComDomain) {
-          const nextSubj = r.subject?.trim() ? r.subject : "待办";
+          const normalized = normalizeMindSubject(r.subject);
+          const nextSubj = normalized && !containsSecret(normalized) ? normalized : "待办";
           this.sql.exec(
             "UPDATE memories SET domain='owner', subject=?, text_norm=? WHERE id=?",
             nextSubj, memorySearchNorm(r.text, nextSubj), r.id,
@@ -199,10 +200,14 @@ export class MindDO extends DurableObject<Env> {
           for (const c of activeCommitments) {
             const title = c.title.trim();
             const detail = c.detail.trim();
-            const body = detail && detail !== title ? `${title}（${detail}）` : title;
+            if (!title && !detail) continue;
+            const body = title ? (detail && detail !== title ? `${title}（${detail}）` : title) : detail;
+            if (containsSecret(title) || containsSecret(detail) || containsSecret(body)) continue;
             const dueSuffix = c.due_at ? `（原截止 ${formatBeijingTime(c.due_at)}）` : "";
-            const text = `${body}${dueSuffix}`.slice(0, MIND_MEMORY_TEXT_MAX).trim();
-            if (!text || containsSecret(text)) continue;
+            const maxBody = Math.max(0, MIND_MEMORY_TEXT_MAX - dueSuffix.length);
+            const trimmedBody = body.length > maxBody ? body.slice(0, maxBody).trimEnd() : body;
+            const text = `${trimmedBody}${dueSuffix}`.trim();
+            if (!text) continue;
             const personId = normalizeSubjectPerson(c.person_id);
             const exists = this.findActiveMemoryDuplicate({
               domain: "owner",

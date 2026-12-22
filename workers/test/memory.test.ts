@@ -226,7 +226,9 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
         INSERT INTO commitments(id,title,detail,status,due_at,thread,person_id,fired_at,created_at,updated_at) VALUES
           ('legacy-c-act','旧待办','补充细节','active',${legacyDue},'owner',NULL,NULL,150,150),
           ('legacy-c-done','已办结待办','','done',NULL,'owner',NULL,NULL,160,160),
-          ('legacy-c-sec','含密钥 sk-legacy-secret-1234567890abcdef','','active',NULL,'owner',NULL,NULL,170,170);
+          ('legacy-c-sec','含密钥 sk-legacy-secret-1234567890abcdef','','active',NULL,'owner',NULL,NULL,170,170),
+          ('legacy-c-tail-sec','长待办含尾部密钥','${"甲".repeat(2050)} sk-tail-secret-1234567890abcdef','active',${legacyDue},'owner',NULL,NULL,175,175),
+          ('legacy-c-long-due','长待办保留截止','${"乙".repeat(2050)}','active',${legacyDue},'owner',NULL,NULL,180,180);
       `);
       await state.storage.setAlarm(Date.now() + 60_000);
     });
@@ -248,6 +250,11 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
     });
     expect(allMigrated.some(m => m.text.includes("已办结待办"))).toBe(false);
     expect(allMigrated.some(m => m.text.includes("sk-legacy-secret"))).toBe(false);
+    expect(allMigrated.some(m => m.text.includes("长待办含尾部密钥"))).toBe(false);
+    const longDueRow = allMigrated.find(m => m.text.startsWith("长待办保留截止"));
+    expect(longDueRow).toBeDefined();
+    expect(longDueRow!.text.length).toBeLessThanOrEqual(2000);
+    expect(longDueRow!.text.endsWith("（原截止 2028-05-20 18:00）")).toBe(true);
     await runInDurableObject(legacyStub, async (_i, state) => {
       const sCols = state.storage.sql.exec<{ name: string }>("PRAGMA table_info(self_identity)").toArray().map(c => c.name);
       const oCols = state.storage.sql.exec<{ name: string }>("PRAGMA table_info(owner_profile)").toArray().map(c => c.name);
