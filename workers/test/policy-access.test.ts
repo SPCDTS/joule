@@ -4,6 +4,7 @@ import {
   TEST_GROUP,
   action,
   connect,
+  createSubagentFixture,
   fakeRemote,
   input,
   login,
@@ -13,9 +14,11 @@ import {
   thread,
 } from "./helpers";
 import { DurableObjectSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
+import { messageId } from "../src/communication/service";
 import { MCP_CONFIG, noEnvironments } from "../src/mcp/config";
 import { McpPolicyStore, type McpAuthority } from "../src/mcp/policy";
 import { RegistryDO } from "../src/registry";
+import { temporaryFileRef } from "../src/sandbox/object-files";
 import { SandboxDO } from "../src/sandbox/do";
 import type { InboundRow } from "../src/thread/model";
 import type { ThreadPolicy } from "../src/thread/policy";
@@ -253,5 +256,85 @@ describe("personal agent policy boundaries & ordinary QQ chat isolation", () => 
     const ownerConv = convs.find(c => c.thread === "owner");
     expect(ownerConv?.title).toBe("owner");
     expect(convs.some(c => c.thread === "group:200000001")).toBe(true);
+  });
+
+  it("allows owner child stage messages (kind='agent') to send images to owner while still blocking web subagent cross-scope group sends", async () => {
+    const { socket, frames } = await connect(sockets);
+    const pngBytes = Uint8Array.from(
+      Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aH1sAAAAASUVORK5CYII=", "base64"),
+    );
+    const shotPath = temporaryFileRef("cua/sub-shot.png");
+    await env.SANDBOX.getByName("owner").writeObject(shotPath, pngBytes);
+
+    const qqSub = await createSubagentFixture("owner");
+    const qqStageId = messageId(qqSub.address, "0:stage-1");
+    const webSub = await createSubagentFixture("owner");
+    await runInDurableObject(thread("owner"), (_i, s) => {
+      s.storage.sql.exec(
+        "INSERT INTO inbound(message_id,platform_message_id,user_id,self_id,text,received_at,status,chat_kind,chat_id,nickname,scope_name,kind,reply_channel,session_generation,turn_id) VALUES('web:stage-src-1','web:stage-src-1','owner','','web task',?,'done','private','10000001','owner','','message','web',0,'web-src-turn')",
+        Math.floor(Date.now() / 1000),
+      );
+      s.storage.sql.exec(
+        "UPDATE subagents SET origin_json=?, identity_json=? WHERE id=?",
+        JSON.stringify({ ...webSub.origin, sourceInputId: "web:stage-src-1", replyChannel: "web", domain: "owner" }),
+        JSON.stringify({ ...webSub.identity, as: { ...webSub.identity.as, userId: "owner", admin: true } }),
+        webSub.cid,
+      );
+    });
+    const webStageId = messageId(webSub.address, "0:stage-web-1");
+
+    const seen = scriptedModel([
+      { name: "sendIM", args: { text: "活动截图", attachments: [{ path: shotPath }], final: true } },
+      { name: "sendIM", args: { text: "转发到群", target: "qq:group:200000001", final: false } },
+      { name: "sendIM", args: { text: "把图发你 QQ", target: "qq:private:10000001", attachments: [{ path: shotPath }], final: true } },
+    ]);
+
+    expect((await thread("owner").agentReceive({
+      id: qqStageId,
+      from: qqSub.address,
+      to: "owner",
+      text: "已截取活动页面",
+      files: [],
+      targetGeneration: 0,
+    })).status).toBe("accepted");
+    const qqFrame = await action(frames, 0, "send_private_msg");
+    expect(String(qqFrame.params.user_id)).toBe("10000001");
+    expect(JSON.stringify(qqFrame.params.message)).toContain('"type":"image"');
+    reply(socket, qqFrame.echo);
+    await expect.poll(async () => runInDurableObject(thread("owner"), (_i, s) =>
+      s.storage.sql.exec<InboundRow>("SELECT * FROM inbound WHERE message_id=?", qqStageId).one().status,
+    ), { timeout: 8_000 }).toBe("done");
+    expect(seen.outputs.join("\n")).not.toContain("external_media_denied");
+
+    await runInDurableObject(thread("owner"), (_i, s) => {
+      s.storage.sql.exec("UPDATE inbound SET self_id='' WHERE message_id=?", qqStageId);
+    });
+    expect(await thread("owner").validateDeliverySource(
+      { thread: "owner", inputId: qqStageId, generation: 0, scope: "private:10000001" },
+      { kind: "private", userId: "10000001" },
+    )).toBe(true);
+
+    expect((await thread("owner").agentReceive({
+      id: webStageId,
+      from: webSub.address,
+      to: "owner",
+      text: "网页来源子任务截图完成",
+      files: [],
+      targetGeneration: 0,
+    })).status).toBe("accepted");
+    const webOwnerFrame = await action(frames, 1, "send_private_msg");
+    expect(String(webOwnerFrame.params.user_id)).toBe("10000001");
+    expect(JSON.stringify(webOwnerFrame.params.message)).toContain('"type":"image"');
+    reply(socket, webOwnerFrame.echo);
+    await expect.poll(async () => runInDurableObject(thread("owner"), (_i, s) =>
+      s.storage.sql.exec<InboundRow>("SELECT * FROM inbound WHERE message_id=?", webStageId).one().status,
+    ), { timeout: 8_000 }).toBe("done");
+
+    expect(seen.outputs.join("\n")).toContain("web_reply_only");
+    expect(seen.outputs.join("\n")).toContain('"status":"sent"');
+    expect(frames.some(f => (f as { action?: string }).action === "send_group_msg")).toBe(false);
+
+    await runInDurableObject(env.SUBAGENT.getByName(qqSub.address), (_i, s) => s.storage.deleteAlarm());
+    await runInDurableObject(env.SUBAGENT.getByName(webSub.address), (_i, s) => s.storage.deleteAlarm());
   });
 });

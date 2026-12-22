@@ -6,7 +6,7 @@ import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { openDurableObjectSqliteStorage, type DurableObjectSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { Type } from "typebox";
 import { classifyToolAction, requiresProposal } from "../agency/policy";
-import { canDeliverCrossScope, canManageControlPlane, canManageSkillState, canUseSkillRuntime, canUseSteps, isExternalIsolated, type PolicyPrincipal } from "../auth/policy";
+import { canDeliverCrossScope, canManageControlPlane, canManageSkillState, canUseMedia, canUseSkillRuntime, canUseSteps, isExternalIsolated, type PolicyPrincipal } from "../auth/policy";
 import { isCapabilityEnabled, isToolAllowedInDomain, type ToolPolicyConfig } from "../auth/tool-policy";
 import { createAccessExtension } from "../auth/tools";
 import { installCodemode } from "../codemode";
@@ -265,7 +265,7 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
         const input = await curInput(api, c), p = ns === "owner" && input ? await host.codingPrincipal(input) : undefined;
         if (!p?.owner || !p.sourceInputId || p.domain !== "owner") return false;
         const src = await host.database.get<InboundRow>("SELECT * FROM inbound WHERE message_id=?", p.sourceInputId);
-        return !!src && !src.revoked && await host.ownerTurnKind(src) === "message" && src.user_id !== src.self_id && src.user_id === p.actor && src.reply_channel === p.replyChannel && src.session_generation === p.generation;
+        return !!src && !src.revoked && await host.ownerTurnKind(src) === "message" && (!src.self_id || src.user_id !== src.self_id) && src.user_id === p.actor && src.reply_channel === p.replyChannel && src.session_generation === p.generation;
       };
       const ownerMgmtInput = async (api: ToolExecutionApi, c: Context) => { const i = await curInput(api, c), p = i ? await host.policyPrincipal(i) : undefined; return p && canManageControlPlane(p) ? i : undefined; };
       const ownerMayManage = async (api: ToolExecutionApi, c: Context) => !!await ownerMgmtInput(api, c);
@@ -447,7 +447,7 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
                 return { isError: true, output: [{ type: "text", text: "invalid_request：text 和 attachments 至少提供一项。" }] };
               }
               const [principal, policy] = await Promise.all([host.policyPrincipal(input), host.loadToolPolicy()]);
-              if (items.length && (!principal || principal.inboundMail || principal.eventTriage || input.kind === "agent")) throw new Error("external_media_denied");
+              if (items.length && (!principal || !canUseMedia(principal, "media_send", policy))) throw new Error("external_media_denied");
               const to: Target | undefined = target ? (target.startsWith("qq:group:") ? { kind: "group", groupId: target.slice(9) } : { kind: "private", userId: target.slice(11) }) : undefined;
               const cleaned = cleanOutgoing(rawText);
               const outText = principal?.domain === "external" || (principal?.domain === "autonomous" && to && scopeOf(to) !== scopeOf(targetOf(input)))
@@ -689,7 +689,7 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
         bridge: host.env.BRIDGE.getByName("napcat"), canWriteWorkspace: codingAllowed,
         storeObject: async (path, bytes, api, c) => { const s = await workspaceFor(undefined, api, c); await s.writeObject(path, bytes); },
         storeFile: async (path, bytes, api, c) => { if (!await codingAllowed(api, c)) throw new Error("permission_denied"); const s = await workspaceFor(undefined, api, c); await s.writeFile(path, bytes); },
-        allowed: async (api, c) => { const [p, policy] = await Promise.all([host.policyPrincipal(await curInput(api, c)), host.loadToolPolicy()]); return Boolean(p && ((p.domain === "owner" && p.owner) || (p.domain === "autonomous" && p.owner) || isExternalIsolated(p)) && isCapabilityEnabled(policy, p.domain, "readIM")); },
+        allowed: async (api, c) => { const [p, policy] = await Promise.all([host.policyPrincipal(await curInput(api, c)), host.loadToolPolicy()]); return !!p && canUseMedia(p, "media_recall", policy); },
         scope: async (api, c) => { const i = await curInput(api, c); if (!i) throw new Error("media_scope_denied"); return scopeOf(targetOf(i)); },
         repository: async (api, c) => new MediaRepository({ bucket: host.env.ASSETS, scope: await mediaScopeForInput(await curInput(api, c)) }),
         lookup: async (messageId, api, c, sel, trace) => { const i = await curInput(api, c); if (!i) throw new Error("media_scope_denied"); return lookupHostMedia({ database: host.database, bridge: host.env.BRIDGE.getByName("napcat"), source: { namespace: ns, scope: scopeOf(targetOf(i)), target: targetOf(i) }, messageId, selection: sel, trace }); },

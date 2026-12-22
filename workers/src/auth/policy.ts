@@ -44,8 +44,11 @@ export const canManageControlPlane = (p: PolicyPrincipal) =>
 export const canManageSkillState = (p: PolicyPrincipal) =>
   p.domain === "owner" && !p.delegated && p.owner && p.scope === "owner";
 
+export const canDeliverToOwnerDirect = (p: PolicyPrincipal) =>
+  (p.domain === "owner" || p.domain === "autonomous") && p.owner && p.scope === "owner";
+
 export const canDeliverCrossScope = (p: PolicyPrincipal) =>
-  (p.domain === "owner" || p.domain === "autonomous") && !p.delegated && p.owner && p.scope === "owner";
+  canDeliverToOwnerDirect(p) && !p.delegated;
 
 export const canUseSteps = (p: PolicyPrincipal, policy: ToolPolicyConfig = DEFAULT_TOOL_POLICY) =>
   isPrivilegedThread(p.scope)
