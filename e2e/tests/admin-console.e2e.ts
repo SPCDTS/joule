@@ -445,8 +445,16 @@ test('跨通道消息贴底与上翻发消息回底、子任务历史检视、�
     await modelSpanBtn.click();
     await expect(browser.locator('#trace-full-inspector')).toBeVisible();
     await expect(browser.locator('#chat-trace-back')).toHaveCount(0);
+    await expect(browser.locator('#trace-full-inspector [data-trace-mode="styled"].is-on')).toBeVisible();
+    await expect(browser.locator('#trace-full-inspector .tf-sys-sec').first()).toBeVisible();
     await expect(browser.locator('#trace-full-inspector')).toContainText('System Prompt');
     await expect(browser.locator('#trace-full-inspector')).toContainText('模型输出');
+    await browser.locator('#trace-full-inspector [data-trace-mode="raw"]').click();
+    await expect(browser.locator('#trace-full-inspector [data-trace-mode="raw"].is-on')).toBeVisible();
+    await expect(browser.locator('#trace-full-inspector .tf-sys-sec')).toHaveCount(0);
+    await expect(browser.locator('#trace-full-inspector pre.tf-code.is-system')).toBeVisible();
+    await browser.locator('#trace-full-inspector [data-trace-mode="styled"]').click();
+    await expect(browser.locator('#trace-full-inspector .tf-sys-sec').first()).toBeVisible();
 
     const toolSpanId = await browser.evaluate(() => {
       const uuidRe = /^[0-9a-f-]{36}$/;
@@ -627,6 +635,12 @@ test('跨通道消息贴底与上翻发消息回底、子任务历史检视、�
     await expect(browser.locator('.u-wave-svg rect').first()).toBeVisible();
     await expect(browser.locator('.u-req-item').first()).toBeVisible();
     await openDrawerFor(browser, '#u-ctx-drawer');
+    await expect(browser.locator('#u-ctx-drawer [data-usage-snap-mode="styled"].is-on')).toBeVisible();
+    await browser.locator('#u-ctx-drawer [data-usage-snap-mode="raw"]').click();
+    await expect(browser.locator('#u-ctx-drawer [data-usage-snap-mode="raw"].is-on')).toBeVisible();
+    await expect(browser.locator('#u-ctx-drawer pre.tf-code.is-system')).toBeVisible();
+    await browser.locator('#u-ctx-drawer [data-usage-snap-mode="styled"]').click();
+    await expect(browser.locator('#u-ctx-drawer [data-usage-snap-mode="styled"].is-on')).toBeVisible();
     await expect(browser.locator('#u-ctx-more')).toBeVisible();
     await browser.locator('#u-ctx-more').click();
     await browser.locator('#u-err-only').click();

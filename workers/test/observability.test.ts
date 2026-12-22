@@ -750,4 +750,62 @@ describe("Codex stream errors", () => {
     expect(capped.system.chars).toBe(oversized.length);
     expect(capped.system.text.length).toBe(MAX_SYSTEM_SNAPSHOT_CHARS);
   });
+
+  it("records ordered pi-ai system sections with exact slices, redaction, and truncation clamping", async () => {
+    const secret = "sk-sectionsecretvalue1234567890abcd";
+    const basePrompt = "Base system guidance.";
+    const rulesSec = `<rules>\n规则正文 ${secret}\n</rules>`;
+    const ownerSec = `<mind-owner>\n主人画像摘要\n</mind-owner>`;
+    const skillsSec = `<available_skills>\n<skill>\n<name>demo-skill</name>\n<description>演示技能</description>\n</skill>\n</available_skills>`;
+
+    const snap = snapshot({
+      messages: [
+        {
+          role: "system",
+          content: basePrompt,
+          sections: { rules: rulesSec, "mind-owner": ownerSec, skills: skillsSec, removed: null },
+          timestamp: 1,
+        },
+        { role: "system", content: "", sections: { "mind-owner": "<mind-owner>\n更新后的主人画像\n</mind-owner>" }, timestamp: 2 },
+        { role: "user", content: "hello", timestamp: 3 },
+      ],
+    });
+
+    expect(snap.system.text).not.toContain(secret);
+    expect(snap.system.sections?.map(s => s.key)).toEqual(["base", "rules", "mind-owner", "skills"]);
+    for (const s of snap.system.sections ?? []) {
+      const slice = snap.system.text.slice(s.start, s.end);
+      expect(slice.length).toBeGreaterThan(0);
+      if (s.key === "rules") expect(slice).toContain("<rules>");
+      if (s.key === "mind-owner") expect(slice).toContain("更新后的主人画像");
+      if (s.key === "skills") expect(slice).toContain("demo-skill");
+    }
+
+    const store = env.REQUESTS.getByName("main");
+    const reqId = "abcdef12-1234-4123-8123-123456789abc";
+    await store.record({ ...makeDetail(reqId, Date.now(), "hello"), context: snap });
+    const loaded = await store.detail(reqId);
+    expect(loaded?.context?.system?.sections?.map(s => s.key)).toEqual(["base", "rules", "mind-owner", "skills"]);
+
+    const clamped = snapshot({
+      messages: [
+        {
+          role: "system",
+          content: "",
+          sections: {
+            rules: "R".repeat(MAX_SYSTEM_SNAPSHOT_CHARS - 10),
+            "mind-owner": "O".repeat(200),
+            skills: "S".repeat(50),
+          },
+          timestamp: 1,
+        },
+      ],
+    });
+    expect(clamped.system.truncated).toBe(true);
+    expect(clamped.system.text.length).toBe(MAX_SYSTEM_SNAPSHOT_CHARS);
+    expect(clamped.system.sections?.map(s => s.key)).toEqual(["rules", "mind-owner"]);
+    const lastSec = clamped.system.sections?.at(-1);
+    expect(lastSec?.end).toBe(MAX_SYSTEM_SNAPSHOT_CHARS);
+    expect(lastSec?.chars).toBe(200);
+  });
 });

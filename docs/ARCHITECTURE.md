@@ -66,8 +66,8 @@ QQ、网页、定时任务和事件输入先持久化入队，在同一事务里
 
 管理台「用量」与「对话」中的执行轨迹分析统一读取 `RequestsDO`（`workers/src/requests/capture.ts`、`do.ts`），不新增独立采集 Queue、DO 或模型回放层：
 
-- **请求与工具采集**：`capture.ts` 记录脱敏后的请求/响应快照、模型用量、回合耗时与工具调用；内部 Code Mode 调用仅计入父工具耗时与子工具轨迹，**内部工具结果不重复膨胀模型上下文**。
-- **回合执行轨迹抽屉与详情大页**：在「对话」点击回合上的「轨迹 →」打开「执行轨迹」抽屉，展示该回合关联的模型请求与嵌套工具调用树；点击任意节点直接进入全宽轨迹详情页，并按需拉取 `/admin/requests/:id` 或 `/admin/tools/:id` 查看完整输出、System Prompt、上下文快照与工具参数，同时支持「异常」筛选与「↓ OTLP」导出。
+- **请求与工具采集**：`capture.ts` 记录脱敏后的请求/响应快照、模型用量、回合耗时与工具调用；`ContextSnapshot.system` 在保留拼接正文的同时记录有序的 `pi-ai` `sections` 字符偏移索引；内部 Code Mode 调用仅计入父工具耗时与子工具轨迹，**内部工具结果不重复膨胀模型上下文**。
+- **回合执行轨迹抽屉与详情大页**：在「对话」点击回合上的「轨迹 →」打开「执行轨迹」抽屉，展示该回合关联的模型请求与嵌套工具调用树；点击任意节点直接进入全宽轨迹详情页，并按需拉取 `/admin/requests/:id` 或 `/admin/tools/:id` 查看完整输出、System Prompt、上下文快照与工具参数。轨迹详情页与「用量」快照共用 `workers/browser/modules/trace-format.ts` 渲染与「样式 | 纯文本」切换，支持按 section 分段、拆分 `<turn-context>`、展开 `codemode` 脚本、JSON 着色与工具定义摘要，同时提供「异常」筛选与「↓ OTLP」导出。
 - **查询接口**（全部要求管理员 Bearer 或 `HttpOnly` 会话票据）：
   - `GET /admin/usage`、`GET /admin/requests`（按时间、会话、模型、用途与状态汇总用量与请求列表）
   - `GET /admin/requests/:id`（支持 `?summary=1`，读取单次模型请求元数据与脱敏快照）

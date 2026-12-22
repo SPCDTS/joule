@@ -38,6 +38,8 @@ export interface Overview {
   mcp: { server: string; login: string; credential: string; enabled: boolean; tools: number | null }[]; configured: Record<string, boolean>;
 }
 export interface TextPart { text: string; chars?: number; truncated?: boolean }
+export interface SystemSectionSpan { key: string; start: number; end: number; chars?: number }
+export interface SystemPart extends TextPart { sections?: SystemSectionSpan[] }
 export interface MessagePart extends TextPart { blocks?: { kind: string; start: number; end: number; id?: string; name?: string }[] }
 export interface RequestRecord {
   seq?: number; id: string; thread: string; actor: string; purpose: string; startedAt: number; endedAt: number | null; provider: string; model: string; status: string;
@@ -46,7 +48,7 @@ export interface RequestRecord {
   binding?: { turnId: string; runInputId?: string; inputId: string; generation: number }; toolCalls?: { id: string; name: string }[];
 }
 export interface RequestsPage { requests: RequestRecord[]; next?: number }
-export interface ContextSnapshot { system: TextPart; messages: (MessagePart & { role: string; toolName?: string; toolCallId?: string; isError?: boolean })[]; tools: (TextPart & { name: string })[]; messageCount: number; toolCount: number; omittedMessages: number; truncated: boolean; chars: { system: number; messages: number; tools: number } }
+export interface ContextSnapshot { system: SystemPart; messages: (MessagePart & { role: string; toolName?: string; toolCallId?: string; isError?: boolean })[]; tools: (TextPart & { name: string })[]; messageCount: number; toolCount: number; omittedMessages: number; truncated: boolean; chars: { system: number; messages: number; tools: number } }
 export interface RequestToolSummary { id: string; callId: string; parentCallId?: string; name: string; status: string; detailAvailable?: boolean }
 export interface RequestDetail { request: RequestRecord; detailAvailable: boolean; bodyDeferred?: boolean; responseAvailable?: boolean; context?: ContextSnapshot; response?: MessagePart; tools?: RequestToolSummary[] }
 export interface ToolDetail {

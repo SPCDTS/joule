@@ -1,4 +1,4 @@
-import type { D7State, RequestItem, UsageBucketBar, UsageModelStat } from "../d7-state";
+import type { D7State, RequestItem, TraceViewMode, UsageBucketBar, UsageModelStat } from "../d7-state";
 import {
   PAGE_SIZE,
   downloadBlob,
@@ -12,6 +12,12 @@ import {
   type ModCtx,
   type ModuleCommandMutator,
 } from "./shared";
+import {
+  bindTraceFormatInteractions,
+  renderContextMessageView,
+  renderSystemPromptView,
+  renderViewModeToggle,
+} from "./trace-format";
 
 const SEG_COLORS = ["#07bbd1", "#a8feff", "#fcdf00", "#e0489a", "#6b7a94"] as const;
 const isSelectableModel = (model: string) => !!model && model !== "—";
@@ -136,7 +142,12 @@ function buildTranscriptHTML(ioText: string): string {
     .join("");
 }
 
-function buildContextSnapshotHTML(item: RequestItem, snapshotOpen: boolean, snapshotLimit: number): string {
+function buildContextSnapshotHTML(
+  item: RequestItem,
+  snapshotOpen: boolean,
+  snapshotLimit: number,
+  viewMode: TraceViewMode,
+): string {
   const msgs = item.contextMessages ?? [];
   const totalMsgs = Math.max(item.rawMessages, msgs.length);
   const limit = Math.max(20, snapshotLimit || 40);
@@ -148,25 +159,33 @@ function buildContextSnapshotHTML(item: RequestItem, snapshotOpen: boolean, snap
   const listHTML = sliced
     .map((m, idx) => {
       const roleLabel = `${m.role}${m.toolName ? `:${m.toolName}` : ""}`.toUpperCase();
-      const text = m.text.trim();
-      const preview =
-        text.length > 600
-          ? `${text.slice(0, 600)}…`
-          : text || (m.chars ? `（早期上下文 · ${m.chars} chars 已由预算截断）` : "（空消息）");
       const roleCls = m.role === "user" ? "is-user" : m.role === "assistant" ? "is-assistant" : "";
+      const bodyHTML = renderContextMessageView(m, `usage-ctx-${item.id}-${sliceStart + idx}`, viewMode, 600);
       return `<div class="u-ctx-msg ${roleCls}">
         <div class="u-ctx-msg-head"><span class="u-turn-role">#${sliceStart + idx + 1} · ${escapeHtml(roleLabel)}</span>${m.chars ? `<span class="mono muted" style="font-size:10px">${m.chars} chars</span>` : ""}</div>
-        <div class="u-ctx-msg-body${text ? "" : " muted"}">${escapeHtml(preview)}</div>
+        ${bodyHTML}
       </div>`;
     })
     .join("");
 
+  const sysChars = item.systemChars ?? item.system.length;
   return `
     <details class="fs-drawer" id="u-ctx-drawer" ${snapshotOpen ? "open" : ""}>
       <summary>上下文快照 · ${totalMsgs} 消息</summary>
       <div class="fs-drawer-body">
-        <div class="u-ctx-sec-lbl">SYSTEM PROMPT</div>
-        <pre class="u-sys-code">${escapeHtml(item.system)}</pre>
+        <div class="u-ctx-sec-head">
+          <span class="u-ctx-sec-lbl">SYSTEM PROMPT · ${sysChars.toLocaleString("en-US")} 字符</span>
+          ${renderViewModeToggle(viewMode, "data-usage-snap-mode")}
+        </div>
+        ${renderSystemPromptView({
+          idPrefix: `usage-sys-${item.id}`,
+          text: item.system,
+          chars: sysChars,
+          truncated: Boolean(item.systemTruncated),
+          sections: item.systemSections,
+          mode: viewMode,
+          compact: true,
+        })}
         ${
           msgs.length > 0
             ? `<div class="u-ctx-meta">
@@ -182,7 +201,12 @@ function buildContextSnapshotHTML(item: RequestItem, snapshotOpen: boolean, snap
     </details>`;
 }
 
-function buildReaderHTML(item: RequestItem | null, snapshotOpen: boolean, snapshotLimit: number): string {
+function buildReaderHTML(
+  item: RequestItem | null,
+  snapshotOpen: boolean,
+  snapshotLimit: number,
+  viewMode: TraceViewMode,
+): string {
   if (!item) {
     return emptyPlateHTML("EMPTY", "无匹配请求", "调整周期或筛选条件以查看对话转录与令牌分布");
   }
@@ -225,7 +249,7 @@ function buildReaderHTML(item: RequestItem | null, snapshotOpen: boolean, snapsh
     </div>
     ${item.tools.length ? `<div class="hw-chip-list">${item.tools.map((t) => `<span class="hw-sub-pill">${escapeHtml(t)}</span>`).join("")}</div>` : ""}
     <div class="u-transcript">${buildTranscriptHTML(item.io)}</div>
-    ${buildContextSnapshotHTML(item, snapshotOpen, snapshotLimit)}`;
+    ${buildContextSnapshotHTML(item, snapshotOpen, snapshotLimit, viewMode)}`;
 }
 
 export function renderUsage(
@@ -443,7 +467,7 @@ export function renderUsage(
           ${pagerHTML("u-pg", u.page, total)}
         </section>
         <section class="fs-card u-reader-card">
-          ${buildReaderHTML(selectedReq, u.snapshotOpen, u.snapshotLimit)}
+          ${buildReaderHTML(selectedReq, u.snapshotOpen, u.snapshotLimit, u.snapshotViewMode)}
         </section>
       </div>
     </div>
@@ -534,6 +558,15 @@ export function renderUsage(
     renderUsage(el, state, ctx, { totalIn, totalOut });
     ctx.rehydrate("usage");
   });
+  el.querySelectorAll<HTMLElement>("[data-usage-snap-mode]").forEach((btn) =>
+    btn.addEventListener("click", () => {
+      u.snapshotOpen = true;
+      u.snapshotViewMode = btn.dataset.usageSnapMode === "raw" ? "raw" : "styled";
+      renderUsage(el, state, ctx, { totalIn, totalOut });
+      ctx.rehydrate("usage");
+    }),
+  );
+  bindTraceFormatInteractions(el);
   el.querySelectorAll<HTMLElement>("[data-req-locate]").forEach((locateEl) =>
     locateEl.addEventListener("click", (e) => {
       e.stopPropagation();
