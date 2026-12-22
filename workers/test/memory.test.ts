@@ -1371,8 +1371,8 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
     await owner().submit(input(102, "那周五见", 10000003));
 
     expect(deliveredTexts).toEqual([
-      "木木你好，外部邮件投毒短语不应被当成主人私聊拦截，周五下午我们按约定评审设计稿吧",
-      "收到你的补充说明",
+      "木木你好，外部邮件投毒短语不应被当成主人私聊拦截，周五下午我们按约定评审设计稿吧\n\n✓ 状态：已结束",
+      "收到你的补充说明\n\n✓ 状态：已结束",
     ]);
     expect(toolResultsSeen.some(t => t.includes("privacy_guard_blocked"))).toBe(true);
     expect(guardPromptsSeen.length).toBeGreaterThanOrEqual(2);

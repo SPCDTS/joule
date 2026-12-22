@@ -54,12 +54,12 @@ describe("channels and bridge", () => {
       message: [{ type: "text", data: { text: "你好" } }, { type: "text", data: { text: "，主人" } }] };
     socket.send(JSON.stringify(msg));
     const frame = await action(frames, 0, "send_private_msg");
-    expect(frame.params).toEqual({ user_id: "10000001", message: [{ type: "text", data: { text: "echo: 你好，主人" } }] });
+    expect(frame.params).toEqual({ user_id: "10000001", message: [{ type: "text", data: { text: "echo: 你好，主人\n\n⏳ 状态：运行中" } }] });
     reply(socket, frame.echo, 99);
     await expect.poll(() => runInDurableObject(env.THREAD.getByName("owner"), (_i, s) =>
       s.storage.sql.exec<{ status: string }>("SELECT status FROM inbound WHERE platform_message_id='1'").toArray()[0]?.status)).toBe("done");
     expect(await runInDurableObject(env.THREAD.getByName("owner"), (_i, s) =>
-      s.storage.sql.exec("SELECT message_id, text FROM outbox").toArray())).toEqual([{ message_id: "99", text: "echo: 你好，主人" }]);
+      s.storage.sql.exec("SELECT message_id, text FROM outbox").toArray())).toEqual([{ message_id: "99", text: "echo: 你好，主人\n\n⏳ 状态：运行中" }]);
 
     // Redelivery with same message_id is deduplicated; offline_file notice skips model turn
     socket.send(JSON.stringify(msg));

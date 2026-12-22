@@ -17,6 +17,54 @@ function stripTracking(url: string): string {
   const kept = base.slice(mark + 1).split("&").filter(p => p && !/^utm_/i.test(p));
   return base.slice(0, mark) + (kept.length ? "?" + kept.join("&") : "") + frag;
 }
+export const IM_MAX_TEXT_CHARS = 4000;
+export type ImSessionFooterState =
+  | { kind: "running" }
+  | { kind: "background"; subagents?: number }
+  | { kind: "stopped" };
+
+export function formatImStatusLine(state: ImSessionFooterState): string {
+  if (state.kind === "running") return "⏳ 状态：运行中";
+  if (state.kind === "background") {
+    return state.subagents && state.subagents > 0
+      ? `⏳ 状态：后台运行中（${state.subagents} 个子任务）`
+      : "⏳ 状态：后台运行中";
+  }
+  return "✓ 状态：已结束";
+}
+
+export function resolveImSessionFooterState(input: {
+  final: boolean;
+  hasContinuingToolsInRound: boolean;
+  pendingInRoundSubagentDispatches: number;
+  runningSubagents: number;
+  queuedSubagentReports: number;
+  queuedMessages: number;
+}): ImSessionFooterState {
+  if (!input.final || input.hasContinuingToolsInRound || input.queuedMessages > 0) return { kind: "running" };
+  if (input.pendingInRoundSubagentDispatches > 0) return { kind: "background" };
+  if (input.runningSubagents > 0) return { kind: "background", subagents: input.runningSubagents };
+  if (input.queuedSubagentReports > 0) return { kind: "background" };
+  return { kind: "stopped" };
+}
+
+export function appendImStatusLine(text: string, state: ImSessionFooterState, maxChars = IM_MAX_TEXT_CHARS): string {
+  const line = formatImStatusLine(state);
+  const body = text.trimEnd();
+  if (!body) return line.slice(0, maxChars);
+  const sep = "\n\n";
+  if (body.endsWith(line)) {
+    if (body.length <= maxChars) return body;
+    const stripped = body.slice(0, body.length - line.length).trimEnd();
+    if (!stripped) return line.slice(0, maxChars);
+    const budget = Math.max(0, maxChars - sep.length - line.length - 1);
+    return budget > 0 ? `${stripped.slice(0, budget).trimEnd()}…${sep}${line}` : line.slice(0, maxChars);
+  }
+  if (body.length + sep.length + line.length <= maxChars) return `${body}${sep}${line}`;
+  const budget = Math.max(0, maxChars - sep.length - line.length - 1);
+  return budget > 0 ? `${body.slice(0, budget).trimEnd()}…${sep}${line}` : line.slice(0, maxChars);
+}
+
 export function cleanOutgoing(text: string): string {
   return stripProviderMarkup(text)
     .replace(MARKDOWN_LINK, (_m, label: string, url: string) => { const c = stripTracking(url); return label.trim() === url || label.trim() === c ? c : `${label}（${c}）`; })

@@ -21,6 +21,7 @@ import { buildPairingPayload } from "../src/cua/pairing";
 import { BASH_OUTPUT_MAX_BYTES, classifyContainerExit, commitFailureDiagDetail, extractCommitFailure, extractWorkspaceSetupFailure, formatBashOutput, formatSandboxFailure, isLoggableSandboxFailure, parseCommitFailure, parseWorkspaceSetupFailure, SandboxError, workspaceSetupDiagDetail, type CommitFailure, type WorkspaceSetupFailure } from "../src/sandbox/client";
 import { createEmptyTimingState, MAX_WARM_BUCKET_SAMPLES, parseLayerfsTimingState, recordColdSample, recordWarmSample, summarizeWarmTiming } from "../src/sandbox/startup";
 import { isWorkspaceRunContended, workspaceQueueWaitMs, WorkspaceTimingTracker } from "../src/sandbox/timing";
+import { appendImStatusLine, formatImStatusLine, IM_MAX_TEXT_CHARS, resolveImSessionFooterState } from "../src/send-clean";
 import { classifyError } from "../src/shared/diagnostics";
 import { beijingUtcMsToLunar, formatLunarRuleZh, lunarDateLabelAt, lunarToBeijingUtcMs, missedLunarFires, nextLunarFireAt, validateLunarRule } from "../src/shared/lunar";
 import { requestModelKey } from "../src/shared/model-key";
@@ -862,5 +863,38 @@ describe("compaction request normalization & summary caps", () => {
     expect(formatted).toContain("[reply_to_id:112]");
     expect(formatted).toContain("更早群聊消息已省略");
     expect(formatted!.length).toBeLessThanOrEqual(GROUP_AMBIENT_MAX_CHARS + 260);
+  });
+});
+
+describe("IM session status footer helpers", () => {
+  it("formats status lines, resolves precedence, deduplicates, and stays within 4000 chars", () => {
+    expect(formatImStatusLine({ kind: "running" })).toBe("⏳ 状态：运行中");
+    expect(formatImStatusLine({ kind: "background" })).toBe("⏳ 状态：后台运行中");
+    expect(formatImStatusLine({ kind: "background", subagents: 2 })).toBe("⏳ 状态：后台运行中（2 个子任务）");
+    expect(formatImStatusLine({ kind: "stopped" })).toBe("✓ 状态：已结束");
+
+    const base = { final: true, hasContinuingToolsInRound: false, pendingInRoundSubagentDispatches: 0, runningSubagents: 0, queuedSubagentReports: 0, queuedMessages: 0 };
+    expect(resolveImSessionFooterState({ ...base, final: false, runningSubagents: 2 })).toEqual({ kind: "running" });
+    expect(resolveImSessionFooterState({ ...base, hasContinuingToolsInRound: true, runningSubagents: 1 })).toEqual({ kind: "running" });
+    expect(resolveImSessionFooterState({ ...base, queuedMessages: 1, runningSubagents: 1 })).toEqual({ kind: "running" });
+    expect(resolveImSessionFooterState({ ...base, pendingInRoundSubagentDispatches: 1, runningSubagents: 2 })).toEqual({ kind: "background" });
+    expect(resolveImSessionFooterState({ ...base, runningSubagents: 3, queuedSubagentReports: 1 })).toEqual({ kind: "background", subagents: 3 });
+    expect(resolveImSessionFooterState({ ...base, queuedSubagentReports: 2 })).toEqual({ kind: "background" });
+    expect(resolveImSessionFooterState(base)).toEqual({ kind: "stopped" });
+
+    expect(appendImStatusLine("正文完成", { kind: "stopped" })).toBe("正文完成\n\n✓ 状态：已结束");
+    expect(appendImStatusLine("", { kind: "running" })).toBe("⏳ 状态：运行中");
+    expect(appendImStatusLine("已带尾注\n\n✓ 状态：已结束", { kind: "stopped" })).toBe("已带尾注\n\n✓ 状态：已结束");
+
+    const longBody = "字".repeat(IM_MAX_TEXT_CHARS + 5);
+    const truncated = appendImStatusLine(longBody, { kind: "stopped" });
+    expect(truncated.length).toBeLessThanOrEqual(IM_MAX_TEXT_CHARS);
+    expect(truncated.endsWith("…\n\n✓ 状态：已结束")).toBe(true);
+
+    const longWithFooter = `${"甲".repeat(IM_MAX_TEXT_CHARS)}\n\n✓ 状态：已结束`;
+    const dedupTruncated = appendImStatusLine(longWithFooter, { kind: "stopped" });
+    expect(dedupTruncated.length).toBeLessThanOrEqual(IM_MAX_TEXT_CHARS);
+    expect(dedupTruncated.endsWith("…\n\n✓ 状态：已结束")).toBe(true);
+    expect(dedupTruncated.split("✓ 状态：已结束")).toHaveLength(2);
   });
 });
