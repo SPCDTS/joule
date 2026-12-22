@@ -2316,6 +2316,21 @@
   border-left: 2px solid rgba(158, 107, 255, 0.5);
 }
 
+#module-stage[data-module="chat"] .trace-code-block.is-system {
+  max-height: min(65vh, 640px);
+}
+
+#module-stage[data-module="chat"] .trace-trunc-note {
+  margin-top: 6px;
+  padding: 6px 10px;
+  border-radius: 2px;
+  border: 1px solid rgba(252, 223, 0, 0.36);
+  background: rgba(252, 223, 0, 0.08);
+  color: var(--amber);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
 #module-stage[data-module="chat"] .trace-resp-blocks {
   display: flex;
   flex-direction: column;

@@ -10,7 +10,7 @@ import { classifyError, logDiag, resetDiagRateLimiterForTest, type DiagRecord } 
 import { healthReport } from "../src/admin/health";
 import { CODEX_SPEC, codexModel } from "../src/models/providers/codex";
 import { RequestsDO } from "../src/requests/do";
-import { captureModels, requestTrace, snapshot, withTraceInput } from "../src/requests/capture";
+import { captureModels, MAX_SYSTEM_SNAPSHOT_CHARS, requestTrace, snapshot, withTraceInput } from "../src/requests/capture";
 import type { RequestDetail, RequestQuery, ToolTrace } from "../src/requests/types";
 import worker from "../src/index";
 import { TOKEN } from "./helpers";
@@ -713,5 +713,41 @@ describe("Codex stream errors", () => {
     expect(log.detail).toMatchObject({ streamErrorCode: "stream_closed", addedOutputItems: 0, doneOutputItems: 0 });
     expect(log.detail).not.toHaveProperty("stopReason");
     expect(log.detail).not.toHaveProperty("httpStatus");
+  });
+
+  it("preserves full system prompts beyond 24k chars while enforcing redaction and the safety ceiling", async () => {
+    const tailMarker = "- [owner/rule] 完整规则末尾标记";
+    const secret = "sk-testsecretvalue1234567890abcdef";
+    const longSystem = `${"常驻规则正文。".repeat(4500)}\n${secret}\n${tailMarker}`;
+    expect(longSystem.length).toBeGreaterThan(30_000);
+
+    const snap = snapshot({
+      messages: [
+        { role: "system", content: longSystem, timestamp: 1 },
+        { role: "user", content: "hi", timestamp: 2 },
+      ],
+    });
+    expect(snap.system.truncated).toBe(false);
+    expect(snap.system.chars).toBe(longSystem.length);
+    expect(snap.system.text).toContain(tailMarker);
+    expect(snap.system.text).not.toContain(secret);
+
+    const store = env.REQUESTS.getByName("main");
+    const reqId = "12345678-1234-4123-8123-123456789abc";
+    const detail: RequestDetail = { ...makeDetail(reqId, Date.now(), "hi"), context: snap };
+    await store.record(detail);
+    const loaded = await store.detail(reqId);
+    expect(loaded?.detailAvailable).toBe(true);
+    expect(loaded?.context?.system?.truncated).toBe(false);
+    expect(loaded?.context?.system?.text).toContain(tailMarker);
+    expect(loaded?.context?.system?.text).not.toContain(secret);
+
+    const oversized = `${"A".repeat(MAX_SYSTEM_SNAPSHOT_CHARS + 500)}`;
+    const capped = snapshot({
+      messages: [{ role: "system", content: oversized, timestamp: 1 }],
+    });
+    expect(capped.system.truncated).toBe(true);
+    expect(capped.system.chars).toBe(oversized.length);
+    expect(capped.system.text.length).toBe(MAX_SYSTEM_SNAPSHOT_CHARS);
   });
 });

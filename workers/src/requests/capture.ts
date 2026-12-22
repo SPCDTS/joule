@@ -41,6 +41,8 @@ function withBlocks(message: Message, part: TextPart, cleanBlocks?: readonly str
   return { ...part, blocks };
 }
 
+export const MAX_SYSTEM_SNAPSHOT_CHARS = 256_000;
+
 export function snapshot(input: Context): ContextSnapshot {
   const messages = normalizeContext(input).messages, system = getCurrentSystemPrompt(messages), tools = getCurrentTools(messages);
   const nonSystem = messages.filter(m => m.role !== "system");
@@ -48,7 +50,7 @@ export function snapshot(input: Context): ContextSnapshot {
     const n = Math.min(left, max);
     return [{ text: clean.slice(0, n), chars: rawLen, truncated: clean.length > n }, left - Math.min(clean.length, n)];
   };
-  const [systemPart] = take(system.length, redactInPlace(system).text, 24_000, 24_000);
+  const [systemPart] = take(system.length, redactInPlace(system).text, MAX_SYSTEM_SNAPSHOT_CHARS, MAX_SYSTEM_SNAPSHOT_CHARS);
   let toolsLeft = 32_000, toolsChars = 0, messagesLeft = 64_000, messagesChars = 0;
   const toolParts: (TextPart & { name: string })[] = [];
   for (let i = 0; i < tools.length; i++) {
