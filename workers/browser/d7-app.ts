@@ -2390,7 +2390,8 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
       }
       if (opts.turnId && state.chat.turnTraces[opts.turnId]) {
         state.chat.activeTraceTurnId = opts.turnId;
-        state.chat.selectedSpanId = state.chat.turnTraces[opts.turnId]!.spans[0]?.id || null;
+        state.chat.selectedSpanId = null;
+        state.chat.traceDetailExpanded = false;
       }
       if (threadChanged) {
         state.chat._scrollToBottom = true;
@@ -3352,6 +3353,7 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
         if (state.chat.traceDetailExpanded) {
           e.preventDefault();
           state.chat.traceDetailExpanded = false;
+          state.chat.selectedSpanId = null;
           scheduleActiveRefresh(true);
           return;
         }

@@ -839,8 +839,11 @@ describe("admin d7-sync and api session state machine", () => {
     });
 
     await sync.openTurnTrace("t-trace", "owner");
-    await Promise.resolve();
-    await new Promise((r) => setTimeout(r, 10));
+    expect(state.chat.selectedSpanId).toBeNull();
+    expect(state.chat.traceDetailExpanded).toBe(false);
+    expect(reqHits).toBe(0);
+
+    await sync.loadTraceSpanDetail(reqId, "model");
     expect(reqHits).toBe(1);
     const modelEntry = state.chat.traceSpanDetails[reqId];
     expect(modelEntry).toMatchObject({

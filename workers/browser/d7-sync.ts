@@ -1100,8 +1100,8 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     };
     state.chat.turnTraces[turnId] = item;
     state.chat.activeTraceTurnId = turnId;
-    if (spans.length && (!state.chat.selectedSpanId || !spans.some((s) => s.id === state.chat.selectedSpanId))) {
-      state.chat.selectedSpanId = spans[0]!.id;
+    if (state.chat.selectedSpanId && !spans.some((s) => s.id === state.chat.selectedSpanId)) {
+      state.chat.selectedSpanId = null;
     }
   };
 
@@ -2735,15 +2735,11 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     async openTurnTrace(turnId: string, threadKey = state.chat.activeThread || "owner") {
       const tKey = threadKey || "owner";
       try {
+        state.chat.selectedSpanId = null;
         state.chat.traceDetailExpanded = false;
         state.chat.traceDetailContextLimit = 24;
         await loadTurnTrace(turnId, tKey);
         cb.renderOpenModule("chat");
-        const loaded = state.chat.turnTraces[turnId];
-        const sel = loaded?.spans.find((s) => s.id === state.chat.selectedSpanId) ?? loaded?.spans[0] ?? null;
-        if (sel && (sel.kind === "model" || sel.kind === "tool")) {
-          void loadTraceSpanDetail(sel.id, sel.kind);
-        }
       } catch (err) {
         notifyError(err);
       }
