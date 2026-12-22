@@ -278,15 +278,18 @@ describe("Cua pairing, grants, cap_epochs, Android ARC, and legacy trigger clean
 
     // cua_pair_device generates QR asset without leaking plaintext ticket into audit logs
     const audits: object[] = [];
+    const savedQr: string[] = [];
     const ext = createCuaPairingExtension({
       allowed: async () => true,
       issue: () => issuePairingTicket(env),
-      repository: new MediaRepository({ bucket: env.ASSETS, scope: "owner" }),
+      saveAsset: async path => { savedQr.push(path); },
       audit: async detail => { audits.push(detail); },
     });
     const pairTool = ext.tools![0]!;
     const toolRes = await pairTool.execute({ platform: "mac" }, { taskId: "p-1", conversationId: "owner" } as never, {} as never);
     expect(toolRes.isError).not.toBe(true);
+    expect(savedQr).toHaveLength(1);
+    expect(savedQr[0]).toMatch(/^r2:\/\/\.tmp\/\d{13}\/cua-pair-mac-/);
     expect(JSON.stringify(audits)).not.toContain(env.PUBLIC_ORIGIN + "/cua/join/");
     expect(JSON.stringify(audits)).not.toMatch(/[a-f0-9-]{36}\.\d{13}\.[a-f0-9]{64}\.[a-f0-9]{64}/);
     expect(buildPairingPayload("mac", { ticket: "t", expires: 1, origin: "https://o.test" }).qrFormat).toBe("command");

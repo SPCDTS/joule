@@ -930,9 +930,8 @@ export const TOOL_POLICY_CATEGORIES_DEFAULT: ToolCategoryMeta[] = [
 ];
 
 export const TOOL_POLICY_CATALOG_DEFAULT: ToolPolicyCatalogItem[] = [
-  { id: "send_message", category: "messaging", label: "发送消息与图片", defaultAuto: true, defaultExt: true, ownerLocked: true },
-  { id: "send_file", category: "messaging", label: "发送沙箱文件", defaultAuto: true, defaultExt: true },
-  { id: "qq_read", category: "messaging", label: "读取聊天与媒体", defaultAuto: true, defaultExt: true },
+  { id: "sendIM", category: "messaging", label: "发送消息与附件", defaultAuto: true, defaultExt: true, ownerLocked: true },
+  { id: "readIM", category: "messaging", label: "读取聊天与媒体", defaultAuto: true, defaultExt: true },
   { id: "generate_image", category: "messaging", label: "订阅生图与改图", defaultAuto: true, defaultExt: true },
   { id: "external_action", category: "messaging", label: "外部观察与转达", defaultAuto: false, defaultExt: true, autoLocked: true },
   { id: "web_search", category: "web", label: "服务端联网搜索", defaultAuto: true, defaultExt: true },
@@ -954,7 +953,7 @@ export const TOOL_POLICY_CATALOG_DEFAULT: ToolPolicyCatalogItem[] = [
   { id: "control_plane", category: "admin", label: "运维、模型与配对", defaultAuto: false, defaultExt: false, autoLocked: true, extLocked: true },
 ];
 
-export const STRICT_EXTERNAL_CAPS = ["send_message", "qq_read", "web_page", "external_action"];
+export const STRICT_EXTERNAL_CAPS = ["sendIM", "readIM", "web_page", "external_action"];
 
 export const CHAT_16 = [
   "....OOOOOOOO....",

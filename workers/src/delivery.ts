@@ -132,7 +132,7 @@ export class ThreadDeliveryHost {
     const op = await this.deps.database.get<{ created_at: number }>("SELECT created_at FROM outgoing_intents WHERE id=?", id);
     if (!op) throw new Error("delivery_missing");
     const bridge = this.deps.env.BRIDGE.getByName("napcat"); let receipt: Delivery | undefined;
-    try { receipt = await bridge.deliver({ id, operationAt: op.created_at, runId: thread + ":" + (input.turn_id ?? input.message_id), target, text, source, attachments: options.attachments, ...(target.kind === "group" && !isWeb(input) && input.kind === "message" && scopeOf(target) === source.scope ? { atUserId: input.user_id } : {}) }); }
+    try { receipt = await bridge.deliver({ id, operationAt: op.created_at, runId: thread + ":" + (input.turn_id ?? input.message_id), target, text, source, attachments: options.attachments, ...(target.kind === "group" && !isWeb(input) && input.kind === "message" && scopeOf(target) === source.scope && !options.attachments?.some(a => a.kind === "file") ? { atUserId: input.user_id } : {}) }); }
     catch (error) { receipt = await bridge.delivery(id).catch(() => undefined); if (!receipt) throw error; }
     await this.projectDelivery(receipt);
     return { status: receipt.state, ...(receipt.messageId ? { message_id: receipt.messageId } : {}), ...(receipt.error ? { reason: receipt.error } : {}) };

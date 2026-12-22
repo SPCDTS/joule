@@ -5,9 +5,10 @@ import { defineExtension, defineTool, section, type ToolExecutionApi, type ToolE
 import { Check } from "typebox/value";
 import type { SandboxDO } from "../sandbox/do";
 import { CreateResourceSchema, ResourceIdSchema, ResourceListSchema, SandboxResourceSchema, SandboxToolCreateSchema } from "../sandbox/resources";
-import { CLOUDFLARE_INSTRUCTIONS, CLOUDFLARE_RESOURCE_INSTRUCTIONS, decodeFileRead, EXEC_MAX_TIMEOUT_MS, formatBashOutput, formatSandboxFailure, isLoggableSandboxFailure, isUnexpectedSandboxFailure, normalizeToolPath, OUT_ROOT, SCRATCH_ROOT, sandboxFailure, WORKSPACE_ROOT, type SandboxFailure, type ReadResult } from "../sandbox/client";
+import { persistentFileKey } from "../sandbox/object-files";
+import { CLOUDFLARE_INSTRUCTIONS, CLOUDFLARE_RESOURCE_INSTRUCTIONS, decodeFileRead, EXEC_MAX_TIMEOUT_MS, formatBashOutput, formatSandboxFailure, isLoggableSandboxFailure, isUnexpectedSandboxFailure, normalizeGroupWorkspace, normalizeToolPath, OUT_ROOT, SCRATCH_ROOT, sandboxFailure, WORKSPACE_ROOT, type SandboxFailure, type ReadResult } from "../sandbox/client";
 
-type SandboxApi = Pick<SandboxDO, "exec" | "readFile" | "writeFile" | "editFile" | "readObject">;
+type SandboxApi = Pick<SandboxDO, "exec" | "readFile" | "writeFile" | "editFile" | "readObject" | "writeObject" | "editObject">;
 type WorkspaceReadInput = NonNullable<Parameters<SandboxApi["readFile"]>[1]> & { workspace: string; path: string };
 type CodingAuditKind = "coding_exec" | "coding_read" | "coding_write" | "coding_edit";
 type CodingDeps = {
@@ -58,7 +59,7 @@ function codingTool<P extends TSchema>(deps: CodingDeps, { kind, audit, run, ...
 }
 const sandboxTarget = { sandboxId: Type.Optional(ResourceIdSchema) };
 const EditParams = Type.Object({
-  ...sandboxTarget, path: Type.String({ minLength: 1, description: `Path to the file to edit (relative to workspace root, or under ${SCRATCH_ROOT}, ${WORKSPACE_ROOT}, or ${OUT_ROOT})` }),
+  ...sandboxTarget, path: Type.String({ minLength: 1, description: `Path to the file to edit (relative to workspace root, under ${SCRATCH_ROOT}, ${WORKSPACE_ROOT}, ${OUT_ROOT}, or durable r2://...)` }),
   edits: Type.Array(Type.Object({
     oldText: Type.String({ minLength: 1, description: "Exact text for one targeted replacement. Must be unique in the original file and must not overlap with other edits[].oldText." }),
     newText: Type.String({ description: "Replacement text for this targeted edit." }),
@@ -79,37 +80,44 @@ export function createCodingExtension(deps: CodingDeps) {
   const tools = [
     codingTool(deps, {
       name: "read", kind: "coding_read", replay: "safe", structuredOutputSchema: SandboxReadOutput,
-      description: `Read a text file or image from the sandbox or private R2 storage (requires an exact file path; use r2_list for r2:// directories or bash ls for ${SCRATCH_ROOT}/${WORKSPACE_ROOT} directories, never guess filenames). Images return structured content for image(result.image). Text truncates at 2000 lines or 50KB; use offset/limit for large files. Relative paths resolve against workspace root (${SCRATCH_ROOT} or ${WORKSPACE_ROOT}); pass r2://... to read durable objects without booting a container. Owner turns may set workspace="group:<id>" to read that group's r2:// object.`,
+      description: `Read a text file or image from the sandbox or private R2 storage (requires an exact file path; use r2_list for r2:// directories or bash ls for ${SCRATCH_ROOT}/${WORKSPACE_ROOT} directories, never guess filenames). Images return structured content for image(result.image). Text truncates at 2000 lines or 50KB; use offset/limit for large files. Relative paths resolve against workspace root (${SCRATCH_ROOT} or ${WORKSPACE_ROOT}); pass r2://... to read durable objects without booting a container. Owner turns may set workspace="qq:group:<id>" to read that group's r2:// object.`,
       parameters: Type.Object({ ...sandboxTarget,
         path: Type.String({ minLength: 1, description: `Path to read (relative to workspace root, under ${SCRATCH_ROOT}, ${WORKSPACE_ROOT}, ${OUT_ROOT}, or r2://...)` }),
-        workspace: Type.Optional(Type.String({ pattern: "^group:[1-9][0-9]{0,19}$", description: "Owner-only target group workspace for r2:// objects; omitted reads the current sandbox" })),
+        workspace: Type.Optional(Type.String({ pattern: "^(?:qq:)?group:[1-9][0-9]{0,19}$", description: "Owner-only target group workspace for r2:// objects; omitted reads the current sandbox" })),
         offset: Type.Optional(Type.Integer({ minimum: 1, description: "1-indexed start line number" })),
         limit: Type.Optional(Type.Integer({ minimum: 1, description: "Maximum number of lines to read" })),
       }, { additionalProperties: false }),
       run: async ({ path, workspace, sandboxId, offset, limit }, sandbox, api, context) => {
         if (workspace !== undefined && sandboxId !== undefined) throw new Error("invalid_request");
         if (workspace !== undefined && !deps.readWorkspace) throw new Error("permission_denied");
-        const attachment = await deps.readFile?.({ path, workspace, sandboxId, offset, limit }, api, context);
-        if (!attachment && workspace === undefined && path.startsWith("r2://") && path.endsWith("/")) {
+        const normalizedWorkspace = workspace !== undefined ? normalizeGroupWorkspace(workspace) : undefined;
+        const attachment = await deps.readFile?.({ path, workspace: normalizedWorkspace, sandboxId, offset, limit }, api, context);
+        if (!attachment && normalizedWorkspace === undefined && path.startsWith("r2://") && path.endsWith("/")) {
           throw new Error("is_directory");
         }
-        if (!attachment && workspace === undefined && !path.startsWith("r2://")) {
+        if (!attachment && normalizedWorkspace === undefined && !path.startsWith("r2://")) {
           const turn = await deps.turnInfo?.(api, context, { sandboxId });
           const file = await sandbox.readFile(normalizeToolPath(path), { offset, limit, ...turn });
           await Promise.resolve(deps.onContainerUse?.({ kind: "coding_read", sandboxId }, api, context)).catch(() => {});
           return { result: readToolResult(file) };
         }
-        const file = attachment ?? (workspace !== undefined && deps.readWorkspace
-          ? await deps.readWorkspace({ workspace, path, offset, limit }, api, context)
+        const file = attachment ?? (normalizedWorkspace !== undefined && deps.readWorkspace
+          ? await deps.readWorkspace({ workspace: normalizedWorkspace, path, offset, limit }, api, context)
           : decodeFileRead(await sandbox.readObject(path), { offset, limit }));
         return { result: readToolResult(file) };
       },
     }),
     codingTool(deps, {
       name: "write", kind: "coding_write", replay: "safe",
-      description: `Write content to a sandbox file (${SCRATCH_ROOT}, ${WORKSPACE_ROOT}, or ${OUT_ROOT}). Relative paths resolve against the workspace root; use r2_write for explicit R2 objects. Creates parent directories automatically.`,
-      parameters: Type.Object({ ...sandboxTarget, path: Type.String({ minLength: 1, description: `Path to write (relative to workspace root or under ${SCRATCH_ROOT}, ${WORKSPACE_ROOT}, or ${OUT_ROOT})` }), content: Type.String({ description: "File content to write" }) }, { additionalProperties: false }),
+      description: `Write content to a sandbox file (${SCRATCH_ROOT}, ${WORKSPACE_ROOT}, or ${OUT_ROOT}) or durable R2 object (r2://...; rejects reserved r2://.tmp/). Relative paths resolve against the workspace root. R2 writes do not boot a container. Creates parent directories automatically.`,
+      parameters: Type.Object({ ...sandboxTarget, path: Type.String({ minLength: 1, description: `Path to write (relative to workspace root, under ${SCRATCH_ROOT}, ${WORKSPACE_ROOT}, ${OUT_ROOT}, or durable r2://...)` }), content: Type.String({ description: "File content to write" }) }, { additionalProperties: false }),
       run: async ({ path, content, sandboxId }, sandbox, api, context) => {
+        if (path.startsWith("r2://")) {
+          if (path.endsWith("/")) throw new Error("is_directory");
+          const key = persistentFileKey(path);
+          const { bytes } = await sandbox.writeObject(key, content);
+          return { result: text(`Successfully wrote ${bytes} bytes to r2://${key}`) };
+        }
         const t = normalizeToolPath(path), turn = await deps.turnInfo?.(api, context, { sandboxId });
         const { bytes } = await sandbox.writeFile(t, content, `task:${api.taskId}`, turn);
         await Promise.resolve(deps.onContainerUse?.({ kind: "coding_write", sandboxId }, api, context)).catch(() => {});
@@ -118,8 +126,14 @@ export function createCodingExtension(deps: CodingDeps) {
     }),
     codingTool(deps, {
       name: "edit", kind: "coding_edit", replay: "safe", parameters: EditParams, prepareArguments: prepareEditArguments,
-      description: "Edit a single sandbox file using exact text replacement. Every edits[].oldText must match a unique, non-overlapping region of the original file; merge adjacent changes into one edit.",
+      description: "Edit a single sandbox file or durable R2 object (r2://...; rejects reserved r2://.tmp/) using exact text replacement. Every edits[].oldText must match a unique, non-overlapping region of the original file; merge adjacent changes into one edit.",
       run: async ({ path, edits, sandboxId }, sandbox, api, context) => {
+        if (path.startsWith("r2://")) {
+          if (path.endsWith("/")) throw new Error("is_directory");
+          const key = persistentFileKey(path);
+          const { replaced } = await sandbox.editObject(key, edits);
+          return { result: text(`Successfully replaced ${replaced} block(s) in r2://${key}.`) };
+        }
         const t = normalizeToolPath(path), turn = await deps.turnInfo?.(api, context, { sandboxId });
         const { replaced } = await sandbox.editFile(t, edits, `task:${api.taskId}`, turn);
         await Promise.resolve(deps.onContainerUse?.({ kind: "coding_edit", sandboxId }, api, context)).catch(() => {});

@@ -2,7 +2,7 @@ import type { SqliteDatabase } from "@earendil-works/chord/sqlite";
 import { isOwnerActor } from "../identity";
 import { scopeOf, type Target, type TurnKind } from "../policy";
 
-export const EXTERNAL_QQ_TOOLS = new Set(["send_message", "qq_read", "external_action", "web_page"]);
+export const EXTERNAL_QQ_TOOLS = new Set(["sendIM", "readIM", "external_action", "web_page"]);
 export const EXTERNAL_MAIL_TOOLS = new Set(["external_action", "web_page"]);
 
 export type InboundMailMeta = { mailbox: string; mailId: string; sender: string; senderLabel: string; subject: string };

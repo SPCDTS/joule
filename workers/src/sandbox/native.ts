@@ -2,7 +2,7 @@ import { type DirectoryBackup, type DirectoryBackupRecord, Files, SandboxFileErr
 import { Type, type Static, type TSchema } from "typebox";
 import { Check } from "typebox/value";
 import { FILE_MAX_BYTES } from "../media/model";
-import { decodeFileRead, EXEC_MAX_TIMEOUT_MS, isLayerfsWorkspaceRoot, OUT_ROOT, parseCommitFailure, parseLayerfsCliFailure, parseWorkspaceSetupFailure, relativeSandboxPath, SandboxError, sandboxFailure, sandboxPath, SCRATCH_ROOT, SKILL_OUT_ROOT, type CommitFailure, type InlineLayerfsCommit, type LayerfsBranchDiffResult, type LayerfsBranchForkResult, type LayerfsBranchInspectResult, type LayerfsBranchMergeResult, type LayerfsBranchPublishResult, type LayerfsBranchRemoveResult, type LayerfsBranchStatus, type LayerfsCommitInBranchResult, type LayerfsMountConfig, type LayerfsRepairMountHoldersResult, type LayerfsSnapshotReadResult, type LayerfsUnmountResult, type SandboxClient, type SandboxOpTiming } from "./client";
+import { applyTextEdits, decodeFileRead, EXEC_MAX_TIMEOUT_MS, isLayerfsWorkspaceRoot, OUT_ROOT, parseCommitFailure, parseLayerfsCliFailure, parseWorkspaceSetupFailure, relativeSandboxPath, SandboxError, sandboxFailure, sandboxPath, SCRATCH_ROOT, SKILL_OUT_ROOT, type CommitFailure, type InlineLayerfsCommit, type LayerfsBranchDiffResult, type LayerfsBranchForkResult, type LayerfsBranchInspectResult, type LayerfsBranchMergeResult, type LayerfsBranchPublishResult, type LayerfsBranchRemoveResult, type LayerfsBranchStatus, type LayerfsCommitInBranchResult, type LayerfsMountConfig, type LayerfsRepairMountHoldersResult, type LayerfsSnapshotReadResult, type LayerfsUnmountResult, type SandboxClient, type SandboxOpTiming } from "./client";
 import { ExecLayerfsCommitSchema, LayerfsCommitOutputSchema, MountProfile, OpHelperTimingSchema, SandboxDaemonStatsSchema, SandboxResourceSnapshotSchema } from "./mount-profile";
 
 export type NativeContainer = Pick<Container, "exec">;
@@ -637,19 +637,11 @@ export function nativeSandboxClient(deps: Dependencies): SandboxClient {
       const original = await readResolvedBytes(path, options?.timing || options?.onTiming ? t => { readTiming = t; } : undefined);
       if (original.data.includes(0)) throw new SandboxError("binary_file");
       const content = decoder.decode(original.data);
-      const spans = edits.map(({ oldText, newText }) => {
-        const at = content.indexOf(oldText);
-        if (at < 0) throw new SandboxError("edit_not_found");
-        if (content.indexOf(oldText, at + 1) >= 0) throw new SandboxError("edit_ambiguous");
-        return { at, end: at + oldText.length, newText };
-      }).sort((a, b) => a.at - b.at);
-      if (spans.some((s, i) => i > 0 && s.at < spans[i - 1]!.end)) throw new SandboxError("edit_overlap");
-      let result = "", cursor = 0;
-      for (const s of spans) { result += content.slice(cursor, s.at) + s.newText; cursor = s.end; }
+      const edited = applyTextEdits(content, edits);
       let writeTiming: SandboxOpTiming = {};
-      await writeAt(original.path, result + content.slice(cursor), undefined, options?.timing || options?.onTiming ? t => { writeTiming = t; } : undefined);
+      await writeAt(original.path, edited.content, undefined, options?.timing || options?.onTiming ? t => { writeTiming = t; } : undefined);
       if (options?.onTiming) options.onTiming(mergeOpTiming(readTiming, writeTiming));
-      return { replaced: spans.length };
+      return { replaced: edited.replaced };
     }),
     materializeSkill: async input => { await helper("materializeSkill", input, Ready, 95_000); },
     execSkillBash: input => {

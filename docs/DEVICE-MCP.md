@@ -11,11 +11,11 @@ Joule 通过名为 `cua` 的反向 MCP 访问自托管的 Cua Spaces。设备卡
 | `space_bash` | 传入 `space`、任意 Shell `command` 及可选 `timeout`（默认 30s，最长 50s） | 同上 |
 | `space_job` | 传入 `space` 和 `action`（`start`/`status`/`logs`/`cancel`/`list`），在 Linux/macOS 后台运行长耗时任务（不含跨线程 `notify`/`wake`）；Windows 会由上游拒绝 | 同上 |
 | `space_write` | 传入 `space`、目标绝对路径 `path` 与文本 `content`（单次 UTF-8 ≤ 256 KiB），原子覆盖写入并创建父目录 | 同上 |
-| `call_tool` | 传入 `space`、`service=driver`、Driver 工具名 `tool` 与 `arguments`。支持完整桌面查询与输入操作；返回图片会自动写入当前会话媒体库并附带 `structuredContent.imageId` / `imageIds` | 同上 |
+| `call_tool` | 传入 `space`、`service=driver`、Driver 工具名 `tool` 与 `arguments`。支持完整桌面查询与输入操作；返回图片会自动写入当前会话临时对象 `r2://.tmp/...` 并附带 `structuredContent.imagePath` / `imagePaths` | 同上 |
 
 后四项沿用 Cua 原生工具名。在控制机为目标设备启用执行路由后，还需在管理台「MCP → MCP」重新点击「探测」并启用对应工具。管理员可在工具列表中为 `call_tool` 与 `space_job` 切换「只读」标志，从而将其收敛为仅查询模式；`list_spaces` 与 `list_tools` 固定只读，`space_bash` 与 `space_write` 固定读写执行。普通 QQ 群聊、外部私聊、外部邮件与被动事件回合均不开放 Cua 设备执行能力。
 
-为避免把控制机（VPS）本地文件系统暴露给会话或触发上游 `local:<name>` 同名复用与递归删除子树风险，反向桥刻意不向模型开放宿主传文件工具（`upload`、`download`、`send_file`）及原生生命周期工具（`create_space`、`delete_space`、`remove_space`、`add_space` 等）。设备端回复图片时，可将结果中的 `structuredContent.imageId` 放入 `send_message.images` 回传聊天窗口。遇到执行结果未知（`outcome_unknown`），先通过查询状态确认再决定下一步，切勿盲目重复写操作。
+为避免把控制机（VPS）本地文件系统暴露给会话或触发上游 `local:<name>` 同名复用与递归删除子树风险，反向桥刻意不向模型开放宿主传文件工具（`upload`、`download`、`send_file`）及原生生命周期工具（`create_space`、`delete_space`、`remove_space`、`add_space` 等）。设备端回复图片时，可将结果中的 `structuredContent.imagePath`（`r2://.tmp/...`）放入 `sendIM.attachments`、`generate_image.images` 或 `read` 使用。遇到执行结果未知（`outcome_unknown`），先通过查询状态确认再决定下一步，切勿盲目重复写操作。
 
 ## 控制端与设备
 
@@ -38,7 +38,7 @@ Cua 桌面设备与 Android ARC 设备仅服务 `owner` 与启用 `mcp_tools` �
 上线前使用两个可区分的设备身份验收目录、执行与隔离。每个身份使用各自的注册令牌、设备令牌、Relay 和目录端口。协议回归可用返回不同执行结果的探针，真实 Shell/写文件/桌面操作以真实设备核验：
 
 1. 在纯自托管配置下，确认控制端和设备都能运行。重启其中一台后核对两台的稳定 ID 和实际主机名，再核对旧身份无法接管新分配。
-2. 在主人会话列出两台设备的名称、系统和完整 ID，分别查询 Driver 清单并核对响应来自选定设备。到已启用 `(device-execution)` 的测试 Mac 上依次验证 `space_bash` 执行命令、`space_write` 写入文件、`space_job` 启动并轮询日志，以及 `call_tool` 执行桌面截图/交互并确认截图自动保存 `imageId` 可回传会话；确认 `create_space`/`delete_space` 与 `upload`/`download` 继续拒绝。
+2. 在主人会话列出两台设备的名称、系统和完整 ID，分别查询 Driver 清单并核对响应来自选定设备。到已启用 `(device-execution)` 的测试 Mac 上依次验证 `space_bash` 执行命令、`space_write` 写入文件、`space_job` 启动并轮询日志，以及 `call_tool` 执行桌面截图/交互并确认截图自动保存 `imagePath`（`r2://.tmp/...`）可回传会话；确认 `create_space`/`delete_space` 与 `upload`/`download` 继续拒绝。
 3. 核对普通 QQ 群聊与外部私聊均无法列出或调用 Cua 设备，再核对停用或轮换桥凭据后设备状态同步失效。最后复查普通 MCP、QQ 收发及 WSB。
 
 公网 443 上的自托管 Relay 已用临时设备验过注册、目录查询和重连；按本轮约定，Windows 真机验收延后由仓库主人现场确认，生产切换时仍须先完成目标 Worker 的实测与旧入口清理。

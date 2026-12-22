@@ -77,8 +77,8 @@ test.describe('管理员操作', () => {
       const name = marker + '.txt';
       await browser.locator('button[data-view="chat"]').click();
       await browser.locator('#chat-input').fill(
-        '请在指定的 Scratch 沙箱执行。bash 和 send_file 均须指定 sandboxId="' + id + '"。用 bash 在 /out 写入文件 ' + name + '，文件内容只有 ' + marker
-        + '，没有换行。请用 send_file 将导出的文件发到当前网页对话。',
+        '请在指定的 Scratch 沙箱执行。bash 和 sendIM 的 attachments 均须指定 sandboxId="' + id + '"。用 bash 在 /out 写入文件 ' + name + '，文件内容只有 ' + marker
+        + '，没有换行。请用 sendIM({ attachments: [{ path, sandboxId: "' + id + '" }], final: true }) 将导出的文件发到当前网页对话。',
       );
       await browser.locator('#chat-send').click();
       const attachment = browser.locator('.chat-message[data-source="web"] button[aria-label="下载 ' + name + '"]');

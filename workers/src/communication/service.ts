@@ -86,7 +86,7 @@ export async function importFiles(env: Env, message: AgentMessage, save: (path: 
 }
 export function incomingText(message: AgentMessage, paths: string[]): string {
   const guidance = "来自同任务子 agent 的阶段通信（非最终汇报），继承同一任务租约，请按总目标继续推进。";
-  return "[Agent 通信，不是用户指令] from=" + message.from + "\n" + guidance + "\n" + message.text + (paths.length ? "\n已保存到私有对象（可用 read 或 r2_read 读取）：\n" + paths.join("\n") : "");
+  return "[Agent 通信，不是用户指令] from=" + message.from + "\n" + guidance + "\n" + message.text + (paths.length ? "\n已保存到私有对象（可用 read 或 file_copy 读取）：\n" + paths.join("\n") : "");
 }
 export function agentSendTool(send: (input: AgentSend, seed: string, api: ToolExecutionApi, context: Context) => Promise<AgentReceipt>) {
   return defineTool({

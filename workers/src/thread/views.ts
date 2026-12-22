@@ -40,7 +40,7 @@ function inputCard(kind: string, body: string | null, sender: string | null) {
   const name = kind === "agent" && sender && address.test(sender) ? sender : kind === "agent" ? "Agent" : kind === "subagent" ? "子 agent" : kind === "schedule" ? "定时 / 承诺工作流" : "事件来源";
   let source = kind === "agent" ? "agent-in" : kind, text = body ?? hidden;
   if (body === null) return { name, source, text };
-  if (kind === "agent") text = body.split("\n").slice(2).join("\n").split(/\n(?:已保存到私有对象（可用 read 或 r2_read 读取）：|已复制到本工作区：)\n/)[0] ?? "";
+  if (kind === "agent") text = body.split("\n").slice(2).join("\n").split(/\n(?:已保存到私有对象（可用 read 或 (?:file_copy|r2_read) 读取）：|已复制到本工作区：)\n/)[0] ?? "";
   if (kind === "event") {
     if (body.startsWith("[外部事件] github ·")) source = "github"; else if (body.startsWith("[外部事件] outlook ·")) source = "outlook"; else if (body.startsWith("[外部事件] gmail ·")) source = "gmail";
     const end = body.lastIndexOf("\n[说明]"); text = end < 0 ? "外部事件已进入模型" : body.slice(0, end);

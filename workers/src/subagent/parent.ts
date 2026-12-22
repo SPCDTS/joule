@@ -283,7 +283,7 @@ const PARAMETERS = Type.Object({
   })),
   force: Type.Optional(Type.Boolean({ description: "reclaim 可选：强制回收未合并分支或 blocked_unknown / blocked_pinned 工作区（运行中子 agent 仍需先 cancel）" })),
 }, { additionalProperties: false });
-const DESCRIPTION = "管理后台独立上下文子 agent（spawn 派出 / message 追问 / set_model 切换模型 / list 查看 / cancel 取消 / diff 查看分支变更 / merge 合并到父分支 / reclaim 卸载并回收分支或快照）。适合多任务同轮并行 spawn，也适合首轮隔离单任务高噪声多步探索（如设备 GUI 翻找与截图核验）。spawn 立即返回，结果以“[子 agent 完成]”自动唤醒父回合，勿轮询 list，本轮无后续工具时用 send_message(final:true) 或空输出等待；运行中纠偏用 message(mode=\"steer\")。工作区模式（shared/isolated/branch/snapshot）、placement、批量 ids 与配额见参数说明；跨子任务共享只读定稿产物可用 r2://（不进容器队列）。子 agent 不能发 QQ、改权限/模型或发布技能。";
+const DESCRIPTION = "管理后台独立上下文子 agent（spawn 派出 / message 追问 / set_model 切换模型 / list 查看 / cancel 取消 / diff 查看分支变更 / merge 合并到父分支 / reclaim 卸载并回收分支或快照）。适合多任务同轮并行 spawn，也适合首轮隔离单任务高噪声多步探索（如设备 GUI 翻找与截图核验）。spawn 立即返回，结果以“[子 agent 完成]”自动唤醒父回合，勿轮询 list，本轮无后续工具时用 sendIM(final:true) 或空输出等待；运行中纠偏用 message(mode=\"steer\")。工作区模式（shared/isolated/branch/snapshot）、placement、批量 ids 与配额见参数说明；跨子任务共享只读定稿产物可用 r2://（不进容器队列）。子 agent 不能发 QQ、改权限/模型或发布技能。";
 
 export class ParentSubagents {
   private readonly cancellingTools = new Set<string>();
@@ -742,7 +742,7 @@ export class ParentSubagents {
       const seq = (row.watch_seq ?? 0) + 1;
       const liveSummary = child === "unreachable" ? "" : formatSubagentLiveSummary(now, { createdAt: row.created_at, progress: child.progress, activityAt: child.activityAt, live: child.live });
       if (decision.action === "progress") {
-        const detail = `${liveSummary}。\n子任务仍在正常推进中。请用 send_message(final:false) 简短同步一句当前进展给用户，勿重复前面已说明过的限制，发完继续等待子任务完成（不要取消或宣告结束）。`;
+        const detail = `${liveSummary}。\n子任务仍在正常推进中。请用 sendIM(final:false) 简短同步一句当前进展给用户，勿重复前面已说明过的限制，发完继续等待子任务完成（不要取消或宣告结束）。`;
         await this.host.wake(this.input(row, identity, reportKey(row.id, `watch-progress@${seq}`), watchReportText("progress", row.id, row.task, detail)));
         await this.host.db.run("UPDATE subagents SET watch_seq=?,last_progress_at=?,watch_alert_at=? WHERE id=?", seq, now, now, row.id);
         await this.host.audit("subagent_watch", { id: row.id, action: "progress", idleMs: decision.idleMs, seq });

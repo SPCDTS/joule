@@ -8,8 +8,8 @@ import { connectionDigest, MCP_CONFIG, serverDigest, type McpLimits } from '../m
 import type { McpAuthority } from '../mcp/policy';
 import { boundedJson, boundedMcpText, convertMcpResult, mcpFailure } from '../mcp/schema';
 import { McpConnection } from '../mcp/transport';
-import { imageMime } from '../media/model';
-import { MediaRepository } from '../media/repository';
+import { cleanFileName, imageMime } from '../media/model';
+import { temporaryFileRef } from '../sandbox/object-files';
 import { HttpError } from '../shared/http';
 import { androidCapability, type AndroidCapability } from './android';
 import { Card, CuaDeviceId, cuaCards, deviceAlias, type CuaCard } from './contracts';
@@ -90,24 +90,26 @@ export async function cuaResult(tool: string, args: Record<string, unknown>, rem
         try { const parsed: unknown = JSON.parse(remote.content[0].text); if (isPlainRecord(parsed)) return { ...converted, structuredOutput: copyJson(boundedJson(parsed, limits.structuredBytes, limits.schemaDepth * 3 + 3)) }; } catch {}
       }
       if (tool === 'call_tool' && converted.output) {
-        const nextOutput: NonNullable<ToolExecutionResult['output']> = [], imageIds: string[] = [];
+        const nextOutput: NonNullable<ToolExecutionResult['output']> = [], imagePaths: string[] = [];
         let invalidImages = 0;
-        const media = new MediaRepository({ bucket: env.ASSETS, scope }), label = typeof args.tool === 'string' ? args.tool : 'screenshot';
+        const sandbox = env.SANDBOX.getByName(scope), label = cleanFileName(typeof args.tool === 'string' ? args.tool : 'screenshot').replace(/\.+$/, '') || 'screenshot';
         for (const part of converted.output) {
           if (part.type !== 'image') { nextOutput.push(part); continue; }
           const raw = Buffer.from(part.data, 'base64'), detected = imageMime(raw);
           if (!raw.length || !detected || detected !== part.mimeType || raw.toString('base64') !== part.data || (detected === 'image/png' && (raw.length < 33 || raw.toString('ascii', 12, 16) !== 'IHDR'))) { invalidImages++; continue; }
-          imageIds.push((await media.put({ bytes: raw, kind: 'image', mime: detected, name: `${label}.${detected.split('/')[1] ?? 'png'}` })).id);
+          const path = temporaryFileRef(`cua/${crypto.randomUUID().slice(0, 8)}-${label}.${detected.split('/')[1] ?? 'png'}`);
+          await sandbox.writeObject(path, raw);
+          imagePaths.push(path);
           nextOutput.push(part);
         }
-        if (invalidImages && !imageIds.length && remote.content.every(p => p.type === 'image') && converted.structuredOutput === undefined) return mcpFailure('cua_result_invalid');
-        if (invalidImages || imageIds.length) {
-          const suffix = [invalidImages ? '[Cua 图片内容无效，已省略]' : '', imageIds.length === 1 ? `[已保存截图 imageId: ${imageIds[0]}（可用于 send_message.images）]` : imageIds.length > 1 ? `[已保存截图 imageIds: ${JSON.stringify(imageIds)}]` : ''].filter(Boolean).join('\n');
+        if (invalidImages && !imagePaths.length && remote.content.every(p => p.type === 'image') && converted.structuredOutput === undefined) return mcpFailure('cua_result_invalid');
+        if (invalidImages || imagePaths.length) {
+          const suffix = [invalidImages ? '[Cua 图片内容无效，已省略]' : '', imagePaths.length === 1 ? `[已保存截图 path: ${imagePaths[0]}（可用于 sendIM.attachments / generate_image.images / read）]` : imagePaths.length > 1 ? `[已保存截图 paths: ${JSON.stringify(imagePaths)}]` : ''].filter(Boolean).join('\n');
           const firstText = nextOutput.find(p => p.type === 'text');
           if (firstText?.type === 'text') firstText.text = !firstText.text ? boundedMcpText(suffix) : firstText.text.length + 1 + suffix.length <= 8000 ? `${firstText.text}\n${suffix}` : boundedMcpText(firstText.text.slice(0, Math.max(0, 7960 - suffix.length)).replace(/[\uD800-\uDBFF]$/, '')) + '\n' + suffix;
           else nextOutput.unshift({ type: 'text', text: boundedMcpText(suffix) });
         }
-        const structuredOutput = imageIds.length ? copyJson(boundedJson({ ...(isPlainRecord(converted.structuredOutput) ? converted.structuredOutput : {}), imageIds, ...(imageIds.length === 1 ? { imageId: imageIds[0] } : {}) }, limits.structuredBytes, limits.schemaDepth * 3 + 3)) : converted.structuredOutput;
+        const structuredOutput = imagePaths.length ? copyJson(boundedJson({ ...(isPlainRecord(converted.structuredOutput) ? converted.structuredOutput : {}), imagePaths, ...(imagePaths.length === 1 ? { imagePath: imagePaths[0] } : {}) }, limits.structuredBytes, limits.schemaDepth * 3 + 3)) : converted.structuredOutput;
         return { output: nextOutput, ...(structuredOutput === undefined ? {} : { structuredOutput }) };
       }
       return converted;

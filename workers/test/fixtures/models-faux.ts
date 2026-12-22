@@ -53,7 +53,7 @@ function echoProvider(): Provider {
     if (reportedChild && text.includes("[子 agent")) {
       if (lastAfterUser?.role === "toolResult") return fauxAssistantMessage("done");
       return fauxAssistantMessage(
-        fauxToolCall("send_message", { text: "子任务回报:" + reportedChild[1]!, final: true }),
+        fauxToolCall("sendIM", { text: "子任务回报:" + reportedChild[1]!, final: true }),
         { stopReason: "toolUse" },
       );
     }
@@ -70,21 +70,18 @@ function echoProvider(): Provider {
         const rawOut = JSON.stringify(lastAfterUser.content);
         const exported = /->\s*(r2:\/\/[^\s"\\)]+)/.exec(rawOut)?.[1] ?? ("/out/" + fileName!);
         return fauxAssistantMessage(
-          fauxToolCall("send_file", { sandboxId: sandboxId!, path: exported, name: fileName! }),
+          fauxToolCall("sendIM", { attachments: [{ sandboxId: sandboxId!, path: exported, name: fileName! }], text: "已导出文件 " + fileName!, final: true }),
           { stopReason: "toolUse" },
         );
       }
-      if (lastAfterUser.role === "toolResult" && lastAfterUser.toolName === "send_file") {
-        return fauxAssistantMessage(
-          fauxToolCall("send_message", { text: "已导出文件 " + fileName!, final: true }),
-          { stopReason: "toolUse" },
-        );
+      if (lastAfterUser.role === "toolResult" && lastAfterUser.toolName === "sendIM") {
+        return fauxAssistantMessage("done");
       }
       return fauxAssistantMessage("done");
     }
 
     if (messages.at(-1)?.role === "toolResult") return fauxAssistantMessage("done");
-    return fauxAssistantMessage(fauxToolCall("send_message", { text: `echo: ${text}`, final: false }), { stopReason: "toolUse" });
+    return fauxAssistantMessage(fauxToolCall("sendIM", { text: `echo: ${text}`, final: false }), { stopReason: "toolUse" });
   };
   faux.setResponses([respond]);
   return faux.provider;

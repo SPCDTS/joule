@@ -6,7 +6,7 @@ import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { openDurableObjectSqliteStorage, type DurableObjectSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { Type } from "typebox";
 import { classifyToolAction, requiresProposal } from "../agency/policy";
-import { canDeliverCrossScope, canManageControlPlane, canManageSkillState, canUseMedia, canUseSkillRuntime, canUseSteps, isExternalIsolated, type PolicyPrincipal } from "../auth/policy";
+import { canDeliverCrossScope, canManageControlPlane, canManageSkillState, canUseSkillRuntime, canUseSteps, isExternalIsolated, type PolicyPrincipal } from "../auth/policy";
 import { isCapabilityEnabled, isToolAllowedInDomain, type ToolPolicyConfig } from "../auth/tool-policy";
 import { createAccessExtension } from "../auth/tools";
 import { installCodemode } from "../codemode";
@@ -22,16 +22,17 @@ import { MEMORY_RULE } from "../memory/types";
 import { checkExternalOutboundPrivacy } from "../mind/privacy-guard";
 import { renderSystemOwner, renderSystemSelf } from "../mind/projection";
 import { createMindExtension, createMindExternalTools } from "../mind/tools";
-import { MediaRepository, type AssetRef } from "../media/repository";
+import { MediaRepository, mediaErrorDetail, MediaTrace, type AssetRef } from "../media/repository";
 import { hostedSearchSteps, modelChange, selectionFromAgent } from "../models";
 import { ownerIds, scopeOf, type Target, type TurnKind } from "../policy";
 import { BASE_IDENTITY_RULE, CODEMODE_ROUTING_RULE, DELEGATION_RULE, DIGITAL_HOME_RULE, PI_SAFETY_RULE, SEND_RULE, WEB_RULE } from "../prompt";
 import { captureModels, requestTrace } from "../requests/capture";
 import type { RequestBinding } from "../requests/types";
-import { commitFailureDiagDetail, decodeFileRead, extractCommitFailure, extractWorkspaceSetupFailure, sandboxFailure, workspaceSetupDiagDetail, type SandboxFailure } from "../sandbox/client";
+import { commitFailureDiagDetail, decodeFileRead, extractCommitFailure, extractWorkspaceSetupFailure, normalizeGroupWorkspace, normalizeToolPath, sandboxFailure, workspaceSetupDiagDetail, type SandboxFailure } from "../sandbox/client";
 import { workspaceExecutionEnv } from "../sandbox/execution-env";
 import { layerfsConfigured } from "../sandbox/layerfs-gateway";
 import { fileKey } from "../sandbox/object-files";
+import { ResourceIdSchema } from "../sandbox/resources";
 import { createScheduleExtension, type ScheduleAccess } from "../schedule/tools";
 import { cleanOutgoing, stripProviderMarkup } from "../send-clean";
 import { replyGuardEnabled, type ModelSelection, type Settings } from "../settings";
@@ -64,9 +65,9 @@ function unwrapShownSection(key: string, shownValue: string | undefined): string
     ? shownValue.slice(prefix.length, shownValue.length - suffix.length)
     : shownValue;
 }
-const EVENT_MODEL_TOOLS = new Set(["send_message", "qq_read", "mind_recall", "mail_read", "web_page", "read_skill"]);
+const EVENT_MODEL_TOOLS = new Set(["sendIM", "readIM", "mind_recall", "mail_read", "web_page", "read_skill"]);
 const TERMINATE_SAFE_TOOLS = new Set(["update_steps"]);
-const DELIVERY_TOOLS = new Set(["send_message", "send_file"]);
+const DELIVERY_TOOLS = new Set(["sendIM"]);
 const TERMINATE_SAFE_SUBAGENT_ACTIONS = new Set(["spawn", "message", "cancel", "set_model"]);
 const hasTerminateDetail = (details: unknown): boolean =>
   typeof details === "object" && details !== null && "terminate" in details && details.terminate === true;
@@ -87,7 +88,7 @@ const TerminateRoundTask = defineTask<Record<string, never>, { phase: "run" }, A
     await runtime.commit(async () => ({ status: "terminal", outcome: { status: "aborted", reason: "aborted" } }), c);
   },
 });
-export const REPLY_GUARD_PROMPT = "系统提示：你刚才直接输出的文字用户看不到，且本轮尚未调用 send_message 或 send_file 发送任何内容。若需要将上述内容回复给用户，请立即调用 send_message 发送纯文本回复；若本轮确实无需对外回复，请直接结束且不要输出正文。";
+export const REPLY_GUARD_PROMPT = "系统提示：你刚才直接输出的文字用户看不到，且本轮尚未调用 sendIM 发送任何内容。若需要将上述内容回复给用户，请立即调用 sendIM 发送；若本轮确实无需对外回复，请直接结束且不要输出正文。";
 export type SharedHarness = { harness: Harness; root: Conversation; registry: Registry; models: MutableModels; selection: ModelSelection; switchCompactKeepTokens?: number; flushTelemetry(): Promise<void>; clearTraceBinding(expectedTurnId?: string): void };
 export type Runtime = SharedHarness & { profile: ToolProfile; mcp: ThreadMcp; recovered: boolean };
 
@@ -194,8 +195,11 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
             const cur = await host.currentInput(getHarness(), api, api.conversationId, c);
             if (cur?.kind === "event") {
               if (!EVENT_MODEL_TOOLS.has(call.name)) return { block: "event_turn_readonly：外部事件分诊回合为只读，本轮不可调用该工具。" };
-              if (call.name === "qq_read" && (call.arguments as { kind?: unknown } | undefined)?.kind !== "context") {
-                return { block: "event_turn_readonly：外部事件分诊回合仅可查阅会话上下文，不可提取私有媒体。" };
+              if (call.name === "readIM") {
+                const action = (call.arguments as { action?: unknown } | undefined)?.action;
+                if (action !== "history" && action !== "message") {
+                  return { block: "event_turn_readonly：外部事件分诊回合仅可查阅会话上下文，不可提取私有媒体。" };
+                }
               }
               return;
             }
@@ -358,7 +362,7 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
                 || (call.name === "subagent" && TERMINATE_SAFE_SUBAGENT_ACTIONS.has(subagentActionOf(call.arguments)));
             })) return;
             const terminatedSend = toolCalls.some(call => {
-              if (call.name !== "send_message") return false;
+              if (call.name !== "sendIM") return false;
               const msg = byCallId.get(call.id);
               return msg ? hasTerminateDetail(msg.details) : false;
             });
@@ -390,7 +394,7 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
             if (view) for (let i = view.messages.length - 1; i >= 0; i--) {
               const msg = view.messages[i]!;
               if (msg.role === "user") { if ((typeof msg.content === "string" ? msg.content : msg.content.filter(b => b.type === "text").map(b => b.text).join("")) === REPLY_GUARD_PROMPT) return; break; }
-              if (msg.role === "assistant" && msg.content.some(b => b.type === "toolCall" && (b.name === "send_message" || b.name === "send_file" || (b.name === "subagent" && ["spawn", "message"].includes(String((b.arguments as { action?: unknown } | undefined)?.action)))))) return;
+              if (msg.role === "assistant" && msg.content.some(b => b.type === "toolCall" && (b.name === "sendIM" || (b.name === "subagent" && ["spawn", "message"].includes(String((b.arguments as { action?: unknown } | undefined)?.action)))))) return;
             }
             if (remindedInputs.size >= 200) remindedInputs.delete(remindedInputs.values().next().value!);
             remindedInputs.add(input.message_id);
@@ -424,21 +428,28 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
           createWebPageTool(),
           host.skills.tool(),
           defineTool({
-            name: "send_message", replay: "unsafe", description: "向用户发送消息。用户只能看到 text 中的纯文本与 images 中的图片。每次调用必须显式传入 final：仅当任务全部完成、需要用户决策，或已派出 subagent 且本轮不再继续调查询/计算/设备工具时才传 true（允许同轮与 update_steps / send_file / subagent 派发并行，会在全部成功发送后直接结束本轮，切勿再输出内部确认文字）；中间进度消息、或正文承诺“我现在去找/先去查/找到再发”等本回合仍需继续调工具时必须传 false。",
+            name: "sendIM", replay: "unsafe", description: "向用户发送 IM 消息（纯文本、图片或文件附件，最多 10 个附件）。每次调用必须显式传入 final：仅当任务全部完成、需要用户决策，或已派出 subagent 且本轮不再继续调查询/计算/设备工具时才传 true（允许同轮与 update_steps / subagent 派发并行，会在全部成功发送后直接结束本轮，切勿再输出内部确认文字）；中间进度消息、或正文承诺“我现在去找/先去查/找到再发”等本回合仍需继续调工具时必须传 false。",
             parameters: Type.Object({
-              text: Type.String({ maxLength: 4000, description: "展示给用户的纯文本正文（配 images 时可留空）。不用 Markdown 链接或内部检索引用标记。" }),
-              final: Type.Boolean({ description: "必填：true 会在本批工具都成功后立即终止本回合，仅用于任务已完成、需等用户决策或已派出 subagent 等待异步结果（允许与 update_steps / send_file / subagent 派发同轮并行，勿再输出内部总结）；若正文表示本回合还要继续查找/操作，严禁传 true，请传 false。" }),
-              images: Type.Optional(Type.Array(Type.String({ pattern: "^[a-f0-9]{64}$" }), { maxItems: 5, description: "当前会话已有的图片资产 ID，最多 5 个；邮件、事件或子 agent 直传不可用，已接收的附件请用 send_file。" })),
+              text: Type.Optional(Type.String({ maxLength: 4000, description: "展示给用户的纯文本正文（配 attachments 时可省略或留空）。不用 Markdown 链接或内部检索引用标记。" })),
+              attachments: Type.Optional(Type.Array(Type.Object({
+                path: Type.String({ minLength: 1, maxLength: 1024, description: "附件路径：r2://... 或容器路径（/scratch、/workspace、/out 或相对路径）。" }),
+                name: Type.Optional(Type.String({ minLength: 1, maxLength: 255, description: "可选：覆盖发送文件名。" })),
+                sandboxId: Type.Optional(ResourceIdSchema),
+                as: Type.Optional(Type.Union([Type.Literal("auto"), Type.Literal("image"), Type.Literal("file")], { description: "可选：auto 自动按内容识别；image 强制按图片发送；file 强制按原文件发送。" })),
+              }, { additionalProperties: false }), { maxItems: 10, description: "待发送附件列表，最多 10 个。QQ 通道会自动将正文与图片合并发送，文件逐个独立上传。" })),
+              final: Type.Boolean({ description: "必填：true 会在本批工具都成功后立即终止本回合，仅用于任务已完成、需等用户决策或已派出 subagent 等待异步结果（允许与 update_steps / subagent 派发同轮并行，勿再输出内部总结）；若正文表示本回合还要继续查找/操作，严禁传 true，请传 false。" }),
               target: Type.Optional(Type.String({ pattern: "^qq:(group|private):[1-9][0-9]{0,19}$", description: "默认回复当前通道（Web 回合省略时只展示在 Web）。指定 QQ 目标用 qq:group:ID 或 qq:private:ID（主人直接消息或定时任务回合需发往指定 QQ 时填写）。" })),
             }, { additionalProperties: false }),
-            execute: async ({ text, images, target, final }, api, c) => {
+            execute: async ({ text, attachments, target, final }, api, c) => {
               const input = await curInput(api, c); if (!input) throw new Error("current input missing");
+              const rawText = text ?? "", items = attachments ?? [];
+              if (!rawText.trim() && !items.length) {
+                return { isError: true, output: [{ type: "text", text: "invalid_request：text 和 attachments 至少提供一项。" }] };
+              }
               const [principal, policy] = await Promise.all([host.policyPrincipal(input), host.loadToolPolicy()]);
-              if (images?.length && (!principal || principal.inboundMail || principal.eventTriage || input.kind === "agent")) throw new Error("external_media_denied");
-              const repo = new MediaRepository({ bucket: host.env.ASSETS, scope: await mediaScopeForInput(input) });
-              const attachments = await Promise.all((images ?? []).map(async id => { const { ref } = await repo.get(id); if (ref.kind !== "image") throw new Error("unsupported_image"); return ref; }));
+              if (items.length && (!principal || principal.inboundMail || principal.eventTriage || input.kind === "agent")) throw new Error("external_media_denied");
               const to: Target | undefined = target ? (target.startsWith("qq:group:") ? { kind: "group", groupId: target.slice(9) } : { kind: "private", userId: target.slice(11) }) : undefined;
-              const cleaned = cleanOutgoing(text);
+              const cleaned = cleanOutgoing(rawText);
               const outText = principal?.domain === "external" || (principal?.domain === "autonomous" && to && scopeOf(to) !== scopeOf(targetOf(input)))
                 ? redactInPlace(cleaned).text
                 : cleaned;
@@ -454,8 +465,59 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
                   };
                 }
               }
-              const receipt = await host.deliver(input, outText, String(api.taskId), { target: to, attachments });
-              const shouldTerminate = Boolean(final && receipt.status === "sent" && (!isWeb(input) || !to));
+              let refs: AssetRef[] = [];
+              let mediaTrace: MediaTrace | undefined;
+              if (items.length) {
+                mediaTrace = new MediaTrace({}, e => { if (e.state === "failure") logDiag(host.env, host.ctx, { level: "warn", event: "media_stage_failed", thread: ns, code: e.code, status: e.status, detail: { traceId: e.traceId, stage: e.stage, ms: e.ms, ...(e.retcode !== undefined ? { retcode: e.retcode } : {}) } }); else console.info(e); });
+                mediaTrace.setScope(scopeOf(targetOf(input)));
+                try {
+                  const mediaScope = await mediaScopeForInput(input);
+                  refs = await mediaTrace.run("export", async () => {
+                    if (input.revoked || input.session_generation !== await host.sessionGeneration()) throw new Error("session_generation_revoked");
+                    const out: AssetRef[] = [];
+                    for (const att of items) {
+                      if (att.sandboxId !== undefined && !await ownerTaskAllowed(api, c)) throw new Error("permission_denied");
+                      const isTempR2 = att.path.startsWith("r2://.tmp/");
+                      if (!isTempR2 && !await codingAllowed(api, c)) throw new Error("permission_denied");
+                      const exportPath = att.path.startsWith("r2://") ? att.path : normalizeToolPath(att.path);
+                      const sb = await workspaceFor(att.sandboxId, api, c);
+                      out.push(await sb.exportAsset(exportPath, mediaScope, att.name, att.as ?? "auto"));
+                    }
+                    return out;
+                  });
+                } catch (error) {
+                  const detail = mediaErrorDetail(error);
+                  await host.audit("media_send", { ...mediaTrace.summary(), result: detail.code, ...detail }).catch(() => {});
+                  return { isError: true, output: [{ type: "text", text: `${detail.code}：附件读取或导出失败（traceId: ${mediaTrace.id}）。` }] };
+                }
+              }
+              const receipts: Array<{ status: string; message_id?: string; reason?: string }> = [];
+              if (isWeb(input) && !to) {
+                receipts.push(await host.deliver(input, outText, String(api.taskId), { attachments: refs }));
+              } else {
+                const imageRefs = refs.filter(r => r.kind !== "file");
+                const fileRefs = refs.filter(r => r.kind === "file");
+                if (outText.trim() || imageRefs.length > 0) {
+                  receipts.push(await host.deliver(input, outText, String(api.taskId), { target: to, attachments: imageRefs }));
+                }
+                const canContinue = (r?: { status: string }) => !r || r.status === "sent" || r.status === "queued";
+                for (let idx = 0; idx < fileRefs.length && canContinue(receipts.at(-1)); idx++) {
+                  receipts.push(await host.deliver(input, "", `${api.taskId}:file:${idx}`, { target: to, attachments: [fileRefs[idx]!] }));
+                }
+              }
+              const allSent = receipts.length > 0 && receipts.every(r => r.status === "sent");
+              const status = allSent
+                ? "sent"
+                : receipts.some(r => r.status === "unknown")
+                  ? "unknown"
+                  : receipts.find(r => r.status === "failed" || r.status === "rejected")?.status
+                    ?? receipts.find(r => r.status !== "sent")?.status
+                    ?? "failed";
+              if (mediaTrace) {
+                await host.audit("media_send", { ...mediaTrace.summary(), result: allSent ? "ok" : status, count: refs.length }).catch(() => {});
+              }
+              const payload = receipts.length === 1 ? receipts[0]! : { status, receipts };
+              const shouldTerminate = Boolean(final && allSent && (!isWeb(input) || !to));
               if (shouldTerminate) {
                 const [live, pendingSubagent] = await Promise.all([
                   api.snapshot(LiveDoc, api.conversationId, c),
@@ -467,8 +529,8 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
                 }
               }
               return {
-                output: [{ type: "text", text: JSON.stringify(receipt) }],
-                details: { status: receipt.status, ...(shouldTerminate ? { terminate: true as const } : {}) },
+                output: [{ type: "text", text: JSON.stringify(payload) }],
+                details: { status, ...(shouldTerminate ? { terminate: true as const } : {}) },
                 ...(shouldTerminate ? { control: { terminate: true as const } } : {}),
               };
             },
@@ -495,7 +557,21 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
       registry.install(createMailExtension(ownerMailTurn, host.env));
       registry.install(createImageExtension({
         models: host.models(), fetch: host.modelFetch,
-        repository: async (api, c) => new MediaRepository({ bucket: host.env.ASSETS, scope: await mediaScopeForInput(await curInput(api, c)) }),
+        readImage: async (path, sandboxId, api, c) => {
+          if (sandboxId !== undefined && !await ownerTaskAllowed(api, c)) throw new Error("permission_denied");
+          const isTempR2 = path.startsWith("r2://.tmp/");
+          if (!isTempR2 && !await codingAllowed(api, c)) throw new Error("permission_denied");
+          const sb = await workspaceFor(sandboxId, api, c);
+          if (path.startsWith("r2://")) {
+            if (path.endsWith("/")) throw new Error("is_directory");
+            return sb.readObject(path);
+          }
+          return (await sb.readBlob(normalizeToolPath(path))).bytes;
+        },
+        saveImage: async (path, bytes, api, c) => {
+          const sb = await workspaceFor(undefined, api, c);
+          await sb.writeObject(path, bytes);
+        },
         allowed: async (api, c) => {
           const i = await curInput(api, c);
           if (!i || i.revoked || isInboundMail(i) || i.kind !== "message" || i.session_generation !== await host.sessionGeneration()) return false;
@@ -532,7 +608,7 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
         allowed: codingAllowed,
         sectionAllowed: async () => true,
         resourceInstructions: true, sandbox: workspaceFor,
-        readWorkspace: async ({ workspace, path, ...opts }, api, c) => { if (!await ownerTaskAllowed(api, c)) throw new Error("permission_denied"); if (path.endsWith("/")) throw new Error("is_directory"); return decodeFileRead(await host.env.SANDBOX.getByName(workspace).readObject("r2://" + fileKey(path)), opts); },
+        readWorkspace: async ({ workspace, path, ...opts }, api, c) => { if (!await ownerTaskAllowed(api, c)) throw new Error("permission_denied"); if (path.endsWith("/")) throw new Error("is_directory"); return decodeFileRead(await host.env.SANDBOX.getByName(normalizeGroupWorkspace(workspace)).readObject("r2://" + fileKey(path)), opts); },
         turnInfo: async (api, c, target) => {
           const row = await curInput(api, c);
           const turnId = row?.turn_id ?? row?.message_id;
@@ -561,7 +637,7 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
         {
           listWorkspace: async ({ workspace, prefix, limit }, api, c) => {
             if (!await ownerTaskAllowed(api, c)) throw new Error("permission_denied");
-            return host.env.SANDBOX.getByName(workspace).listObjects(prefix, limit);
+            return host.env.SANDBOX.getByName(normalizeGroupWorkspace(workspace)).listObjects(prefix, limit);
           },
         },
       ));
@@ -606,22 +682,17 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
         registry.install(createAccessExtension({ bridge: () => host.env.BRIDGE.getByName("napcat"),
           allowManage: async (api, c) => { const i = await ownerMgmtInput(api, c); if (!i) return; const id = isWebAdmin(i) ? ownerIds(host.env)[0] : i.user_id; return id ? "qq:" + id : undefined; } }));
         registry.install(createWorkspaceAdminExtension({ allowed: ownerTaskAllowed, sandbox: () => host.env.SANDBOX.getByName(ns), registry: () => host.env.REGISTRY.getByName("main") }));
-        registry.install(createCuaPairingExtension({ allowed: ownerMayManage, issue: () => issuePairingTicket(host.env), repository: new MediaRepository({ bucket: host.env.ASSETS, scope: ns }), audit: detail => host.audit("cua_pairing", detail) }));
+        registry.install(createCuaPairingExtension({ allowed: ownerMayManage, issue: () => issuePairingTicket(host.env), saveAsset: async (path, bytes) => { await host.env.SANDBOX.getByName(ns).writeObject(path, bytes); }, audit: detail => host.audit("cua_pairing", detail) }));
       }
       registry.install(createStepsExtension({ storage: host.ctx.storage, currentTurn: async (api, c) => { const i = await curInput(api, c), [p, policy] = await Promise.all([i ? host.policyPrincipal(i) : Promise.resolve(undefined), host.loadToolPolicy()]); return i ? { generation: await host.sessionGeneration(), allowed: !!p && canUseSteps(p, policy), isWeb: isWeb(i) } : undefined; } }));
       registry.install(createMediaExtension({
         bridge: host.env.BRIDGE.getByName("napcat"), canWriteWorkspace: codingAllowed,
-        storeFile: async (path, bytes, api, c) => { if (!await codingAllowed(api, c)) throw new Error("permission_denied"); const s = await workspaceFor(undefined, api, c); if (path.startsWith("r2://")) await s.writeObject(path, bytes); else await s.writeFile(path, bytes); },
-        allowed: async (api, c, kind) => { const [p, policy] = await Promise.all([host.policyPrincipal(await curInput(api, c)), host.loadToolPolicy()]); return !!p && canUseMedia(p, kind, policy) && (kind !== "media_send" || await codingAllowed(api, c)); },
+        storeObject: async (path, bytes, api, c) => { const s = await workspaceFor(undefined, api, c); await s.writeObject(path, bytes); },
+        storeFile: async (path, bytes, api, c) => { if (!await codingAllowed(api, c)) throw new Error("permission_denied"); const s = await workspaceFor(undefined, api, c); await s.writeFile(path, bytes); },
+        allowed: async (api, c) => { const [p, policy] = await Promise.all([host.policyPrincipal(await curInput(api, c)), host.loadToolPolicy()]); return Boolean(p && ((p.domain === "owner" && p.owner) || (p.domain === "autonomous" && p.owner) || isExternalIsolated(p)) && isCapabilityEnabled(policy, p.domain, "readIM")); },
         scope: async (api, c) => { const i = await curInput(api, c); if (!i) throw new Error("media_scope_denied"); return scopeOf(targetOf(i)); },
         repository: async (api, c) => new MediaRepository({ bucket: host.env.ASSETS, scope: await mediaScopeForInput(await curInput(api, c)) }),
         lookup: async (messageId, api, c, sel, trace) => { const i = await curInput(api, c); if (!i) throw new Error("media_scope_denied"); return lookupHostMedia({ database: host.database, bridge: host.env.BRIDGE.getByName("napcat"), source: { namespace: ns, scope: scopeOf(targetOf(i)), target: targetOf(i) }, messageId, selection: sel, trace }); },
-        sandbox: async (api, c, sandboxId) => {
-          if (sandboxId !== undefined && !await ownerTaskAllowed(api, c)) throw new Error("permission_denied");
-          if (!await codingAllowed(api, c)) throw new Error("permission_denied");
-          return workspaceFor(sandboxId, api, c);
-        },
-        deliver: async (ref, api, c, target) => { const i = await curInput(api, c); if (!i) throw new Error("media_scope_denied"); return host.deliver(i, "", String(api.taskId), { target, attachments: [ref] }); },
         readContext: async (options, api, c) => {
           const input = await curInput(api, c); if (!input) throw new Error("current input missing");
           const { target, ...query } = options, scope = scopeOf(targetOf(input));

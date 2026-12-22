@@ -4,7 +4,7 @@ import { BodyLimitError, readBoundedBytes } from "../shared/http-body";
 import { ASSET_PREFIX, FILE_MAX_BYTES, cleanFileName, imageMime, parseAssetRef, safeMime, validScope, type AssetKind, type AssetRef } from "./model";
 export type { AssetRef } from "./model";
 
-type MediaStage = "authorize" | "repository" | "recall" | "send" | "lookup" | "metadata" | "get_msg" | "resolve_url" | "get_file" | "get_image" | "get_record" | "download" | "store" | "asset_get" | "workspace_write" | "export" | "deliver" | "audit";
+type MediaStage = "authorize" | "repository" | "recall" | "send" | "lookup" | "metadata" | "get_msg" | "resolve_url" | "get_file" | "get_image" | "get_record" | "download" | "store" | "asset_get" | "object_write" | "workspace_write" | "export" | "deliver" | "audit";
 const codes = new Set([
   ...SANDBOX_FAILURES,
   "agent_file_access_denied", "agent_credentials_forbidden", "media_access_denied", "media_not_found", "media_scope_denied", "media_message_mismatch", "media_reference_missing",

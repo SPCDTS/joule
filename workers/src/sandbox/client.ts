@@ -780,6 +780,26 @@ export function formatBashOutput(input: { stdout: string; stderr: string; export
   return [outText, errText ? `[stderr]\n${errText}` : "", tailText].filter(Boolean).join("\n") || "(no output)";
 }
 
+export function applyTextEdits(content: string, edits: FileEdit[]): { content: string; replaced: number } {
+  if (!edits.length || edits.some(e => !e.oldText)) throw new SandboxError("invalid_request");
+  const spans = edits.map(({ oldText, newText }) => {
+    const at = content.indexOf(oldText);
+    if (at < 0) throw new SandboxError("edit_not_found");
+    if (content.indexOf(oldText, at + 1) >= 0) throw new SandboxError("edit_ambiguous");
+    return { at, end: at + oldText.length, newText };
+  }).sort((a, b) => a.at - b.at);
+  if (spans.some((s, i) => i > 0 && s.at < spans[i - 1]!.end)) throw new SandboxError("edit_overlap");
+  let result = "", cursor = 0;
+  for (const s of spans) { result += content.slice(cursor, s.at) + s.newText; cursor = s.end; }
+  return { content: result + content.slice(cursor), replaced: spans.length };
+}
+
+export function normalizeGroupWorkspace(raw: string): string {
+  const stripped = raw.startsWith("qq:") ? raw.slice(3) : raw;
+  if (!/^group:[1-9][0-9]{0,19}$/.test(stripped)) throw new SandboxError("invalid_request");
+  return stripped;
+}
+
 export function normalizeToolPath(raw: string): string {
   if (raw.includes("\0") || !raw.trim()) throw new Error("invalid_request");
   if (raw.startsWith("/")) {
@@ -931,8 +951,8 @@ export const CLOUDFLARE_INSTRUCTIONS =
   `若已接入并在线自有 Cua 设备，大仓库克隆与完整开发、重型 pip/npm 依赖、大文件及长耗时任务优先派往 Cua 设备，不在云端沙箱硬跑。\n容器空闲 3 分钟停机；路径与存储契约（禁止经软链逃逸）：\n` +
   `- ${SCRATCH_ROOT}（默认 scratch 工作区 cwd）：停机后自动恢复，空闲 48 小时清空，遵循 .gitignore（不含 .git/node_modules/__pycache__/.venv 等缓存）；同 sandboxId 的容器读写与命令串行互斥，防止读取未提交半写入或受回滚波及。\n` +
   `- ${WORKSPACE_ROOT}（LayerFS 持久化工作区 cwd）：当工作区切换或创建为 storage="layerfs" 时挂载于此，每次写操作或 bash 后自动提交至持久化存储，无 48 小时过期限制；同 sandboxId 的容器读写与命令串行互斥。\n` +
-  `- r2://：显式持久化存储（不进容器串行队列、不唤醒容器，可与同 sandboxId 长 bash 并发只读）。跨周保留的文件用 r2_list({prefix?,limit?,sandboxId?,workspace?}) 列出目录，用 r2_write({key,content|path}) / r2_read({key,path?}) / read({path:"r2://..."}) 读写（主人私聊可用 r2_list({workspace:"group:群号",prefix?}) 与 read({workspace:"group:群号",path:"r2://..."}) 零唤醒只读群对象）。\n` +
-  `- ${OUT_ROOT}：交付物出口；bash 正常退出后自动将其中文件转存 7 天 r2://.tmp/... 并清空，返回的 r2:// 引用可直接传 send_file({path,sandboxId?}) 发送（最多 10 文件 / 总计 20MiB）。\n` +
+  `- r2://：显式持久化存储（不进容器串行队列、不唤醒容器，可与同 sandboxId 长 bash 并发只读）。用 r2_list({prefix?,limit?,sandboxId?,workspace?}) 列出目录，直接用 read / write / edit 操作 r2://home/... 路径（写入与编辑拒绝保留前缀 r2://.tmp/），用 file_copy({from,to,fromSandboxId?,sandboxId?}) 在 r2:// 与容器路径之间无损复制二进制文件（主人私聊可用 r2_list({workspace:"qq:group:群号",prefix?}) 与 read({workspace:"qq:group:群号",path:"r2://..."}) 零唤醒只读群对象）。\n` +
+  `- ${OUT_ROOT}：交付物出口；bash 正常退出后自动将其中文件转存 7 天 r2://.tmp/... 并清空，返回的 r2:// 引用可直接传 sendIM({attachments:[{path,sandboxId?}]}) 发送（最多 10 文件 / 总计 20MiB）。\n` +
   `- /tmp：纯临时缓存（默认 scratch 模式下 UV_CACHE_DIR 在此，LayerFS 模式下缓存保留在 ${WORKSPACE_ROOT}）。\n` +
   `Code Mode 无内置 fetch/fs，请写脚本经 bash 执行；bash / write / edit 直接返回纯文本字符串（非 {content:[...]}，直接 text(out) 输出），而 read 返回 {kind:"text",text} 或 {kind:"image",image}（分别用 text(result.text) / image(result.image) 输出）。清点工作区或只提供目录时，先用 r2_list（r2://）或 bash 的 ls（容器目录）列出有权读取的内容，严禁反复猜测不存在的文件名；若当前工具或路径仅支持按精确文件名读取而无法列目录，尽早说明并请用户提供文件清单。遇 workspace_setup_failed 时工作区准备未完成、命令尚未执行，可按返回步骤排查或重试；遇 workspace_quota / persistence_failed / operation_unknown 时容器已重置回滚，不得宣称成功，也不可盲目重跑有副作用命令。`;
 export const CLOUDFLARE_RESOURCE_INSTRUCTIONS = " 用 sandbox_list 查看可用工作区；主人可用 sandbox_create({label?,storage?}) 创建独立工作区（scratch 为 48h 暂存 /scratch，layerfs 为持久化 /workspace），不用时用 sandbox_delete({sandboxId}) 释放配额；子任务工作区派生（branch/snapshot/isolated）与回收参数见 subagent 工具说明。";
@@ -940,5 +960,5 @@ export const CLOUDFLARE_DELEGATED_INSTRUCTIONS =
   `沙箱工具 read / write / edit / bash 仅经 Code Mode 调用，路由至父 agent 分配的工作区（轻量 Debian 沙箱，单条命令最长 ${EXEC_MAX_TIMEOUT_MS / 1000} 秒，勿安装大型工具链如 typescript/@types 或克隆整库；超时应拆步或改轻量检查，不反复重跑）：\n` +
   `- ${SCRATCH_ROOT} 或 ${WORKSPACE_ROOT}（默认 cwd）：取决于工作区存储模式（scratch 为停机恢复/48h 过期，layerfs 为永久持久化）；同 sandboxId 的 agent 共享此目录且容器读写/命令按工作区串行互斥（避免读到未提交半成品或受超时回滚影响）。\n` +
   `- ${OUT_ROOT}：交付物出口，bash 正常退出后自动转存 7 天 r2://.tmp/... 并清空。\n` +
-  `- /tmp：临时缓存与大下载；r2://：长期文件，不进容器串行队列（可与同 sandboxId 长 bash 并发读取），用 r2_list({prefix?,limit?}) 列出目录，用 r2_write({key,content|path}) / r2_read({key,path}) 或 read({path:"r2://..."}) 读写；清点或先列目录再读文件时可在同一次 codemode 脚本内顺序 await tools.r2_list 与 tools.r2_read/tools.read，严禁反复猜测不存在的文件名，若无法列目录则尽早汇报并请求清单。\n` +
+  `- /tmp：临时缓存与大下载；r2://：长期文件，不进容器串行队列（可与同 sandboxId 长 bash 并发读取），用 r2_list({prefix?,limit?}) 列出目录，直接用 read / write / edit 读写 r2://home/...，用 file_copy({from,to}) 在 r2:// 与容器路径之间无损复制；清点或先列目录再读文件时可在同一次 codemode 脚本内顺序 await tools.r2_list 与 tools.read，严禁反复猜测不存在的文件名，若无法列目录则尽早汇报并请求清单。\n` +
   `- bash / write / edit 直接返回纯文本字符串（非 {content:[...]}），read 返回 {kind:"text",text} 或 {kind:"image",image}，分别用 text(result.text) / image(result.image) 输出；遇 workspace_setup_failed 时工作区准备未完成、命令尚未执行，遇 workspace_quota / persistence_failed / operation_unknown 时不得宣称成功，也不可盲目重跑有副作用命令；汇报产物时附上 sandboxId 与路径或 r2:// 引用。`;

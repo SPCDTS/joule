@@ -112,8 +112,8 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
   it("handles QQ + web turns, reads SQLite views without opening Harness, and keeps stop non-destructive", async () => {
     const { socket, frames } = await connect(sockets);
     const seen = scriptedModel([
-      { name: "send_message", args: { text: "QQ 回复完成", final: true } },
-      { name: "send_message", args: { text: "网页回复完成", final: true } },
+      { name: "sendIM", args: { text: "QQ 回复完成", final: true } },
+      { name: "sendIM", args: { text: "网页回复完成", final: true } },
     ]);
 
     const t = thread("owner");
@@ -201,7 +201,7 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
       body: JSON.stringify({ expectedRevision: sSnap.revision, value: { ...sSnap.value, replyGuard: true } }),
     }), { ...env, ADMIN_TOKEN: TOKEN });
     await evictDurableObject(t);
-    const guardSeen = twoModels([{ text: "裸输出未发送" }, { tool: "send_message", args: { text: "补充正式发送", final: true } }], []);
+    const guardSeen = twoModels([{ text: "裸输出未发送" }, { tool: "sendIM", args: { text: "补充正式发送", final: true } }], []);
     await t.submit(input(3, "触发回复保护", 10000001));
     expect(guardSeen.seen.parent.some(r => r.user.includes("系统提示：你刚才直接输出的文字用户看不到"))).toBe(true);
     expect((await rows<{ kind: string }>("owner", "SELECT kind FROM events WHERE kind='reply_guard'"))).toHaveLength(1);
@@ -219,13 +219,13 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
 
     const { seen } = twoModels([
       { tool: "update_steps", args: { steps: [{ title: "整理进度", status: "in_progress" }, { title: "汇报结果", status: "pending" }] } },
-      { tool: "send_message", args: { text: "已完成并发送", final: true } },
-      { tool: "send_message", args: { text: "第二轮回复", final: true } },
-      { tool: "send_message", args: { text: "已看到图片", final: true } },
-      { tool: "send_message", args: { text: "收到消息", final: true } },
-      { tool: "send_message", args: { text: "紧接追问回复", final: true } },
-      { tool: "send_message", args: { text: "增量补充回复", final: true } },
-      { tool: "send_message", args: { text: "受限回复", final: true } },
+      { tool: "sendIM", args: { text: "已完成并发送", final: true } },
+      { tool: "sendIM", args: { text: "第二轮回复", final: true } },
+      { tool: "sendIM", args: { text: "已看到图片", final: true } },
+      { tool: "sendIM", args: { text: "收到消息", final: true } },
+      { tool: "sendIM", args: { text: "紧接追问回复", final: true } },
+      { tool: "sendIM", args: { text: "增量补充回复", final: true } },
+      { tool: "sendIM", args: { text: "受限回复", final: true } },
     ], []);
 
     const t = thread("owner");
@@ -255,8 +255,8 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
     reply(socket, (await action(frames, 2, "send_private_msg")).echo);
     expect(await ownerImageRun).toEqual({ status: "done" });
     const ownerMediaHint = extractTurnContextSection(seen.parent[3]!.user, "turn-media");
-    expect(ownerMediaHint).toContain("message_id: 3");
-    expect(ownerMediaHint).toContain('qq_read(kind="image", message_id="3")');
+    expect(ownerMediaHint).toContain("messageId: 3");
+    expect(ownerMediaHint).toContain('readIM(action="media", messageId="3", kind="image")');
 
     await t.ingest(input(31, "群友甲：我们在测 Cloudflare D1 事务", 10000003, 200000001));
     await t.ingest(input(32, "群友乙：这条已撤回不该被看到", 10000005, 200000001));
@@ -265,8 +265,8 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
     reply(socket, (await action(frames, 0, "send_group_msg")).echo);
     expect(await grpImageRun).toEqual({ status: "done" });
     const grpMediaHint = extractTurnContextSection(seen.parent[4]!.user, "turn-media");
-    expect(grpMediaHint).toContain("message_id: 33");
-    expect(grpMediaHint).toContain('qq_read(kind="image", message_id="33")');
+    expect(grpMediaHint).toContain("messageId: 33");
+    expect(grpMediaHint).toContain('readIM(action="media", messageId="33", kind="image")');
     const grpAmbientFirst = extractTurnContextSection(seen.parent[4]!.user, "group-context");
     expect(grpAmbientFirst).toContain("我们在测 Cloudflare D1 事务");
     expect(grpAmbientFirst).not.toContain("这条已撤回不该被看到");
@@ -284,16 +284,16 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
     expect(grpAmbientDelta).toContain("刚才试了 batch API 可以跑通");
     expect(grpAmbientDelta).not.toContain("我们在测 Cloudflare D1 事务");
 
-    await t.ingest(input(37, "群友丁：刚才关了 qq_read 后这句旁白不应注入", 10000003, 200000001));
+    await t.ingest(input(37, "群友丁：刚才关了 readIM 后这句旁白不应注入", 10000003, 200000001));
     const polSnap = await env.REGISTRY.getByName("main").toolPolicy();
-    await env.REGISTRY.getByName("main").putToolPolicy({ ...polSnap.value, external: polSnap.value.external.filter(id => id !== "qq_read") }, polSnap.revision);
+    await env.REGISTRY.getByName("main").putToolPolicy({ ...polSnap.value, external: polSnap.value.external.filter(id => id !== "readIM") }, polSnap.revision);
     const grpRestrictedRun = t.submit({ ...input(38, "[image]", 10000004, 200000001, true), imageCount: 1, media: [{ kind: "image", ordinal: 1, url: "https://example.test/grp2.png" }] });
     reply(socket, (await action(frames, 3, "send_group_msg")).echo);
     expect(await grpRestrictedRun).toEqual({ status: "done" });
     const grpRestrictedHint = extractTurnContextSection(seen.parent[7]!.user, "turn-media");
-    expect(grpRestrictedHint).toContain("message_id: 38");
+    expect(grpRestrictedHint).toContain("messageId: 38");
     expect(grpRestrictedHint).toContain("已关闭图片/附件提取");
-    expect(grpRestrictedHint).not.toContain('qq_read(kind="image"');
+    expect(grpRestrictedHint).not.toContain('readIM(action="media"');
     expect(extractTurnContextSection(seen.parent[7]!.user, "group-context")).toBe("");
   });
 
@@ -335,7 +335,7 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
 
   it("exposes group events over WebSocket ingestion cleanly", async () => {
     const { socket, frames } = await connect(sockets);
-    scriptedModel([{ name: "send_message", args: { text: "收到群消息", final: true } }]);
+    scriptedModel([{ name: "sendIM", args: { text: "收到群消息", final: true } }]);
     socket.send(JSON.stringify(event(10, "大家好", 10000004, 200000001, true)));
     const frame = await action(frames, 0, "send_group_msg");
     expect(frame.params.group_id).toBe("200000001");
@@ -387,12 +387,12 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
       const { seen, outputs } = twoModels([
         { tool: "update_steps", args: { steps: [{ title: "收集背景", status: "in_progress" }, { title: "核对配置", status: "pending" }, { title: "整理答复", status: "pending" }] } },
         spawn("后台收集资料"),
-        { tool: "send_message", args: { text: "已派出后台任务", final: true } },
-        { tool: "send_message", args: { text: "顺便回答", final: true } },
+        { tool: "sendIM", args: { text: "已派出后台任务", final: true } },
+        { tool: "sendIM", args: { text: "顺便回答", final: true } },
         { tool: "update_steps", args: { steps: [{ title: "收集背景", status: "done" }, { title: "核对配置", status: "in_progress" }, { title: "整理答复", status: "pending" }] } },
-        { tool: "send_message", args: { text: "[步骤 1/3 ✓] 收集背景\n已完成资料收集，下一步核对配置。", final: false } },
+        { tool: "sendIM", args: { text: "[步骤 1/3 ✓] 收集背景\n已完成资料收集，下一步核对配置。", final: false } },
         { tool: "update_steps", args: { steps: [{ title: "收集背景", status: "done" }, { title: "核对配置", status: "done" }, { title: "整理答复", status: "done" }] } },
-        { tool: "send_message", args: { text: "全部完成", final: true } },
+        { tool: "sendIM", args: { text: "全部完成", final: true } },
         { text: "清理后回合" },
       ], [
         { text: "子任务完成", after: childHold.promise },
@@ -464,26 +464,26 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
         return fauxAssistantMessage([
           fauxToolCall("update_steps", { steps: [{ title: "第一步", status: "in_progress" }, { title: "第二步", status: "pending" }] }),
           fauxToolCall("subagent", { action: "spawn", task: "第一个子任务", summary: "检查状态" }),
-          fauxToolCall("send_message", { text: "已同步派出", final: true }),
+          fauxToolCall("sendIM", { text: "已同步派出", final: true }),
         ], { stopReason: "toolUse" });
       }
       if (lastRole === "toolResult") return fauxAssistantMessage("done");
       if (phase === 1 && userText.includes("外部事件")) {
         phase = 2;
-        return fauxAssistantMessage(fauxToolCall("send_message", { text: "事件已处理", final: true }), { stopReason: "toolUse" });
+        return fauxAssistantMessage(fauxToolCall("sendIM", { text: "事件已处理", final: true }), { stopReason: "toolUse" });
       }
       if (phase === 2 && userText.includes("再派一个子任务")) {
         phase = 3;
         return fauxAssistantMessage([
           fauxToolCall("subagent", { action: "spawn", task: "第二个子任务", summary: "准备入队窗口" }),
-          fauxToolCall("send_message", { text: "已派出第二个", final: true }),
+          fauxToolCall("sendIM", { text: "已派出第二个", final: true }),
         ], { stopReason: "toolUse" });
       }
       if (phase === 3 && userText.includes("插话但有排队汇报")) {
         phase = 4;
         r2Entered = true;
         await r2BeforeSendGate.promise;
-        return fauxAssistantMessage(fauxToolCall("send_message", { text: "插话已回复", final: true }), { stopReason: "toolUse" });
+        return fauxAssistantMessage(fauxToolCall("sendIM", { text: "插话已回复", final: true }), { stopReason: "toolUse" });
       }
       if (phase === 4 && userText.includes("网页推进")) {
         phase = 5;
@@ -493,7 +493,7 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
         phase = 6;
         return fauxAssistantMessage([
           fauxToolCall("update_steps", { steps: [{ title: "第一步", status: "done" }, { title: "第二步", status: "done" }] }),
-          fauxToolCall("send_message", { text: "全部完成", final: true }),
+          fauxToolCall("sendIM", { text: "全部完成", final: true }),
         ], { stopReason: "toolUse" });
       }
       return fauxAssistantMessage("ok");
@@ -591,7 +591,7 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
           fauxToolCall("update_steps", { steps: [{ title: "核查甲", status: "in_progress" }, { title: "核查乙", status: "pending" }] }),
           fauxToolCall("subagent", { action: "spawn", task: "子任务甲", summary: "甲检查" }),
           fauxToolCall("subagent", { action: "spawn", task: "子任务乙", summary: "乙检查" }),
-          fauxToolCall("send_message", { text: "已启动两个子任务", final: true }),
+          fauxToolCall("sendIM", { text: "已启动两个子任务", final: true }),
         ], { stopReason: "toolUse" });
       }
       if (userText.includes("[子 agent 完成]")) {
@@ -599,11 +599,11 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
           reportCount = 1;
           reportAEntered = true;
           await reportABeforeSendGate.promise;
-          return fauxAssistantMessage(fauxToolCall("send_message", { text: "第一个子任务汇报", final: true }), { stopReason: "toolUse" });
+          return fauxAssistantMessage(fauxToolCall("sendIM", { text: "第一个子任务汇报", final: true }), { stopReason: "toolUse" });
         }
         reportCount = 2;
         reportBUserText = userText;
-        return fauxAssistantMessage(fauxToolCall("send_message", { text: "最后一个子任务汇报", final: true }), { stopReason: "toolUse" });
+        return fauxAssistantMessage(fauxToolCall("sendIM", { text: "最后一个子任务汇报", final: true }), { stopReason: "toolUse" });
       }
       return fauxAssistantMessage("ok");
     };
@@ -663,9 +663,9 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
     const { socket, frames } = await connect(sockets);
     const { seen, outputs } = twoModels([
       // External turn: omitting final is rejected by schema; final:false continues; final:true terminates cleanly
-      { tool: "send_message", args: { text: "漏掉final" } },
-      { tool: "send_message", args: { text: "先同步一句", final: false } },
-      { tool: "send_message", args: { text: "隔离模式回复完成", final: true } },
+      { tool: "sendIM", args: { text: "漏掉final" } },
+      { tool: "sendIM", args: { text: "先同步一句", final: false } },
+      { tool: "sendIM", args: { text: "隔离模式回复完成", final: true } },
     ], []);
 
     const t = thread("owner");
@@ -678,13 +678,13 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
     expect(outputs.parent[0]).toMatch(/final|required/i);
     expect(JSON.parse(outputs.parent[1]!)).toMatchObject({ status: "sent" });
     const identity = extractTurnContextSection(seen.parent[0]!.user, "turn-identity");
-    expect(identity).toContain("send_message(final:true)");
+    expect(identity).toContain("sendIM(final:true)");
     expect(identity).toContain("ext:<scope>");
     expect(identity).toContain("严禁访问主人私有工作区");
     expect(PI_SAFETY_RULE).toContain("外部通道受限模式");
   });
 
-  it("allows qq_read(kind='image'|'attachment') on group chats in owner thread and isolates assets/files to ext:<scope>", async () => {
+  it("allows readIM(action='media') on group chats in owner thread and isolates R2/files to ext:<scope>", async () => {
     const { socket, frames } = await connect(sockets);
     for (const name of ["owner", `ext:${TEST_GROUP}`]) {
       await runInDurableObject(env.SANDBOX.getByName(name), instance => {
@@ -699,9 +699,9 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
     vi.spyOn(BridgeDO.prototype, "getFileAttachment").mockResolvedValue({ bytes: new TextEncoder().encode("GROUP_ATTACH_BODY"), name: "grp.txt" });
 
     const { outputs } = twoModels([
-      { tool: "qq_read", args: { kind: "image", message_id: "45", ordinal: 1 } },
-      { tool: "qq_read", args: { kind: "attachment", message_id: "45", ordinal: 2, path: "/scratch/grp-attach.txt" } },
-      { tool: "send_message", args: { text: "已读取群图片和附件", final: true } },
+      { tool: "readIM", args: { action: "media", messageId: "45", kind: "image", ordinal: 1 } },
+      { tool: "readIM", args: { action: "media", messageId: "45", ordinal: 2, saveTo: "/scratch/grp-attach.txt" } },
+      { tool: "sendIM", args: { text: "已读取群图片和附件", final: true } },
     ], []);
 
     const t = thread("owner");
@@ -715,29 +715,28 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
     reply(socket, (await action(frames, 0, "send_group_msg")).echo);
     expect(await run).toEqual({ status: "done" });
 
-    const imgResult = JSON.parse(outputs.parent[0]!) as { id?: string; scope?: string };
-    expect(imgResult.id).toMatch(/^[a-f0-9]{64}$/);
-    expect(imgResult.scope).toBe(`ext:${TEST_GROUP}`);
-    const extRepo = new MediaRepository({ bucket: env.ASSETS, scope: `ext:${TEST_GROUP}` });
-    const ownerRepo = new MediaRepository({ bucket: env.ASSETS, scope: "owner" });
-    expect((await extRepo.get(imgResult.id!)).bytes).toEqual(pngBytes);
-    await expect(ownerRepo.get(imgResult.id!).catch(() => null)).resolves.toBeNull();
+    const imgResult = JSON.parse(outputs.parent[0]!) as { path?: string; kind?: string };
+    expect(imgResult.path).toMatch(/^r2:\/\/\.tmp\/\d{13}\/attachments\//);
+    expect(imgResult.kind).toBe("image");
+    expect(await env.SANDBOX.getByName(`ext:${TEST_GROUP}`).readObject(imgResult.path!)).toEqual(pngBytes);
+    await expect(env.SANDBOX.getByName("owner").readObject(imgResult.path!).catch(() => null)).resolves.toBeNull();
 
-    const attachResult = JSON.parse(outputs.parent[1]!) as { path: string };
-    expect(attachResult.path).toBe("/scratch/grp-attach.txt");
+    const attachResult = JSON.parse(outputs.parent[1]!) as { path: string; savedTo: string };
+    expect(attachResult.path).toMatch(/^r2:\/\/\.tmp\/\d{13}\/attachments\//);
+    expect(attachResult.savedTo).toBe("/scratch/grp-attach.txt");
     const extBytes = (await env.SANDBOX.getByName(`ext:${TEST_GROUP}`).readBlob("/scratch/grp-attach.txt")).bytes;
     expect(new TextDecoder().decode(extBytes)).toBe("GROUP_ATTACH_BODY");
     const ownerCheck = await env.SANDBOX.getByName("owner").run({ operationId: "grp-no-leak", operation: { kind: "read", path: "/scratch/grp-attach.txt" } });
     expect(JSON.stringify(ownerCheck)).not.toContain("GROUP_ATTACH_BODY");
   });
 
-  it("drains all queued steer bursts into the active turn (steeringMode=all) and excludes current turn messages from qq_read query", async () => {
+  it("drains all queued steer bursts into the active turn (steeringMode=all) and excludes current turn messages from readIM history query", async () => {
     const { socket, frames } = await connect(sockets);
     const hold = gate();
     const { seen, outputs } = twoModels([
-      { tool: "send_message", args: { text: "历史已记录", final: true } },
-      { tool: "qq_read", args: { kind: "context", query: "完全不存在的火星词 92300" }, after: hold.promise },
-      { tool: "send_message", args: { text: "四连发合并终回", final: true } },
+      { tool: "sendIM", args: { text: "历史已记录", final: true } },
+      { tool: "readIM", args: { action: "history", query: "完全不存在的火星词 92300" }, after: hold.promise },
+      { tool: "sendIM", args: { text: "四连发合并终回", final: true } },
     ], []);
 
     const t = thread("owner");
@@ -799,13 +798,13 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
       seenParent.push({ lastRole: lastMsg?.role, text: userText });
       if (lastMsg?.role === "toolResult") {
         // Safety guard cases reach toolResult and then finish cleanly
-        return fauxAssistantMessage(fauxToolCall("send_message", { text: "读取后回复", final: true }), { stopReason: "toolUse" });
+        return fauxAssistantMessage(fauxToolCall("sendIM", { text: "读取后回复", final: true }), { stopReason: "toolUse" });
       }
       if (scenario === 0) {
         scenario = 1;
         return fauxAssistantMessage([
           fauxToolCall("update_steps", { steps: [{ title: "第一步", status: "done" }, { title: "第二步", status: "done" }] }),
-          fauxToolCall("send_message", { text: "网页一次完结", final: true }),
+          fauxToolCall("sendIM", { text: "网页一次完结", final: true }),
         ], { stopReason: "toolUse" });
       }
       if (scenario === 1) {
@@ -813,52 +812,51 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
         return fauxAssistantMessage([
           fauxToolCall("update_steps", { steps: [{ title: "派出子任务", status: "in_progress" }, { title: "汇总答复", status: "pending" }] }),
           fauxToolCall("subagent", { action: "spawn", task: "子任务检查", summary: "检查" }),
-          fauxToolCall("send_message", { text: "已并行派出", final: true }),
+          fauxToolCall("sendIM", { text: "已并行派出", final: true }),
         ], { stopReason: "toolUse" });
       }
       if (scenario === 2) {
         scenario = 3;
         return fauxAssistantMessage([
           fauxToolCall("read_skill", { name: "term-skill" }),
-          fauxToolCall("send_message", { text: "不应提前结束", final: true }),
+          fauxToolCall("sendIM", { text: "不应提前结束", final: true }),
         ], { stopReason: "toolUse" });
       }
       if (scenario === 3) {
         scenario = 4;
         return fauxAssistantMessage([
           fauxToolCall("subagent", { action: "list" }),
-          fauxToolCall("send_message", { text: "列出后需看结果", final: true }),
+          fauxToolCall("sendIM", { text: "列出后需看结果", final: true }),
         ], { stopReason: "toolUse" });
       }
       if (scenario === 4) {
         scenario = 5;
         return fauxAssistantMessage([
           fauxToolCall("update_steps", { steps: [{ title: "   ", status: "done" }] }),
-          fauxToolCall("send_message", { text: "步骤校验失败", final: true }),
+          fauxToolCall("sendIM", { text: "步骤校验失败", final: true }),
         ], { stopReason: "toolUse" });
       }
       if (scenario === 5) {
         scenario = 6;
         return fauxAssistantMessage([
-          fauxToolCall("send_file", { path: "r2://ok.txt" }),
-          fauxToolCall("send_message", { text: "附件已一并发送", final: true }),
+          fauxToolCall("sendIM", { text: "附件已一并发送", attachments: [{ path: "r2://ok.txt" }], final: true }),
         ], { stopReason: "toolUse" });
       }
       if (scenario === 6) {
         scenario = 7;
         return fauxAssistantMessage([
-          fauxToolCall("send_file", { path: "r2://ok.txt", target: "qq:private:10000001" }),
-          fauxToolCall("send_message", { text: "附件待核对状态", final: true }),
+          fauxToolCall("sendIM", { attachments: [{ path: "r2://ok.txt" }], target: "qq:private:10000001", final: false }),
+          fauxToolCall("sendIM", { text: "附件待核对状态", final: true }),
         ], { stopReason: "toolUse" });
       }
       if (scenario === 7) {
         scenario = 8;
         return fauxAssistantMessage([
-          fauxToolCall("send_message", { text: "跨通道试发", target: "qq:private:10000001", final: false }),
-          fauxToolCall("send_message", { text: "网页同步结果", final: true }),
+          fauxToolCall("sendIM", { text: "跨通道试发", target: "qq:private:10000001", final: false }),
+          fauxToolCall("sendIM", { text: "网页同步结果", final: true }),
         ], { stopReason: "toolUse" });
       }
-      return fauxAssistantMessage(fauxToolCall("send_message", { text: "收尾汇报", final: true }), { stopReason: "toolUse" });
+      return fauxAssistantMessage(fauxToolCall("sendIM", { text: "收尾汇报", final: true }), { stopReason: "toolUse" });
     };
     const faux = fauxProvider({ models: [{ id: "test" }], tokensPerSecond: Infinity });
     faux.setResponses([respond]);
@@ -938,7 +936,7 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
     const t = thread("owner"), children = Array.from({ length: 4 }, gate), previous = gate();
     const { seen } = twoModels([
       ...children.map((_, i) => spawn(`保密任务${i}`)), { text: "" }, { text: "" }, { text: "", after: previous.promise },
-      { tool: "send_message", args: { text: "唯一汇总", final: true } },
+      { tool: "sendIM", args: { text: "唯一汇总", final: true } },
     ], children.map((g, i) => ({ text: `保密结果${i}`, after: g.promise })));
     const waitReports = (count: number, filter: string) => vi.waitFor(async () => {
       expect(await rows("owner", `SELECT 1 FROM inbound WHERE kind='subagent' AND ${filter}`)).toHaveLength(count);
@@ -1012,7 +1010,7 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
       await waitReports(4, "status='done'");
       expect(await t.chatView("owner")).toMatchObject({ queued: 0, active: 0, compacting: false });
       expect(await rows("owner", "SELECT text FROM web_outputs")).toEqual([{ text: "唯一汇总" }]);
-      expect(await rows("owner", "SELECT json_extract(record,'$.model[0].toolName') tool, COUNT(*) n FROM pi_entries WHERE json_extract(record,'$.kind')='pi.tool-result' GROUP BY tool ORDER BY tool")).toEqual([{ tool: "send_message", n: 1 }, { tool: "subagent", n: 4 }]);
+      expect(await rows("owner", "SELECT json_extract(record,'$.model[0].toolName') tool, COUNT(*) n FROM pi_entries WHERE json_extract(record,'$.kind')='pi.tool-result' GROUP BY tool ORDER BY tool")).toEqual([{ tool: "sendIM", n: 1 }, { tool: "subagent", n: 4 }]);
       expect(seen.child).toHaveLength(4);
       expect(seen.parent.at(-1)?.user).toContain("保密结果3");
       const { events } = await runInDurableObject(t, inst => inst.events({ kind: "subagent_wake", limit: 20 }));
@@ -1098,12 +1096,12 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
         if (userText.includes("慢乙完成")) {
           return fauxAssistantMessage([
             fauxToolCall("update_steps", { steps: [{ title: "慢甲", status: "done" }, { title: "慢乙", status: "done" }] }),
-            fauxToolCall("send_message", { text: "双慢汇总完成", final: true }),
+            fauxToolCall("sendIM", { text: "双慢汇总完成", final: true }),
           ], { stopReason: "toolUse" });
         }
         return fauxAssistantMessage([
           fauxToolCall("update_steps", { steps: [{ title: "核验甲仓", status: "done" }, { title: "核验乙仓", status: "done" }, { title: "汇总结论", status: "done" }] }),
-          fauxToolCall("send_message", { text: JSON.stringify({ allow: true, code: "A-1" }), final: true }),
+          fauxToolCall("sendIM", { text: JSON.stringify({ allow: true, code: "A-1" }), final: true }),
         ], { stopReason: "toolUse" });
       }
       if (userText.includes("过期窗口测试")) {
@@ -1113,7 +1111,7 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
           fauxToolCall("subagent", { action: "spawn", task: "慢乙任务", summary: "慢乙核验" }),
         ], { stopReason: "toolUse" });
       }
-      return fauxAssistantMessage(fauxToolCall("send_message", { text: "fallback", final: true }), { stopReason: "toolUse" });
+      return fauxAssistantMessage(fauxToolCall("sendIM", { text: "fallback", final: true }), { stopReason: "toolUse" });
     };
     faux.setResponses([respond]);
     vi.spyOn(models, "openModels").mockImplementation((_env, credentials) => {
@@ -1249,7 +1247,7 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
             if (record) {
               record.allowManage = !lastResText.includes("unavailable") && !lastResText.includes("denied") && !lastResText.includes("is not a function");
             }
-            return fauxAssistantMessage(fauxToolCall("send_message", { text: `完成:${source}`, final: true }), { stopReason: "toolUse" });
+            return fauxAssistantMessage(fauxToolCall("sendIM", { text: `完成:${source}`, final: true }), { stopReason: "toolUse" });
           }
           const record: ReportTurnRecord = { source, user: userText, allowManage: undefined };
           seenReportTurns.set(userText, record);
@@ -1261,7 +1259,7 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
         }
         if (lastMsg?.role === "toolResult") {
           if (userText.includes("自主派工请求")) return fauxAssistantMessage("");
-          return fauxAssistantMessage(fauxToolCall("send_message", { text: "完成", final: true }), { stopReason: "toolUse" });
+          return fauxAssistantMessage(fauxToolCall("sendIM", { text: "完成", final: true }), { stopReason: "toolUse" });
         }
         if (userText.includes("自主派工请求")) {
           return fauxAssistantMessage([
@@ -1271,15 +1269,15 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
         if (userText.includes("主人派工请求")) {
           return fauxAssistantMessage([
             fauxToolCall("subagent", { action: "spawn", task: "主人子任务", summary: "主人检查" }),
-            fauxToolCall("send_message", { text: "主人已派出", final: true }),
+            fauxToolCall("sendIM", { text: "主人已派出", final: true }),
           ], { stopReason: "toolUse" });
         }
         if (userText.includes("占位阻塞回合")) {
           busyEntered = true;
           await busyGate.promise;
-          return fauxAssistantMessage(fauxToolCall("send_message", { text: "占位结束", final: true }), { stopReason: "toolUse" });
+          return fauxAssistantMessage(fauxToolCall("sendIM", { text: "占位结束", final: true }), { stopReason: "toolUse" });
         }
-        return fauxAssistantMessage(fauxToolCall("send_message", { text: "ok", final: true }), { stopReason: "toolUse" });
+        return fauxAssistantMessage(fauxToolCall("sendIM", { text: "ok", final: true }), { stopReason: "toolUse" });
       };
       faux.setResponses([respond]);
       vi.spyOn(models, "openModels").mockImplementation((_env, credentials) => {
@@ -1378,9 +1376,9 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
       const cancelSpy = vi.spyOn(SandboxDO.prototype, "cancelPrewarm").mockResolvedValue({ cancelled: true, reset: false });
 
       twoModels([
-        { tool: "send_message", args: { text: "你好", final: true } },
-        { tool: "send_message", args: { text: "只查 R2", final: true } },
-        { tool: "send_message", args: { text: "准备检查", final: true } },
+        { tool: "sendIM", args: { text: "你好", final: true } },
+        { tool: "sendIM", args: { text: "只查 R2", final: true } },
+        { tool: "sendIM", args: { text: "准备检查", final: true } },
       ], []);
 
       const t = thread("owner");
@@ -1426,7 +1424,7 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
         const lastRole = t.messages.findLast(m => m.role !== "system")?.role;
         return lastRole === "toolResult"
           ? fauxAssistantMessage("done")
-          : fauxAssistantMessage(fauxToolCall("send_message", { text: "已回复", final: true }), { stopReason: "toolUse" });
+          : fauxAssistantMessage(fauxToolCall("sendIM", { text: "已回复", final: true }), { stopReason: "toolUse" });
       };
       faux.setResponses([respond]);
 
@@ -1436,7 +1434,7 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
         const lastRole = t.messages.findLast(m => m.role !== "system")?.role;
         return lastRole === "toolResult"
           ? fauxAssistantMessage("done")
-          : fauxAssistantMessage(fauxToolCall("send_message", { text: "新模型完成", final: true }), { stopReason: "toolUse" });
+          : fauxAssistantMessage(fauxToolCall("sendIM", { text: "新模型完成", final: true }), { stopReason: "toolUse" });
       };
       fauxG.setResponses([gRespond]);
 
@@ -1550,10 +1548,10 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
       { tool: "codemode", args: { code: `text(await tools.bash({ command: "echo iso1-1", sandboxId: ${JSON.stringify(iso1.id)} }));` } },
       { tool: "codemode", args: { code: `text(await tools.bash({ command: "echo iso2-1", sandboxId: ${JSON.stringify(iso2.id)} }));` } },
       { tool: "codemode", args: { code: `text(await tools.bash({ command: "echo iso1-2", sandboxId: ${JSON.stringify(iso1.id)} }));` } },
-      { tool: "send_message", args: { text: "多工作区检查完成", final: true } },
+      { tool: "sendIM", args: { text: "多工作区检查完成", final: true } },
       // Turn 2: subsequent turn touching warm iso1 increments iso1 firstOpCount cleanly
       { tool: "codemode", args: { code: `text(await tools.bash({ command: "echo iso1-turn2", sandboxId: ${JSON.stringify(iso1.id)} }));` } },
-      { tool: "send_message", args: { text: "回合二完成", final: true } },
+      { tool: "sendIM", args: { text: "回合二完成", final: true } },
     ], []);
 
     const t = thread("owner");
@@ -1586,5 +1584,210 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
     expect(iso1AfterTurn2.coldStartCount).toBe(1);
     expect(iso1AfterTurn2.warmHitCount).toBe(2);
     expect(iso1AfterTurn2.firstOpCount).toBe(2);
+  });
+
+  it("handles sendIM mixed attachments on Web (1 row) and QQ group (auto-split without @ on file upload), readIM actions, and external r2://.tmp roundtrip when coding is disabled", async () => {
+    const { socket, frames } = await connect(sockets);
+    const pngBytes = Uint8Array.from([
+      137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 31, 21, 196, 137,
+      0, 0, 0, 10, 73, 68, 65, 84, 120, 156, 99, 0, 1, 0, 0, 5, 0, 1, 13, 10, 45, 180, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    ]);
+    const ownerSbx = env.SANDBOX.getByName("owner");
+    await ownerSbx.writeObject("r2://home/pic.png", pngBytes);
+    await ownerSbx.writeObject("r2://home/note.txt", "TEXT_ATTACHMENT_BODY");
+    await ownerSbx.writeObject("r2://home/blocked.txt", "DURABLE_SECRET");
+    const extSbx = env.SANDBOX.getByName(`ext:${TEST_GROUP}`);
+    await extSbx.writeObject("r2://home/pic.png", pngBytes);
+    await extSbx.writeObject("r2://home/note.txt", "TEXT_ATTACHMENT_BODY");
+    await extSbx.writeObject("r2://home/blocked.txt", "EXT_DURABLE_SECRET");
+
+    const { CODEX_BASE_URL, CODEX_PROVIDER } = await import("../src/models/providers/codex");
+    const pngB64 = Buffer.from(pngBytes).toString("base64");
+    vi.spyOn(BridgeDO.prototype, "getImage").mockResolvedValue({ bytes: pngBytes, name: "in.png" });
+    const origFetch = globalThis.fetch;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (reqInput, init) => {
+      const url = typeof reqInput === "string" ? reqInput : reqInput instanceof URL ? reqInput.toString() : reqInput.url;
+      if (url === `${CODEX_BASE_URL}/images/edits`) {
+        return Response.json({ data: [{ b64_json: pngB64 }] });
+      }
+      return origFetch(reqInput, init);
+    });
+
+    const seen = twoModels([
+      { tool: "sendIM", args: { text: "网页混合消息", attachments: [{ path: "r2://home/pic.png" }, { path: "r2://home/note.txt" }, { path: "r2://home/pic.png", as: "file", name: "raw.png" }], final: true } },
+      { tool: "sendIM", args: { text: "群聊混合消息", attachments: [{ path: "r2://home/pic.png" }, { path: "r2://home/note.txt" }, { path: "r2://home/pic.png", as: "file", name: "raw.png" }], final: true } },
+      { tool: "readIM", args: { action: "history", target: `qq:${TEST_GROUP}` } },
+      { tool: "readIM", args: { action: "message", messageId: "701", target: `qq:${TEST_GROUP}` } },
+      { tool: "readIM", args: { action: "history", messageId: "701" } },
+      { tool: "sendIM", args: { text: "ok", final: true } },
+    ], []);
+
+    const t = thread("owner");
+    const webId = crypto.randomUUID();
+    await t.submitWeb("owner", webId, "测试网页混合发送");
+    await expect.poll(async () => (await rows<{ status: string }>("owner", "SELECT status FROM inbound WHERE message_id=?", `web:${webId}`))[0]?.status, { timeout: 6_000 }).toBe("done");
+    const webRows = await rows<{ text: string; assets_json: string }>("owner", "SELECT text, assets_json FROM web_outputs WHERE input_id=?", `web:${webId}`);
+    expect(webRows).toHaveLength(1);
+    expect(webRows[0]!.text).toBe("网页混合消息");
+    const webAssets = JSON.parse(webRows[0]!.assets_json) as Array<{ kind: string; name: string }>;
+    expect(webAssets.map(a => a.kind)).toEqual(["image", "file", "file"]);
+    expect(webAssets[2]!.name).toBe("raw.png");
+
+    const grpRun = t.submit(input(701, "群聊测试混合发送", 10000001, 200000001, true));
+    const msgFrame = await action(frames, 0, "send_group_msg");
+    reply(socket, msgFrame.echo);
+    const fileFrame0 = await action(frames, 0, "upload_group_file");
+    reply(socket, fileFrame0.echo);
+    const fileFrame1 = await action(frames, 1, "upload_group_file");
+    reply(socket, fileFrame1.echo);
+    expect(await grpRun).toEqual({ status: "done" });
+    const msgSegments = msgFrame.params.message as Array<{ type: string }>;
+    expect(msgSegments.some(s => s.type === "at")).toBe(true);
+    expect(msgSegments.some(s => s.type === "text")).toBe(true);
+    expect(msgSegments.some(s => s.type === "image")).toBe(true);
+    expect((fileFrame0.params as { name?: string }).name).toBe("note.txt");
+    expect((fileFrame1.params as { name?: string }).name).toBe("raw.png");
+    expect(JSON.stringify(fileFrame0.params)).not.toContain("\"at\"");
+    expect(JSON.stringify(fileFrame1.params)).not.toContain("\"at\"");
+
+    const readRun = t.submit(input(703, "读取群消息", 10000001));
+    reply(socket, (await action(frames, 0, "send_private_msg")).echo);
+    expect(await readRun).toEqual({ status: "done" });
+    expect(seen.outputs.parent.slice(2, 5).join("\n")).toContain("群聊测试混合发送");
+    expect(seen.outputs.parent[4]).toContain("invalid_request");
+
+    const polSnap = await env.REGISTRY.getByName("main").toolPolicy();
+    await env.REGISTRY.getByName("main").putToolPolicy({ ...polSnap.value, external: polSnap.value.external.filter(id => id !== "coding") }, polSnap.revision);
+    await evictDurableObject(t);
+
+    let extStep = 0;
+    let savedTmpPath = "";
+    let generatedPath = "";
+    const { isMemoryExtractPrompt } = await import("../src/memory/extractor");
+    const { isOutboundPrivacyGuardPrompt } = await import("../src/mind/privacy-guard");
+    const fauxExt = fauxProvider({ models: [{ id: "test" }], tokensPerSecond: Infinity });
+    const respondExt: FauxResponseFactory = transcript => {
+      fauxExt.setResponses([respondExt]);
+      if (transcript.messages.some(m => m.role === "user" && typeof m.content === "string" && isMemoryExtractPrompt(m.content))) return fauxAssistantMessage("[]");
+      if (transcript.messages.some(m => m.role === "user" && typeof m.content === "string" && isOutboundPrivacyGuardPrompt(m.content))) return fauxAssistantMessage('{"allow":true}');
+      const last = transcript.messages.findLast(m => m.role === "toolResult");
+      if (extStep === 0) {
+        extStep = 1;
+        return fauxAssistantMessage(fauxToolCall("readIM", { action: "media", messageId: "702", kind: "image", ordinal: 1 }), { stopReason: "toolUse" });
+      }
+      if (extStep === 1 && last?.role === "toolResult") {
+        extStep = 2;
+        const txt = last.content.filter(b => b.type === "text").map(b => b.text).join("");
+        savedTmpPath = (JSON.parse(txt.slice(txt.indexOf("{"))) as { path: string }).path;
+        return fauxAssistantMessage(fauxToolCall("codemode", { code: `const r = await tools.generate_image({ prompt: "edit it", images: [${JSON.stringify(savedTmpPath)}] }); text(typeof r === "string" ? r : JSON.stringify(r));` }), { stopReason: "toolUse" });
+      }
+      if (extStep === 2 && last?.role === "toolResult") {
+        extStep = 3;
+        const txt = last.content.filter(b => b.type === "text").map(b => b.text).join("");
+        generatedPath = (JSON.parse(txt.slice(txt.indexOf("{"))) as { path: string }).path;
+        return fauxAssistantMessage([
+          fauxToolCall("sendIM", { attachments: [{ path: "r2://home/blocked.txt" }], final: false }),
+          fauxToolCall("sendIM", { text: "修好了", attachments: [{ path: generatedPath }], final: true }),
+        ], { stopReason: "toolUse" });
+      }
+      return fauxAssistantMessage("done");
+    };
+    fauxExt.setResponses([respondExt]);
+    vi.spyOn(models, "openModels").mockImplementation((_env, credentials) => {
+      const registry = createModels({ credentials });
+      registry.setProvider(fauxExt.provider);
+      const origGetAuth = registry.getAuth.bind(registry);
+      vi.spyOn(registry, "getAuth").mockImplementation((async (target: unknown) => {
+        const provider = typeof target === "string" ? target : target && typeof target === "object" && "provider" in target ? target.provider : undefined;
+        return provider === CODEX_PROVIDER ? { auth: { apiKey: "tok", baseUrl: CODEX_BASE_URL, headers: {} } } : origGetAuth(target as never);
+      }) as typeof registry.getAuth);
+      return registry;
+    });
+
+    const extRun = t.submit({ ...input(702, "[image] 帮我修图", 10000004, 200000001, true), media: [{ kind: "image", ordinal: 1, file: "in.png" }] });
+    reply(socket, (await action(frames, 1, "send_group_msg")).echo);
+    expect(await extRun).toEqual({ status: "done" });
+    expect(savedTmpPath).toMatch(/^r2:\/\/\.tmp\/\d{13}\/attachments\//);
+    expect(generatedPath).toMatch(/^r2:\/\/\.tmp\/\d{13}\/images\//);
+    const toolTexts = await rows<{ body: string }>("owner", "SELECT json_extract(record,'$.model[0].content[0].text') body FROM pi_entries WHERE json_extract(record,'$.kind')='pi.tool-result' AND json_extract(record,'$.model[0].toolName')='sendIM'");
+    expect(toolTexts.some(r => r.body?.includes("permission_denied"))).toBe(true);
+    expect(toolTexts.some(r => r.body?.includes("\"status\":\"sent\""))).toBe(true);
+  });
+
+  it("aggregates non-sent sendIM receipts without early termination, short-circuits after terminal failure, and rejects empty attachment name", async () => {
+    const pngBytes = Uint8Array.from([
+      137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 31, 21, 196, 137,
+      0, 0, 0, 10, 73, 68, 65, 84, 120, 156, 99, 0, 1, 0, 0, 5, 0, 1, 13, 10, 45, 180, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    ]);
+    const extSbx = env.SANDBOX.getByName(`ext:${TEST_GROUP}`);
+    await extSbx.writeObject("r2://home/pic.png", pngBytes);
+    await extSbx.writeObject("r2://home/note.txt", "TEXT_ATTACHMENT_BODY");
+
+    const aggSteps: Array<{ lastRole: string; resultText: string }> = [];
+    let aggPhase = 0;
+    const { isMemoryExtractPrompt } = await import("../src/memory/extractor");
+    const fauxAgg = fauxProvider({ models: [{ id: "test" }], tokensPerSecond: Infinity });
+    const respondAgg: FauxResponseFactory = transcript => {
+      fauxAgg.setResponses([respondAgg]);
+      if (transcript.messages.some(m => m.role === "user" && typeof m.content === "string" && isMemoryExtractPrompt(m.content))) return fauxAssistantMessage("[]");
+      const last = transcript.messages.at(-1);
+      const resultText = last?.role === "toolResult" ? last.content.filter(b => b.type === "text").map(b => b.text).join("") : "";
+      aggSteps.push({ lastRole: last?.role ?? "", resultText });
+      if (aggPhase === 0) {
+        aggPhase = 1;
+        return fauxAssistantMessage(fauxToolCall("sendIM", { attachments: [{ path: "r2://home/pic.png", name: "" }], final: false }), { stopReason: "toolUse" });
+      }
+      if (aggPhase === 1) {
+        aggPhase = 2;
+        return fauxAssistantMessage(fauxToolCall("sendIM", { text: "queued first", attachments: [{ path: "r2://home/note.txt" }], final: true }), { stopReason: "toolUse" });
+      }
+      if (aggPhase === 2) {
+        aggPhase = 3;
+        return fauxAssistantMessage("queued done");
+      }
+      if (aggPhase === 3) {
+        aggPhase = 4;
+        return fauxAssistantMessage(fauxToolCall("sendIM", { text: "fail short-circuit", attachments: [{ path: "r2://home/note.txt" }, { path: "r2://home/pic.png", as: "file", name: "second.png" }], final: true }), { stopReason: "toolUse" });
+      }
+      return fauxAssistantMessage("fail done");
+    };
+    fauxAgg.setResponses([respondAgg]);
+    vi.spyOn(models, "openModels").mockImplementation((_env, credentials) => {
+      const registry = createModels({ credentials });
+      registry.setProvider(fauxAgg.provider);
+      return registry;
+    });
+    const deliverSpy = vi.spyOn(BridgeDO.prototype, "deliver");
+    deliverSpy
+      .mockResolvedValueOnce({ id: "d-agg-queued", state: "queued", payloadHash: "hq", createdAt: Date.now(), updatedAt: Date.now() })
+      .mockResolvedValueOnce({ id: "d-agg-sent", state: "sent", messageId: "m-agg-1", payloadHash: "hs", createdAt: Date.now(), updatedAt: Date.now() });
+
+    const t = thread("owner");
+    const queuedRun = t.submit(input(704, "测试queued聚合", 10000001, 200000001, true));
+    expect(await queuedRun).toEqual({ status: "done" });
+    expect(deliverSpy).toHaveBeenCalledTimes(2);
+    expect(aggSteps[1]?.lastRole).toBe("toolResult");
+    expect(aggSteps[1]?.resultText).toMatch(/minLength|must NOT have fewer than 1|at least 1|Validation failed|invalid/i);
+    expect(aggSteps[2]?.lastRole).toBe("toolResult");
+    const queuedPayload = JSON.parse(aggSteps[2]!.resultText) as { status: string; receipts: Array<{ status: string }> };
+    expect(queuedPayload.status).toBe("queued");
+    expect(queuedPayload.receipts.map(r => r.status)).toEqual(["queued", "sent"]);
+
+    deliverSpy.mockClear();
+    deliverSpy
+      .mockResolvedValueOnce({ id: "d-agg-failed", state: "failed", error: "upload_boom", payloadHash: "hf", createdAt: Date.now(), updatedAt: Date.now() });
+    const failRun = t.submit(input(705, "测试failed短路", 10000001, 200000001, true));
+    expect(await failRun).toEqual({ status: "done" });
+    expect(deliverSpy).toHaveBeenCalledTimes(1);
+    expect(aggSteps[4]?.lastRole).toBe("toolResult");
+    const failPayload = JSON.parse(aggSteps[4]!.resultText) as { status: string };
+    expect(failPayload.status).toBe("failed");
+
+    const aggResults = await rows<{ status: string; body: string }>(
+      "owner",
+      "SELECT json_extract(record,'$.model[0].details.status') status, json_extract(record,'$.model[0].content[0].text') body FROM pi_entries WHERE json_extract(record,'$.kind')='pi.tool-result' AND json_extract(record,'$.model[0].toolName')='sendIM' ORDER BY id DESC LIMIT 3",
+    );
+    expect(aggResults.some(r => r.status === "queued" && r.body?.includes('"status":"queued"'))).toBe(true);
+    expect(aggResults.some(r => r.status === "failed" && r.body?.includes('"status":"failed"'))).toBe(true);
   });
 });
