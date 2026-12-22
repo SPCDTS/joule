@@ -267,10 +267,11 @@ function morphAttributes(oldEl: Element, newEl: Element): { skipChildren: boolea
     } else {
       const nextVal = newEl.getAttribute("value") ?? "";
       const prevVal = lastMorphVal.get(oldEl);
+      const preserveDraft = newEl.hasAttribute("data-morph-draft");
       const explicitClear = nextVal === "" && prevVal !== undefined && prevVal !== "" && !isComposing;
       if ((isFocused || isComposing) && !explicitClear) {
         preserveInputVal = true;
-      } else if (prevVal === undefined || nextVal !== prevVal || (!isFocused && (oldEl as HTMLInputElement).value !== nextVal)) {
+      } else if (prevVal === undefined || nextVal !== prevVal || (!isFocused && !preserveDraft && (oldEl as HTMLInputElement).value !== nextVal)) {
         if ((oldEl as HTMLInputElement).value !== nextVal) {
           (oldEl as HTMLInputElement).value = nextVal;
         }
@@ -282,10 +283,11 @@ function morphAttributes(oldEl: Element, newEl: Element): { skipChildren: boolea
   } else if (tag === "TEXTAREA") {
     const nextVal = newEl.textContent ?? "";
     const prevVal = lastMorphVal.get(oldEl);
+    const preserveDraft = newEl.hasAttribute("data-morph-draft");
     const explicitClear = nextVal === "" && prevVal !== undefined && prevVal !== "" && !isComposing;
     if ((isFocused || isComposing) && !explicitClear) {
       preserveTextarea = true;
-    } else if (prevVal === undefined || nextVal !== prevVal || (!isFocused && (oldEl as HTMLTextAreaElement).value !== nextVal)) {
+    } else if (prevVal === undefined || nextVal !== prevVal || (!isFocused && !preserveDraft && (oldEl as HTMLTextAreaElement).value !== nextVal)) {
       if ((oldEl as HTMLTextAreaElement).value !== nextVal) {
         (oldEl as HTMLTextAreaElement).value = nextVal;
       }

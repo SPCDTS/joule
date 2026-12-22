@@ -122,7 +122,7 @@ export interface D7SyncController {
       validUntil?: number | null;
     },
     existingId?: string,
-  ): Promise<void>;
+  ): Promise<boolean>;
   forgetMemoryItem(id: string): Promise<void>;
   restoreMemoryItem(id: string): Promise<void>;
   consolidateMemory(): Promise<void>;
@@ -1690,6 +1690,15 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
 
   const memoryParts = () => [loadMemoryList(), loadMind(), loadPeople(), loadSkills()];
   const loadMemory = () => Promise.all(memoryParts());
+  const reloadMemoryAfterMutation = async (myEpoch: AbortSignal, withPeople = false) => {
+    abortChannel("memoryList");
+    const listTask = loadMemoryList().catch((err: unknown) => {
+      if (!myEpoch.aborted && isCancelled(err) && !(err instanceof ApiError)) return;
+      throw err;
+    });
+    await Promise.all([listTask, loadMind(), ...(withPeople ? [loadPeople()] : [])]);
+    myEpoch.throwIfAborted();
+  };
 
   const loadAuditLogs = async () => {
     const p = new URLSearchParams({ limit: "50" });
@@ -2977,21 +2986,23 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     },
 
     async saveMemoryItem(entry, existingId) {
+      const myEpoch = epoch;
       try {
         await api(
           existingId ? "PUT" : "POST",
           existingId ? `/admin/mind/memories/${encodeURIComponent(existingId)}` : "/admin/mind/memories",
           entry,
         );
-        abortChannel("memoryList");
+        myEpoch.throwIfAborted();
         state.memory.memError = "";
-        await Promise.all([loadMemoryList(), loadMind()]);
+        await reloadMemoryAfterMutation(myEpoch);
         cb.flashCore();
         cb.syncHudAndTopology();
         cb.renderOpenModule("memory");
         cb.showToast(existingId ? "记忆已更新" : "记忆已添加");
+        return true;
       } catch (err) {
-        if (isCancelled(err)) return;
+        if (myEpoch.aborted || isCancelled(err)) return false;
         const msg =
           err instanceof ApiError && err.status === 409
             ? ERROR_TEXT.mind_memory_conflict!
@@ -2999,15 +3010,17 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         state.memory.memError = msg;
         cb.showToast(msg, true);
         cb.renderOpenModule("memory");
+        return false;
       }
     },
 
     async forgetMemoryItem(id: string) {
+      const myEpoch = epoch;
       try {
         await api("DELETE", `/admin/mind/memories/${encodeURIComponent(id)}`);
-        abortChannel("memoryList");
+        myEpoch.throwIfAborted();
         state.memory.memError = "";
-        await Promise.all([loadMemoryList(), loadMind()]);
+        await reloadMemoryAfterMutation(myEpoch);
         cb.flashCore();
         cb.syncHudAndTopology();
         cb.renderOpenModule("memory");
@@ -3018,17 +3031,18 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     },
 
     async restoreMemoryItem(id: string) {
+      const myEpoch = epoch;
       try {
         await api("POST", `/admin/mind/memories/${encodeURIComponent(id)}/restore`, {});
-        abortChannel("memoryList");
+        myEpoch.throwIfAborted();
         state.memory.memError = "";
-        await Promise.all([loadMemoryList(), loadMind()]);
+        await reloadMemoryAfterMutation(myEpoch);
         cb.flashCore();
         cb.syncHudAndTopology();
         cb.renderOpenModule("memory");
         cb.showToast("记忆已恢复");
       } catch (err) {
-        if (isCancelled(err)) return;
+        if (myEpoch.aborted || isCancelled(err)) return;
         const msg =
           err instanceof ApiError && err.status === 409
             ? ERROR_TEXT.mind_memory_conflict!
@@ -3040,10 +3054,11 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     },
 
     async consolidateMemory() {
+      const myEpoch = epoch;
       try {
         const res = await readApi(G.mindConsolidate, "POST", "/admin/mind/consolidate", {});
-        abortChannel("memoryList");
-        await Promise.all([loadMemoryList(), loadMind(), loadPeople()]);
+        myEpoch.throwIfAborted();
+        await reloadMemoryAfterMutation(myEpoch, true);
         cb.flashCore();
         cb.syncHudAndTopology();
         cb.renderOpenModule("memory");

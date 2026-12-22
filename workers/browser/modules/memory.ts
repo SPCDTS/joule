@@ -316,18 +316,18 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
             <details class="fs-drawer" ${mem.items.length === 0 ? "open" : ""}>
               <summary>+ 新建记忆条目（默认写入「${escapeHtml(domainNameMap.get(mem.domainFilter || "owner") || "主人")}」域）</summary>
               <form id="mem-add-form" class="fs-drawer-body">
-                <textarea class="px-textarea" id="mem-add-in" rows="2" maxlength="${MEMORY_TEXT_BUDGET}" placeholder="输入记忆正文…"></textarea>
+                <textarea class="px-textarea" id="mem-add-in" data-morph-draft rows="2" maxlength="${MEMORY_TEXT_BUDGET}" placeholder="输入记忆正文…"></textarea>
                 <div class="hw-grid-2">
                   <select class="px-select" id="mem-add-dom">${mem.domains.map((d) => `<option value="${escapeHtml(d.id)}" ${(mem.domainFilter || "owner") === d.id ? "selected" : ""}>${escapeHtml(d.name)}域</option>`).join("")}</select>
-                  <input type="text" class="px-input" id="mem-add-subject" maxlength="${MEMORY_SUBJECT_BUDGET}" placeholder="归属主体（可选，如 DNF / cs-agent）">
+                  <input type="text" class="px-input" id="mem-add-subject" data-morph-draft maxlength="${MEMORY_SUBJECT_BUDGET}" placeholder="归属主体（可选，如 DNF / cs-agent）">
                 </div>
                 <div class="hw-grid-2">
                   <select class="px-select" id="mem-add-vis"><option value="owner_private">仅主人</option><option value="shared_with_person">共享联系人</option><option value="public_self">公开自我</option></select>
                   <select class="px-select" id="mem-add-subj">${peopleOptionsHTML("")}</select>
                 </div>
                 <div class="hw-grid-2">
-                  <input type="text" class="px-input" id="mem-add-valid-from" placeholder="生效时间 YYYY-MM-DD (可选)">
-                  <input type="text" class="px-input" id="mem-add-valid-until" placeholder="截止时间 YYYY-MM-DD (可选)">
+                  <input type="text" class="px-input" id="mem-add-valid-from" data-morph-draft placeholder="生效时间 YYYY-MM-DD (可选)">
+                  <input type="text" class="px-input" id="mem-add-valid-until" data-morph-draft placeholder="截止时间 YYYY-MM-DD (可选)">
                 </div>
                 <div class="m-row-right" style="justify-content:flex-end">
                   <button type="submit" class="px-btn sm accent">添加记忆</button>
@@ -829,13 +829,17 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
     });
     el.querySelector("#mem-add-form")?.addEventListener("submit", (e) => {
       e.preventDefault();
-      const txt = el.querySelector<HTMLTextAreaElement>("#mem-add-in")?.value.trim() ?? "";
+      const submittedInEl = el.querySelector<HTMLTextAreaElement>("#mem-add-in");
+      const submittedSubjEl = el.querySelector<HTMLInputElement>("#mem-add-subject");
+      const submittedFromEl = el.querySelector<HTMLInputElement>("#mem-add-valid-from");
+      const submittedUntilEl = el.querySelector<HTMLInputElement>("#mem-add-valid-until");
+      const txt = submittedInEl?.value.trim() ?? "";
       const dom = el.querySelector<HTMLSelectElement>("#mem-add-dom")?.value || mem.domainFilter || "owner";
-      const subjectLabel = el.querySelector<HTMLInputElement>("#mem-add-subject")?.value.trim() ?? "";
+      const subjectLabel = submittedSubjEl?.value.trim() ?? "";
       const vis = el.querySelector<HTMLSelectElement>("#mem-add-vis")?.value || "owner_private";
       const subj = el.querySelector<HTMLSelectElement>("#mem-add-subj")?.value || "";
-      const validFromRaw = el.querySelector<HTMLInputElement>("#mem-add-valid-from")?.value.trim() ?? "";
-      const validUntilRaw = el.querySelector<HTMLInputElement>("#mem-add-valid-until")?.value.trim() ?? "";
+      const validFromRaw = submittedFromEl?.value.trim() ?? "";
+      const validUntilRaw = submittedUntilEl?.value.trim() ?? "";
       if (!txt) return;
       if (vis === "shared_with_person" && !subj) {
         ctx.toast("共享联系人记忆需选择关联联系人", true);
@@ -861,6 +865,22 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
         ...(subj ? { subjectPersonId: subj } : {}),
         ...(validFrom != null ? { validFrom } : {}),
         ...(validUntil != null ? { validUntil } : {}),
+      }).then((ok) => {
+        if (!ok) return;
+        const doc = el.ownerDocument;
+        const clearIfUnchanged = (
+          submitted: HTMLInputElement | HTMLTextAreaElement | null,
+          id: string,
+          value: string,
+        ) => {
+          if (submitted && doc.getElementById(id) === submitted && submitted.value.trim() === value) {
+            submitted.value = "";
+          }
+        };
+        clearIfUnchanged(submittedInEl, "mem-add-in", txt);
+        clearIfUnchanged(submittedSubjEl, "mem-add-subject", subjectLabel);
+        clearIfUnchanged(submittedFromEl, "mem-add-valid-from", validFromRaw);
+        clearIfUnchanged(submittedUntilEl, "mem-add-valid-until", validUntilRaw);
       });
     });
   } else if (tab === "mind") {
