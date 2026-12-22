@@ -6,7 +6,7 @@
 - 功能更新必须提交 PR，等待 `workers check` 成功后通过 GitHub 合并。禁止直推 main，不得用关闭 hook、强推或 API 更新分支绕过此流程。
 - 创建或大幅更新 PR 时按 [.github/pull_request_template.md](.github/pull_request_template.md) 填写说明：讲清背景与原因、关键方案取舍（为什么这样做）、变更与影响范围（如全局或单会话生效）及验证与未覆盖边界；不逐文件复述 diff，小改动可精简。
 - 每次创建或更新 PR 并推送后，跟进最新提交的 CI 直到完成；失败时读取日志、修复可处理的问题，重新推送后再次核验。不得仅以“CI 运行中”结束任务；如受权限或外部故障阻塞，明确报告原因及所需行动。
-- 合并 main 会触发生产部署；创建 PR 不等于获准合并或部署。
+- 合并含代码的 PR 到 main 会进入 10 分钟发布窗口，通过完整 CI 与 staging 验收后自动发布生产；创建 PR 不等于获准合并或部署。
 - 每个提交只包含一项完整逻辑变更及其必要测试和文档。提交前检查暂存区，排除私有数据和凭据。
 - 使用当前操作者已获授权的 GitHub 身份，不把个人凭据或环境特定的 App 私钥路径写进公共说明。
 
@@ -20,11 +20,10 @@
 
 ## 验证与文件
 
-- 在各 worktree 独立安装依赖：`npm run install:workers`。不要共享或清理其他 worktree 的 node_modules。
-- 单模块改动提交前运行相关测试和类型检查；可用 `npm run test:related -- src/<文件>.ts`（路径相对 workers/）。共享入口、DO 生命周期、构建/测试配置或跨模块改动运行 `npm run check`。CI 对代码变更执行完整检查，不要求每次小改动在本地重复全套。测试针对真实行为，保持精简。
-- 测试分池与文件预算：纯逻辑单测须登记到 `workers/test/projects.mjs` 的 `NODE_TESTS`；`workers` 池测试文件数上限为 `36`。修 bug、补 review 回归或扩展同域测试须追加到对应业务域现有文件，禁止新建 `*-fix`、`*-fixes`、`*-review`、`*-regression`、`*-regressions` 或 `*-pr<数字>` 文件。
-- 测试清理顺序与卫生门禁：`workers` 池全局通过 `workers/test/setup-workers.ts` 兜底清理已驱逐 DO 存储，并依次执行 `reset()` 与 `vi.restoreAllMocks()`。自定义 `afterEach` 必须依次执行：关闭客户端连接、`reset()`、按需调用 `abortAllDurableObjects()`、最后 `vi.restoreAllMocks()`；禁止在 `reset()` 前调用 `abortAllDurableObjects()`（会绕过 `deleteAllDurableObjects()` 清理）或提前还原 mock。容量与超时边界须用批量预置或可注入小超时，不写长等待或数百次串行 DO RPC；`npm run test:ci` 自动执行上述测试卫生门禁。
-- **代码禁止写注释**：源码与测试文件一律禁止新增注释（包括行内注释、块注释与 JSDoc），通过清晰命名、类型定义与结构自解释；仅允许脚本首行 shebang 或编译器/检查器必需指令（如 `@ts-expect-error`）。
+- 在各 worktree 独立安装依赖：`npm run install:workers`（安装 `workers/` 与 `runner/`）；改动管理台 UI 或浏览器 E2E 时另执行 `npm --prefix e2e ci`。不要共享或清理其他 worktree 的 node_modules。
+- 单模块改动提交前运行相关测试和类型检查；可用 `npm run test:related -- src/<文件>.ts`（路径相对 workers/）。修改管理台 UI 或交互路由时运行 `npm --prefix workers run test:admin-ui` 或 `npm run e2e:local`。共享入口、DO 生命周期、构建/测试配置或跨模块改动运行 `npm run check`。CI 对代码变更执行完整检查，不要求每次小改动在本地重复全套。测试针对真实行为，保持精简。
+- 测试分池与卫生门禁：纯逻辑单测须登记到 `workers/test/projects.mjs` 的 `NODE_TESTS`；`workers` 池测试文件数上限为 `36`，禁止新建过程命名测试文件（如 `*-fix`、`*-review`、`*-pr<数字>`），同域测试追加到现有文件。自定义 `afterEach` 须依次关闭连接、调用 `reset()`、按需 `abortAllDurableObjects()`、最后 `vi.restoreAllMocks()`（原理见 [CONTRIBUTING.md](CONTRIBUTING.md#do-后台任务与跨用例竞态规避)）。容量与超时边界用批量预置或可注入小超时；`npm run test:ci` 自动执行测试卫生检查（`scripts/check-test-hygiene.mjs`）与循环依赖检查（`scripts/check-import-cycles.mjs`）。
+- **代码禁止写注释**：源码与测试文件一律禁止新增注释（包括行内注释、块注释与 JSDoc），通过清晰命名、类型定义与结构自解释；仅允许脚本首行 shebang 或编译器/检查器必需指令（如 `@ts-expect-error`、`// ci-timeout-exempt:`），不强制顺手清理未改动代码的历史注释。
 - 中文说明采用中文正文；编辑已有文本前检查编码、BOM 和换行，并原样保留。
 - **代码与文档同 PR 同步**：凡修改对外契约、默认限额、环境变量或密钥、HTTP 路由、工具名与参数、权限或审批默认策略、管理台导航与按钮文案、设备接入或 CI/构建流程，必须在同一 PR 中同步更新对应文档，不得留待后续补写：
   - 架构、入口路由与 DO 职责：`docs/ARCHITECTURE.md`、`README.md`
@@ -34,8 +33,9 @@
   - 设备与外部环境（Cua / Android ARC / WSB / Workshop）：`docs/DEVICE-MCP.md`、`deploy/cua/README.md`、`docs/android-arc-setup.md`、`docs/WINDOWS-MCP.md`、`docs/WORKSHOP-LOCAL.md`
   - 架构图同步：改动 `site/index.html` 的物理部署或事件循环图时，同步检查 `docs/assets/{deployment,event-loop}-{light,dark}.svg` 与 `README.md`（保持深/浅双色与 `<picture>` 浅色兜底）。
 - **文档术语与表达一致**：产品正文统一称 `Joule`（仅真实文件系统路径、systemd 单元与既有 Worker 名保留 `cs-agent`）；管理界面统一称 `管理台`（不用 `管理页` 或 `管理面板`），界面路径与按钮统一用 `「...」`；禁用营销套话、未定义内部缩写（如 `Harness`）、破折号连接句子与多层嵌套括号长句，保持一句一事，并核对跨文件相对路径与 `#anchor` 有效。
-- 不提交 `.env`、`secrets/`、`data/`、`workspace/`、`napcat/` 或真实执行环境数据。
+- 不清理、提交或上传 `.env`、`secrets/`、`data/`、`workspace/`、`napcat/` 或真实执行环境数据。
 - 不修改已上线 DO 的迁移历史；主/子 agent 的 `alarm()` 必须先派发已经准备好的模型请求。
+- `workers/sandbox/Dockerfile` 与 `workers/sandbox/Dockerfile.layerfs` 属于线上编码沙箱镜像必须保留；`scripts/workshop-local.*` 仍用于连接外部 CS2 Workshop。
 - 退役设备接入时保留持久 VM 的工作区和项目盘。WSB 是独立的临时环境，其 session 关闭后销毁。
 
 ## PR 评审
@@ -50,4 +50,4 @@
 - 代码无注释：核查新增与改动的源码及测试文件，确认未引入注释（仅允许脚本首行 shebang 或编译器/检查器必需指令）。
 - 文档与代码一致：凡涉及契约、配置项、路由、工具签名、默认限额、管理台文案或 CI 流程的代码 PR，核对对应文档是否在同一 PR 中同步更新，术语统一且无断链。
 
-详细流程见 [CONTRIBUTING.md](CONTRIBUTING.md) 和 [CLAUDE.md](CLAUDE.md)。
+详细流程见 [CONTRIBUTING.md](CONTRIBUTING.md)。

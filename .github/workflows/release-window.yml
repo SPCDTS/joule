@@ -7,7 +7,6 @@ on:
       - 'docs/**'
       - README.md
       - AGENTS.md
-      - CLAUDE.md
       - CONTRIBUTING.md
       - SECURITY.md
 
