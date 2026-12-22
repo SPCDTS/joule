@@ -69,16 +69,34 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
     }
     expect(await mind.restoreMemory(winner.id)).toMatchObject({ status: "active", author: "dashboard" });
 
-    await mind.remember({ domain: "owner", visibility: "owner_private", trust: "owner_direct", subject: "界面配色", text: "喜欢深蓝配色", sourceThread: "owner", author: "dashboard" });
+    await mind.remember({ domain: "owner", visibility: "owner_private", trust: "owner_direct", subject: "ＣＳ２", text: "喜欢深蓝配色", sourceThread: "owner", author: "dashboard" });
     expect((await mind.searchMemories({ query: "深蓝" })).map(r => r.text)).toContain("喜欢深蓝配色");
-    expect((await mind.searchMemories({ subject: "界面配色" })).map(r => r.text)).toContain("喜欢深蓝配色");
+    expect((await mind.searchMemories({ subject: "cs2" })).map(r => r.text)).toContain("喜欢深蓝配色");
 
+    const boundarySecretSubject = "a".repeat(52) + " sk-test-secret-1234567890abcdef";
+    try {
+      await mind.remember({
+        domain: "owner", visibility: "owner_private", trust: "owner_direct",
+        subject: boundarySecretSubject, text: "凭据边界校验", sourceThread: "owner", author: "dashboard",
+      });
+      expect.unreachable();
+    } catch (e) {
+      expect(String(e)).toContain("mind_secret_forbidden");
+    }
+
+    const extTagged = await mind.remember({
+      domain: "project", visibility: "owner_private", trust: "joule_verified",
+      subject: "DNF", text: "日常使用 TypeScript", validUntil: Date.parse("2028-12-31T23:59:59.999+08:00"),
+      sourceThread: "owner", author: "extractor",
+    });
     const seen = scriptTools([
-      { name: "codemode", args: { code: 'text(JSON.stringify(await tools.mind_remember({ domain: "project", subject: "cs-agent", visibility: "owner_private", text: "日常使用 TypeScript", validFrom: "2026-01-01", validUntil: "2028-12-31" })));' } },
-      { name: "mind_recall", args: { query: "TypeScript", subject: "cs-agent" } },
+      { name: "codemode", args: { code: 'text(JSON.stringify(await tools.mind_remember({ domain: "project", visibility: "owner_private", text: "日常使用 TypeScript" })));' } },
+      { name: "mind_recall", args: { query: "TypeScript", subject: "DNF" } },
     ]);
     await owner().submit(input(1, "记住我常用 TypeScript", 10000001));
     expect(seen.outputs.join("\n")).toContain("日常使用 TypeScript");
+    const upgraded = (await mind.searchMemories({ query: "TypeScript", subject: "DNF" }))[0];
+    expect(upgraded).toMatchObject({ id: extTagged.id, subject: "DNF", validUntil: extTagged.validUntil, trust: "owner_direct" });
   });
 
   it("extracts owner & external QQ person memories with subject and validity guards, synthesizes MindDO profile, and enforces queue cap", async () => {
@@ -939,6 +957,18 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
     });
     expect((await mind.searchMemories({ query: "DNF 挑战赛" }))).toHaveLength(0);
     expect((await mind.searchMemories({ query: "DNF 挑战赛", includeHistory: true })).map(m => m.id)).toContain(expTemp.id);
+    expect((await mind.listMemories({ status: "active" })).items.some(m => m.id === expTemp.id)).toBe(false);
+    expect((await mind.listMemories({ status: "forgotten" })).items.some(m => m.id === expTemp.id)).toBe(true);
+    expect((await mind.privacyGuardSnapshot({ channel: "qq", senderId: "10000099", sourceThread: "owner" })).ownerPrivateMemories).toContain("限时活动：本期 DNF 挑战赛不参加");
+
+    const manualExpTarget = await mind.remember({
+      domain: "owner", visibility: "owner_private", trust: "joule_verified",
+      subject: "DNF", text: "未归档过期条目点遗忘不应写永久墓碑",
+      validUntil: Date.now() - 1_000, sourceThread: "owner", author: "extractor",
+    });
+    expect(await mind.forgetMemory(manualExpTarget.id)).toBe(true);
+    expect((await mind.listMemories({ status: "forgotten" })).items.find(i => i.id === manualExpTarget.id)?.forgottenReason).toBe("expired");
+    await mind.clearProfileRebuildNeeded();
     for (let i = 1; i <= 4; i++) {
       await mind.remember({ domain: "owner", visibility: "owner_private", trust: "owner_direct", text: `长期稳定背景事实 ${i}`, sourceThread: "owner", author: "owner" });
     }

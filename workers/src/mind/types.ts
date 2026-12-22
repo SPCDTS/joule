@@ -16,7 +16,7 @@ export const MIND_SUBJECT_MAX = 60;
 export const MIND_PROJECTION_MEMORY_CLIP = 360;
 
 export function normalizeMindSubject(subject: string | undefined | null): string | null {
-  const cleaned = subject?.replace(/\s+/g, " ").trim() ?? "";
+  const cleaned = subject?.normalize("NFKC").replace(/\s+/g, " ").trim() ?? "";
   return cleaned ? cleaned.slice(0, MIND_SUBJECT_MAX) : null;
 }
 

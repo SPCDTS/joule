@@ -4,7 +4,8 @@ import { buildOutboundPrivacyPrompt, checkExternalOutboundPrivacy, findVerbatimP
 import { buildProjection, renderSystemOwner, renderSystemSelf, SYSTEM_OWNER_SCOPE_HEADER } from "../src/mind/projection";
 import { buildSemanticConsolidationPlan, parseSemanticReply, validateSemanticActions } from "../src/mind/semantic";
 import type { MindMemoryRecord } from "../src/mind/types";
-import { formatValidityWindow, parseValidityTimeMs } from "../src/memory/types";
+import { formatValidityDate, formatValidityWindow, parseValidityTimeMs } from "../src/memory/types";
+import { formatValidityInput } from "../browser/types";
 import { rankMindCandidates, segmentQueryTokens } from "../src/memory/search";
 import { renderTurnContext } from "../src/prompt";
 import {
@@ -84,6 +85,16 @@ describe("Intl.Segmenter memory search tokenization and weighted ranking", () =>
     expect(formatValidityWindow(null, parseValidityTimeMs("2026-12-13 18:30", "until"))).toBe("有效至 2026-12-13 18:30");
     expect(formatValidityWindow(fromMs, null)).toBe("生效自 2026-12-07");
     expect(formatValidityWindow(null, null)).toBe("");
+
+    const untilMidnight = parseValidityTimeMs("2026-12-22 00:00", "until");
+    expect(formatValidityDate(untilMidnight, "until")).toBe("2026-12-22 00:00");
+    expect(formatValidityInput(untilMidnight, "until")).toBe("2026-12-22 00:00");
+    expect(parseValidityTimeMs(formatValidityInput(untilMidnight, "until"), "until")).toBe(untilMidnight);
+
+    const fromLateNight = parseValidityTimeMs("2026-12-22 23:59", "from");
+    expect(formatValidityDate(fromLateNight, "from")).toBe("2026-12-22 23:59");
+    expect(formatValidityInput(fromLateNight, "from")).toBe("2026-12-22 23:59");
+    expect(parseValidityTimeMs(formatValidityInput(fromLateNight, "from"), "from")).toBe(fromLateNight);
   });
 
   it("enforces strict Information Wall across owner vs external MindDO context projections", () => {
@@ -346,6 +357,15 @@ describe("semantic consolidation candidate clustering and strict action validati
       ],
     }))!;
     expect(validateSemanticActions(plan.clusters, secretReply)).toEqual({ mutations: [], coexist: 0, rejected: 1 });
+
+    const diffSubA = mem({ id: "m-sub-a", author: "extractor", domain: "project", subject: "Alpha", text: "部署在法兰克福机房主集群节点", updatedAt: 1_000 });
+    const diffSubB = mem({ id: "m-sub-b", author: "extractor", domain: "project", subject: "Beta", text: "部署在法兰克福机房主集群节点配置", updatedAt: 2_000 });
+    const diffPlan = buildSemanticConsolidationPlan([diffSubA, diffSubB]);
+    const cDiff = diffPlan.clusters[0]!;
+    const crossSubReply = parseSemanticReply(JSON.stringify({
+      actions: [{ clusterId: cDiff.clusterId, op: "duplicate", keepId: "m-sub-b", dropIds: ["m-sub-a"] }],
+    }))!;
+    expect(validateSemanticActions(diffPlan.clusters, crossSubReply)).toEqual({ mutations: [], coexist: 0, rejected: 1 });
   });
 });
 

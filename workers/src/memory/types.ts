@@ -20,14 +20,17 @@ export function parseValidityTimeMs(value: string, bound: "from" | "until", fiel
   const sec = parseMemoryTime(trimmed, field);
   return dateOnly && bound === "until" ? sec * 1000 + 86_399_999 : sec * 1000;
 }
-export function formatValidityDate(ms: number): string {
+export function formatValidityDate(ms: number, bound?: "from" | "until"): string {
+  const timeOfDayMs = ((ms + BEIJING_OFFSET_MS) % 86_400_000 + 86_400_000) % 86_400_000;
   const full = formatBeijingTime(ms);
-  return full.endsWith(" 00:00") || full.endsWith(" 23:59") ? full.slice(0, 10) : full;
+  if (bound === "from" && timeOfDayMs === 0) return full.slice(0, 10);
+  if (bound === "until" && timeOfDayMs === 86_399_999) return full.slice(0, 10);
+  return full;
 }
 export function formatValidityWindow(validFrom?: number | null, validUntil?: number | null): string {
-  if (validFrom != null && validUntil != null) return `有效 ${formatValidityDate(validFrom)}~${formatValidityDate(validUntil)}`;
-  if (validUntil != null) return `有效至 ${formatValidityDate(validUntil)}`;
-  if (validFrom != null) return `生效自 ${formatValidityDate(validFrom)}`;
+  if (validFrom != null && validUntil != null) return `有效 ${formatValidityDate(validFrom, "from")}~${formatValidityDate(validUntil, "until")}`;
+  if (validUntil != null) return `有效至 ${formatValidityDate(validUntil, "until")}`;
+  if (validFrom != null) return `生效自 ${formatValidityDate(validFrom, "from")}`;
   return "";
 }
 

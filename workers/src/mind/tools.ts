@@ -79,17 +79,18 @@ export function createMindOwnerTools(
             return json(updated);
           }
           const visibility = args.visibility ?? (args.personId ? "shared_with_person" : "owner_private");
+          const subjectVal = args.subject?.trim();
           const created = await mind().remember({
             domain: args.domain,
             visibility,
             trust: "owner_direct",
-            subject: args.subject?.trim() || null,
+            ...(subjectVal ? { subject: subjectVal } : {}),
             text: args.text,
             subjectPersonId: args.personId ?? null,
             sourceThread: caller.thread,
             author: caller.actor,
-            validFrom: validFrom ?? null,
-            validUntil: validUntil ?? null,
+            ...(validFrom !== undefined && validFrom !== null ? { validFrom } : {}),
+            ...(validUntil !== undefined && validUntil !== null ? { validUntil } : {}),
             ...(args.supersedesId ? { supersedesId: args.supersedesId } : {}),
           });
           recordAudit("memory_write", { result: "ok", tool: "mind_remember", op: "create", domain: created.domain, visibility: created.visibility, ...(created.subject ? { subject: created.subject } : {}) });

@@ -276,8 +276,8 @@ export async function synthesizeMindProfile(mind: DurableObjectStub<MindDO>, com
   const entries = rows.slice(0, 200).map(r => JSON.stringify({
     domain: r.domain,
     ...(r.subject ? { subject: safe(r.subject) } : {}),
-    ...(r.validFrom != null ? { validFrom: formatValidityDate(r.validFrom) } : {}),
-    ...(r.validUntil != null ? { validUntil: formatValidityDate(r.validUntil) } : {}),
+    ...(r.validFrom != null ? { validFrom: formatValidityDate(r.validFrom, "from") } : {}),
+    ...(r.validUntil != null ? { validUntil: formatValidityDate(r.validUntil, "until") } : {}),
     text: safe(r.text),
     updated: day(r.updatedAt),
   }));

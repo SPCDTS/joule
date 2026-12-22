@@ -102,16 +102,16 @@ export class ThreadSubagentRuntime {
       : [];
     return recall(this.deps.database, scope, options, { excludeMessageIds });
   }
-  async subagentMemory(id: string, args: { query?: string; domain?: MindDomain; limit?: number }): Promise<{ text: string; error?: true }> {
+  async subagentMemory(id: string, args: { query?: string; domain?: MindDomain; subject?: string; limit?: number }): Promise<{ text: string; error?: true }> {
     const v = await this.verifiedChild(id);
     if (!v || v.scope !== "owner") return { text: "本轮身份未确证，不能访问记忆；本轮请勿重试。", error: true };
     const policy = await this.deps.loadToolPolicy();
     if (!isCapabilityEnabled(policy, v.domain, "mind_recall")) return { text: "当前执行域未启用大脑记忆检索。", error: true };
     try {
       if (v.domain === "external" || !v.as.owner) {
-        return { text: JSON.stringify(await this.deps.env.MIND.getByName("main").searchExternalMemories({ channel: "qq", senderId: v.as.userId, query: args.query, domain: args.domain, limit: args.limit ?? 20 })) };
+        return { text: JSON.stringify(await this.deps.env.MIND.getByName("main").searchExternalMemories({ channel: "qq", senderId: v.as.userId, query: args.query, domain: args.domain, subject: args.subject, limit: args.limit ?? 20 })) };
       }
-      return { text: JSON.stringify(await this.deps.env.MIND.getByName("main").searchMemories({ query: args.query, domain: args.domain, limit: args.limit ?? 20 })) };
+      return { text: JSON.stringify(await this.deps.env.MIND.getByName("main").searchMemories({ query: args.query, domain: args.domain, subject: args.subject, limit: args.limit ?? 20 })) };
     }
     catch (e) { return { text: e instanceof Error ? e.message : "记忆操作失败", error: true }; }
   }

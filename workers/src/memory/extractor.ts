@@ -149,8 +149,8 @@ async function applyExtraction(
   let written = 0, superseded = 0;
   for (const item of items.slice(0, 20)) {
     if (item.confidence < policy.minConfidence) { drop("low_confidence"); continue; }
+    if (containsSecret(item.text) || (item.subject && containsSecret(item.subject))) { drop("secret"); continue; }
     const subject = normalizeMindSubject(item.subject);
-    if (containsSecret(item.text) || (subject && containsSecret(subject))) { drop("secret"); continue; }
     const validity = parseItemValidity(item);
     if (!validity.ok) { drop("invalid_validity"); continue; }
     if (validity.validUntil != null && validity.validUntil <= policy.now) { drop("expired"); continue; }

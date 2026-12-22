@@ -368,10 +368,13 @@ export function parseValidityTimeMs(value: string, bound: "from" | "until", fiel
   const sec = parseMemoryTime(trimmed, field);
   return dateOnly && bound === "until" ? sec * 1000 + 86_399_999 : sec * 1000;
 }
-export function formatValidityInput(ms: number | null | undefined): string {
+export function formatValidityInput(ms: number | null | undefined, bound: "from" | "until"): string {
   if (ms == null) return "";
+  const timeOfDayMs = ((ms + BJ_MS) % 86_400_000 + 86_400_000) % 86_400_000;
   const full = formatBeijingTime(ms);
-  return full.endsWith(" 00:00") || full.endsWith(" 23:59") ? full.slice(0, 10) : full;
+  if (bound === "from" && timeOfDayMs === 0) return full.slice(0, 10);
+  if (bound === "until" && timeOfDayMs === 86_399_999) return full.slice(0, 10);
+  return full;
 }
 
 export const G = {

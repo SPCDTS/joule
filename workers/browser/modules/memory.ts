@@ -43,8 +43,8 @@ const MEMORY_TEXT_BUDGET = 2000;
 const MEMORY_SUBJECT_BUDGET = 60;
 
 function formatValidityLabel(m: Pick<MemoryItemView, "validFrom" | "validUntil">): string {
-  const fromStr = formatValidityInput(m.validFrom);
-  const untilStr = formatValidityInput(m.validUntil);
+  const fromStr = formatValidityInput(m.validFrom, "from");
+  const untilStr = formatValidityInput(m.validUntil, "until");
   if (fromStr && untilStr) return `有效 ${fromStr}~${untilStr}`;
   if (untilStr) return `有效至 ${untilStr}`;
   if (fromStr) return `生效自 ${fromStr}`;
@@ -312,7 +312,7 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
                     ${validityLabel ? `<span class="hw-sub-pill">${escapeHtml(validityLabel)}</span>` : ""}
                     <span class="px-badge ${m.status === "active" && !expired ? "ok" : ""}">${escapeHtml(formatMemoryStatusBadge(m))}</span>
                   </div>
-                  <button type="button" class="px-btn sm" data-mem-tog="${escapeHtml(m.id)}">${m.status === "forgotten" ? "恢复" : "遗忘"}</button>
+                  <button type="button" class="px-btn sm" data-mem-tog="${escapeHtml(m.id)}">${m.status === "forgotten" ? "恢复" : expired ? "归档" : "遗忘"}</button>
                 </div>
                 <div class="mem-card-excerpt">${escapeHtml(m.text)}</div>
                 <div class="mem-card-foot">
@@ -333,7 +333,7 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
                 ${
                   selectedEntry
                     ? `<div class="m-row-right">
-                        <button type="button" class="px-btn sm" data-mem-tog="${escapeHtml(selectedEntry.id)}">${selectedEntry.status === "forgotten" ? "恢复" : "遗忘"}</button>
+                        <button type="button" class="px-btn sm" data-mem-tog="${escapeHtml(selectedEntry.id)}">${selectedEntry.status === "forgotten" ? "恢复" : isExpiredItem(selectedEntry) ? "归档" : "遗忘"}</button>
                         <button type="button" class="px-btn sm accent" id="mem-edit-save">保存修改</button>
                       </div>`
                     : ""
@@ -363,10 +363,10 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
                     </div>
                     <div class="hw-grid-2">
                       <label class="mem-field-lbl">生效时间（北京时间，可选）
-                        <input type="text" class="px-input" id="mem-edit-valid-from" value="${escapeHtml(formatValidityInput(selectedEntry.validFrom))}" placeholder="YYYY-MM-DD 或 YYYY-MM-DD HH:mm">
+                        <input type="text" class="px-input" id="mem-edit-valid-from" value="${escapeHtml(formatValidityInput(selectedEntry.validFrom, "from"))}" placeholder="YYYY-MM-DD 或 YYYY-MM-DD HH:mm">
                       </label>
                       <label class="mem-field-lbl">截止时间（北京时间，可选）
-                        <input type="text" class="px-input" id="mem-edit-valid-until" value="${escapeHtml(formatValidityInput(selectedEntry.validUntil))}" placeholder="YYYY-MM-DD 或 YYYY-MM-DD HH:mm">
+                        <input type="text" class="px-input" id="mem-edit-valid-until" value="${escapeHtml(formatValidityInput(selectedEntry.validUntil, "until"))}" placeholder="YYYY-MM-DD 或 YYYY-MM-DD HH:mm">
                       </label>
                     </div>
                     ${specGridHTML([
@@ -1041,10 +1041,10 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
         text: txt,
         domain: dom,
         visibility: vis,
-        subject: subjectLabel || null,
+        ...(subjectLabel ? { subject: subjectLabel } : {}),
         ...(subj ? { subjectPersonId: subj } : {}),
-        validFrom,
-        validUntil,
+        ...(validFrom != null ? { validFrom } : {}),
+        ...(validUntil != null ? { validUntil } : {}),
       });
     });
   } else if (tab === "mind") {

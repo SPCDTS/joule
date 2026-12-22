@@ -3,7 +3,7 @@ import { Check } from "typebox/value";
 import { extractHanContentSpans, normalizeMemorySearchText } from "../memory/search";
 import { formatBeijingTime, formatValidityDate } from "../memory/types";
 import { containsSecret } from "../shared/redact";
-import { MIND_MEMORY_TEXT_MAX, type MindDomain, type MindMemoryRecord, type MindVisibility } from "./types";
+import { isMemoryValidAt, MIND_MEMORY_TEXT_MAX, type MindDomain, type MindMemoryRecord, type MindVisibility } from "./types";
 
 export const SEMANTIC_MIN_SIMILARITY = 0.22;
 export const SEMANTIC_MAX_CLUSTER_ITEMS = 6;
@@ -326,8 +326,8 @@ export function buildSemanticPrompt(clusters: readonly SemanticCluster[]): strin
         id: m.id,
         source: m.author === "extractor" ? "extractor" : "explicit",
         ...(m.subject ? { subject: escapePromptText(m.subject) } : {}),
-        ...(m.validFrom != null ? { validFrom: formatValidityDate(m.validFrom) } : {}),
-        ...(m.validUntil != null ? { validUntil: formatValidityDate(m.validUntil) } : {}),
+        ...(m.validFrom != null ? { validFrom: formatValidityDate(m.validFrom, "from") } : {}),
+        ...(m.validUntil != null ? { validUntil: formatValidityDate(m.validUntil, "until") } : {}),
         created: formatBeijingTime(m.createdAt),
         updated: formatBeijingTime(m.updatedAt),
         text: clipPromptText(escapePromptText(m.text)),
@@ -414,6 +414,7 @@ export function parseSemanticReply(raw: string): SemanticReply | undefined {
 export function validateSemanticActions(
   clusters: readonly SemanticCluster[],
   reply: SemanticReply,
+  now = Date.now(),
 ): { mutations: SemanticConsolidationMutation[]; rejected: number; coexist: number } {
   const clusterMap = new Map(clusters.map(c => [c.clusterId, c]));
   const mutations: SemanticConsolidationMutation[] = [];
@@ -436,7 +437,7 @@ export function validateSemanticActions(
     const byId = new Map(cluster.items.map(m => [m.id, m]));
     const keep = byId.get(action.keepId);
     const uniqueDropIds = [...new Set(action.dropIds)];
-    if (!keep || keep.status !== "active" || keep.trust === "external_unverified" || !uniqueDropIds.length || uniqueDropIds.includes(keep.id) || droppedIds.has(keep.id)) {
+    if (!keep || keep.status !== "active" || !isMemoryValidAt(keep, now) || keep.trust === "external_unverified" || !uniqueDropIds.length || uniqueDropIds.includes(keep.id) || droppedIds.has(keep.id)) {
       rejected++;
       continue;
     }
@@ -449,6 +450,7 @@ export function validateSemanticActions(
     }
 
     const keepScope = memoryScopeKey(keep);
+    const keepSubject = normalizeMemorySearchText(keep.subject ?? "");
     const drops: MindMemoryRecord[] = [];
     let valid = true;
     for (const dropId of uniqueDropIds) {
@@ -457,7 +459,18 @@ export function validateSemanticActions(
         break;
       }
       const drop = byId.get(dropId);
-      if (!drop || drop.status !== "active" || drop.trust === "external_unverified" || memoryScopeKey(drop) !== keepScope || drop.author !== "extractor") {
+      const sameSubject = normalizeMemorySearchText(drop?.subject ?? "") === keepSubject;
+      const sameValidity = (drop?.validFrom ?? null) === (keep.validFrom ?? null) && (drop?.validUntil ?? null) === (keep.validUntil ?? null);
+      if (
+        !drop ||
+        drop.status !== "active" ||
+        !isMemoryValidAt(drop, now) ||
+        drop.trust === "external_unverified" ||
+        memoryScopeKey(drop) !== keepScope ||
+        !sameSubject ||
+        ((action.op === "duplicate" || action.op === "merge") && !sameValidity) ||
+        drop.author !== "extractor"
+      ) {
         valid = false;
         break;
       }
