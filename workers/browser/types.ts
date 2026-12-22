@@ -75,7 +75,8 @@ export interface Usage {
 }
 export interface Asset { scope: string; id: string; name: string; bytes: number }
 export interface ChatMessage { id: string; role: string; source: string; name: string; text: string; at: number; status: string | null; turnId: string | null; assets: Asset[] }
-export interface ChatView { messages: ChatMessage[]; revision?: number; delta: boolean; active: number; compacting?: boolean; switchCompacting?: boolean; syncedAt?: number }
+export interface ChatResetMeta { label: string; at: number; generation: number }
+export interface ChatView { messages: ChatMessage[]; revision?: number; delta: boolean; active: number; compacting?: boolean; switchCompacting?: boolean; lastReset?: ChatResetMeta | null; syncedAt?: number }
 export interface StepItem { title: string; status: "pending" | "in_progress" | "done" | "failed" | "skipped" }
 export interface TurnProgress { turnId: string; active: boolean; steps: StepItem[] }
 export interface ToolCancellationInfo {
@@ -387,7 +388,10 @@ export const G = {
     isBool(r.delta) &&
     isNum(r.active) &&
     (r.compacting === undefined || isBool(r.compacting)) &&
-    (r.switchCompacting === undefined || isBool(r.switchCompacting)),
+    (r.switchCompacting === undefined || isBool(r.switchCompacting)) &&
+    (r.lastReset === undefined ||
+      r.lastReset === null ||
+      (isRec(r.lastReset) && isStr(r.lastReset.label) && isNum(r.lastReset.at) && isNum(r.lastReset.generation))),
   ),
   progress: (v: unknown): v is TurnProgress[] => isArr(v) && v.every(x => isRec(x) && isStr(x.turnId) && isArr(x.steps)),
   turnTrace: asRec<TurnTrace>(r => isStr(r.thread) && isStr(r.turnId) && isArr(r.observations)),

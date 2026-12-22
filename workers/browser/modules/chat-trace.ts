@@ -323,6 +323,14 @@ function renderFullModelBody(
               })}
             </details>
             ${
+              d.declaredTools.length
+                ? `<details class="px-fold trace-ctx-fold" id="trace-decl-tools-${escapeHtml(span.id)}">
+                    <summary><span>声明给模型的工具定义</span><span class="mono muted">${d.declaredTools.length} 个工具</span></summary>
+                    ${renderDeclaredToolsView(d.declaredTools, span.id, mode)}
+                  </details>`
+                : ""
+            }
+            ${
               totalCaptured > 0
                 ? `<div class="trace-ctx-bar">
                     <span class="mono muted">已捕获最近 ${totalCaptured} 条 · 当前显示 ${visibleMsgs.length} 条</span>
@@ -330,14 +338,6 @@ function renderFullModelBody(
                   </div>
                   <div class="trace-ctx-list">${msgListHTML}</div>`
                 : `<div class="muted trace-empty-note">${d.messageCount > 0 ? `共 ${d.messageCount} 条消息，快照正文已裁剪` : "无上下文消息"}</div>`
-            }
-            ${
-              d.declaredTools.length
-                ? `<details class="px-fold trace-ctx-fold" id="trace-decl-tools-${escapeHtml(span.id)}">
-                    <summary><span>声明给模型的工具定义</span><span class="mono muted">${d.declaredTools.length} 个工具</span></summary>
-                    ${renderDeclaredToolsView(d.declaredTools, span.id, mode)}
-                  </details>`
-                : ""
             }`
       }
     </section>

@@ -983,6 +983,14 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       );
       const messages = pendingOptimistic.length ? [...mapped, ...pendingOptimistic] : mapped;
       state.chat.messagesByThread[tKey] = messages;
+      state.chat.lastResetByThread[tKey] = view.lastReset
+        ? {
+            label: view.lastReset.label,
+            at: fmtShortClock(view.lastReset.at),
+            atMs: view.lastReset.at,
+            generation: view.lastReset.generation,
+          }
+        : null;
       state.chat.revision += 1;
       const turnIds = [...new Set(view.messages.map((m) => m.turnId).filter((x): x is string => Boolean(x)))];
       if (turnIds.length) {
@@ -2678,6 +2686,15 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
           label: `手动归档 ${fmtClock(Date.now())}`,
         });
         abortChannel("chatThread");
+        delete state.chat.historyByThread[tKey];
+        if (tKey === (state.chat.activeThread || "owner")) {
+          state.chat.activeTraceTurnId = null;
+          state.chat.selectedSpanId = null;
+          state.chat.traceDetailExpanded = false;
+          state.chat.historyOpen = false;
+          state.chat._scrollToBottom = true;
+          state.chat._followBottom = true;
+        }
         cb.flashCore();
         cb.showToast("已归档重置，下条消息开启新上下文");
         await loadChat(tKey);
