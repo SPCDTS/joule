@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { normalizeMemoryKey } from "../src/mind/canonical";
 import { buildOutboundPrivacyPrompt, checkExternalOutboundPrivacy, findVerbatimPrivateLeak, splitDraftChunks } from "../src/mind/privacy-guard";
 import { buildProjection, renderSystemOwner, renderSystemSelf, SYSTEM_OWNER_SCOPE_HEADER } from "../src/mind/projection";
@@ -581,16 +581,29 @@ describe("non-keyword standing projection, speaker-switch turn diffing, and outb
     const maxMailDraft = "常规公开邮件段落内容填充。".repeat(1500);
     expect(splitDraftChunks(maxMailDraft).length).toBeGreaterThanOrEqual(5);
     let slowChunkCalls = 0;
-    const degradedSharedBudget = await checkExternalOutboundPrivacy(
-      { ...baseCtx, channel: "email", draftText: maxMailDraft },
-      async () => {
-        slowChunkCalls++;
-        await new Promise(resolve => setTimeout(resolve, 35));
-        return { text: '{"allow":true}' };
-      },
-      25,
-    );
-    expect(degradedSharedBudget).toEqual({ allow: true, mode: "degraded" });
-    expect(slowChunkCalls).toBeLessThanOrEqual(2);
+    vi.useFakeTimers();
+    try {
+      const pending = checkExternalOutboundPrivacy(
+        { ...baseCtx, channel: "email", draftText: maxMailDraft },
+        async (_prompt, signal) => {
+          slowChunkCalls++;
+          await new Promise<void>(resolve => {
+            const timer = setTimeout(resolve, 35);
+            signal.addEventListener("abort", () => {
+              clearTimeout(timer);
+              resolve();
+            }, { once: true });
+          });
+          return { text: '{"allow":true}' };
+        },
+        25,
+      );
+      await vi.advanceTimersByTimeAsync(100);
+      const degradedSharedBudget = await pending;
+      expect(degradedSharedBudget).toEqual({ allow: true, mode: "degraded" });
+      expect(slowChunkCalls).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
