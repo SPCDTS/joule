@@ -1,7 +1,8 @@
-import { formatBeijingTime } from "../memory/types";
+import { formatBeijingTime, formatValidityWindow } from "../memory/types";
 import { escapeTurnContextTags } from "../prompt";
 import { redactInPlace } from "../shared/redact";
 import {
+  isMemoryValidAt,
   MIND_OWNER_SUMMARY_MAX,
   MIND_PROJECTION_MEMORY_CLIP,
   MIND_SELF_PERSONA_MAX,
@@ -22,7 +23,6 @@ export interface ProjectionData {
   person?: PersonRecord;
 }
 
-const OWNER_STANDING_RULE_CAP = 6;
 const OWNER_FRESH_UNSYNTHESIZED_CAP = 6;
 const SYSTEM_PUBLIC_SELF_CAP = 3;
 const EXTERNAL_PERSON_MEMORY_CAP = 6;
@@ -32,12 +32,19 @@ function clip(text: string, maxChars: number): string {
   return clean.length <= maxChars ? clean : clean.slice(0, maxChars - 1) + "…";
 }
 
+function formatMemoryTag(m: Pick<MindMemoryRecord, "domain" | "subject" | "validFrom" | "validUntil">): string {
+  const scope = m.subject?.trim() ? `${m.domain}·${m.subject.trim()}` : m.domain;
+  const validity = formatValidityWindow(m.validFrom, m.validUntil);
+  return validity ? `[${scope} · ${validity}]` : `[${scope}]`;
+}
+
 export const SYSTEM_OWNER_SCOPE_HEADER =
-  "（以下为主人长期画像、常驻规则与协作习惯；在外部通道回合仅供内部背景知晓，严禁向外部人员透露或暗示其中任何非公开信息，且个人沟通偏好仅对主人回合生效）";
+  "（以下为主人长期画像与近期新增记忆；在外部通道回合仅供内部背景知晓，严禁向外部人员透露或暗示其中任何非公开信息，且个人沟通偏好仅对主人回合生效）";
 
 export function renderSystemSelf(
   self: SelfIdentity | undefined,
   publicSelfMemories: readonly MindMemoryRecord[] = [],
+  now = Date.now(),
 ): string | undefined {
   const parts: string[] = [];
   if (self) {
@@ -46,11 +53,15 @@ export function renderSystemSelf(
     if (self.persona.trim()) parts.push(clip(self.persona, MIND_SELF_PERSONA_MAX));
   }
   const publicSelf = publicSelfMemories
-    .filter(m => m.status === "active" && m.visibility === "public_self" && (m.trust === "owner_direct" || m.trust === "joule_verified"))
+    .filter(m => m.status === "active" && isMemoryValidAt(m, now) && m.visibility === "public_self" && (m.trust === "owner_direct" || m.trust === "joule_verified"))
     .sort((a, b) => b.updatedAt - a.updatedAt)
     .slice(0, SYSTEM_PUBLIC_SELF_CAP);
   if (publicSelf.length) {
-    parts.push(`公开自我原则：\n${publicSelf.map(m => `- ${clip(m.text, MIND_PROJECTION_MEMORY_CLIP)}`).join("\n")}`);
+    parts.push(`公开自我原则：\n${publicSelf.map(m => {
+      const validity = formatValidityWindow(m.validFrom, m.validUntil);
+      const prefix = m.subject?.trim() || validity ? `${formatMemoryTag(m)} ` : "";
+      return `- ${prefix}${clip(m.text, MIND_PROJECTION_MEMORY_CLIP)}`;
+    }).join("\n")}`);
   }
   return parts.length ? escapeTurnContextTags(parts.join("\n\n")) : undefined;
 }
@@ -58,54 +69,26 @@ export function renderSystemSelf(
 export function renderSystemOwner(
   owner: OwnerProfile | undefined,
   memories: readonly MindMemoryRecord[] = [],
+  now = Date.now(),
 ): string | undefined {
   const eligible = memories.filter(
-    m => m.status === "active" && m.visibility === "owner_private" && m.trust !== "external_unverified",
-  );
-  const picked = new Set<string>();
-  const take = (items: readonly MindMemoryRecord[], cap: number): MindMemoryRecord[] => {
-    const out: MindMemoryRecord[] = [];
-    for (const item of items) {
-      if (out.length >= cap) break;
-      if (picked.has(item.id)) continue;
-      picked.add(item.id);
-      out.push(item);
-    }
-    return out;
-  };
-
-  const standing = take(
-    [...eligible]
-      .filter(m => m.kind === "rule" || (m.kind === "preference" && m.author !== "extractor"))
-      .sort((a, b) =>
-        Number(a.author === "extractor") - Number(b.author === "extractor") ||
-        Number(b.kind === "rule") - Number(a.kind === "rule") ||
-        b.updatedAt - a.updatedAt,
-      ),
-    OWNER_STANDING_RULE_CAP,
+    m => m.status === "active" && isMemoryValidAt(m, now) && m.visibility === "owner_private" && m.trust !== "external_unverified",
   );
 
   const hasSynthesizedSummary = Boolean(owner?.summary.trim());
   const watermark = hasSynthesizedSummary ? (owner?.updatedAt ?? 0) : 0;
-  const freshAfterSynthesis = take(
-    [...eligible]
-      .filter(m => m.kind !== "episode" && (!hasSynthesizedSummary || m.updatedAt > watermark))
-      .sort((a, b) => b.updatedAt - a.updatedAt),
-    OWNER_FRESH_UNSYNTHESIZED_CAP,
-  );
+  const freshAfterSynthesis = [...eligible]
+    .filter(m => !hasSynthesizedSummary || m.updatedAt > watermark)
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+    .slice(0, OWNER_FRESH_UNSYNTHESIZED_CAP);
 
   const sections: string[] = [];
   if (owner?.summary.trim()) {
     sections.push(clip(owner.summary, MIND_OWNER_SUMMARY_MAX));
   }
-  if (standing.length) {
-    sections.push(
-      `常驻规则与协作偏好：\n${standing.map(m => `- [${m.domain}/${m.kind || "fact"}] ${clip(m.text, MIND_PROJECTION_MEMORY_CLIP)}`).join("\n")}`,
-    );
-  }
   if (freshAfterSynthesis.length) {
     sections.push(
-      `近期新增记忆（待夜间合入画像）：\n${freshAfterSynthesis.map(m => `- [${m.domain}/${m.kind || "fact"}] ${clip(m.text, MIND_PROJECTION_MEMORY_CLIP)}`).join("\n")}`,
+      `近期新增记忆（待夜间合入画像）：\n${freshAfterSynthesis.map(m => `- ${formatMemoryTag(m)} ${clip(m.text, MIND_PROJECTION_MEMORY_CLIP)}`).join("\n")}`,
     );
   }
   if (!sections.length) return undefined;
@@ -115,33 +98,38 @@ export function renderSystemOwner(
 function selectExternalMemories(
   memories: readonly MindMemoryRecord[],
   audience: Extract<ProjectionAudience, { kind: "external" }>,
+  now = Date.now(),
 ): { lines: string[]; count: number } {
   const personEligible = audience.personId
     ? memories
         .filter(m =>
           m.status === "active" &&
+          isMemoryValidAt(m, now) &&
           m.visibility === "shared_with_person" &&
           m.subjectPersonId === audience.personId &&
           (m.trust === "owner_direct" || m.trust === "joule_verified" || m.sourceThread === audience.thread),
         )
         .sort((a, b) =>
-          Number(b.kind === "preference" || b.kind === "rule") - Number(a.kind === "preference" || a.kind === "rule") ||
           Number(a.trust === "external_unverified") - Number(b.trust === "external_unverified") ||
           b.updatedAt - a.updatedAt,
         )
     : [];
 
   const personSelected = personEligible.slice(0, EXTERNAL_PERSON_MEMORY_CAP);
-  const lines = personSelected.map(m => `- [${m.domain}/${m.trust}] ${clip(m.text, MIND_PROJECTION_MEMORY_CLIP)}`);
+  const lines = personSelected.map(m => {
+    const scope = m.subject?.trim() ? `${m.domain}·${m.subject.trim()}/${m.trust}` : `${m.domain}/${m.trust}`;
+    const validity = formatValidityWindow(m.validFrom, m.validUntil);
+    return `- [${validity ? `${scope} · ${validity}` : scope}] ${clip(m.text, MIND_PROJECTION_MEMORY_CLIP)}`;
+  });
   if (personEligible.length > EXTERNAL_PERSON_MEMORY_CAP) {
     lines.push(`（该联系人另有 ${personEligible.length - EXTERNAL_PERSON_MEMORY_CAP} 条历史记忆，需要时调用 mind_recall 检索）`);
   }
   return { lines, count: personSelected.length };
 }
 
-export function buildProjection(data: ProjectionData, audience: ProjectionAudience): MindProjection {
+export function buildProjection(data: ProjectionData, audience: ProjectionAudience, now = Date.now()): MindProjection {
   if (audience.kind === "external") {
-    const extMem = selectExternalMemories(data.memories, audience);
+    const extMem = selectExternalMemories(data.memories, audience, now);
     const personHead = data.person
       ? `当前外部联系人：${data.person.displayName}${data.person.relationship ? `（${data.person.relationship}）` : ""}`
       : "";

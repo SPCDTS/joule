@@ -393,7 +393,6 @@ describe("admin d7-sync and api session state machine", () => {
       counts: { people: 2, memories: 245, commitmentsActive: 1, inboxUnread: 1, proposalsPending: 2, conversations: 3 },
       byDomain: { self: 5, owner: 80, person: 20, world: 30, project: 105, commitment: 5 },
       byVisibility: { owner_private: 215, shared_with_person: 25, public_self: 5 },
-      byKind: { fact: 160, preference: 40, rule: 25, episode: 20 },
     };
     const { sync, state, calls } = setupHarness("memory", (key, init, path) => {
       if (key === "GET /admin/health") return healthJson("a".repeat(40));
@@ -419,11 +418,13 @@ describe("admin d7-sync and api session state machine", () => {
             domain: "owner",
             visibility: "owner_private",
             trust: "owner_direct",
-            kind: "rule",
+            subject: "cs-agent",
             text: "源码禁止写注释",
             subjectPersonId: null,
             sourceThread: "owner",
             author: "dashboard",
+            validFrom: null,
+            validUntil: 1_900_000_000_000,
             status: "forgotten",
             forgottenReason: "superseded",
             createdAt: 1000,
@@ -476,11 +477,13 @@ describe("admin d7-sync and api session state machine", () => {
       expect(state.memory.commitments[0]?.dueAt).toBe("2027-01-15 09:30");
 
       calls.length = 0;
-      state.memory.kindFilter = "rule";
+      state.memory.visFilter = "owner_private";
       state.memory.statusFilter = "forgotten";
       await sync.loadMemoryEntries();
-      expect(calls.map(c => c.key)).toEqual(["GET /admin/mind/memories?status=forgotten&page=1&limit=10&kind=rule"]);
+      expect(calls.map(c => c.key)).toEqual(["GET /admin/mind/memories?status=forgotten&page=1&limit=10&visibility=owner_private"]);
       expect(state.memory.items[0]?.forgottenReason).toBe("superseded");
+      expect(state.memory.items[0]?.subjectLabel).toBe("cs-agent");
+      expect(state.memory.items[0]?.validUntil).toBe(1_900_000_000_000);
 
       await sync.saveCommitment({ title: "跨年域名续费", detail: "核对账单", dueAtRaw: state.memory.commitments[0]!.dueAt }, "c-2027");
       expect(savedCommitmentBody).toEqual({ title: "跨年域名续费", detail: "核对账单", dueAt: due2027 });

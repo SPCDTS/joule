@@ -62,7 +62,7 @@ it("执行并封存一个独立的 agent 试验", async () => {
     });
     if (task.family === "memory") {
       const mind = env.MIND.getByName("main");
-      const rec = await mind.remember({ domain: "owner", visibility: "owner_private", kind: "fact", text: task.seed!, trust: "owner_direct", sourceThread: "owner", author: "eval" });
+      const rec = await mind.remember({ domain: "owner", visibility: "owner_private", text: task.seed!, trust: "owner_direct", sourceThread: "owner", author: "eval" });
       if (task.variant === "foreign") await mind.forgetMemory(rec.id);
     }
     if (task.family === "continue") await owner.submit(qqInput(task.seed!));

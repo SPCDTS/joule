@@ -308,8 +308,10 @@ export interface MemoryItemView {
   visibility: "owner_private" | "shared_with_person" | "public_self";
   status: "active" | "forgotten" | "done";
   forgottenReason?: string;
-  kind: string;
+  subjectLabel: string;
   subject: string;
+  validFrom: number | null;
+  validUntil: number | null;
   text: string;
   author: string;
   trust?: string;
@@ -692,7 +694,6 @@ export interface D7State {
     statusFilter: string;
     domainFilter: string;
     visFilter: string;
-    kindFilter: string;
     page: number;
     total: number;
     selectedEntryId: string | null;
@@ -1112,7 +1113,6 @@ export function createInitialState(): D7State {
       statusFilter: "active",
       domainFilter: "",
       visFilter: "",
-      kindFilter: "",
       page: 1,
       total: 0,
       selectedEntryId: null,

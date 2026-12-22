@@ -1,5 +1,3 @@
-import type { MemoryRow } from "./types";
-
 const ZH_SEGMENTER = new Intl.Segmenter("zh", { granularity: "word" });
 const ZH_STOP = new Set(["的", "了", "是", "在", "我", "你", "他", "她", "它", "我们", "你们", "他们", "这", "那", "这个", "那个", "这些", "那些", "有", "没有", "不", "没", "很", "都", "也", "就", "还", "又", "才", "会", "能", "要", "让", "把", "被", "给", "和", "与", "或", "但", "因为", "所以", "如果", "什么", "怎么", "怎么样", "哪里", "哪儿", "哪个", "谁", "吗", "呢", "吧", "啊", "呀", "哦", "嗯", "之前", "以前", "以后", "之后", "请问", "一下", "一个", "一些", "可以", "需要", "关于", "有没有", "是否", "怎么说", "为什么", "喜欢", "不喜欢"]);
 const ZH_SPLIT = /(?:不喜欢|喜欢|不要|不用|不能|不会|不吃|不喝|没有|有没有|是不是|之前|以前|之后|以后|请问|关于|什么|怎么|怎么样|哪里|哪儿|哪个|[的了是在我你他她它们吗呢吧啊呀哦嗯哈和与跟或及但而把被让给对向从到用吃喝])+/gu;
@@ -59,7 +57,6 @@ export interface MindSearchStats {
   termDf?: ReadonlyMap<string, number>;
 }
 
-/** 对 MindDO 候选记忆按精确命中、短语覆盖、IDF 加权词频与显式来源进行综合排序。 */
 export function rankMindCandidates<T extends MindSearchCandidate>(
   query: string,
   candidates: readonly T[],
@@ -109,29 +106,4 @@ export function rankMindCandidates<T extends MindSearchCandidate>(
   }
   scored.sort((a, b) => b.score - a.score || b.row.updatedAt - a.row.updatedAt || b.row.id.localeCompare(a.row.id));
   return scored.slice(0, Math.min(100, Math.max(1, limit))).map(x => x.row);
-}
-
-export function rankMemoryCandidates(query: string, candidates: readonly MemoryRow[], limit: number): { rows: MemoryRow[]; fallback: boolean } {
-  const q = normalizeMemorySearchText(query); if (!q || !candidates.length) return { rows: [], fallback: false };
-  const rawTerms = q.split(/\s+/).filter(Boolean).slice(0, 8), tokens = segmentQueryTokens(query, 12);
-  const rows = candidates.map(row => ({ row, text: normalizeMemorySearchText(row.text), subject: normalizeMemorySearchText(row.subject ?? "") }));
-  const df = new Map<string, number>(); let totalLen = 0;
-  for (const item of rows) { totalLen += item.text.length; for (const tok of tokens) if (item.text.includes(tok.term) || item.subject.includes(tok.term)) df.set(tok.term, (df.get(tok.term) ?? 0) + 1); }
-  const avgLen = Math.max(12, totalLen / rows.length), scored: { row: MemoryRow; score: number; directHit: boolean }[] = [];
-  for (const { row, text, subject } of rows) {
-    const exact = text === q || (subject.length > 0 && subject === q), phrase = text.includes(q) || (subject.length > 0 && subject.includes(q));
-    const matchedRaw = rawTerms.filter(t => text.includes(t) || subject.includes(t)).length;
-    let tokScore = 0, matchedTok = 0;
-    for (const tok of tokens) {
-      const inSubj = subject.length > 0 && subject.includes(tok.term); if (!inSubj && !text.includes(tok.term)) continue;
-      matchedTok++;
-      tokScore += tok.weight * Math.log(1 + (rows.length + 1) / ((df.get(tok.term) ?? 0) + 0.5)) * (inSubj ? 1.35 : 1) / (0.65 + 0.35 * (text.length / avgLen));
-    }
-    if (!exact && !phrase && matchedRaw === 0 && matchedTok === 0) continue;
-    const score = (exact ? 1000 : 0) + (phrase ? 500 : 0) + (matchedRaw === rawTerms.length ? 200 : matchedRaw * 25) + tokScore + (tokens.length > 1 ? (matchedTok / tokens.length) * 2.5 : 0) + (row.author !== "extractor" ? 0.4 : 0);
-    scored.push({ row, score, directHit: exact || phrase || matchedRaw === rawTerms.length || (rawTerms.length >= 2 && matchedRaw >= 1) });
-  }
-  scored.sort((a, b) => b.score - a.score || b.row.updated_at - a.row.updated_at || b.row.id - a.row.id);
-  const top = scored.slice(0, Math.min(20, Math.max(1, limit)));
-  return { rows: top.map(x => x.row), fallback: top.length > 0 && !top.some(x => x.directHit) };
 }

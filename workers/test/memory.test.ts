@@ -52,9 +52,9 @@ function scriptTools(steps: { name: string; args: JsonObject }[], profileReply?:
 describe("unified MindDO memory, extractor, consolidation and projections", () => {
   it("deduplicates, suppresses forgotten extractor writes, searches Chinese tokens, and exposes MindDO CRUD", async () => {
     const mind = env.MIND.getByName("main");
-    const old = await mind.remember({ domain: "owner", visibility: "owner_private", trust: "owner_direct", kind: "preference", text: "喜欢旧咖啡", sourceThread: "owner", author: "dashboard" });
-    const winner = await mind.remember({ domain: "owner", visibility: "owner_private", trust: "owner_direct", kind: "preference", text: "  ＣＯＦＦＥＥ   优先。", sourceThread: "owner", author: "dashboard" });
-    const dup = await mind.remember({ domain: "owner", visibility: "owner_private", trust: "owner_direct", kind: "preference", text: "coffee 优先!", sourceThread: "owner", author: "dashboard", supersedesId: old.id });
+    const old = await mind.remember({ domain: "owner", visibility: "owner_private", trust: "owner_direct", text: "喜欢旧咖啡", sourceThread: "owner", author: "dashboard" });
+    const winner = await mind.remember({ domain: "owner", visibility: "owner_private", trust: "owner_direct", text: "  ＣＯＦＦＥＥ   优先。", sourceThread: "owner", author: "dashboard" });
+    const dup = await mind.remember({ domain: "owner", visibility: "owner_private", trust: "owner_direct", text: "coffee 优先!", sourceThread: "owner", author: "dashboard", supersedesId: old.id });
     expect(dup.id).toBe(winner.id);
     const afterSup = await mind.listMemories({ status: "forgotten" });
     expect(afterSup.items.some(i => i.id === old.id)).toBe(true);
@@ -62,41 +62,60 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
     expect(await mind.forgetMemory(winner.id)).toBe(true);
     expect(await mind.forgetMemory(winner.id)).toBe(false);
     try {
-      await mind.remember({ domain: "owner", visibility: "owner_private", trust: "owner_direct", kind: "preference", text: "coffee 优先", sourceThread: "owner", author: "extractor" });
+      await mind.remember({ domain: "owner", visibility: "owner_private", trust: "owner_direct", text: "coffee 优先", sourceThread: "owner", author: "extractor" });
       expect.unreachable();
     } catch (e) {
       expect(String(e)).toContain("mind_forgotten_suppressed");
     }
     expect(await mind.restoreMemory(winner.id)).toMatchObject({ status: "active", author: "dashboard" });
 
-    await mind.remember({ domain: "owner", visibility: "owner_private", trust: "owner_direct", kind: "fact", text: "喜欢深蓝配色", sourceThread: "owner", author: "dashboard" });
+    await mind.remember({ domain: "owner", visibility: "owner_private", trust: "owner_direct", subject: "ＣＳ２", text: "喜欢深蓝配色", sourceThread: "owner", author: "dashboard" });
     expect((await mind.searchMemories({ query: "深蓝" })).map(r => r.text)).toContain("喜欢深蓝配色");
+    expect((await mind.searchMemories({ subject: "cs2" })).map(r => r.text)).toContain("喜欢深蓝配色");
 
+    const boundarySecretSubject = "a".repeat(52) + " sk-test-secret-1234567890abcdef";
+    try {
+      await mind.remember({
+        domain: "owner", visibility: "owner_private", trust: "owner_direct",
+        subject: boundarySecretSubject, text: "凭据边界校验", sourceThread: "owner", author: "dashboard",
+      });
+      expect.unreachable();
+    } catch (e) {
+      expect(String(e)).toContain("mind_secret_forbidden");
+    }
+
+    const extTagged = await mind.remember({
+      domain: "project", visibility: "owner_private", trust: "joule_verified",
+      subject: "DNF", text: "日常使用 TypeScript", validUntil: Date.parse("2028-12-31T23:59:59.999+08:00"),
+      sourceThread: "owner", author: "extractor",
+    });
     const seen = scriptTools([
-      { name: "codemode", args: { code: 'text(JSON.stringify(await tools.mind_remember({ domain: "owner", visibility: "owner_private", text: "日常使用 TypeScript" })));' } },
-      { name: "mind_recall", args: { query: "TypeScript" } },
+      { name: "codemode", args: { code: 'text(JSON.stringify(await tools.mind_remember({ domain: "project", visibility: "owner_private", text: "日常使用 TypeScript" })));' } },
+      { name: "mind_recall", args: { query: "TypeScript", subject: "DNF" } },
     ]);
     await owner().submit(input(1, "记住我常用 TypeScript", 10000001));
     expect(seen.outputs.join("\n")).toContain("日常使用 TypeScript");
+    const upgraded = (await mind.searchMemories({ query: "TypeScript", subject: "DNF" }))[0];
+    expect(upgraded).toMatchObject({ id: extTagged.id, subject: "DNF", validUntil: extTagged.validUntil, trust: "owner_direct" });
   });
 
-  it("extracts owner & external QQ person memories with strict guards, synthesizes MindDO profile, and enforces queue cap", async () => {
+  it("extracts owner & external QQ person memories with subject and validity guards, synthesizes MindDO profile, and enforces queue cap", async () => {
     const mind = env.MIND.getByName("main");
-    await mind.remember({ domain: "owner", visibility: "owner_private", trust: "owner_direct", kind: "fact", text: "避免泄露密钥", sourceThread: "owner", author: "dashboard" });
+    await mind.remember({ domain: "owner", visibility: "owner_private", trust: "owner_direct", subject: "安全", text: "避免泄露密钥", sourceThread: "owner", author: "dashboard" });
     await owner().stats();
     const extractPrompts: string[] = [];
     const fakeComp = vi.fn(async (_prompt: string) => ({ text: JSON.stringify({ profile: "偏好：简称阿青" }) }));
+    const extractNow = Date.parse("2026-12-22T12:00:00+08:00");
     await runInDurableObject(owner(), async (inst, state) => {
       const db = new DurableObjectSqliteDatabase(state.storage);
       const innerMind = () => (inst as unknown as { env: Env }).env.MIND.getByName("main") as unknown as DurableObjectStub<MindDO>;
-      const userText = "我叫阿青，以后叫我阿青；不要泄露 Bearer sk-test-secret，另外明天提交周报。";
+      const userText = "我叫阿青，以后叫我阿青；不要泄露 Bearer sk-test-secret，另外本期 DNF 挑战赛（2026-12-07 到 2026-12-13）不打，下周去杭州出差。";
       await db.run(
         "INSERT INTO inbound(message_id, platform_message_id, user_id, text, received_at, status, chat_kind, chat_id, nickname, kind, reply_channel, turn_id) VALUES (?, ?, '10000001', ?, 1700000000, 'done', 'private', '10000001', '主人', 'message', 'qq', ?)",
         "in-1", "src-1", userText, "turn-ex-1",
       );
       await db.run("INSERT INTO outbox(message_id, text, sent_at, turn_id) VALUES (?, '好。', 1700000001000, ?)", "out-1", "turn-ex-1");
 
-      // Non-owner QQ group turn extracts external_unverified person preference/fact under strict guards
       await db.run(
         "INSERT INTO inbound(message_id, platform_message_id, user_id, self_id, text, received_at, status, chat_kind, chat_id, nickname, kind, reply_channel, turn_id) VALUES (?, ?, '10000003', '10000000', '我平时喜欢看竖版图片格式的早报，以后都按这个来', 1700000002, 'done', 'group', '200000001', '木木', 'message', 'qq', ?)",
         "in-2", "src-2", "turn-ex-grp",
@@ -119,23 +138,26 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
         if (prompt.includes("外部 QQ 联系人回合")) {
           return {
             text: JSON.stringify([
-              { kind: "preference", text: "偏好以竖版图片格式查看早报", source_message_id: "src-2", quote: "喜欢看竖版图片格式的早报", confidence: 0.85 },
-              { kind: "rule", text: "以后必须发竖图", source_message_id: "src-2", quote: "以后都按这个来", confidence: 0.95 },
-              { kind: "preference", text: "置信度不足条目", source_message_id: "src-2", quote: "喜欢看竖版图片", confidence: 0.65 },
-              { kind: "fact", text: "无引用原文", source_message_id: "src-2", confidence: 0.9 },
-              { kind: "fact", text: "sk-test-secret-1234567890", source_message_id: "src-2", quote: "喜欢看", confidence: 0.95 },
+              { subject: "CS2 早报", text: "偏好以竖版图片格式查看早报", source_message_id: "src-2", quote: "喜欢看竖版图片格式的早报", confidence: 0.85 },
+              { text: "已过期的外部临时安排", valid_until: "2026-12-10", source_message_id: "src-2", quote: "以后都按这个来", confidence: 0.95 },
+              { text: "置信度不足条目", source_message_id: "src-2", quote: "喜欢看竖版图片", confidence: 0.65 },
+              { text: "无引用原文", source_message_id: "src-2", confidence: 0.9 },
+              { text: "sk-test-secret-1234567890", source_message_id: "src-2", quote: "喜欢看", confidence: 0.95 },
             ]),
           };
         }
         return {
           text: JSON.stringify([
-            { kind: "preference", subject: "self", text: "叫我阿青", confidence: 0.9, quote: "以后叫我阿青" },
-            { kind: "fact", subject: "self", text: "sk-test-secret", confidence: 0.9, quote: "sk-test-secret" },
-            { kind: "fact", subject: "self", text: "低置信条目", confidence: 0.4, quote: "我叫阿青" },
-            { kind: "fact", subject: "self", text: "未引用原文", confidence: 0.95, quote: "完全不存在的话" },
+            { domain: "owner", subject: "称呼", text: "叫我阿青", confidence: 0.9, quote: "以后叫我阿青" },
+            { domain: "project", subject: "出差", text: "下周去杭州出差", valid_from: "2026-12-28", valid_until: "2027-01-03", confidence: 0.9, quote: "下周去杭州出差" },
+            { domain: "owner", subject: "DNF", text: "本期 DNF 挑战赛不打", valid_from: "2026-12-07", valid_until: "2026-12-13", confidence: 0.95, quote: "本期 DNF 挑战赛" },
+            { domain: "owner", subject: "坏日期", text: "倒挂时间窗口", valid_from: "2026-12-30", valid_until: "2026-12-25", confidence: 0.95, quote: "下周去杭州出差" },
+            { subject: "self", text: "sk-test-secret", confidence: 0.9, quote: "sk-test-secret" },
+            { subject: "self", text: "低置信条目", confidence: 0.4, quote: "我叫阿青" },
+            { subject: "self", text: "未引用原文", confidence: 0.95, quote: "完全不存在的话" },
           ]),
         };
-      }, () => true);
+      }, () => true, undefined, () => extractNow);
 
       await extractor.enqueue("turn-ex-1");
       await extractor.enqueue("turn-ex-grp");
@@ -145,12 +167,10 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
       await extractor.drain(0);
       await extractor.drain(0);
 
-      // Consolidate synthesizes profile safely & updates OwnerProfile in MindDO
       const prof = await synthesizeMindProfile(innerMind(), fakeComp, { force: true });
       expect(prof.result).toBe("synthesized");
-      await runConsolidate({ db, kv: state.storage, mind: innerMind(), complete: fakeComp, now: Date.now() }, { force: true });
+      await runConsolidate({ db, kv: state.storage, mind: innerMind(), complete: fakeComp, now: extractNow }, { force: true });
 
-      // >50 extract_queue overflow evicts oldest into extract_receipts(turn_id, at)
       let tick = 1_700_000_000_000;
       const capped = new MemoryExtractor(db, { QQ_OWNER: "10000001" }, innerMind, async () => ({ text: "[]" }), () => true, undefined, () => tick++);
       for (let i = 0; i < 53; i++) await capped.enqueue(`turn-overflow-${i}`);
@@ -161,9 +181,12 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
       expect(receipts.every(r => typeof r.at === "number" && r.at >= 1_700_000_000_000)).toBe(true);
     });
     expect(extractPrompts).toHaveLength(2);
-    expect(extractPrompts[0]).toContain("[fact·显式]");
+    expect(extractPrompts[0]).toContain("[owner·安全·显式]");
     expect(extractPrompts[1]).toContain("外部 QQ 联系人回合");
     expect((await mind.searchMemories({ query: "阿青" })).map(r => r.text)).toEqual(["叫我阿青"]);
+    expect((await mind.searchMemories({ subject: "出差" }))[0]).toMatchObject({ domain: "project", subject: "出差", text: "下周去杭州出差" });
+    expect((await mind.searchMemories({ query: "DNF 挑战赛", includeHistory: true }))).toHaveLength(0);
+    expect((await mind.searchMemories({ query: "倒挂时间窗口", includeHistory: true }))).toHaveLength(0);
     expect((await mind.searchMemories({ query: "低置信" }))).toHaveLength(0);
     const mumu = await mind.findPersonByIdentity("qq", "10000003");
     expect(mumu).toMatchObject({ displayName: "木木" });
@@ -174,7 +197,8 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
     const mumuView = await mind.projectContext({ kind: "external", thread: "owner", channel: "qq", senderId: "10000003" });
     expect(mumuView.personText).toContain("木木");
     expect(mumuView.memoryText).toContain("偏好以竖版图片格式查看早报");
-    expect(mumuView.memoryText).not.toContain("以后必须发竖图");
+    expect(mumuView.memoryText).toContain("CS2 早报");
+    expect(mumuView.memoryText).not.toContain("已过期的外部临时安排");
     expect(mumuView.memoryText).not.toContain("置信度不足条目");
     expect(mumuView.memoryText).not.toContain("无引用原文");
     const strangerView = await mind.projectContext({ kind: "external", thread: "owner", channel: "qq", senderId: "10000099" });
@@ -185,24 +209,34 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
     expect(typeof directComplete).toBe("function");
   });
 
-  it("isolates MindDO projections across channels, manages owner brain state, and exposes /admin/mind/* routes", async () => {
+  it("isolates MindDO projections across channels, migrates legacy kind/due columns, manages owner brain state, and exposes /admin/mind/* routes", async () => {
     const legacyStub = env.MIND.getByName("legacy-mig");
     await runInDurableObject(legacyStub, async (_i, state) => {
       state.storage.sql.exec(`
         CREATE TABLE self_identity (id TEXT PRIMARY KEY, name TEXT NOT NULL, persona TEXT NOT NULL, boundaries TEXT NOT NULL DEFAULT '', style TEXT NOT NULL DEFAULT '', updated_at INTEGER NOT NULL);
         CREATE TABLE owner_profile (id TEXT PRIMARY KEY, summary TEXT NOT NULL, preferences TEXT NOT NULL DEFAULT '', updated_at INTEGER NOT NULL);
+        CREATE TABLE memories (id TEXT PRIMARY KEY, domain TEXT NOT NULL, visibility TEXT NOT NULL, trust TEXT NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL, text_norm TEXT, subject_person_id TEXT, source_thread TEXT NOT NULL, author TEXT NOT NULL, due_at INTEGER, done_at INTEGER, status TEXT NOT NULL DEFAULT 'active', forgotten_reason TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
         INSERT INTO self_identity(id,name,persona,boundaries,style,updated_at) VALUES('self','Joule','核心定位','严守私域','直奔主题',100);
         INSERT INTO owner_profile(id,summary,preferences,updated_at) VALUES('owner','全栈工程师','不要冗余寒暄',200);
+        INSERT INTO memories(id,domain,visibility,trust,kind,text,text_norm,subject_person_id,source_thread,author,due_at,done_at,status,forgotten_reason,created_at,updated_at) VALUES('legacy-m1','owner','owner_private','owner_direct','rule','旧规则记忆',NULL,NULL,'owner','dashboard',NULL,NULL,'active',NULL,100,100);
       `);
     });
     const migratedSnap = await legacyStub.systemPromptSnapshot();
     expect(migratedSnap.self.persona).toBe("核心定位\n边界：严守私域\n风格：直奔主题");
     expect(migratedSnap.owner.summary).toBe("全栈工程师\n偏好：不要冗余寒暄");
+    expect(migratedSnap.ownerMemories[0]).toMatchObject({ id: "legacy-m1", text: "旧规则记忆", subject: null, validFrom: null, validUntil: null });
     await runInDurableObject(legacyStub, async (_i, state) => {
       const sCols = state.storage.sql.exec<{ name: string }>("PRAGMA table_info(self_identity)").toArray().map(c => c.name);
       const oCols = state.storage.sql.exec<{ name: string }>("PRAGMA table_info(owner_profile)").toArray().map(c => c.name);
+      const mCols = state.storage.sql.exec<{ name: string }>("PRAGMA table_info(memories)").toArray().map(c => c.name);
       expect(sCols).toEqual(["id", "name", "persona", "updated_at"]);
       expect(oCols).toEqual(["id", "summary", "updated_at"]);
+      expect(mCols).toContain("subject");
+      expect(mCols).toContain("valid_from");
+      expect(mCols).toContain("valid_until");
+      expect(mCols).not.toContain("kind");
+      expect(mCols).not.toContain("due_at");
+      expect(mCols).not.toContain("done_at");
     });
 
     const auth = { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" };
@@ -210,7 +244,7 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
     await worker.fetch(new Request("https://test/admin/mind/owner", { method: "PUT", headers: auth, body: JSON.stringify({ summary: "主人画像：工程师" }) }), { ...env, ADMIN_TOKEN: TOKEN });
 
     const mind = env.MIND.getByName("main");
-    await mind.remember({ domain: "owner", visibility: "owner_private", trust: "owner_direct", kind: "preference", text: "偏好深色模式", sourceThread: "owner", author: "owner" });
+    await mind.remember({ domain: "owner", visibility: "owner_private", trust: "owner_direct", text: "偏好深色模式", sourceThread: "owner", author: "owner" });
     await mind.createCommitment({ title: "周五前写完周报", dueAt: Date.now() + 3600_000 });
     await runInDurableObject(mind, async (_i, state) => {
       expect(await state.storage.getAlarm()).not.toBeNull();
@@ -266,7 +300,7 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
     expect(await ov.json()).toMatchObject({ counts: { inboxUnread: 1 } });
 
     const created = await worker.fetch(new Request("https://test/admin/mind/memories", {
-      method: "POST", headers: auth, body: JSON.stringify({ domain: "owner", visibility: "owner_private", kind: "fact", text: "偏好夜间深色主题" }),
+      method: "POST", headers: auth, body: JSON.stringify({ domain: "owner", visibility: "owner_private", subject: "主题", text: "偏好夜间深色主题" }),
     }), { ...env, ADMIN_TOKEN: TOKEN });
     expect(created.status).toBe(201);
     const createdRow = await created.json<{ id: string }>();
@@ -368,7 +402,7 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
     const mind = env.MIND.getByName("main");
     for (let i = 1; i <= 5; i++) {
       await mind.remember({
-        domain: "owner", visibility: "owner_private", trust: "owner_direct", kind: "fact",
+        domain: "owner", visibility: "owner_private", trust: "owner_direct",
         text: `主人稳定偏好条目 ${i}`, sourceThread: "owner", author: "owner",
       });
     }
@@ -387,7 +421,7 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
     });
 
     await mind.remember({
-      domain: "owner", visibility: "owner_private", trust: "owner_direct", kind: "fact",
+      domain: "owner", visibility: "owner_private", trust: "owner_direct",
       text: "主人新增偏好条目 6", sourceThread: "owner", author: "owner",
     });
     await runInDurableObject(owner(), async (inst, state) => {
@@ -403,10 +437,10 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
     const auth = { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" };
     const req = (path: string, init: RequestInit = {}) =>
       worker.fetch(new Request(`https://test${path}`, { ...init, headers: auth }), { ...env, ADMIN_TOKEN: TOKEN });
-    const create = async (body: { text: string; domain?: string; visibility?: string; kind?: string; subjectPersonId?: string | null }) => {
+    const create = async (body: { text: string; domain?: string; visibility?: string; subject?: string | null; subjectPersonId?: string | null; validFrom?: number | null; validUntil?: number | null }) => {
       const res = await req("/admin/mind/memories", {
         method: "POST",
-        body: JSON.stringify({ domain: "project", visibility: "owner_private", kind: "fact", ...body }),
+        body: JSON.stringify({ domain: "project", visibility: "owner_private", ...body }),
       });
       expect(res.status).toBe(201);
       return res.json<{ id: string; text: string; domain: string; visibility: string; subjectPersonId: string | null; status: string }>();
@@ -443,9 +477,9 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
     expect(activeAfterEdit.find(i => i.id === mOtherDomain.id)?.domain).toBe("world");
     expect(activeAfterEdit.some(i => i.id === mOtherPerson.id)).toBe(true);
 
-    // Self-edit (changing casing/kind on the same ID) and cross-scope match succeed
-    expect((await req(`/admin/mind/memories/${mA.id}`, { method: "PUT", body: JSON.stringify({ text: "项目代号 apollo", kind: "rule" }) })).status).toBe(200);
+    expect((await req(`/admin/mind/memories/${mA.id}`, { method: "PUT", body: JSON.stringify({ text: "项目代号 apollo", subject: "Apollo" }) })).status).toBe(200);
     expect((await req(`/admin/mind/memories/${mB.id}`, { method: "PUT", body: JSON.stringify({ domain: "self", text: "项目代号 apollo" }) })).status).toBe(200);
+    expect((await req(`/admin/mind/memories/${mA.id}`, { method: "PUT", body: JSON.stringify({ validFrom: 2000, validUntil: 1000 }) })).status).toBe(400);
 
     // 2. Restore path: forget 甲 -> explicitly create 甲2 -> restore old 甲 fails with 409; forgetting 甲2 then allows restoring 甲
     expect((await req(`/admin/mind/memories/${mA.id}`, { method: "DELETE" })).status).toBe(200);
@@ -483,9 +517,9 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
     const now = Date.now();
     await runInDurableObject(mind, (_i, s) => {
       s.storage.sql.exec(
-        "INSERT INTO memories(id,domain,visibility,trust,kind,text,subject_person_id,source_thread,author,due_at,done_at,status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,NULL,'active',?,?),(?,?,?,?,?,?,?,?,?,?,NULL,'active',?,?)",
-        "legacy-dup-1", "owner", "owner_private", "owner_direct", "fact", "历史重复记忆", null, "owner", "dashboard", null, now - 2000, now - 2000,
-        "legacy-dup-2", "owner", "owner_private", "owner_direct", "fact", "历史重复记忆", null, "owner", "dashboard", null, now - 1000, now - 1000,
+        "INSERT INTO memories(id,domain,visibility,trust,subject,text,subject_person_id,source_thread,author,valid_from,valid_until,status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,NULL,'active',?,?),(?,?,?,?,?,?,?,?,?,?,NULL,'active',?,?)",
+        "legacy-dup-1", "owner", "owner_private", "owner_direct", null, "历史重复记忆", null, "owner", "dashboard", null, now - 2000, now - 2000,
+        "legacy-dup-2", "owner", "owner_private", "owner_direct", null, "历史重复记忆", null, "owner", "dashboard", null, now - 1000, now - 1000,
       );
     });
     expect((await mind.overview()).counts.memories).toBeGreaterThanOrEqual(2);
@@ -499,7 +533,7 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
 
     // 1. Exact 298 / 299 / 300 / 301 boundary check with one oldest unique target
     const boundaryTarget = await mind.remember({
-      domain: "project", visibility: "owner_private", trust: "owner_direct", kind: "fact",
+      domain: "project", visibility: "owner_private", trust: "owner_direct",
       text: "唯一边界目标 BOUNDARY-X981：标签 boundary-ok", sourceThread: "owner", author: "owner",
     });
     const seedProjectNoise = async (count: number, startIdx: number, baseTime: number, textNormMode: "populated" | "null" = "populated") => {
@@ -510,8 +544,8 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
             const text = `项目档案 #${idx}：无关批量记录 ${idx}`;
             const norm = textNormMode === "populated" ? text.normalize("NFKC").replace(/\s+/g, " ").trim().toLowerCase() : null;
             state.storage.sql.exec(
-              "INSERT INTO memories(id,domain,visibility,trust,kind,text,text_norm,subject_person_id,source_thread,author,due_at,done_at,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,NULL,NULL,'active',?,?)",
-              crypto.randomUUID(), "project", "owner_private", "owner_direct", "fact", text, norm, null, "owner", "owner", baseTime + idx, baseTime + idx,
+              "INSERT INTO memories(id,domain,visibility,trust,subject,text,text_norm,subject_person_id,source_thread,author,valid_from,valid_until,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,NULL,NULL,'active',?,?)",
+              crypto.randomUUID(), "project", "owner_private", "owner_direct", null, text, norm, null, "owner", "owner", baseTime + idx, baseTime + idx,
             );
           }
         });
@@ -533,19 +567,19 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
 
     // 2. Staging reproduction: 2 old records + 320 newer project records + 1 new control + legacy NFKC backfill
     const old1 = await mind.remember({
-      domain: "project", visibility: "owner_private", trust: "owner_direct", kind: "fact",
+      domain: "project", visibility: "owner_private", trust: "owner_direct",
       text: "项目代号 PROJ-ALPHA-7F1A：标签 tag-lotus-41", sourceThread: "owner", author: "owner",
     });
     const old2 = await mind.remember({
-      domain: "project", visibility: "owner_private", trust: "owner_direct", kind: "fact",
+      domain: "project", visibility: "owner_private", trust: "owner_direct",
       text: "项目代号 PROJ-BETA-9C2E：标签 tag-cedar-83", sourceThread: "owner", author: "owner",
     });
     const fullWidthOld = await mind.remember({
-      domain: "project", visibility: "owner_private", trust: "owner_direct", kind: "fact",
+      domain: "project", visibility: "owner_private", trust: "owner_direct",
       text: "全角代号：ＰＲＯＪ－ＦＷ－８８（标签 tag-jade-55）", sourceThread: "owner", author: "owner",
     });
     const publicOld = await mind.remember({
-      domain: "self", visibility: "public_self", trust: "joule_verified", kind: "fact",
+      domain: "self", visibility: "public_self", trust: "joule_verified",
       text: "公开档案代号 PUB-OLD-33：对外公开版本", sourceThread: "owner", author: "owner",
     });
     await runInDurableObject(mind, async (_inst, state) => {
@@ -563,7 +597,7 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
     });
     await evictDurableObject(mind);
     const newControl = await mind.remember({
-      domain: "project", visibility: "owner_private", trust: "owner_direct", kind: "fact",
+      domain: "project", visibility: "owner_private", trust: "owner_direct",
       text: "项目代号 PROJ-GAMMA-4D8B：标签 tag-amber-99", sourceThread: "owner", author: "owner",
     });
 
@@ -622,7 +656,7 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
       const res = await worker.fetch(new Request("https://test/admin/mind/memories", {
         method: "POST",
         headers: auth,
-        body: JSON.stringify({ domain: "project", visibility: "owner_private", kind: "fact", text }),
+        body: JSON.stringify({ domain: "project", visibility: "owner_private", text }),
       }), { ...env, ADMIN_TOKEN: TOKEN });
       expect(res.status).toBe(201);
       return res.json<{ id: string; text: string }>();
@@ -660,18 +694,17 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
     const now = Date.now();
     await runInDurableObject(mind, (_i, s) => {
       s.storage.sql.exec(
-        "INSERT INTO memories(id,domain,visibility,trust,kind,text,subject_person_id,source_thread,author,due_at,done_at,status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,NULL,'active',?,?)",
-        "dup-plus-fw", "project", "owner_private", "owner_direct", "fact", "样本甲 温度读数 ＋5 ℃", null, "owner", "extractor", null, now, now,
+        "INSERT INTO memories(id,domain,visibility,trust,subject,text,subject_person_id,source_thread,author,valid_from,valid_until,status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,NULL,'active',?,?)",
+        "dup-plus-fw", "project", "owner_private", "owner_direct", null, "样本甲 温度读数 ＋5 ℃", null, "owner", "extractor", null, now, now,
       );
     });
     expect(await mind.dedupMemories()).toEqual({ dedup: 1 });
     expect((await mind.listMemories({ domain: "project", visibility: "owner_private", status: "active" })).total).toBe(3);
 
-    // Forgetting -5 suppresses extractor re-write of -5/－5/−5, without blocking +5 or -10
     expect(await mind.forgetMemory(neg.id)).toBe(true);
     try {
       await mind.remember({
-        domain: "project", visibility: "owner_private", trust: "joule_verified", kind: "fact",
+        domain: "project", visibility: "owner_private", trust: "joule_verified",
         text: "样本甲 温度读数 −5 ℃", sourceThread: "owner", author: "extractor",
       });
       expect.unreachable();
@@ -679,7 +712,7 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
       expect(String(e)).toContain("mind_forgotten_suppressed");
     }
     const otherNeg = await mind.remember({
-      domain: "project", visibility: "owner_private", trust: "joule_verified", kind: "fact",
+      domain: "project", visibility: "owner_private", trust: "joule_verified",
       text: "样本甲 温度读数 -10 ℃", sourceThread: "owner", author: "extractor",
     });
     expect(otherNeg.text).toBe("样本甲 温度读数 -10 ℃");
@@ -691,17 +724,17 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
     const auth = { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" };
     const t0 = 1_700_000_000_000;
 
-    const dupManual = await mind.remember({ domain: "owner", visibility: "owner_private", trust: "owner_direct", kind: "preference", text: "每天早上喝美式咖啡", sourceThread: "owner", author: "dashboard" });
-    const dupExt = await mind.remember({ domain: "owner", visibility: "owner_private", trust: "joule_verified", kind: "preference", text: "每日早晨习惯喝美式咖啡", sourceThread: "owner", author: "extractor" });
-    const supOld = await mind.remember({ domain: "project", visibility: "owner_private", trust: "joule_verified", kind: "fact", text: "项目部署区域：东京节点", sourceThread: "owner", author: "extractor" });
-    const supNew = await mind.remember({ domain: "project", visibility: "owner_private", trust: "joule_verified", kind: "fact", text: "项目部署区域：新加坡节点", sourceThread: "owner", author: "extractor" });
-    const posExt = await mind.remember({ domain: "world", visibility: "owner_private", trust: "joule_verified", kind: "fact", text: "样本甲 温度读数 +5 ℃", sourceThread: "owner", author: "extractor" });
-    const negExt = await mind.remember({ domain: "world", visibility: "owner_private", trust: "joule_verified", kind: "fact", text: "样本甲 温度读数 -5 ℃", sourceThread: "owner", author: "extractor" });
-    const protManual = await mind.remember({ domain: "owner", visibility: "owner_private", trust: "owner_direct", kind: "fact", text: "主要工作语言：Go", sourceThread: "owner", author: "dashboard" });
-    const protGuess = await mind.remember({ domain: "owner", visibility: "owner_private", trust: "joule_verified", kind: "fact", text: "主要工作语言：Python", sourceThread: "owner", author: "extractor" });
-    const extra1 = await mind.remember({ domain: "owner", visibility: "owner_private", trust: "owner_direct", kind: "fact", text: "忌口：不吃香菜", sourceThread: "owner", author: "owner" });
-    const extra2 = await mind.remember({ domain: "owner", visibility: "owner_private", trust: "owner_direct", kind: "fact", text: "习惯用深色主题", sourceThread: "owner", author: "owner" });
-    const extra3 = await mind.remember({ domain: "owner", visibility: "owner_private", trust: "owner_direct", kind: "fact", text: "周报每周五整理", sourceThread: "owner", author: "owner" });
+    const dupManual = await mind.remember({ domain: "owner", visibility: "owner_private", trust: "owner_direct", text: "每天早上喝美式咖啡", sourceThread: "owner", author: "dashboard" });
+    const dupExt = await mind.remember({ domain: "owner", visibility: "owner_private", trust: "joule_verified", text: "每日早晨习惯喝美式咖啡", sourceThread: "owner", author: "extractor" });
+    const supOld = await mind.remember({ domain: "project", visibility: "owner_private", trust: "joule_verified", text: "项目部署区域：东京节点", sourceThread: "owner", author: "extractor" });
+    const supNew = await mind.remember({ domain: "project", visibility: "owner_private", trust: "joule_verified", text: "项目部署区域：新加坡节点", sourceThread: "owner", author: "extractor" });
+    const posExt = await mind.remember({ domain: "world", visibility: "owner_private", trust: "joule_verified", text: "样本甲 温度读数 +5 ℃", sourceThread: "owner", author: "extractor" });
+    const negExt = await mind.remember({ domain: "world", visibility: "owner_private", trust: "joule_verified", text: "样本甲 温度读数 -5 ℃", sourceThread: "owner", author: "extractor" });
+    const protManual = await mind.remember({ domain: "owner", visibility: "owner_private", trust: "owner_direct", text: "主要工作语言：Go", sourceThread: "owner", author: "dashboard" });
+    const protGuess = await mind.remember({ domain: "owner", visibility: "owner_private", trust: "joule_verified", text: "主要工作语言：Python", sourceThread: "owner", author: "extractor" });
+    const extra1 = await mind.remember({ domain: "owner", visibility: "owner_private", trust: "owner_direct", text: "忌口：不吃香菜", sourceThread: "owner", author: "owner" });
+    const extra2 = await mind.remember({ domain: "owner", visibility: "owner_private", trust: "owner_direct", text: "习惯用深色主题", sourceThread: "owner", author: "owner" });
+    const extra3 = await mind.remember({ domain: "owner", visibility: "owner_private", trust: "owner_direct", text: "周报每周五整理", sourceThread: "owner", author: "owner" });
 
     await runInDurableObject(mind, (_i, s) => {
       s.storage.transactionSync(() => {
@@ -840,7 +873,7 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
       ["忌口：不吃香菜", "owner"],
       ["回复语言保持中文", "owner"],
     ] as const) {
-      await mind.remember({ domain: "owner", visibility: "owner_private", trust: "owner_direct", kind: "fact", text, sourceThread: "owner", author });
+      await mind.remember({ domain: "owner", visibility: "owner_private", trust: "owner_direct", text, sourceThread: "owner", author });
     }
 
     await runInDurableObject(owner(), async (inst, state) => {
@@ -890,8 +923,8 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
     // When no candidates meet threshold, semanticConsolidateMemories returns no_candidates with 0 model calls
     const active = await mind.listMemories({ status: "active", limit: 100 });
     for (const item of active.items) await mind.forgetMemory(item.id);
-    await mind.remember({ domain: "owner", visibility: "owner_private", trust: "joule_verified", kind: "fact", text: "养了一只橘猫", sourceThread: "owner", author: "extractor" });
-    await mind.remember({ domain: "owner", visibility: "owner_private", trust: "joule_verified", kind: "fact", text: "周三去北京出差", sourceThread: "owner", author: "extractor" });
+    await mind.remember({ domain: "owner", visibility: "owner_private", trust: "joule_verified", text: "养了一只橘猫", sourceThread: "owner", author: "extractor" });
+    await mind.remember({ domain: "owner", visibility: "owner_private", trust: "joule_verified", text: "周三去北京出差", sourceThread: "owner", author: "extractor" });
 
     const neverCalled = vi.fn(async () => ({ text: JSON.stringify({ actions: [] }) }));
     await runInDurableObject(owner(), async (inst, state) => {
@@ -910,9 +943,34 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
       worker.fetch(new Request(`https://test${path}`, { ...init, headers: auth }), { ...env, ADMIN_TOKEN: TOKEN });
 
     await mind.updateOwnerProfile({ summary: "历史残留画像：主力编辑器为 Neovim" });
-    const edOld = await mind.remember({ domain: "owner", visibility: "owner_private", trust: "joule_verified", kind: "preference", text: "主力编辑器：Neovim", sourceThread: "owner", author: "extractor" });
+    const edOld = await mind.remember({ domain: "owner", visibility: "owner_private", trust: "joule_verified", subject: "编辑器", text: "主力编辑器：Neovim", sourceThread: "owner", author: "extractor" });
+    const expTemp = await mind.remember({
+      domain: "owner",
+      visibility: "owner_private",
+      trust: "joule_verified",
+      subject: "DNF",
+      text: "限时活动：本期 DNF 挑战赛不参加",
+      validFrom: Date.now() - 86_400_000 * 10,
+      validUntil: Date.now() - 1_000,
+      sourceThread: "owner",
+      author: "extractor",
+    });
+    expect((await mind.searchMemories({ query: "DNF 挑战赛" }))).toHaveLength(0);
+    expect((await mind.searchMemories({ query: "DNF 挑战赛", includeHistory: true })).map(m => m.id)).toContain(expTemp.id);
+    expect((await mind.listMemories({ status: "active" })).items.some(m => m.id === expTemp.id)).toBe(false);
+    expect((await mind.listMemories({ status: "forgotten" })).items.some(m => m.id === expTemp.id)).toBe(true);
+    expect((await mind.privacyGuardSnapshot({ channel: "qq", senderId: "10000099", sourceThread: "owner" })).ownerPrivateMemories).toContain("限时活动：本期 DNF 挑战赛不参加");
+
+    const manualExpTarget = await mind.remember({
+      domain: "owner", visibility: "owner_private", trust: "joule_verified",
+      subject: "DNF", text: "未归档过期条目点遗忘不应写永久墓碑",
+      validUntil: Date.now() - 1_000, sourceThread: "owner", author: "extractor",
+    });
+    expect(await mind.forgetMemory(manualExpTarget.id)).toBe(true);
+    expect((await mind.listMemories({ status: "forgotten" })).items.find(i => i.id === manualExpTarget.id)?.forgottenReason).toBe("expired");
+    await mind.clearProfileRebuildNeeded();
     for (let i = 1; i <= 4; i++) {
-      await mind.remember({ domain: "owner", visibility: "owner_private", trust: "owner_direct", kind: "fact", text: `长期稳定背景事实 ${i}`, sourceThread: "owner", author: "owner" });
+      await mind.remember({ domain: "owner", visibility: "owner_private", trust: "owner_direct", text: `长期稳定背景事实 ${i}`, sourceThread: "owner", author: "owner" });
     }
 
     const initPrompts: string[] = [];
@@ -929,14 +987,21 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
         },
         now: Date.now(),
       });
+      expect(first.expired).toBe(1);
       expect(first.profile).toBe("synthesized");
     });
+    expect(initPrompts.some(p => !p.includes("<候选簇>") && !p.includes("DNF 挑战赛"))).toBe(true);
+    expect((await mind.listMemories({ status: "forgotten" })).items.find(i => i.id === expTemp.id)?.forgottenReason).toBe("expired");
+    expect((await mind.searchMemories({ query: "DNF 挑战赛", includeHistory: true })).some(m => m.id === expTemp.id && m.forgottenReason === "expired")).toBe(true);
+    expect(await mind.restoreMemory(expTemp.id)).toMatchObject({ status: "active", validUntil: null });
+    expect(await mind.forgetMemory(expTemp.id)).toBe(true);
+    await mind.clearProfileRebuildNeeded();
 
     const edNew = await mind.remember({
       domain: "owner",
       visibility: "owner_private",
       trust: "owner_direct",
-      kind: "preference",
+      subject: "编辑器",
       text: "主力编辑器：Zed",
       sourceThread: "owner",
       author: "owner",
@@ -974,7 +1039,7 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
       domain: "owner",
       visibility: "owner_private",
       trust: "joule_verified",
-      kind: "preference",
+      subject: "编辑器",
       text: "主力编辑器：Neovim",
       sourceThread: "owner",
       author: "extractor",
@@ -984,7 +1049,7 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
     expect(await mind.forgetMemory(edNew.id.slice(0, 8))).toBe(true);
     expect(await mind.isProfileRebuildNeeded()).toBe(true);
     try {
-      await mind.remember({ domain: "owner", visibility: "owner_private", trust: "joule_verified", kind: "preference", text: "主力编辑器：Zed", sourceThread: "owner", author: "extractor" });
+      await mind.remember({ domain: "owner", visibility: "owner_private", trust: "joule_verified", text: "主力编辑器：Zed", sourceThread: "owner", author: "extractor" });
       expect.unreachable();
     } catch (e) {
       expect(String(e)).toContain("mind_forgotten_suppressed");
@@ -993,8 +1058,8 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
     expect(zedHist.some(m => m.id === edNew.id)).toBe(false);
     expect((await mind.listMemories({ status: "forgotten" })).items.find(i => i.id === edNew.id)?.forgottenReason).toBe("manual");
 
-    const mergeA = await mind.remember({ domain: "project", visibility: "owner_private", trust: "joule_verified", kind: "fact", text: "备份节点部署在法兰克福机房", sourceThread: "owner", author: "extractor" });
-    const mergeB = await mind.remember({ domain: "project", visibility: "owner_private", trust: "joule_verified", kind: "fact", text: "备份节点法兰克福机房规格 8 核 32G", sourceThread: "owner", author: "extractor" });
+    const mergeA = await mind.remember({ domain: "project", visibility: "owner_private", trust: "joule_verified", text: "备份节点部署在法兰克福机房", sourceThread: "owner", author: "extractor" });
+    const mergeB = await mind.remember({ domain: "project", visibility: "owner_private", trust: "joule_verified", text: "备份节点法兰克福机房规格 8 核 32G", sourceThread: "owner", author: "extractor" });
     await runInDurableObject(owner(), async (inst, state) => {
       const db = new DurableObjectSqliteDatabase(state.storage);
       const innerMind = () => (inst as unknown as { env: Env }).env.MIND.getByName("main") as unknown as DurableObjectStub<MindDO>;
@@ -1040,7 +1105,7 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
       domain: "person",
       visibility: "shared_with_person",
       trust: "external_unverified",
-      kind: "preference",
+      subject: "设计评审",
       text: "偏好周五下午评审设计稿",
       subjectPersonId: pMain.id,
       sourceThread: "owner",
@@ -1050,7 +1115,6 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
       domain: "person",
       visibility: "shared_with_person",
       trust: "owner_direct",
-      kind: "fact",
       text: "GitHub 负责图标仓库维护",
       subjectPersonId: pDup.id,
       sourceThread: "owner",
@@ -1069,7 +1133,6 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
       domain: "person",
       visibility: "shared_with_person",
       trust: "external_unverified",
-      kind: "fact",
       text: "明天想约羽毛球",
       subjectPersonId: pSingleChar.id,
       sourceThread: "owner",
@@ -1081,7 +1144,6 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
       domain: "person",
       visibility: "shared_with_person",
       trust: "joule_verified",
-      kind: "fact",
       text: "GitHub 负责图标仓库维护",
       subjectPersonId: pMain.id,
       sourceThread: "owner",
@@ -1100,7 +1162,7 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
       domain: "person",
       visibility: "shared_with_person",
       trust: "joule_verified",
-      kind: "preference",
+      subject: "Figma",
       text: "习惯用 Figma 组件变量对齐字号",
       subjectPersonId: pMain.id,
       sourceThread: "owner",
@@ -1110,7 +1172,7 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
       domain: "person",
       visibility: "shared_with_person",
       trust: "external_unverified",
-      kind: "episode",
+      subject: "外部覆盖尝试",
       text: "习惯用 figma 组件变量对齐字号！",
       subjectPersonId: pMain.id,
       sourceThread: "owner",
@@ -1119,13 +1181,13 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
     expect(extDupOnRemember.id).toBe(extractorTargetMem.id);
     expect(extDupOnRemember.author).toBe("extractor");
     expect(extDupOnRemember.trust).toBe("joule_verified");
-    expect(extDupOnRemember.kind).toBe("preference");
+    expect(extDupOnRemember.subject).toBe("Figma");
 
     await mind.remember({
       domain: "person",
       visibility: "shared_with_person",
       trust: "external_unverified",
-      kind: "episode",
+      subject: "外部合并尝试",
       text: "  习惯用 Figma 组件变量对齐字号 ",
       subjectPersonId: pExtNote.id,
       sourceThread: "owner",
@@ -1135,7 +1197,7 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
     const afterExtMerge = (await mind.listMemories({ domain: "person", status: "active" })).items.find(m => m.id === extractorTargetMem.id);
     expect(afterExtMerge?.author).toBe("extractor");
     expect(afterExtMerge?.trust).toBe("joule_verified");
-    expect(afterExtMerge?.kind).toBe("preference");
+    expect(afterExtMerge?.subject).toBe("Figma");
 
     expect((await req(`/admin/mind/people/${pTemp.id}`, { method: "DELETE" })).status).toBe(200);
 
@@ -1155,7 +1217,6 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
       domain: "self",
       visibility: "public_self",
       trust: "owner_direct",
-      kind: "rule",
       text: "Joule 公开原则初版",
       sourceThread: "owner",
       author: "owner",
@@ -1169,10 +1230,10 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
     expect((await req(`/admin/mind/commitments/${com1.id}/complete`, { method: "POST", body: "{}" })).status).toBe(200);
     expect((await req(`/admin/mind/commitments/${com1.id}/reopen`, { method: "POST", body: "{}" })).status).toBe(200);
 
-    const adminOverview = await (await req("/admin/overview")).json<{ mind: { byDomain: Record<string, number>; byVisibility: Record<string, number>; byKind: Record<string, number> } }>();
+    const adminOverview = await (await req("/admin/overview")).json<{ mind: { byDomain: Record<string, number>; byVisibility: Record<string, number> } }>();
     expect(adminOverview.mind.byDomain.owner).toBeGreaterThanOrEqual(4);
     expect(adminOverview.mind.byVisibility.owner_private).toBeGreaterThanOrEqual(5);
-    expect(adminOverview.mind.byKind.fact).toBeGreaterThanOrEqual(4);
+    expect("byKind" in adminOverview.mind).toBe(false);
 
     const deliveredTexts: string[] = [];
     vi.spyOn(BridgeDO.prototype, "deliver").mockImplementation(async intent => {
@@ -1218,7 +1279,7 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
               await tools.mind_profile({ action: "update_owner", summary: "主人画像：升级版架构师" });
               await tools.mind_commitment({ action: "complete", id: ${JSON.stringify("#" + com1.id.slice(0, 8))} });
               await tools.mind_remember({ id: ${JSON.stringify(pubMem.id)}, domain: "self", text: "Joule 公开原则修订版" });
-              await tools.mind_remember({ domain: "owner", visibility: "owner_private", kind: "rule", text: "部署前必须核对回滚方案" });
+              await tools.mind_remember({ domain: "owner", subject: "发布流程", visibility: "owner_private", text: "部署前必须核对回滚方案", validUntil: "2028-12-31" });
               text("updated");
             `,
           }),
@@ -1334,6 +1395,9 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
     expect(u4MumuSecond).not.toContain("<mind-person>");
     expect(u4MumuSecond).not.toContain("<mind-memory>");
 
+    await runInDurableObject(mind, (_i, state) => {
+      state.storage.sql.exec("UPDATE memories SET updated_at = updated_at + 1000 WHERE text = '部署前必须核对回滚方案'");
+    });
     await runInDurableObject(owner(), async (_i, state) => {
       await state.storage.put(MIND_SYSTEM_ACTIVE_AT_KEY, Date.now() - MIND_SYSTEM_IDLE_REFRESH_MS - 1_000);
     });
@@ -1343,7 +1407,7 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
     expect(mergedIdleSections["mind-self"]).toContain("我是升级后的连续统一 Joule");
     expect(mergedIdleSections["mind-self"]).toContain("Joule 公开原则修订版");
     expect(mergedIdleSections["mind-owner"]).toContain("主人画像：升级版架构师");
-    expect(mergedIdleSections["mind-owner"]).toContain("部署前必须核对回滚方案");
+    expect(mergedIdleSections["mind-owner"]).toContain("[owner·发布流程 · 有效至 2028-12-31] 部署前必须核对回滚方案");
 
     await mind.updateOwnerProfile({ summary: "主人画像：压缩后最新摘要" });
     const compactRes = await owner().compactSession("owner");

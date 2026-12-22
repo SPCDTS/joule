@@ -172,7 +172,7 @@ async function knownThread(env: Env, key: string) {
 const mindGuarded = (handle: AdminRoute["handle"]): AdminRoute["handle"] => async ctx => {
   try { return await handle(ctx); } catch (e) {
     if (e instanceof HttpError) return json({ error: e.status === 413 ? "too_large" : e.code }, e.status);
-    if (e instanceof Error && (e.message.includes("mind_empty_memory") || e.message.includes("mind_secret_forbidden"))) {
+    if (e instanceof Error && (e.message.includes("mind_empty_memory") || e.message.includes("mind_secret_forbidden") || e.message.includes("mind_invalid_validity_window"))) {
       return json({ error: "invalid" }, 400);
     }
     if (e instanceof Error && e.message.includes("mind_memory_conflict")) {
@@ -181,19 +181,24 @@ const mindGuarded = (handle: AdminRoute["handle"]): AdminRoute["handle"] => asyn
     throw e;
   }
 };
+const NullableValidMsSchema = Type.Union([Type.Integer({ minimum: 0, maximum: 4_102_444_800_000 }), Type.Null()]);
 const MindMemoryCreateSchema = Type.Object({
   text: Type.String({ minLength: 1, maxLength: 2000 }),
   domain: Type.Union(MIND_DOMAINS.map(d => Type.Literal(d))),
   visibility: Type.Union(MIND_VISIBILITIES.map(v => Type.Literal(v))),
-  kind: Type.Optional(Type.String({ minLength: 1, maxLength: 40 })),
+  subject: Type.Optional(Type.Union([Type.String({ maxLength: 60 }), Type.Null()])),
   subjectPersonId: Type.Optional(Type.Union([Type.String({ maxLength: 64 }), Type.Null()])),
+  validFrom: Type.Optional(NullableValidMsSchema),
+  validUntil: Type.Optional(NullableValidMsSchema),
 }, strict);
 const MindMemoryUpdateSchema = Type.Object({
   text: Type.Optional(Type.String({ minLength: 1, maxLength: 2000 })),
   domain: Type.Optional(Type.Union(MIND_DOMAINS.map(d => Type.Literal(d)))),
   visibility: Type.Optional(Type.Union(MIND_VISIBILITIES.map(v => Type.Literal(v)))),
-  kind: Type.Optional(Type.String({ minLength: 1, maxLength: 40 })),
+  subject: Type.Optional(Type.Union([Type.String({ maxLength: 60 }), Type.Null()])),
   subjectPersonId: Type.Optional(Type.Union([Type.String({ maxLength: 64 }), Type.Null()])),
+  validFrom: Type.Optional(NullableValidMsSchema),
+  validUntil: Type.Optional(NullableValidMsSchema),
 }, strict);
 const adminWorkspaceErrorCode = (error: unknown): string => {
   const parsed = sandboxFailure(error);
@@ -654,9 +659,9 @@ const ADMIN_ROUTES: AdminRoute[] = [
   } },
   { method: "GET", path: "/admin/mind/memories", handle: mindGuarded(async ({ env, url }) => {
     const p = url.searchParams, int = (k: string, min: number, max: number) => { const r = p.get(k); if (r === null) return undefined; const n = Number(r); if (!/^\d{1,16}$/.test(r) || !Number.isSafeInteger(n) || n < min || n > max) throw new HttpError(400, "invalid"); return n; };
-    const domain = p.get("domain") ?? undefined, visibility = p.get("visibility") ?? undefined, status = p.get("status") ?? undefined, kind = p.get("kind") ?? undefined;
-    if ((domain && !MIND_DOMAINS.includes(domain as never)) || (visibility && !MIND_VISIBILITIES.includes(visibility as never)) || (status && !["active", "forgotten", "done", "all"].includes(status)) || (kind && !["fact", "preference", "rule", "episode"].includes(kind))) throw new HttpError(400, "invalid");
-    return json(await env.MIND.getByName("main").listMemories({ query: p.get("q") ?? undefined, domain: domain as never, visibility: visibility as never, kind, status: status as never, page: int("page", 1, 1_000_000), limit: int("limit", 1, 100) ?? ADMIN_PAGE_SIZE }));
+    const domain = p.get("domain") ?? undefined, visibility = p.get("visibility") ?? undefined, status = p.get("status") ?? undefined, subject = p.get("subject") ?? undefined;
+    if ((domain && !MIND_DOMAINS.includes(domain as never)) || (visibility && !MIND_VISIBILITIES.includes(visibility as never)) || (status && !["active", "forgotten", "done", "all"].includes(status)) || (subject && subject.length > 60)) throw new HttpError(400, "invalid");
+    return json(await env.MIND.getByName("main").listMemories({ query: p.get("q") ?? undefined, domain: domain as never, subject, visibility: visibility as never, status: status as never, page: int("page", 1, 1_000_000), limit: int("limit", 1, 100) ?? ADMIN_PAGE_SIZE }));
   }) },
   { method: "POST", path: "/admin/mind/memories", handle: mindGuarded(async ({ env, request }) => {
     const v = await readAdminBody(request, MindMemoryCreateSchema);

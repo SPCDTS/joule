@@ -136,7 +136,7 @@ test('上传附件，凭返回的引用下载并逐字节核对', async () => {
 test('写入私有记忆，检索后遗忘', async () => {
   const path = '/admin/mind/memories';
   const text = '发布验收 ' + randomUUID().replaceAll('-', '').slice(0, 12);
-  const memory = await admin<{ id: string }>(path, 'POST', { domain: 'owner', visibility: 'owner_private', kind: 'fact', text });
+  const memory = await admin<{ id: string }>(path, 'POST', { domain: 'owner', visibility: 'owner_private', text });
   assert.match(memory.id, /^[a-f0-9-]{36}$/);
   try {
     const list = await admin<{ items: Array<{ id: string; text: string }> }>(path + '?q=' + encodeURIComponent(text));
