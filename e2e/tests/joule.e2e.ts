@@ -91,10 +91,12 @@ test.describe('管理员操作', () => {
 
   test('创建记忆并遗忘，重新载入后保留遗忘状态', { session: 'joule-admin' }, async ({ browser }) => {
     const text = 'e2e-' + randomUUID();
+    const queryUrl = new RegExp('/admin/mind/memories\\?.*q=' + encodeURIComponent(text));
     await Promise.all([
       browser.waitForResponse({ method: 'GET', url: '**/admin/mind/memories*' }),
       browser.goto('/admin/#v=memory/entries'),
     ]);
+    await browser.evaluate(() => new Promise(requestAnimationFrame));
     const drawerSummary = browser.locator('#module-stage details.fs-drawer summary');
     await expect(drawerSummary).toBeVisible();
     if (await browser.locator('#module-stage details.fs-drawer:not([open])').count()) {
@@ -102,23 +104,37 @@ test.describe('管理员操作', () => {
     }
     await browser.locator('#mem-add-in').fill(text);
     await browser.locator('#mem-add-subject').fill('待办');
-    await browser.locator('#mem-add-form button[type="submit"]').click();
+    const [created] = await Promise.all([
+      browser.waitForResponse({ method: 'POST', url: '**/admin/mind/memories' }),
+      browser.locator('#mem-add-form button[type="submit"]').click(),
+    ]);
+    assert.equal(created.status, 201, '创建记忆请求');
     await expect(browser.locator('#status')).toContainText('记忆已添加');
-    await browser.locator('#mem-q').fill(text);
+    await Promise.all([
+      browser.waitForResponse({ method: 'GET', url: queryUrl }),
+      browser.locator('#mem-q').fill(text),
+    ]);
     const cardSelector = '.mem-card:has(.mem-card-excerpt:text-is("' + text + '"))';
     const card = browser.locator(cardSelector);
     await expect(card).toBeVisible();
-    await browser.locator(cardSelector + ' button:text-is("遗忘")').click();
+    const [forgotten] = await Promise.all([
+      browser.waitForResponse({ method: 'DELETE', url: /\/admin\/mind\/memories\/[^/?]+$/ }),
+      browser.locator(cardSelector + ' button:text-is("遗忘")').click(),
+    ]);
+    assert.equal(forgotten.status, 200, '遗忘记忆请求');
     await expect(browser.locator('#status')).toContainText('已遗忘记忆');
     await Promise.all([
       browser.waitForResponse({ method: 'GET', url: '**/admin/mind/memories*' }),
       browser.reload(),
     ]);
     await Promise.all([
-      browser.waitForResponse({ method: 'GET', url: '**/admin/mind/memories*' }),
+      browser.waitForResponse({ method: 'GET', url: /\/admin\/mind\/memories\?.*status=forgotten/ }),
       setField(browser, '#mem-st', 'forgotten', 'change'),
     ]);
-    await browser.locator('#mem-q').fill(text);
+    await Promise.all([
+      browser.waitForResponse({ method: 'GET', url: queryUrl }),
+      browser.locator('#mem-q').fill(text),
+    ]);
     await expect(card).toBeVisible();
     await expect(card).toContainText('手动遗忘');
   });

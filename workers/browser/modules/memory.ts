@@ -861,6 +861,16 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
         ...(subj ? { subjectPersonId: subj } : {}),
         ...(validFrom != null ? { validFrom } : {}),
         ...(validUntil != null ? { validUntil } : {}),
+      }).then((ok) => {
+        if (!ok) return;
+        const inEl = el.querySelector<HTMLTextAreaElement>("#mem-add-in");
+        if (inEl && inEl.value.trim() === txt) inEl.value = "";
+        const subjEl = el.querySelector<HTMLInputElement>("#mem-add-subject");
+        if (subjEl && subjEl.value.trim() === subjectLabel) subjEl.value = "";
+        const fromEl = el.querySelector<HTMLInputElement>("#mem-add-valid-from");
+        if (fromEl && fromEl.value.trim() === validFromRaw) fromEl.value = "";
+        const untilEl = el.querySelector<HTMLInputElement>("#mem-add-valid-until");
+        if (untilEl && untilEl.value.trim() === validUntilRaw) untilEl.value = "";
       });
     });
   } else if (tab === "mind") {

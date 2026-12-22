@@ -270,7 +270,7 @@ function morphAttributes(oldEl: Element, newEl: Element): { skipChildren: boolea
       const explicitClear = nextVal === "" && prevVal !== undefined && prevVal !== "" && !isComposing;
       if ((isFocused || isComposing) && !explicitClear) {
         preserveInputVal = true;
-      } else if (prevVal === undefined || nextVal !== prevVal || (!isFocused && (oldEl as HTMLInputElement).value !== nextVal)) {
+      } else if (prevVal === undefined || nextVal !== prevVal) {
         if ((oldEl as HTMLInputElement).value !== nextVal) {
           (oldEl as HTMLInputElement).value = nextVal;
         }
@@ -285,7 +285,7 @@ function morphAttributes(oldEl: Element, newEl: Element): { skipChildren: boolea
     const explicitClear = nextVal === "" && prevVal !== undefined && prevVal !== "" && !isComposing;
     if ((isFocused || isComposing) && !explicitClear) {
       preserveTextarea = true;
-    } else if (prevVal === undefined || nextVal !== prevVal || (!isFocused && (oldEl as HTMLTextAreaElement).value !== nextVal)) {
+    } else if (prevVal === undefined || nextVal !== prevVal) {
       if ((oldEl as HTMLTextAreaElement).value !== nextVal) {
         (oldEl as HTMLTextAreaElement).value = nextVal;
       }
