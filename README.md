@@ -133,7 +133,7 @@ Joule 面向单人自托管部署，是一个以独立个体运行的个人智�
 | `BridgeDO` | 维护 NapCat 反向 WebSocket 连接、聊天目录、限速熔断与持久化发送账本（`queued / sending / sent / unknown / failed / rejected`） |
 | `ThreadDO` | 单一主人会话执行引擎（`ThreadDO("owner")`），统一承接 Web、QQ 全部私聊/群聊、Joule 邮箱来信、事件分诊与自主定时回合，按回合权限域控制工具调用 |
 | `SubagentDO` | 异步子任务执行，冻结派出时的身份与能力快照，支持显式分配工作区（`sandboxId`）与收窄 MCP 工具列表（`mcpTools`） |
-| `RegistryDO` | 全局设置、模型账号与 OAuth 加密凭据（`OAUTH_STORE_KEY`）、人设、技能（双版本 CAS）与动态 MCP 服务配置 |
+| `RegistryDO` | 全局设置、模型账号与 OAuth 加密凭据（`OAUTH_STORE_KEY`）、技能（双版本 CAS）与动态 MCP 服务配置 |
 | `RequestsDO` | 集中保存有界模型请求快照、Token 用量、Code Mode 工具树、Pi 原生遥测与 `/admin/live` 实时推送中心 |
 | `ScheduleDO` / `EventsDO` | `ScheduleDO` 负责定时规则调度；Worker 每日 UTC 19:30 Cron 直接触发各 `ThreadDO` 维护；`EventsDO` 负责 Gmail / Outlook / Joule 邮箱 / GitHub App 事件的验签、去重与向 owner 的投递 |
 | `SandboxDO` / `CloudflareWorkspaceResourcesDO` | 按需启动 Cloudflare 编码容器，管理 `/scratch` 备份、`/out` 导出及 `r2://` 持久对象，登记分配独立工作区并执行有界 GC |

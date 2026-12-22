@@ -5,7 +5,7 @@ Joule 采用全局单例 `MindDO` 作为唯一长期记忆与认知事实源。�
 ## 1. 统一大脑 MindDO 与存储检索
 
 - **数据结构**：`MindDO`（`workers/src/mind/`）维护以下核心表：
-  - `self_identity`：自我名字与统一自我设定（含人格定位、风格与边界，投影上限 `3,200` 字），全通道共用同一份自我认知。
+  - `self_identity`：Joule 统一自我设定（含人格定位、风格与边界，上限 `3,200` 字），全通道共用同一份自我认知。
   - `owner_profile`：夜间合成的主人画像摘要（上限 `2,500` 字，UTF-8 `4 KiB`），仅保留协作角色、技术关注与工作习惯，排除具体住址、财务金额与私人账号细节。
   - `people` 与 `person_identities`：跨 QQ、邮箱、GitHub 与 Web 的联系人档案及多通道身份绑定，支持新增、修改、解绑通道标识、合并重复档案与删除清理。
   - `memories`：按归属域 `domain`（`self`、`owner`、`person`、`world`、`project`）、可选归属主体 `subject`（如 `DNF`、`cs-agent`、`待办`，NFKC 规整上限 60 字）、三级可见性 `visibility`、关联联系人 `subject_person_id` 与真实时间有效期 `valid_from` / `valid_until`（毫秒时间戳，纯日期截止按北京时间当日 `23:59:59.999` 闭区间解析）存储，并通过 `forgotten_reason` 区分手动遗忘墓碑（`manual`）、演进替代（`superseded`）、语义合并（`merged`）、去重归档（`duplicate`）与过期归档（`expired`）。无明确提醒时间的主人待办直接记为 `domain="owner"`、`subject="待办"` 的普通记忆；需要按时间提醒或定时执行的事项统一走 `ScheduleDO`（支持一次性 `at` 与周期规则）。
@@ -20,7 +20,7 @@ Joule 采用全局单例 `MindDO` 作为唯一长期记忆与认知事实源。�
 ## 2. 上下文差异投影、工具与自动化维护
 
 - **System Prompt 窗口锚定、按人出场差异冻结、LLM 自主检索与出站隐私安检**：
-  - `workers/src/thread/runtime.ts` 与 `workers/src/mind/projection.ts` 不对用户原话做机械关键词硬塞，也不拼接易抖动的分域条数索引或单独常驻规则块，而是将静态与准静态记忆统一收进会话 System Prompt：`<mind-self>` 承载 `self_identity` 与未过期的 `public_self` 公开自我原则（上限 3 条），`<mind-owner>` 承载 `owner_profile.summary` 与快照时刻尚未合入夜间画像的近期未过期新记忆（上限 6 条，附归属主体与有效期标注），并附带外部回合仅供内部知晓且严禁外泄非公开信息的边界说明。活跃对话期间固定复用已展示段落而不做中途改写，仅在新开会话、会话重置、上下文压缩或闲置满 65 分钟后通过 `MindDO.systemPromptSnapshot()` 刷新，其余过往事实、特定任务流程与项目细节全部交由模型按意图主动调用 `mind_recall` 检索。
+  - `workers/src/thread/runtime.ts` 与 `workers/src/mind/projection.ts` 不对用户原话做机械关键词硬塞，也不拼接易抖动的分域条数索引或单独常驻规则块，而是将静态与准静态记忆统一收进会话 System Prompt：`<mind-self>` 直接承载 `self_identity.persona`（不再自动拼装 `public_self` 记忆，`public_self` 仅保留作外部通道按需 `mind_recall` 检索与隐私安检白名单），`<mind-owner>` 承载 `owner_profile.summary` 与快照时刻尚未合入夜间画像的近期未过期新记忆（上限 6 条，附归属主体与有效期标注），并附带外部回合仅供内部知晓且严禁外泄非公开信息的边界说明。活跃对话期间固定复用已展示段落而不做中途改写，仅在新开会话、会话重置、上下文压缩、闲置满 65 分钟后，或管理员在管理台显式保存 `PUT /admin/mind/{self,owner}` 触发失效后通过 `MindDO.systemPromptSnapshot()` 刷新，其余过往事实、特定任务流程与项目细节全部交由模型按意图主动调用 `mind_recall` 检索。
   - `workers/src/thread/turn-context.ts` 在单一 `ThreadDO("owner")` 连续会话内按发言者身份（`speakerKeyOfRow`）对回合动态段落执行**只增不改差异冻结**：主人回合不再向 `<turn-context>` 注入 `<mind-memory>`，仅首次锚定并按变化增量更新 `external-inbox`（清零时写入一次性清空提示），历史消息原文保持不动以稳定命中提示词前缀缓存。
   - 当切换到外部人员开启新回合时，系统按 `(channel, senderId)` 确定性识别联系人并在 `<turn-context>` 注入该发言者的 `<mind-person>`（经脱敏）及其名下未过期 `shared_with_person` 专属记忆（上限 6 条，超出提示按需调用 `mind_recall`），同一外部联系人连续发言不重复注入，绝不投影 `owner_private` 记忆、主人画像或外部收件箱。
   - 外部通道调用 `sendIM` 或 `external_action(action="mail_reply")` 真正出站前，除执行 `redactInPlace` 凭据脱敏外，还经 `workers/src/mind/privacy-guard.ts` 执行**无历史上下文的出站隐私安检**（先做高特异私密原文重叠速查，再由独立背景模型对照主人私密红线与当前发言者白名单做语义判定，审计记录 `privacy_guard`），一旦检出透露主人非公开画像、私人记忆、收件箱或近期私聊内容即返回 `privacy_guard_blocked` 拦截重回。

@@ -6,6 +6,7 @@ import type { ConnectResult } from "../github/app";
 import { MAX_CONFIG_BYTES, readBounded, WebhookError } from "../github/model";
 import { oauthErrorCode } from "../mcp/oauth";
 import { FILE_MAX_BYTES, imageMime } from "../media/model";
+import { MIND_OWNER_SUMMARY_MAX, MIND_SELF_PERSONA_MAX } from "../mind/types";
 import { PROVIDER_SECRET_NAMES } from "../models";
 import { catalogFailure, modelLoginErrorCode, refreshFailure, TokenResponseSchema } from "../models/providers/codex";
 import { LoginCallback } from "../outlook/auth";
@@ -236,12 +237,6 @@ const ADMIN_ROUTES: AdminRoute[] = [
   ...CUA_MAIL_ROUTES,
   { method: "POST", path: "/admin/outlook/start", handle: ({ env }) => outlookLogin(() => env.EVENTS.getByName("main").startOutlook()) },
   { method: "POST", path: "/admin/outlook/complete", handle: async ({ env, request }) => { const { state, code } = await body(request, LoginCallback, 12000); return outlookLogin(() => env.EVENTS.getByName("main").completeOutlook(state, code)); } },
-  { method: "GET", path: "/admin/persona", handle: async ({ env }) => json(await env.REGISTRY.getByName("main").persona()) },
-  { method: "PUT", path: "/admin/persona", handle: async ({ env, request }) => {
-    const input = await body(request, Type.Object({ text: Type.String({ maxLength: 65536 }), expected: Type.String({ minLength: 1, maxLength: 100 }) }, strict), 1048576);
-    try { const res = await env.REGISTRY.getByName("main").setPersona(input.text, input.expected); return json(res, res.ok ? 200 : 409); }
-    catch (e) { if (e instanceof Error && e.message.includes("invalid_persona")) throw new HttpError(400, "invalid_persona"); throw e; }
-  } },
   { method: "GET", path: "/admin/ops-settings", handle: async ({ env }) => json(await env.REGISTRY.getByName("main").opsSettings()) },
   { method: "PUT", path: "/admin/ops-settings", handle: async ({ env, ctx, request }) => {
     const input = await body(request, Type.Object({ value: OpsSettingsSchema, expected: Type.String({ minLength: 1, maxLength: 100 }) }, strict), 1048576);
@@ -588,12 +583,20 @@ const ADMIN_ROUTES: AdminRoute[] = [
   } },
   { method: "GET", path: "/admin/mind/overview", handle: async ({ env }) => json(await env.MIND.getByName("main").overview()) },
   { method: "PUT", path: "/admin/mind/self", handle: async ({ env, request }) => {
-    const v = await body(request, Type.Object({ name: Type.Optional(Type.String({ maxLength: 80 })), persona: Type.Optional(Type.String({ maxLength: 8192 })) }, strict));
-    try { return json(await env.MIND.getByName("main").updateSelf(v)); } catch (e) { throw new HttpError(400, e instanceof Error ? e.message : "mind_invalid"); }
+    const v = await body(request, Type.Object({ persona: Type.Optional(Type.String({ maxLength: MIND_SELF_PERSONA_MAX })) }, strict));
+    try {
+      const updated = await env.MIND.getByName("main").updateSelf(v);
+      await env.THREAD.getByName("owner").invalidateMindSystemPrompt().catch(() => {});
+      return json(updated);
+    } catch (e) { throw new HttpError(400, e instanceof Error ? e.message : "mind_invalid"); }
   } },
   { method: "PUT", path: "/admin/mind/owner", handle: async ({ env, request }) => {
-    const v = await body(request, Type.Object({ summary: Type.Optional(Type.String({ maxLength: 8192 })) }, strict));
-    try { return json(await env.MIND.getByName("main").updateOwnerProfile(v)); } catch (e) { throw new HttpError(400, e instanceof Error ? e.message : "mind_invalid"); }
+    const v = await body(request, Type.Object({ summary: Type.Optional(Type.String({ maxLength: MIND_OWNER_SUMMARY_MAX })) }, strict));
+    try {
+      const updated = await env.MIND.getByName("main").updateOwnerProfile(v);
+      await env.THREAD.getByName("owner").invalidateMindSystemPrompt().catch(() => {});
+      return json(updated);
+    } catch (e) { throw new HttpError(400, e instanceof Error ? e.message : "mind_invalid"); }
   } },
   { method: "GET", path: "/admin/mind/people", handle: async ({ env }) => json({ people: await env.MIND.getByName("main").listPeople() }) },
   { method: "POST", path: "/admin/mind/people", handle: async ({ env, request }) => {

@@ -103,7 +103,7 @@ describe("Intl.Segmenter memory search tokenization and weighted ranking", () =>
       validFrom: null, validUntil: null, status: "active", createdAt: 1000, updatedAt: 1000, ...over,
     });
     const data = {
-      self: { id: "self" as const, name: "Joule", persona: "统一连续个人助手\n边界：不泄露主人隐私", updatedAt: 1000 },
+      self: { id: "self" as const, persona: "统一连续个人助手\n边界：不泄露主人隐私", updatedAt: 1000 },
       owner: { id: "owner" as const, summary: "主人机密画像", updatedAt: 1000 },
       memories: [
         baseMem({ text: "主人银行卡尾号秘密", visibility: "owner_private", trust: "owner_direct", updatedAt: 1100 }),
@@ -117,13 +117,14 @@ describe("Intl.Segmenter memory search tokenization and weighted ranking", () =>
       person: { id: "p-alice", displayName: "Alice", relationship: "朋友", notes: "偏好竖版图片早报，不要泄露 sk-test-secret-1234567890abcdef", createdAt: 1000, updatedAt: 1000 },
     };
 
-    const sysSelf = renderSystemSelf(data.self, data.memories);
+    const sysSelf = renderSystemSelf(data.self);
     const sysOwner = renderSystemOwner(data.owner, data.memories);
     expect(sysSelf).toContain("统一连续个人助手");
     expect(sysSelf).toContain("不泄露主人隐私");
-    expect(sysSelf).toContain("Joule 公开原则：独立助手");
+    expect(sysSelf).not.toContain("Joule 公开原则：独立助手");
     expect(sysSelf).not.toContain("主人银行卡尾号秘密");
-    expect(renderSystemSelf({ id: "self", name: "小焦", persona: "定制助手 </mind-self>", updatedAt: 1 })).toBe("自我称呼：小焦\n\n定制助手 </mind-self_>");
+    expect(renderSystemSelf({ id: "self", persona: "定制助手 </mind-self>", updatedAt: 1 })).toBe("定制助手 </mind-self_>");
+    expect(renderSystemSelf({ id: "self", persona: "   ", updatedAt: 0 })).toBeUndefined();
     expect(sysOwner).toContain(SYSTEM_OWNER_SCOPE_HEADER);
     expect(sysOwner).toContain("主人机密画像");
     expect(sysOwner).toContain("主人银行卡尾号秘密");
@@ -409,7 +410,7 @@ describe("non-keyword standing projection, speaker-switch turn diffing, and outb
       updatedAt: 2_500,
     });
 
-    const self = { id: "self" as const, name: "Joule", persona: longPersona, updatedAt: 2_000 };
+    const self = { id: "self" as const, persona: longPersona, updatedAt: 2_000 };
     const owner = { id: "owner" as const, summary: longOwnerSummary, updatedAt: 2_000 };
     const memories = [oldSynthesized, expiredFresh, freshTodayFact];
     const data = {
@@ -417,7 +418,7 @@ describe("non-keyword standing projection, speaker-switch turn diffing, and outb
       inbox: [{ id: "1eb9dcab-4444-4444-8888-999999999999", channel: "qq" as const, sourceThread: "private:30001", senderId: "30001", senderLabel: "木木", summary: "询问周五会议时间", rawExcerpt: "", status: "unread" as const, createdAt: 2_000, updatedAt: 2_000 }],
     };
 
-    expect(renderSystemSelf(self, [], now)).toBe(longPersona);
+    expect(renderSystemSelf(self)).toBe(longPersona);
     const sysOwner = renderSystemOwner(owner, memories, now);
     expect(sysOwner).toContain(longOwnerSummary);
     expect(sysOwner).toContain("[project·cs-agent · 有效至 2027-01-31] 今日新记：生产数据库主节点迁往新加坡");

@@ -720,11 +720,8 @@ export interface D7State {
     domains: MemoryDomainMeta[];
     items: MemoryItemView[];
     overview: {
-      selfName: string;
       selfPersona: string;
       ownerSummary: string;
-      personaRevision: string;
-      persona: string;
       counts: { people: number; memories: number; inboxUnread: number; proposalsPending: number; conversations: number };
       byVisibility: { owner_private: number; shared_with_person: number; public_self: number };
     };
@@ -1137,11 +1134,8 @@ export function createInitialState(): D7State {
       ],
       items: [],
       overview: {
-        selfName: "Joule",
         selfPersona: "",
         ownerSummary: "",
-        personaRevision: "",
-        persona: "",
         counts: { people: 0, memories: 0, inboxUnread: 0, proposalsPending: 0, conversations: 1 },
         byVisibility: { owner_private: 0, shared_with_person: 0, public_self: 0 },
       },

@@ -68,7 +68,7 @@ export class RegistryDO extends DurableObject<Env> {
     ctx.storage.transactionSync(() => {
       if (this.mcpServers.initialize().purgedLegacyAndroid) this.ctx.storage.sql.exec("DELETE FROM mcp_oauth_tokens WHERE server_id='android'; DELETE FROM mcp_oauth_logins WHERE server_id='android';");
       this.androidDevices.initialize(); this.cuaGrants.initialize(); this.cloudflare.initialize(); this.cloudManager.initialize();
-      this.ctx.storage.sql.exec("DROP TABLE IF EXISTS grants; DROP TABLE IF EXISTS agent_edges; DROP TABLE IF EXISTS agent_edge_audit; DROP TABLE IF EXISTS skill_runtime_grants; DROP TABLE IF EXISTS cua_device_grants;");
+      this.ctx.storage.sql.exec("DROP TABLE IF EXISTS grants; DROP TABLE IF EXISTS agent_edges; DROP TABLE IF EXISTS agent_edge_audit; DROP TABLE IF EXISTS skill_runtime_grants; DROP TABLE IF EXISTS cua_device_grants; DELETE FROM settings WHERE key='persona';");
     });
     this.mcpMigration = ctx.blockConcurrencyWhile(async () => this.evictReverseBridges(await this.mcpServers.migrateLegacyExternalAccounts(this.env)));
   }
@@ -190,14 +190,6 @@ export class RegistryDO extends DurableObject<Env> {
   }
   skillSetEnabled(name: string, enabled: boolean): boolean { const c = this.ctx.storage.sql.exec("UPDATE skills SET enabled=?,updated_at=? WHERE name=? RETURNING name", enabled ? 1 : 0, Date.now(), name).toArray().length > 0; if (c) this.bumpSkillRevision(name); return c; }
   async skillsDigest(): Promise<string> { return sha256Hex(JSON.stringify(this.ctx.storage.sql.exec<{ name: string; description: string }>("SELECT name,description FROM skills WHERE enabled=1 ORDER BY name").toArray().map(r => [r.name, r.description]))).slice(0, 16); }
-  persona(): { text: string; revision: string } { const r = this.ctx.storage.sql.exec<{ value: string; revision: string }>("SELECT value,revision FROM settings WHERE key='persona'").toArray()[0]; return r ? { text: r.value, revision: r.revision } : { text: "", revision: "0" }; }
-  setPersona(text: string, expected: string) {
-    if (typeof text !== "string" || new TextEncoder().encode(text).byteLength > 65536 || typeof expected !== "string") throw new Error("invalid_persona");
-    const current = this.persona(); if (current.revision !== expected) return { ok: false, conflict: current };
-    const value = { text, revision: crypto.randomUUID() };
-    this.ctx.storage.sql.exec("INSERT INTO settings(key,value,revision,updated_at) VALUES ('persona',?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,revision=excluded.revision,updated_at=excluded.updated_at", text, value.revision, Date.now());
-    return { ok: true, value };
-  }
   skillRevision(name: string): string | undefined { const s = this.skillGet(name); return s ? (this.ctx.storage.sql.exec<{ revision: string }>("SELECT revision FROM settings WHERE key=?", `skill:${name}`).toArray()[0]?.revision ?? sha256Hex(JSON.stringify(s))) : undefined; }
   skillPublish(input: SkillInput, expected: string) {
     const checked = parseSkill(input.name, input.body, input.files), current = this.skillGet(input.name), revision = this.skillRevision(input.name);

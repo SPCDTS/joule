@@ -11,7 +11,7 @@ export type InboundRow = {
   mission_id?: string | null; workspace_epoch?: string | null; revoked?: number | null; coalesced_into?: string | null;
   message_id: string; platform_message_id: string; user_id: string; self_id: string; text: string; received_at: number; admitted_at?: number | null;
   status: "queued" | "done" | "failed"; chat_kind: "private" | "group"; chat_id: string; nickname: string;
-  persona_text: string | null; session_generation: number; reply_channel: "qq" | "web"; scope_name: string; turn_id: string | null;
+  session_generation: number; reply_channel: "qq" | "web"; scope_name: string; turn_id: string | null;
   when_busy: "steer" | "followUp" | null; kind: TurnKind; turn_context?: string | null; mail_meta?: string | null;
 };
 export const subagentIdOfReport = (messageId: string): string | undefined => /^subagent-report:([0-9a-f-]{36}):/.exec(messageId)?.[1];

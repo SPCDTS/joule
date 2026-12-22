@@ -170,7 +170,6 @@ export function createMindOwnerTools(
       description: "读取或更新 MindDO 自我设定（self_identity）与主人画像（owner_profile）；修改仅限主人交互回合。",
       parameters: Type.Object({
         action: Type.Union([Type.Literal("get"), Type.Literal("update_self"), Type.Literal("update_owner")]),
-        name: Type.Optional(Type.String({ maxLength: 80 })),
         persona: Type.Optional(Type.String({ maxLength: MIND_SELF_PERSONA_MAX })),
         summary: Type.Optional(Type.String({ maxLength: MIND_OWNER_SUMMARY_MAX })),
       }, strict),
@@ -183,7 +182,7 @@ export function createMindOwnerTools(
           }
           if (!caller.interactive) throw new Error("mind_profile_requires_owner_interactive");
           if (args.action === "update_self") {
-            const self = await mind().updateSelf({ name: args.name, persona: args.persona });
+            const self = await mind().updateSelf({ persona: args.persona });
             recordAudit("memory_write", { result: "ok", tool: "mind_profile", op: "update_self" });
             return json(self);
           }

@@ -121,7 +121,7 @@ describe("admin routes, session, settings, alerts and web chat", () => {
     expect((await worker.fetch(new Request("https://test/admin/session", { method: "DELETE", headers: { Cookie: cookie, [ADMIN_CSRF_HEADER]: "1" } }), aEnv)).headers.get("Set-Cookie")).toContain("Max-Age=0");
   });
 
-  it("manages settings CAS, pushes group triggers to live Bridge, checks persona/alerts/deliveries pagination, and handles 500 redaction", async () => {
+  it("manages settings CAS, pushes group triggers to live Bridge, checks alerts/deliveries pagination, and handles 500 redaction", async () => {
     const initial = await adminJson<SettingsSnapshot>("GET", "/admin/settings");
     const updated: Settings = { ...initial.value, groupTrigger: "mention_or_reply", extractNamespaces: ["owner", "group:200000001"] };
     const saved = await adminJson<SettingsSnapshot & { applied: boolean }>("PUT", "/admin/settings", { value: updated, expectedRevision: initial.revision });
@@ -137,11 +137,6 @@ describe("admin routes, session, settings, alerts and web chat", () => {
     expect((await threadView(env, "owner").stats()).memory.extractQueue).toBe(1);
     expect(await ownerDo.submit(input(2, "主人偏好".repeat(25), 10000001))).toEqual({ status: "done" });
     expect((await threadView(env, "owner").stats()).memory.extractQueue).toBe(2);
-
-    // Persona, OpsSettings, Alerts & Deliveries pagination + ack/resolve + recovery notice
-    const p0 = await adminJson<{ text: string; revision: string }>("GET", "/admin/persona");
-    expect(await adminJson("PUT", "/admin/persona", { text: "中文人格", expected: p0.revision })).toMatchObject({ ok: true });
-    expect((await admin("PUT", "/admin/persona", { text: "中".repeat(22000), expected: p0.revision })).status).toBe(400);
 
     const reg = env.REGISTRY.getByName("main");
     const at = Date.now();
@@ -184,8 +179,8 @@ describe("admin routes, session, settings, alerts and web chat", () => {
     await reg.credentialSettle("openai-codex", l3.lease, l3.updatedAt, { type: "oauth", access: "a2", refresh: "r2", expires: at + 3600_000 });
     expect(await reg.activeAlertCount()).toBe(0);
 
-    vi.spyOn(RegistryDO.prototype, "persona").mockRejectedValue(new Error("boom_secret"));
-    const fail = await admin("GET", "/admin/persona");
+    vi.spyOn(RegistryDO.prototype, "opsSettings").mockImplementation(() => { throw new Error("boom_secret"); });
+    const fail = await admin("GET", "/admin/ops-settings");
     expect(fail.status).toBe(500);
     expect(await fail.json()).toEqual({ error: "internal" });
   });

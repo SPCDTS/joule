@@ -218,7 +218,7 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
         CREATE TABLE owner_profile (id TEXT PRIMARY KEY, summary TEXT NOT NULL, preferences TEXT NOT NULL DEFAULT '', updated_at INTEGER NOT NULL);
         CREATE TABLE memories (id TEXT PRIMARY KEY, domain TEXT NOT NULL, visibility TEXT NOT NULL, trust TEXT NOT NULL, kind TEXT NOT NULL, text TEXT NOT NULL, text_norm TEXT, subject_person_id TEXT, source_thread TEXT NOT NULL, author TEXT NOT NULL, due_at INTEGER, done_at INTEGER, status TEXT NOT NULL DEFAULT 'active', forgotten_reason TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
         CREATE TABLE commitments (id TEXT PRIMARY KEY, title TEXT NOT NULL, detail TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'active', due_at INTEGER, thread TEXT NOT NULL DEFAULT 'owner', person_id TEXT, fired_at INTEGER, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
-        INSERT INTO self_identity(id,name,persona,boundaries,style,updated_at) VALUES('self','Joule','核心定位','严守私域','直奔主题',100);
+        INSERT INTO self_identity(id,name,persona,boundaries,style,updated_at) VALUES('self','小焦','核心定位','严守私域','直奔主题',100);
         INSERT INTO owner_profile(id,summary,preferences,updated_at) VALUES('owner','全栈工程师','不要冗余寒暄',200);
         INSERT INTO memories(id,domain,visibility,trust,kind,text,text_norm,subject_person_id,source_thread,author,due_at,done_at,status,forgotten_reason,created_at,updated_at) VALUES
           ('legacy-m1','owner','owner_private','owner_direct','rule','旧规则记忆',NULL,NULL,'owner','dashboard',NULL,NULL,'active',NULL,100,100),
@@ -233,7 +233,7 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
       await state.storage.setAlarm(Date.now() + 60_000);
     });
     const migratedSnap = await legacyStub.systemPromptSnapshot();
-    expect(migratedSnap.self.persona).toBe("核心定位\n边界：严守私域\n风格：直奔主题");
+    expect(migratedSnap.self.persona).toBe("自我称呼：小焦\n核心定位\n边界：严守私域\n风格：直奔主题");
     expect(migratedSnap.owner.summary).toBe("全栈工程师\n偏好：不要冗余寒暄");
     expect(migratedSnap.ownerMemories.some(m => m.id === "legacy-m1" && m.text === "旧规则记忆" && m.subject === null && m.validFrom === null && m.validUntil === null)).toBe(true);
     const allMigrated = (await legacyStub.listMemories({ status: "all", limit: 20 })).items;
@@ -259,7 +259,7 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
       const sCols = state.storage.sql.exec<{ name: string }>("PRAGMA table_info(self_identity)").toArray().map(c => c.name);
       const oCols = state.storage.sql.exec<{ name: string }>("PRAGMA table_info(owner_profile)").toArray().map(c => c.name);
       const mCols = state.storage.sql.exec<{ name: string }>("PRAGMA table_info(memories)").toArray().map(c => c.name);
-      expect(sCols).toEqual(["id", "name", "persona", "updated_at"]);
+      expect(sCols).toEqual(["id", "persona", "updated_at"]);
       expect(oCols).toEqual(["id", "summary", "updated_at"]);
       expect(mCols).toContain("subject");
       expect(mCols).toContain("valid_from");
@@ -272,6 +272,8 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
     });
 
     const auth = { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" };
+    expect((await worker.fetch(new Request("https://test/admin/mind/self", { method: "PUT", headers: auth, body: JSON.stringify({ persona: "字".repeat(3201) }) }), { ...env, ADMIN_TOKEN: TOKEN })).status).toBe(400);
+    expect((await worker.fetch(new Request("https://test/admin/mind/owner", { method: "PUT", headers: auth, body: JSON.stringify({ summary: "字".repeat(2501) }) }), { ...env, ADMIN_TOKEN: TOKEN })).status).toBe(400);
     await worker.fetch(new Request("https://test/admin/mind/self", { method: "PUT", headers: auth, body: JSON.stringify({ persona: "我是 Joule，独立个人助手。" }) }), { ...env, ADMIN_TOKEN: TOKEN });
     await worker.fetch(new Request("https://test/admin/mind/owner", { method: "PUT", headers: auth, body: JSON.stringify({ summary: "主人画像：工程师" }) }), { ...env, ADMIN_TOKEN: TOKEN });
 
@@ -323,7 +325,6 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
     expect(ownerProj.inboxText).toContain("Bob 问周六是否聚餐");
     const sysSnap = await mind.systemPromptSnapshot();
     expect(sysSnap.owner.summary).toContain("主人画像：工程师");
-    expect(sysSnap.publicSelfMemories.some(m => m.text.includes("Joule 喜欢帮助大家"))).toBe(true);
     expect(sysSnap.ownerMemories.some(m => m.text.includes("偏好深色模式"))).toBe(true);
 
     // Admin HTTP endpoints
@@ -1395,7 +1396,7 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
     const finalConv = snapshots.at(-1) as Array<{ role: string; content: unknown; sections?: Record<string, string | null> }>;
     const leadingSys = finalConv.find(m => m.role === "system");
     expect(leadingSys?.sections?.["mind-self"]).toContain("我是连续统一的 Joule 初版");
-    expect(leadingSys?.sections?.["mind-self"]).toContain("Joule 公开原则初版");
+    expect(leadingSys?.sections?.["mind-self"]).not.toContain("Joule 公开原则初版");
     expect(leadingSys?.sections?.["mind-owner"]).toContain("主人画像：独立全栈工程师");
     expect(leadingSys?.sections?.["mind-owner"]).toContain("严禁向外部人员透露");
     const userMsgs = finalConv.filter(m => m.role === "user");
@@ -1433,7 +1434,7 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
     const afterIdleConv = snapshots.at(-1) as Array<{ role: string; sections?: Record<string, string | null> }>;
     const mergedIdleSections = Object.assign({}, ...afterIdleConv.filter(m => m.role === "system").map(m => m.sections ?? {}));
     expect(mergedIdleSections["mind-self"]).toContain("我是升级后的连续统一 Joule");
-    expect(mergedIdleSections["mind-self"]).toContain("Joule 公开原则修订版");
+    expect(mergedIdleSections["mind-self"]).not.toContain("Joule 公开原则修订版");
     expect(mergedIdleSections["mind-owner"]).toContain("主人画像：升级版架构师");
     expect(mergedIdleSections["mind-owner"]).toContain("[owner·发布流程 · 有效至 2028-12-31] 部署前必须核对回滚方案");
 
@@ -1445,6 +1446,14 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
     const afterCompactConv = snapshots.at(-1) as Array<{ role: string; sections?: Record<string, string | null> }>;
     const mergedCompactSections = Object.assign({}, ...afterCompactConv.filter(m => m.role === "system").map(m => m.sections ?? {}));
     expect(mergedCompactSections["mind-owner"]).toContain("主人画像：压缩后最新摘要");
+
+    expect((await req("/admin/mind/self", { method: "PUT", body: JSON.stringify({ persona: "管理台即时生效自我设定" }) })).status).toBe(200);
+    expect((await req("/admin/mind/owner", { method: "PUT", body: JSON.stringify({ summary: "管理台即时生效主人画像" }) })).status).toBe(200);
+    expect(await owner().submit(input(105, "管理台保存后立即续聊", 10000001))).toEqual({ status: "done" });
+    const afterAdminConv = snapshots.at(-1) as Array<{ role: string; sections?: Record<string, string | null> }>;
+    const mergedAdminSections = Object.assign({}, ...afterAdminConv.filter(m => m.role === "system").map(m => m.sections ?? {}));
+    expect(mergedAdminSections["mind-self"]).toContain("管理台即时生效自我设定");
+    expect(mergedAdminSections["mind-owner"]).toContain("管理台即时生效主人画像");
 
     const writeEvents = await (await req("/admin/events?kind=memory_write")).json<{ events: Array<{ kind: string }> }>();
     const recallEvents = await (await req("/admin/events?kind=memory_recall")).json<{ events: Array<{ kind: string }> }>();

@@ -765,7 +765,7 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
           }
           await host.ctx.storage.put(MIND_SYSTEM_ACTIVE_AT_KEY, now);
           return {
-            selfText: renderSystemSelf(snap.self, snap.publicSelfMemories),
+            selfText: renderSystemSelf(snap.self),
             ownerText: renderSystemOwner(snap.owner, snap.ownerMemories),
           };
         })();
@@ -775,7 +775,6 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
       registry.install(defineExtension({
         name: "cs-dynamic-sections",
         sections: [
-          section("persona", async (api, c) => (await host.currentInput(getHarness(), api.read, api.conversationId, c))?.persona_text || undefined),
           section("mind-self", api => resolveMindSections(api).then(s => s.selfText)),
           section("mind-owner", api => resolveMindSections(api).then(s => s.ownerText)),
           section("skills", () => host.skills.section(), { tag: false }),

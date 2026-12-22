@@ -194,7 +194,7 @@ describe("identity, inbound classification & action tiers", () => {
     const row = (over: Partial<InboundRow>): InboundRow => ({
       message_id: "m-1", platform_message_id: "p-1", user_id: "10000001", self_id: "10000000",
       text: "hi", received_at: 1, status: "queued", turn_id: null,
-      chat_kind: "private", chat_id: "10000001", nickname: "主人", persona_text: null,
+      chat_kind: "private", chat_id: "10000001", nickname: "主人",
       scope_name: "", when_busy: null, kind: "message", reply_channel: "qq",
       session_generation: 0, mail_meta: null, ...over,
     });

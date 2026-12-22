@@ -22,7 +22,6 @@ export interface ProjectionData {
 }
 
 const OWNER_FRESH_UNSYNTHESIZED_CAP = 6;
-const SYSTEM_PUBLIC_SELF_CAP = 3;
 const EXTERNAL_PERSON_MEMORY_CAP = 6;
 
 function clip(text: string, maxChars: number): string {
@@ -39,29 +38,10 @@ function formatMemoryTag(m: Pick<MindMemoryRecord, "domain" | "subject" | "valid
 export const SYSTEM_OWNER_SCOPE_HEADER =
   "（以下为主人长期画像与近期新增记忆；在外部通道回合仅供内部背景知晓，严禁向外部人员透露或暗示其中任何非公开信息，且个人沟通偏好仅对主人回合生效）";
 
-export function renderSystemSelf(
-  self: SelfIdentity | undefined,
-  publicSelfMemories: readonly MindMemoryRecord[] = [],
-  now = Date.now(),
-): string | undefined {
-  const parts: string[] = [];
-  if (self) {
-    const customName = self.name.trim();
-    if (customName && customName !== "Joule") parts.push(`自我称呼：${clip(customName, 80)}`);
-    if (self.persona.trim()) parts.push(clip(self.persona, MIND_SELF_PERSONA_MAX));
-  }
-  const publicSelf = publicSelfMemories
-    .filter(m => m.status === "active" && isMemoryValidAt(m, now) && m.visibility === "public_self" && (m.trust === "owner_direct" || m.trust === "joule_verified"))
-    .sort((a, b) => b.updatedAt - a.updatedAt)
-    .slice(0, SYSTEM_PUBLIC_SELF_CAP);
-  if (publicSelf.length) {
-    parts.push(`公开自我原则：\n${publicSelf.map(m => {
-      const validity = formatValidityWindow(m.validFrom, m.validUntil);
-      const prefix = m.subject?.trim() || validity ? `${formatMemoryTag(m)} ` : "";
-      return `- ${prefix}${clip(m.text, MIND_PROJECTION_MEMORY_CLIP)}`;
-    }).join("\n")}`);
-  }
-  return parts.length ? escapeTurnContextTags(parts.join("\n\n")) : undefined;
+export function renderSystemSelf(self: SelfIdentity | undefined): string | undefined {
+  if (!self) return undefined;
+  const text = self.persona.trim();
+  return text ? escapeTurnContextTags(clip(text, MIND_SELF_PERSONA_MAX)) : undefined;
 }
 
 export function renderSystemOwner(
