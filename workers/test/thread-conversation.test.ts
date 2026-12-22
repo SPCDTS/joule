@@ -214,7 +214,7 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
       rule: { kind: "rrule", rrule: "FREQ=DAILY;BYHOUR=20;BYMINUTE=0;BYSECOND=0", dtstart: Date.now() },
     }, "qq:10000001");
     await env.MIND.getByName("main").updateOwnerProfile({ summary: "主人长期档案" });
-    await env.MIND.getByName("main").remember({ domain: "owner", visibility: "owner_private", kind: "fact", text: "常驻北京", trust: "owner_direct", sourceThread: "owner", author: "dashboard" });
+    await env.MIND.getByName("main").remember({ domain: "owner", visibility: "owner_private", text: "常驻北京", trust: "owner_direct", sourceThread: "owner", author: "dashboard" });
     await env.REGISTRY.getByName("main").skillPublish({ name: "demo-skill", description: "示例技能", body: "---\nname: demo-skill\ndescription: 示例技能\n---\n步骤" }, "absent");
 
     const { seen } = twoModels([

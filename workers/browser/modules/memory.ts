@@ -1,4 +1,5 @@
 import type { D7State, MemoryItemView } from "../d7-state";
+import { formatValidityInput, parseValidityTimeMs } from "../types";
 import {
   PAGE_SIZE,
   emptyPlateHTML,
@@ -22,20 +23,6 @@ const VIS_LABEL: Record<string, string> = {
   public_self: "公开自我",
 };
 
-const KIND_OPTIONS = [
-  ["fact", "事实 (fact)"],
-  ["preference", "偏好 (preference)"],
-  ["rule", "规则 (rule)"],
-  ["episode", "经历 (episode)"],
-] as const;
-
-const KIND_LABEL: Record<string, string> = {
-  fact: "事实",
-  preference: "偏好",
-  rule: "规则",
-  episode: "经历",
-};
-
 const STATUS_LABEL: Record<string, string> = {
   active: "活跃",
   done: "完成",
@@ -47,11 +34,26 @@ const FORGOTTEN_REASON_LABEL: Record<string, string> = {
   superseded: "演进替代",
   merged: "语义合并",
   duplicate: "去重归档",
+  expired: "已过期归档",
 };
 
 const SELF_PERSONA_BUDGET = 3200;
 const OWNER_SUMMARY_BUDGET = 2500;
 const MEMORY_TEXT_BUDGET = 2000;
+const MEMORY_SUBJECT_BUDGET = 60;
+
+function formatValidityLabel(m: Pick<MemoryItemView, "validFrom" | "validUntil">): string {
+  const fromStr = formatValidityInput(m.validFrom);
+  const untilStr = formatValidityInput(m.validUntil);
+  if (fromStr && untilStr) return `有效 ${fromStr}~${untilStr}`;
+  if (untilStr) return `有效至 ${untilStr}`;
+  if (fromStr) return `生效自 ${fromStr}`;
+  return "";
+}
+
+function isExpiredItem(m: Pick<MemoryItemView, "status" | "validUntil">): boolean {
+  return m.status === "active" && m.validUntil != null && m.validUntil <= Date.now();
+}
 
 const NEW_SKILL_TEMPLATE = `---
 name: new-skill
@@ -196,10 +198,11 @@ function getVisibilityCounts(state: D7State): { owner_private: number; shared_wi
   };
 }
 
-function formatMemoryStatusBadge(m: Pick<MemoryItemView, "status" | "forgottenReason">): string {
+function formatMemoryStatusBadge(m: Pick<MemoryItemView, "status" | "forgottenReason" | "validUntil">): string {
   if (m.status === "forgotten" && m.forgottenReason) {
     return FORGOTTEN_REASON_LABEL[m.forgottenReason] || STATUS_LABEL.forgotten!;
   }
+  if (isExpiredItem(m)) return "已过期";
   return STATUS_LABEL[m.status] || m.status;
 }
 
@@ -262,7 +265,6 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
       })
       .join("");
 
-    const selectedKind = KIND_OPTIONS.some(([k]) => k === selectedEntry?.kind) ? selectedEntry!.kind : "fact";
     const peopleOptionsHTML = (selectedId: string) =>
       `<option value="">— 未绑定联系人 —</option>` +
       mem.people
@@ -279,9 +281,8 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
               ${fsHeroMetricHTML("联系人图谱", String(mem.people.length || mem.overview.counts.people), mem.overview.counts.inboxUnread > 0 ? `未读收件箱 ${mem.overview.counts.inboxUnread}` : "跨通道身份")}
             </div>
             <div class="mem-hero-controls">
-              <input type="search" class="px-input" style="max-width:170px" id="mem-q" value="${escapeHtml(mem.query)}" placeholder="搜正文/类型/联系人…">
-              <select class="px-select" id="mem-st">${([["active", "活跃"], ["all", "全部"], ["forgotten", "已遗忘/替代"], ["done", "完成"]] as const).map(([v, l]) => `<option value="${v}" ${mem.statusFilter === v ? "selected" : ""}>${l}</option>`).join("")}</select>
-              <select class="px-select" id="mem-kind">${([["", "全部类型"], ...KIND_OPTIONS] as const).map(([v, l]) => `<option value="${v}" ${mem.kindFilter === v ? "selected" : ""}>${l}</option>`).join("")}</select>
+              <input type="search" class="px-input" style="max-width:190px" id="mem-q" value="${escapeHtml(mem.query)}" placeholder="搜正文/主体/联系人…">
+              <select class="px-select" id="mem-st">${([["active", "活跃"], ["all", "全部"], ["forgotten", "已遗忘/过期/替代"], ["done", "完成"]] as const).map(([v, l]) => `<option value="${v}" ${mem.statusFilter === v ? "selected" : ""}>${l}</option>`).join("")}</select>
               <select class="px-select" id="mem-vis">${([["", "全部可见性"], ["owner_private", "仅主人"], ["shared_with_person", "共享联系人"], ["public_self", "公开自我"]] as const).map(([v, l]) => `<option value="${v}" ${mem.visFilter === v ? "selected" : ""}>${l}</option>`).join("")}</select>
               <button type="button" class="px-btn sm accent" id="mem-consolidate">去重整理</button>
             </div>
@@ -298,15 +299,18 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
                 const domName = domainNameMap.get(m.domain) || m.domain;
                 const isSelected = selectedEntry?.id === m.id;
                 const personLabel = m.subject ? mem.people.find((p) => p.id === m.subject)?.name || m.subject.slice(0, 8) : "";
+                const validityLabel = formatValidityLabel(m);
+                const expired = isExpiredItem(m);
                 return `
-              <div class="fs-card mem-card ${isSelected ? "is-on" : ""} ${m.status === "forgotten" ? "is-forgotten" : ""}" style="--dom-c:${domColor}" data-mem-pick="${escapeHtml(m.id)}">
+              <div class="fs-card mem-card ${isSelected ? "is-on" : ""} ${m.status === "forgotten" || expired ? "is-forgotten" : ""}" style="--dom-c:${domColor}" data-mem-pick="${escapeHtml(m.id)}">
                 <div class="fs-card-head">
                   <div class="m-row-main" style="gap:7px;flex-wrap:wrap">
                     <span class="mem-dom-dot" style="background:${domColor}"></span>
                     <span class="fs-card-title">${escapeHtml(domName)}</span>
-                    <span class="hw-sub-pill">${escapeHtml(KIND_LABEL[m.kind] || m.kind || "事实")}</span>
+                    ${m.subjectLabel ? `<span class="hw-sub-pill">${escapeHtml(m.subjectLabel)}</span>` : ""}
                     <span class="hw-sub-pill">${escapeHtml(VIS_LABEL[m.visibility] || m.visibility)}</span>
-                    <span class="px-badge ${m.status === "active" ? "ok" : ""}">${escapeHtml(formatMemoryStatusBadge(m))}</span>
+                    ${validityLabel ? `<span class="hw-sub-pill">${escapeHtml(validityLabel)}</span>` : ""}
+                    <span class="px-badge ${m.status === "active" && !expired ? "ok" : ""}">${escapeHtml(formatMemoryStatusBadge(m))}</span>
                   </div>
                   <button type="button" class="px-btn sm" data-mem-tog="${escapeHtml(m.id)}">${m.status === "forgotten" ? "恢复" : "遗忘"}</button>
                 </div>
@@ -345,8 +349,8 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
                       <label class="mem-field-lbl">所属领域
                         <select class="px-select" id="mem-edit-dom">${mem.domains.map((d) => `<option value="${escapeHtml(d.id)}" ${selectedEntry.domain === d.id ? "selected" : ""}>${escapeHtml(d.name)}</option>`).join("")}</select>
                       </label>
-                      <label class="mem-field-lbl">记忆类型
-                        <select class="px-select" id="mem-edit-kind">${KIND_OPTIONS.map(([v, l]) => `<option value="${v}" ${selectedKind === v ? "selected" : ""}>${escapeHtml(l)}</option>`).join("")}</select>
+                      <label class="mem-field-lbl">归属主体（可选）
+                        <input type="text" class="px-input" id="mem-edit-subject" maxlength="${MEMORY_SUBJECT_BUDGET}" value="${escapeHtml(selectedEntry.subjectLabel)}" placeholder="如 DNF / cs-agent / CS2">
                       </label>
                     </div>
                     <div class="hw-grid-2">
@@ -357,13 +361,23 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
                         <select class="px-select" id="mem-edit-subj">${peopleOptionsHTML(selectedEntry.subject)}</select>
                       </label>
                     </div>
+                    <div class="hw-grid-2">
+                      <label class="mem-field-lbl">生效时间（北京时间，可选）
+                        <input type="text" class="px-input" id="mem-edit-valid-from" value="${escapeHtml(formatValidityInput(selectedEntry.validFrom))}" placeholder="YYYY-MM-DD 或 YYYY-MM-DD HH:mm">
+                      </label>
+                      <label class="mem-field-lbl">截止时间（北京时间，可选）
+                        <input type="text" class="px-input" id="mem-edit-valid-until" value="${escapeHtml(formatValidityInput(selectedEntry.validUntil))}" placeholder="YYYY-MM-DD 或 YYYY-MM-DD HH:mm">
+                      </label>
+                    </div>
                     ${specGridHTML([
                       ["trust", selectedEntry.trust || "owner_direct"],
                       ["status", formatMemoryStatusBadge(selectedEntry)],
                       ["sourceThread", selectedEntry.sourceThread || "owner"],
                       ["author", selectedEntry.author || "explicit"],
                       ["updatedAt", selectedEntry.updatedAt || "—"],
-                      ...(subjectName ? ([["subject", subjectName]] as [string, string][]) : []),
+                      ...(selectedEntry.subjectLabel ? ([["subject", selectedEntry.subjectLabel]] as [string, string][]) : []),
+                      ...(formatValidityLabel(selectedEntry) ? ([["validity", formatValidityLabel(selectedEntry)]] as [string, string][]) : []),
+                      ...(subjectName ? ([["person", subjectName]] as [string, string][]) : []),
                     ])}
                     <div class="mem-scope-strip">
                       ${visTiers
@@ -376,20 +390,24 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
                         })
                         .join("")}
                     </div>`
-                  : `<div class="mono muted" style="font-size:12px">从左侧点选一条记忆以阅读全文、修改类型/联系人或切换隔离等级。</div>`
+                  : `<div class="mono muted" style="font-size:12px">从左侧点选一条记忆以阅读全文、修改归属主体/有效期或切换隔离等级。</div>`
               }
             </div>
             <details class="fs-drawer" ${mem.items.length === 0 ? "open" : ""}>
               <summary>+ 新建记忆条目（默认写入「${escapeHtml(domainNameMap.get(mem.domainFilter || "owner") || "主人")}」域）</summary>
               <form id="mem-add-form" class="fs-drawer-body">
-                <textarea class="px-textarea" id="mem-add-in" rows="2" maxlength="${MEMORY_TEXT_BUDGET}" placeholder="输入事实、偏好或长期规则…"></textarea>
+                <textarea class="px-textarea" id="mem-add-in" rows="2" maxlength="${MEMORY_TEXT_BUDGET}" placeholder="输入记忆正文…"></textarea>
                 <div class="hw-grid-2">
                   <select class="px-select" id="mem-add-dom">${mem.domains.map((d) => `<option value="${escapeHtml(d.id)}" ${(mem.domainFilter || "owner") === d.id ? "selected" : ""}>${escapeHtml(d.name)}域</option>`).join("")}</select>
-                  <select class="px-select" id="mem-add-kind">${KIND_OPTIONS.map(([v, l]) => `<option value="${v}" ${(mem.kindFilter || "fact") === v ? "selected" : ""}>${escapeHtml(l)}</option>`).join("")}</select>
+                  <input type="text" class="px-input" id="mem-add-subject" maxlength="${MEMORY_SUBJECT_BUDGET}" placeholder="归属主体（可选，如 DNF / cs-agent）">
                 </div>
                 <div class="hw-grid-2">
                   <select class="px-select" id="mem-add-vis"><option value="owner_private">仅主人</option><option value="shared_with_person">共享联系人</option><option value="public_self">公开自我</option></select>
                   <select class="px-select" id="mem-add-subj">${peopleOptionsHTML("")}</select>
+                </div>
+                <div class="hw-grid-2">
+                  <input type="text" class="px-input" id="mem-add-valid-from" placeholder="生效时间 YYYY-MM-DD (可选)">
+                  <input type="text" class="px-input" id="mem-add-valid-until" placeholder="截止时间 YYYY-MM-DD (可选)">
                 </div>
                 <div class="m-row-right" style="justify-content:flex-end">
                   <button type="submit" class="px-btn sm accent">添加记忆</button>
@@ -430,7 +448,7 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
               <div class="fs-card-head">
                 <div>
                   <span class="fs-card-title">自我设定 · MindDO Self</span>
-                  <div class="mono muted" style="font-size:10.5px">常驻 System Prompt &lt;mind-self&gt;（压缩、重置或闲置后同步刷新，请勿在此填写主人私密资料）</div>
+                  <div class="mono muted" style="font-size:10.5px">常驻 System Prompt &lt;mind-self&gt;（含最多 3 条公开自我原则；压缩、重置或闲置后同步刷新，请勿填写主人私密资料）</div>
                 </div>
                 <button type="button" class="px-btn sm accent" id="mind-self-save">保存自我</button>
               </div>
@@ -444,7 +462,7 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
               <div class="fs-card-head">
                 <div>
                   <span class="fs-card-title">主人画像 · MindDO Owner</span>
-                  <div class="mono muted" style="font-size:10.5px">常驻 System Prompt &lt;mind-owner&gt;（附外部回合禁透边界；遗忘记忆后下次整理自动脱离旧摘要重算）</div>
+                  <div class="mono muted" style="font-size:10.5px">常驻 System Prompt &lt;mind-owner&gt;（含长期画像与近期未合入新记忆，附外部回合禁透边界；过期/遗忘后自动脱离旧摘要重算）</div>
                 </div>
                 <button type="button" class="px-btn sm accent" id="mind-owner-save">保存画像</button>
               </div>
@@ -911,11 +929,6 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
       mem.page = 1;
       void ctx.sync.loadMemoryEntries();
     });
-    el.querySelector<HTMLSelectElement>("#mem-kind")?.addEventListener("change", (e) => {
-      mem.kindFilter = (e.target as HTMLSelectElement).value;
-      mem.page = 1;
-      void ctx.sync.loadMemoryEntries();
-    });
     el.querySelector<HTMLSelectElement>("#mem-vis")?.addEventListener("change", (e) => {
       mem.visFilter = (e.target as HTMLSelectElement).value;
       mem.page = 1;
@@ -959,9 +972,11 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
       if (!existing) return;
       const nextText = el.querySelector<HTMLTextAreaElement>("#mem-edit-txt")?.value.trim() ?? "";
       const nextDom = el.querySelector<HTMLSelectElement>("#mem-edit-dom")?.value || existing.domain;
-      const nextKind = el.querySelector<HTMLSelectElement>("#mem-edit-kind")?.value || existing.kind || "fact";
+      const nextSubjectLabel = el.querySelector<HTMLInputElement>("#mem-edit-subject")?.value.trim() ?? "";
       const nextVis = el.querySelector<HTMLSelectElement>("#mem-edit-vis")?.value || existing.visibility;
       const nextSubj = el.querySelector<HTMLSelectElement>("#mem-edit-subj")?.value || "";
+      const validFromRaw = el.querySelector<HTMLInputElement>("#mem-edit-valid-from")?.value.trim() ?? "";
+      const validUntilRaw = el.querySelector<HTMLInputElement>("#mem-edit-valid-until")?.value.trim() ?? "";
       if (!nextText) {
         ctx.toast("记忆内容不能为空", true);
         return;
@@ -970,14 +985,28 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
         ctx.toast("共享联系人记忆需选择关联联系人", true);
         return;
       }
+      let validFrom: number | null;
+      let validUntil: number | null;
+      try {
+        validFrom = validFromRaw ? parseValidityTimeMs(validFromRaw, "from", "生效时间") : null;
+        validUntil = validUntilRaw ? parseValidityTimeMs(validUntilRaw, "until", "截止时间") : null;
+        if (validFrom != null && validUntil != null && validUntil < validFrom) {
+          throw new Error("截止时间不能早于生效时间");
+        }
+      } catch (err) {
+        ctx.toast(err instanceof Error ? err.message : "有效期格式无效", true);
+        return;
+      }
       ctx.burst(e.currentTarget as Element);
       void ctx.sync.saveMemoryItem(
         {
           text: nextText,
           domain: nextDom,
           visibility: nextVis,
-          kind: nextKind,
+          subject: nextSubjectLabel || null,
           subjectPersonId: nextVis === "shared_with_person" ? nextSubj : (nextSubj || null),
+          validFrom,
+          validUntil,
         },
         existing.id,
       );
@@ -986,20 +1015,36 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
       e.preventDefault();
       const txt = el.querySelector<HTMLTextAreaElement>("#mem-add-in")?.value.trim() ?? "";
       const dom = el.querySelector<HTMLSelectElement>("#mem-add-dom")?.value || mem.domainFilter || "owner";
-      const kind = el.querySelector<HTMLSelectElement>("#mem-add-kind")?.value || "fact";
+      const subjectLabel = el.querySelector<HTMLInputElement>("#mem-add-subject")?.value.trim() ?? "";
       const vis = el.querySelector<HTMLSelectElement>("#mem-add-vis")?.value || "owner_private";
       const subj = el.querySelector<HTMLSelectElement>("#mem-add-subj")?.value || "";
+      const validFromRaw = el.querySelector<HTMLInputElement>("#mem-add-valid-from")?.value.trim() ?? "";
+      const validUntilRaw = el.querySelector<HTMLInputElement>("#mem-add-valid-until")?.value.trim() ?? "";
       if (!txt) return;
       if (vis === "shared_with_person" && !subj) {
         ctx.toast("共享联系人记忆需选择关联联系人", true);
+        return;
+      }
+      let validFrom: number | null;
+      let validUntil: number | null;
+      try {
+        validFrom = validFromRaw ? parseValidityTimeMs(validFromRaw, "from", "生效时间") : null;
+        validUntil = validUntilRaw ? parseValidityTimeMs(validUntilRaw, "until", "截止时间") : null;
+        if (validFrom != null && validUntil != null && validUntil < validFrom) {
+          throw new Error("截止时间不能早于生效时间");
+        }
+      } catch (err) {
+        ctx.toast(err instanceof Error ? err.message : "有效期格式无效", true);
         return;
       }
       void ctx.sync.saveMemoryItem({
         text: txt,
         domain: dom,
         visibility: vis,
-        kind,
+        subject: subjectLabel || null,
         ...(subj ? { subjectPersonId: subj } : {}),
+        validFrom,
+        validUntil,
       });
     });
   } else if (tab === "mind") {
@@ -1032,7 +1077,6 @@ export function renderMemory(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
         mem.query = name;
         mem.domainFilter = "";
         mem.visFilter = "";
-        mem.kindFilter = "";
         mem.statusFilter = "active";
         mem.page = 1;
         ctx.setSubtab("memory", "entries");

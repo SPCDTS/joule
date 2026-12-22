@@ -111,7 +111,15 @@ export interface D7SyncController {
   loadMemoryEntries(): Promise<void>;
   loadMemoryThreads(): Promise<void>;
   saveMemoryItem(
-    entry: { text: string; domain: string; visibility: string; kind?: string; subjectPersonId?: string | null },
+    entry: {
+      text: string;
+      domain: string;
+      visibility: string;
+      subject?: string | null;
+      subjectPersonId?: string | null;
+      validFrom?: number | null;
+      validUntil?: number | null;
+    },
     existingId?: string,
   ): Promise<void>;
   forgetMemoryItem(id: string): Promise<void>;
@@ -1524,7 +1532,6 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     if (state.memory.query.trim()) mp.set("q", state.memory.query.trim());
     if (state.memory.domainFilter) mp.set("domain", state.memory.domainFilter);
     if (state.memory.visFilter) mp.set("visibility", state.memory.visFilter);
-    if (state.memory.kindFilter) mp.set("kind", state.memory.kindFilter);
 
     let memList = await readChannel("memoryList", G.mindMemoryList, `/admin/mind/memories?${mp.toString()}`);
     myEpoch.throwIfAborted();
@@ -1543,8 +1550,10 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       visibility: m.visibility,
       status: m.status,
       ...(m.forgottenReason ? { forgottenReason: m.forgottenReason } : {}),
-      kind: m.kind || "fact",
+      subjectLabel: m.subject || "",
       subject: m.subjectPersonId || "",
+      validFrom: m.validFrom ?? null,
+      validUntil: m.validUntil ?? null,
       text: m.text,
       author: m.author || "explicit",
       trust: m.trust,
@@ -1560,7 +1569,6 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       !hasAuthoritativeDomains &&
       !state.memory.domainFilter &&
       !state.memory.visFilter &&
-      !state.memory.kindFilter &&
       !state.memory.query.trim() &&
       (state.memory.statusFilter || "active") === "active";
     if (unfilteredActive) {
@@ -3016,6 +3024,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         cb.syncHudAndTopology();
         cb.renderOpenModule("memory");
         const parts: string[] = [];
+        if (typeof res.expired === "number" && res.expired > 0) parts.push(`过期归档 ${res.expired} 条`);
         if (typeof res.dedup === "number" && res.dedup > 0) parts.push(`精确去重 ${res.dedup} 条`);
         if (res.semantic) {
           parts.push(

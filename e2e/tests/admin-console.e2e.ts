@@ -686,7 +686,7 @@ test('记忆 409 冲突提示与服务端分页、联系人增改、农历任务
   let createdLunarOnceId = '';
   const tag = randomUUID().slice(0, 8);
   const seedMem = async (text: string) => {
-    const row = await admin<{ id: string }>('/admin/mind/memories', 'POST', { domain: 'owner', visibility: 'owner_private', kind: 'fact', text });
+    const row = await admin<{ id: string }>('/admin/mind/memories', 'POST', { domain: 'owner', visibility: 'owner_private', text });
     createdMemoryIds.push(row.id);
     return row.id;
   };

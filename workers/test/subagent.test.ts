@@ -544,11 +544,11 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
 
   it("allows allowlisted external QQ to spawn isolated ext:<scope> subagents with filtered mind_recall and blocks owner files", async () => {
     await env.MIND.getByName("main").remember({
-      domain: "owner", visibility: "owner_private", trust: "owner_direct", kind: "fact",
+      domain: "owner", visibility: "owner_private", trust: "owner_direct",
       text: "OWNER_PRIVATE_SECRET_MEMORY", sourceThread: "owner", author: "owner",
     });
     await env.MIND.getByName("main").remember({
-      domain: "self", visibility: "public_self", trust: "owner_direct", kind: "fact",
+      domain: "self", visibility: "public_self", trust: "owner_direct",
       text: "PUBLIC_SELF_BOT_FACT", sourceThread: "owner", author: "owner",
     });
     for (const name of ["owner", `ext:${TEST_GROUP}`]) {

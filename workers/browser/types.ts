@@ -121,7 +121,7 @@ export interface SubagentWorkspaceView {
 export interface SubagentItem { id: string; task: string; summary: string; status: string; createdAt: number; lastActiveAt: number; model?: ModelSelection; deadline?: number | null; endedAt?: number | null; spawner?: string | null; workspace?: SubagentWorkspaceView }
 export interface SessionHistory { entries: { id: number; kind: string; reset: boolean; archive?: { label: string; at: number }; messages: { role: string; text: string; toolName?: string }[] }[]; next?: string }
 export interface SubagentConversation { entries: { id: number; kind: string; reset: boolean; archive?: { label: string; at: number }; messages: { role: string; text: string; at?: number; toolName?: string; isError?: boolean; toolCalls?: { id: string; name: string; arguments: string }[] }[] }[]; next?: string; status: "running" | "done" | "failed" | "cancelled"; summary: string; syncedAt?: number }
-export interface MindMemoryRow { id: string; domain: "self" | "owner" | "person" | "world" | "project" | "commitment"; visibility: "owner_private" | "shared_with_person" | "public_self"; trust: string; kind: string; text: string; subjectPersonId: string | null; sourceThread: string; author: string; dueAt: number | null; doneAt: number | null; status: "active" | "forgotten" | "done"; forgottenReason?: string | null; createdAt: number; updatedAt: number }
+export interface MindMemoryRow { id: string; domain: "self" | "owner" | "person" | "world" | "project" | "commitment"; visibility: "owner_private" | "shared_with_person" | "public_self"; trust: string; subject: string | null; text: string; subjectPersonId: string | null; sourceThread: string; author: string; validFrom: number | null; validUntil: number | null; status: "active" | "forgotten" | "done"; forgottenReason?: string | null; createdAt: number; updatedAt: number }
 export interface MindMemoryList { items: MindMemoryRow[]; total: number; page: number; limit: number }
 export interface SkillSummary { name: string; description: string; files: unknown[]; enabled: boolean }
 export interface SkillDetail { name: string; body: string; files: Record<string, string> }
@@ -323,7 +323,6 @@ export interface MindOverview {
   counts: { people: number; memories: number; commitmentsActive: number; inboxUnread: number; proposalsPending: number; conversations: number };
   byDomain?: Record<string, number>;
   byVisibility?: Record<string, number>;
-  byKind?: Record<string, number>;
 }
 export interface MindPerson {
   id: string; displayName: string; relationship: string; notes: string; updatedAt: number;
@@ -342,7 +341,7 @@ export interface MindConsolidateSemantic {
   status: string; clusters: number; candidates: number; merged: number; superseded: number; forgotten: number; rejected?: number;
 }
 export interface MindConsolidateResult {
-  kind?: string; status: string; dedup?: number; semantic?: MindConsolidateSemantic; profile?: string; ms?: number;
+  kind?: string; status: string; expired?: number; dedup?: number; semantic?: MindConsolidateSemantic; profile?: string; ms?: number;
 }
 
 export const ENV_TOOLS = new Set(["env_list", "env_status", "env_submit", "env_job_get", "env_job_cancel", "env_close"]);
@@ -362,6 +361,17 @@ export function parseMemoryTime(value: string, field = "时间"): number {
     throw new Error(`${field} 的北京时间日期或时分无效；请使用有效的 YYYY-MM-DD 或 YYYY-MM-DD HH:mm（年份 1970～9998）。`);
   }
   return Math.floor(ms / 1000);
+}
+export function parseValidityTimeMs(value: string, bound: "from" | "until", field = "时间"): number {
+  const trimmed = value.trim();
+  const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(trimmed);
+  const sec = parseMemoryTime(trimmed, field);
+  return dateOnly && bound === "until" ? sec * 1000 + 86_399_999 : sec * 1000;
+}
+export function formatValidityInput(ms: number | null | undefined): string {
+  if (ms == null) return "";
+  const full = formatBeijingTime(ms);
+  return full.endsWith(" 00:00") || full.endsWith(" 23:59") ? full.slice(0, 10) : full;
 }
 
 export const G = {
@@ -417,6 +427,6 @@ export const G = {
   mindCommitments: asRec<{ commitments: MindCommitment[] }>(r => isArr(r.commitments) && r.commitments.every(c => isRec(c) && isStr(c.id) && isStr(c.title) && isStr(c.status))),
   mindInbox: asRec<{ items: MindInboxItem[] }>(r => isArr(r.items) && r.items.every(i => isRec(i) && isStr(i.id) && isStr(i.summary) && isStr(i.status))),
   proposals: asRec<{ proposals: ActionProposal[] }>(r => isArr(r.proposals) && r.proposals.every(p => isRec(p) && isStr(p.id) && isStr(p.action) && isStr(p.summary) && isStr(p.status))),
-  mindConsolidate: asRec<MindConsolidateResult>(r => isStr(r.status) && optStr(r.profile) && optNum(r.dedup) && (r.semantic === undefined || (isRec(r.semantic) && isStr(r.semantic.status) && isNum(r.semantic.forgotten)))),
+  mindConsolidate: asRec<MindConsolidateResult>(r => isStr(r.status) && optStr(r.profile) && optNum(r.expired) && optNum(r.dedup) && (r.semantic === undefined || (isRec(r.semantic) && isStr(r.semantic.status) && isNum(r.semantic.forgotten)))),
   anyRec: asRec<Record<string, unknown>>(() => true),
 };

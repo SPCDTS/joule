@@ -4,8 +4,8 @@ import { buildOutboundPrivacyPrompt, checkExternalOutboundPrivacy, findVerbatimP
 import { buildProjection, renderSystemOwner, renderSystemSelf, SYSTEM_OWNER_SCOPE_HEADER } from "../src/mind/projection";
 import { buildSemanticConsolidationPlan, parseSemanticReply, validateSemanticActions } from "../src/mind/semantic";
 import type { MindMemoryRecord } from "../src/mind/types";
-import { rankMemoryCandidates, rankMindCandidates, segmentQueryTokens } from "../src/memory/search";
-import type { MemoryRow } from "../src/memory/types";
+import { formatValidityWindow, parseValidityTimeMs } from "../src/memory/types";
+import { rankMindCandidates, segmentQueryTokens } from "../src/memory/search";
 import { renderTurnContext } from "../src/prompt";
 import {
   absorbOwnerTurnContextBlock,
@@ -16,30 +16,6 @@ import {
   EMPTY_COMMITMENTS_NOTE,
   EMPTY_INBOX_NOTE,
 } from "../src/thread/turn-context";
-
-function makeRow(id: number, text: string, extra: Partial<MemoryRow> = {}): MemoryRow {
-  return {
-    id,
-    ns: "owner",
-    kind: "preference",
-    subject: "self",
-    text,
-    since: null,
-    until: null,
-    due_at: null,
-    done_at: null,
-    status: "active",
-    author: "qq:10000001",
-    source_scope: "private:10000001",
-    source_message_id: String(id),
-    source_turn_id: `turn:${id}`,
-    confidence: 1,
-    created_at: 1700000000 + id,
-    updated_at: 1700000000 + id,
-    hash: "0".repeat(64),
-    ...extra,
-  };
-}
 
 describe("Intl.Segmenter memory search tokenization and weighted ranking", () => {
   it("segments Chinese phrases into meaningful words without sliding bigram noise and preserves literal symbols", () => {
@@ -77,43 +53,44 @@ describe("Intl.Segmenter memory search tokenization and weighted ranking", () =>
     expect(exactFirst.map(r => r.id)).toEqual(["exact", "old-codename"]);
   });
 
-  it("recalls space-separated multi-keyword OR queries without fallback warnings and ranks higher-coverage matches first", () => {
+  it("ranks multi-keyword OR queries by coverage and prefers concise explicit memories over verbose extractor mentions", () => {
     const rows = [
-      makeRow(1, "每天早上喜欢喝冰美式咖啡"),
-      makeRow(2, "对花生与海鲜严重过敏", { kind: "fact" }),
-      makeRow(3, "喜欢吃香草冰淇淋"),
-      makeRow(4, "忌口：不吃香菜"),
-      makeRow(5, "忌口：香菜和折耳根都不吃"),
+      { id: "1", text: "每天早上喜欢喝冰美式咖啡", author: "owner", updatedAt: 1001 },
+      { id: "2", text: "对花生与海鲜严重过敏", author: "owner", updatedAt: 1002 },
+      { id: "3", text: "喜欢吃香草冰淇淋", author: "owner", updatedAt: 1003 },
+      { id: "4", text: "忌口：不吃香菜", author: "owner", updatedAt: 1004 },
+      { id: "5", text: "忌口：香菜和折耳根都不吃", author: "owner", updatedAt: 1005 },
     ];
 
-    const multi = rankMemoryCandidates("咖啡 过敏", rows, 10);
-    expect(multi.fallback).toBe(false);
-    expect(multi.rows.map(r => r.id).sort()).toEqual([1, 2]);
+    const multi = rankMindCandidates("咖啡 过敏", rows, 10);
+    expect(multi.map(r => r.id).sort()).toEqual(["1", "2"]);
 
-    const food = rankMemoryCandidates("不吃香菜和折耳根", rows, 10);
-    expect(food.rows[0]?.id).toBe(5);
-    expect(food.rows.map(r => r.id)).toContain(4);
-    expect(food.rows.map(r => r.id)).not.toContain(3);
+    const food = rankMindCandidates("不吃香菜和折耳根", rows, 10);
+    expect(food[0]?.id).toBe("5");
+    expect(food.map(r => r.id)).toContain("4");
+    expect(food.map(r => r.id)).not.toContain("3");
+
+    const exact = { id: "exact-1", text: "回复简短", author: "dashboard", updatedAt: 1001 };
+    const noisy = { id: "noisy-2", text: "曾讨论回复简短这个表达在日常沟通中的字面含义与出处", author: "extractor", updatedAt: 1002 };
+    expect(rankMindCandidates("回复简短", [noisy, exact], 10)[0]?.id).toBe("exact-1");
   });
 
-  it("prefers concise explicit memories over verbose extractor mentions and marks unspaced natural questions as keyword fallback", () => {
-    const exact = makeRow(1, "回复简短", { kind: "rule", author: "dashboard" });
-    const noisy = makeRow(2, "曾讨论回复简短这个表达在日常沟通中的字面含义与出处", { kind: "fact", author: "extractor" });
-
-    const direct = rankMemoryCandidates("回复简短", [noisy, exact], 10);
-    expect(direct.fallback).toBe(false);
-    expect(direct.rows[0]?.id).toBe(1);
-
-    const question = rankMemoryCandidates("之前回复长度有什么要求", [noisy, exact], 10);
-    expect(question.fallback).toBe(true);
-    expect(question.rows[0]?.id).toBe(1);
+  it("parses Beijing date-only validity bounds inclusively and formats validity windows", () => {
+    const fromMs = parseValidityTimeMs("2026-12-07", "from");
+    const untilMs = parseValidityTimeMs("2026-12-13", "until");
+    expect(fromMs).toBe(Date.parse("2026-12-07T00:00:00.000+08:00"));
+    expect(untilMs).toBe(Date.parse("2026-12-13T23:59:59.999+08:00"));
+    expect(formatValidityWindow(fromMs, untilMs)).toBe("有效 2026-12-07~2026-12-13");
+    expect(formatValidityWindow(null, parseValidityTimeMs("2026-12-13 18:30", "until"))).toBe("有效至 2026-12-13 18:30");
+    expect(formatValidityWindow(fromMs, null)).toBe("生效自 2026-12-07");
+    expect(formatValidityWindow(null, null)).toBe("");
   });
 
   it("enforces strict Information Wall across owner vs external MindDO context projections", () => {
     const baseMem = (over: Partial<MindMemoryRecord>): MindMemoryRecord => ({
       id: crypto.randomUUID(), domain: "owner", visibility: "owner_private", trust: "owner_direct",
-      kind: "fact", text: "default", subjectPersonId: null, sourceThread: "owner", author: "owner",
-      dueAt: null, doneAt: null, status: "active", createdAt: 1000, updatedAt: 1000, ...over,
+      subject: null, text: "default", subjectPersonId: null, sourceThread: "owner", author: "owner",
+      validFrom: null, validUntil: null, status: "active", createdAt: 1000, updatedAt: 1000, ...over,
     });
     const data = {
       self: { id: "self" as const, name: "Joule", persona: "统一连续个人助手\n边界：不泄露主人隐私", updatedAt: 1000 },
@@ -210,12 +187,12 @@ describe("semantic consolidation candidate clustering and strict action validati
     domain: "owner",
     visibility: "owner_private",
     trust: "joule_verified",
-    kind: "fact",
+    subject: null,
     subjectPersonId: null,
     sourceThread: "owner",
     author: "extractor",
-    dueAt: null,
-    doneAt: null,
+    validFrom: null,
+    validUntil: null,
     status: "active",
     createdAt: 1_000,
     updatedAt: 1_000,
@@ -377,57 +354,64 @@ describe("non-keyword standing projection, speaker-switch turn diffing, and outb
     domain: "owner",
     visibility: "owner_private",
     trust: "owner_direct",
-    kind: "fact",
+    subject: null,
     subjectPersonId: null,
     sourceThread: "owner",
     author: "owner",
-    dueAt: null,
-    doneAt: null,
+    validFrom: null,
+    validUntil: null,
     status: "active",
     createdAt: 1_000,
     updatedAt: 1_000,
     ...over,
   });
 
-  it("anchors standing rules and post-synthesis fresh items in System Prompt without catalog counts or episode bloat", () => {
+  it("anchors owner profile and valid post-synthesis memories in System Prompt without standing rule bloat or expired items", () => {
     const longPersona = "甲".repeat(3000);
     const longOwnerSummary = "乙".repeat(2200);
-    const episodes = Array.from({ length: 18 }, (_, i) =>
-      makeRecord({
-        id: `ep-${i}`,
-        domain: "world",
-        kind: "episode",
-        author: "extractor",
-        trust: "joule_verified",
-        text: `基准评测日志 episode-${i}：第 ${i} 轮容器冷启动耗时 420ms`,
-        updatedAt: 5_000 + i,
-      }),
-    );
-    const standingRule = makeRecord({ id: "rule-1", kind: "rule", author: "dashboard", text: "常驻规则：源码禁止新增注释", updatedAt: 900 });
-    const standingPref = makeRecord({ id: "pref-1", kind: "preference", author: "owner", text: "交互偏好：结论先行", updatedAt: 950 });
-    const oldSynthesizedFact = makeRecord({ id: "fact-old", domain: "project", kind: "fact", author: "extractor", trust: "joule_verified", text: "已合入画像的早期项目档案", updatedAt: 1_500 });
-    const freshTodayFact = makeRecord({ id: "fact-fresh", domain: "project", kind: "fact", author: "extractor", trust: "joule_verified", text: "今日新记：生产数据库主节点迁往新加坡", updatedAt: 2_500 });
+    const now = Date.parse("2026-12-22T12:00:00+08:00");
+    const oldSynthesized = makeRecord({ id: "old-1", domain: "owner", subject: "DNF", author: "dashboard", text: "赛后在小米15核对 DNF 助手角色", updatedAt: 900 });
+    const expiredFresh = makeRecord({
+      id: "exp-1",
+      domain: "owner",
+      subject: "DNF",
+      author: "extractor",
+      trust: "joule_verified",
+      text: "不参加本期心悦 DNF 每周挑战赛",
+      validFrom: parseValidityTimeMs("2026-12-07", "from"),
+      validUntil: parseValidityTimeMs("2026-12-13", "until"),
+      updatedAt: 2_600,
+    });
+    const freshTodayFact = makeRecord({
+      id: "fact-fresh",
+      domain: "project",
+      subject: "cs-agent",
+      author: "extractor",
+      trust: "joule_verified",
+      text: "今日新记：生产数据库主节点迁往新加坡",
+      validUntil: parseValidityTimeMs("2027-01-31", "until"),
+      updatedAt: 2_500,
+    });
 
     const self = { id: "self" as const, name: "Joule", persona: longPersona, updatedAt: 2_000 };
     const owner = { id: "owner" as const, summary: longOwnerSummary, updatedAt: 2_000 };
-    const memories = [...episodes, standingRule, standingPref, oldSynthesizedFact, freshTodayFact];
+    const memories = [oldSynthesized, expiredFresh, freshTodayFact];
     const data = {
       memories,
       commitments: [],
       inbox: [{ id: "1eb9dcab-4444-4444-8888-999999999999", channel: "qq" as const, sourceThread: "private:30001", senderId: "30001", senderLabel: "木木", summary: "询问周五会议时间", rawExcerpt: "", status: "unread" as const, createdAt: 2_000, updatedAt: 2_000 }],
     };
 
-    expect(renderSystemSelf(self)).toBe(longPersona);
-    const sysOwner = renderSystemOwner(owner, memories);
+    expect(renderSystemSelf(self, [], now)).toBe(longPersona);
+    const sysOwner = renderSystemOwner(owner, memories, now);
     expect(sysOwner).toContain(longOwnerSummary);
-    expect(sysOwner).toContain("常驻规则：源码禁止新增注释");
-    expect(sysOwner).toContain("交互偏好：结论先行");
-    expect(sysOwner).toContain("今日新记：生产数据库主节点迁往新加坡");
-    expect(sysOwner).not.toContain("已合入画像的早期项目档案");
-    expect(sysOwner).not.toContain("基准评测日志");
+    expect(sysOwner).toContain("[project·cs-agent · 有效至 2027-01-31] 今日新记：生产数据库主节点迁往新加坡");
+    expect(sysOwner).not.toContain("常驻规则与协作偏好");
+    expect(sysOwner).not.toContain("赛后在小米15核对 DNF 助手角色");
+    expect(sysOwner).not.toContain("不参加本期心悦 DNF 每周挑战赛");
     expect(sysOwner).not.toContain("记忆库索引");
 
-    const view = buildProjection(data, { kind: "owner", thread: "owner" });
+    const view = buildProjection(data, { kind: "owner", thread: "owner" }, now);
     expect(view.memoryText).toBeUndefined();
     expect(view.inboxText).toContain("#1eb9dcab");
   });

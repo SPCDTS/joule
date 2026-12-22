@@ -127,9 +127,9 @@ describe("schedules, chat tools and maintenance cron", () => {
     await mind.overview();
     await runInDurableObject(mind, (_i, s) => {
       s.storage.sql.exec(
-        "INSERT INTO memories(id,domain,visibility,trust,kind,text,subject_person_id,source_thread,author,due_at,done_at,status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,NULL,'active',?,?),(?,?,?,?,?,?,?,?,?,?,NULL,'active',?,?)",
-        "dup-1", "owner", "owner_private", "owner_direct", "fact", "早上喝咖啡", null, "owner", "extractor", null, now - 10_000, now - 10_000,
-        "dup-2", "owner", "owner_private", "owner_direct", "fact", "早上喝咖啡。", null, "owner", "extractor", null, now - 5_000, now - 5_000,
+        "INSERT INTO memories(id,domain,visibility,trust,subject,text,subject_person_id,source_thread,author,valid_from,valid_until,status,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,NULL,'active',?,?),(?,?,?,?,?,?,?,?,?,?,NULL,'active',?,?)",
+        "dup-1", "owner", "owner_private", "owner_direct", null, "早上喝咖啡", null, "owner", "extractor", null, now - 10_000, now - 10_000,
+        "dup-2", "owner", "owner_private", "owner_direct", null, "早上喝咖啡。", null, "owner", "extractor", null, now - 5_000, now - 5_000,
       );
     });
     expect(await owner.maintain({ kind: "consolidate", now })).toMatchObject({ status: "ok", dedup: 1 });
