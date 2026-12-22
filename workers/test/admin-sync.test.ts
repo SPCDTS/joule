@@ -11,6 +11,7 @@ import {
 } from "../browser/modules/chat-cards";
 import {
   extractCodemodeCall,
+  formatStyledProse,
   highlightJson,
   parseSystemPromptSections,
   parseTurnContextMessage,
@@ -997,6 +998,119 @@ describe("admin d7-sync and api session state machine", () => {
     });
     expect(state.chat.traceSpanDetails[idA]).toBeUndefined();
   });
+
+  it("openRequestDetail 保留首尾空白以维持 systemSections 与 blocks 偏移对齐，空 system 不挂旧 sections", async () => {
+    const reqId = "22222222-3333-4444-8555-666666666666";
+    const emptyId = "33333333-4444-4555-8666-777777777777";
+    const rawSys = "  <rules>\n规则正文\n</rules>  ";
+    const rawMsg = "  hello world  ";
+    const { sync, state } = setupHarness("usage", (key) => {
+      if (key === `GET /admin/requests/${reqId}`) {
+        return Response.json({
+          detailAvailable: true,
+          request: {
+            id: reqId,
+            thread: "owner",
+            actor: "thread",
+            purpose: "conversation",
+            startedAt: 10_000,
+            endedAt: 11_000,
+            provider: "openai-codex",
+            model: "gpt-5",
+            status: "done",
+            inputTokens: 10,
+            outputTokens: 5,
+            cacheRead: 0,
+            durationMs: 1000,
+            contextWindow: 128_000,
+          },
+          context: {
+            system: {
+              text: rawSys,
+              chars: rawSys.length,
+              truncated: false,
+              sections: [{ key: "rules", start: 2, end: rawSys.length - 2, chars: rawSys.length - 4 }],
+            },
+            messages: [
+              {
+                role: "assistant",
+                text: rawMsg,
+                chars: rawMsg.length,
+                truncated: false,
+                blocks: [{ kind: "text", start: 2, end: rawMsg.length - 2 }],
+              },
+            ],
+            tools: [],
+            messageCount: 1,
+            toolCount: 0,
+            omittedMessages: 0,
+            truncated: false,
+            chars: { system: rawSys.length, messages: rawMsg.length, tools: 0 },
+          },
+        });
+      }
+      if (key === `GET /admin/requests/${emptyId}`) {
+        return Response.json({
+          detailAvailable: true,
+          request: {
+            id: emptyId,
+            thread: "owner",
+            actor: "thread",
+            purpose: "conversation",
+            startedAt: 12_000,
+            endedAt: 12_500,
+            provider: "openai-codex",
+            model: "gpt-5",
+            status: "done",
+            inputTokens: 1,
+            outputTokens: 1,
+            cacheRead: 0,
+            durationMs: 500,
+            contextWindow: 128_000,
+          },
+          context: {
+            system: {
+              text: "   ",
+              chars: 3,
+              truncated: false,
+              sections: [{ key: "rules", start: 0, end: 3, chars: 3 }],
+            },
+            messages: [],
+            tools: [],
+            messageCount: 0,
+            toolCount: 0,
+            omittedMessages: 0,
+            truncated: false,
+            chars: { system: 3, messages: 0, tools: 0 },
+          },
+        });
+      }
+    });
+    state.usage.requests = [
+      {
+        id: reqId, bucket: "当前", at: "10:00:00", thread: "owner", actor: "thread", purpose: "conversation",
+        model: "openai-codex/gpt-5", status: "done", ttftMs: 0, alarmWaitMs: 0, durMs: 1000,
+        inTok: 10, outTok: 5, cacheRead: 0, costUsd: null, turnId: null, tools: [], io: "", system: "", rawMessages: 0,
+      },
+      {
+        id: emptyId, bucket: "当前", at: "10:00:02", thread: "owner", actor: "thread", purpose: "conversation",
+        model: "openai-codex/gpt-5", status: "done", ttftMs: 0, alarmWaitMs: 0, durMs: 500,
+        inTok: 1, outTok: 1, cacheRead: 0, costUsd: null, turnId: null, tools: [], io: "", system: "", rawMessages: 0,
+      },
+    ];
+
+    await sync.openRequestDetail(reqId);
+    const loaded = state.usage.requests[0]!;
+    expect(loaded.system).toBe(rawSys);
+    expect(loaded.system.slice(loaded.systemSections![0]!.start, loaded.systemSections![0]!.end)).toBe("<rules>\n规则正文\n</rules>");
+    expect(loaded.contextMessages?.[0]?.text).toBe(rawMsg);
+    expect(loaded.contextMessages?.[0]?.text.slice(2, rawMsg.length - 2)).toBe("hello world");
+
+    await sync.openRequestDetail(emptyId);
+    const emptyLoaded = state.usage.requests[1]!;
+    expect(emptyLoaded.system).toBe("(未保留系统提示词快照)");
+    expect(emptyLoaded.systemSections).toBeUndefined();
+  });
 });
 
 describe("chat-cards parsers, prose formatter, and archive summarizer", () => {
@@ -1441,5 +1555,9 @@ describe("chat-cards parsers, prose formatter, and archive summarizer", () => {
     expect(styledTools).toContain("JSON Schema");
     const rawTools = renderDeclaredToolsView([{ name: "sendIM", text: toolDef, chars: toolDef.length }], "sp1", "raw");
     expect(rawTools).not.toContain("tf-tool-card");
+
+    const proseWithLink = formatStyledProse("查看 [owner/rule] 以及 https://example.com/[owner/rule]/doc");
+    expect(proseWithLink).toContain('<span class="tf-meta-tag">owner/rule</span>');
+    expect(proseWithLink).toContain('href="https://example.com/[owner/rule]/doc"');
   });
 });

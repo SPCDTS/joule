@@ -292,12 +292,13 @@ export function parseSystemPromptSections(
   }];
 }
 
-function formatStyledProse(text: string): string {
+export function formatStyledProse(text: string): string {
   const html = formatChatProse(text);
-  return html.replace(
-    /(\[)((?:owner|external|system|mem|rule|pref|project|work|life|health|finance|social|tech|fact|note)[^\]\n<]{0,60})(\])/gi,
-    (_m, _l, inner: string) => `<span class="tf-meta-tag">${inner}</span>`,
-  );
+  const tagRe = /(\[)((?:owner|external|system|mem|rule|pref|project|work|life|health|finance|social|tech|fact|note)[^\]\n<]{0,60})(\])/gi;
+  return html
+    .split(/(<[^>]*>)/g)
+    .map((part, idx) => (idx % 2 === 1 ? part : part.replace(tagRe, (_m, _l, inner: string) => `<span class="tf-meta-tag">${inner}</span>`)))
+    .join("");
 }
 
 function renderSkillsSectionBody(body: string): string {
@@ -863,10 +864,16 @@ export function bindTraceFormatInteractions(root: ParentNode): void {
   });
 
   root.querySelectorAll<HTMLElement>("[data-tf-toggle-all]").forEach((btn) => {
+    const group = btn.dataset.tfToggleAll;
+    if (!group) return;
+    const syncLabel = () => {
+      const items = [...root.querySelectorAll<HTMLDetailsElement>(`details[data-tf-sec-group="${CSS.escape(group)}"]`)];
+      if (!items.length) return;
+      btn.textContent = items.some((el) => el.open) ? "全部收起" : "全部展开";
+    };
+    syncLabel();
     btn.addEventListener("click", (e) => {
       e.preventDefault();
-      const group = btn.dataset.tfToggleAll;
-      if (!group) return;
       const items = [...root.querySelectorAll<HTMLDetailsElement>(`details[data-tf-sec-group="${CSS.escape(group)}"]`)];
       if (!items.length) return;
       const anyOpen = items.some((el) => el.open);

@@ -1344,16 +1344,17 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
 
   const applyRequestDetail = (target: RequestItem, d: RequestDetail) => {
     target.alarmWaitMs = d.request.alarmWaitMs ?? target.alarmWaitMs;
-    const sysText = extractRequestPartText(d.context?.system).trim();
-    const sysSections = parseSystemSections(d.context?.system?.sections);
-    target.system = sysText || "(未保留系统提示词快照)";
-    target.systemChars = d.context?.system?.chars ?? sysText.length;
+    const rawSysText = extractRequestPartText(d.context?.system);
+    const hasSys = rawSysText.trim().length > 0;
+    const sysSections = hasSys ? parseSystemSections(d.context?.system?.sections) : undefined;
+    target.system = hasSys ? rawSysText : "(未保留系统提示词快照)";
+    target.systemChars = d.context?.system?.chars ?? rawSysText.length;
     target.systemTruncated = Boolean(d.context?.system?.truncated);
     target.systemSections = sysSections;
     const rawMsgs = d.context?.messages ?? [];
     target.rawMessages = d.context?.messageCount ?? rawMsgs.length;
     const parsedMsgs = rawMsgs.map((m) => {
-      const text = extractRequestPartText(m).trim();
+      const text = extractRequestPartText(m);
       const rec = m as unknown as Record<string, unknown>;
       const toolName = isStr(rec.toolName) ? rec.toolName : isStr(rec.name) ? rec.name : undefined;
       const blocks = parseContentBlocks(rec.blocks);
@@ -1368,9 +1369,9 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       };
     });
     target.contextMessages = parsedMsgs;
-    const nonEmptyTail = parsedMsgs.filter((m) => m.text.length > 0).slice(-8);
+    const nonEmptyTail = parsedMsgs.filter((m) => m.text.trim().length > 0).slice(-8);
     const msgLines = nonEmptyTail.map(
-      (m) => `[${m.role}${m.toolName ? `:${m.toolName}` : ""}] ${m.text.slice(0, 260)}`,
+      (m) => `[${m.role}${m.toolName ? `:${m.toolName}` : ""}] ${m.text.trim().slice(0, 260)}`,
     );
     const respText = extractRequestPartText(d.response).trim();
     const outText = respText ? `[assistant] ${respText.slice(0, 500)}` : "";
