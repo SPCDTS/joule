@@ -10,6 +10,7 @@ import { buildProjection } from "./projection";
 import { MIND_SCHEMA } from "./schema";
 import type { SemanticConsolidationMutation } from "./semantic";
 import {
+  DEFAULT_SELF_PERSONA,
   MIND_DOMAINS,
   MIND_MEMORY_TEXT_MAX,
   MIND_OWNER_SUMMARY_MAX,
@@ -70,7 +71,7 @@ const toProposal = (r: ProposalRow): ActionProposalRecord => ({
 
 const toSelf = (r: SelfRow | undefined): SelfIdentity => r
   ? { id: "self", persona: r.persona, updatedAt: r.updated_at }
-  : { id: "self", persona: "", updatedAt: 0 };
+  : { id: "self", persona: DEFAULT_SELF_PERSONA, updatedAt: 0 };
 
 const toOwner = (r: OwnerRow | undefined): OwnerProfile => r
   ? { id: "owner", summary: r.summary, updatedAt: r.updated_at }
