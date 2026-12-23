@@ -2890,16 +2890,16 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         state.usage.expandedReqId = null;
         state.usage.snapshotOpen = false;
         state.usage.snapshotLimit = 40;
-        state.usage.toolsOpen = false;
-        state.usage.toolsLimit = 8;
+        state.usage.expandedToolsReqId = null;
         cb.renderOpenModule("usage");
         return;
       }
       if (state.usage.expandedReqId !== reqId) {
         state.usage.snapshotOpen = false;
         state.usage.snapshotLimit = 40;
-        state.usage.toolsOpen = false;
-        state.usage.toolsLimit = 8;
+      }
+      if (state.usage.expandedToolsReqId !== reqId) {
+        state.usage.expandedToolsReqId = null;
       }
       state.usage.expandedReqId = reqId;
       cb.renderOpenModule("usage");

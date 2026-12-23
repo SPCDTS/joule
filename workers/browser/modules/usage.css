@@ -446,8 +446,7 @@
 
 #module-stage[data-module="usage"] #u-ctx-drawer,
 #module-stage[data-module="usage"] .u-breakdown,
-#module-stage[data-module="usage"] .u-reader-card > .fs-card-head,
-#module-stage[data-module="usage"] .u-reader-card > .u-tools-section {
+#module-stage[data-module="usage"] .u-reader-card > .fs-card-head {
   flex-shrink: 0;
 }
 

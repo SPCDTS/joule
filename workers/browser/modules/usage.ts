@@ -207,8 +207,7 @@ function buildReaderHTML(
   snapshotOpen: boolean,
   snapshotLimit: number,
   viewMode: TraceViewMode,
-  toolsOpen: boolean,
-  toolsLimit: number,
+  expandedToolsReqId: string | null,
 ): string {
   if (!item) {
     return emptyPlateHTML("EMPTY", "无匹配请求", "调整周期或筛选条件以查看对话转录与令牌分布");
@@ -223,12 +222,13 @@ function buildReaderHTML(
   const toolCounts = new Map<string, number>();
   for (const tool of item.tools) toolCounts.set(tool, (toolCounts.get(tool) ?? 0) + 1);
   const toolEntries = [...toolCounts.entries()];
-  const visibleTools = toolEntries.slice(0, toolsOpen ? Math.max(TOOL_DISPLAY_LIMIT, toolsLimit || TOOL_DISPLAY_LIMIT) : TOOL_DISPLAY_LIMIT);
+  const toolsOpen = expandedToolsReqId === item.id;
+  const visibleTools = toolsOpen ? toolEntries : toolEntries.slice(0, TOOL_DISPLAY_LIMIT);
   const toolsSection = item.tools.length
     ? `<section class="u-tools-section">
         <div class="u-tools-head">
           <span class="u-ctx-sec-lbl">本请求调用工具</span>
-          ${toolEntries.length > TOOL_DISPLAY_LIMIT ? `<button type="button" class="px-btn sm" data-usage-tools-toggle data-tools-total="${toolEntries.length}" aria-expanded="${toolsOpen ? "true" : "false"}">${toolsOpen ? "收起" : `展开其余 ${toolEntries.length - TOOL_DISPLAY_LIMIT} 项`}</button>` : ""}
+          ${toolEntries.length > TOOL_DISPLAY_LIMIT ? `<button type="button" class="px-btn sm" data-usage-tools-toggle aria-expanded="${toolsOpen ? "true" : "false"}">${toolsOpen ? "收起" : `展开其余 ${toolEntries.length - TOOL_DISPLAY_LIMIT} 项`}</button>` : ""}
         </div>
         <div class="hw-chip-list" data-usage-tools-list>${visibleTools.map(([name, count]) => `<span class="hw-sub-pill">${escapeHtml(count > 1 ? `${name} ×${count}` : name)}</span>`).join("")}</div>
       </section>`
@@ -483,7 +483,7 @@ export function renderUsage(
           ${pagerHTML("u-pg", u.page, total)}
         </section>
         <section class="fs-card u-reader-card">
-          ${buildReaderHTML(selectedReq, u.snapshotOpen, u.snapshotLimit, u.snapshotViewMode, u.toolsOpen, u.toolsLimit)}
+          ${buildReaderHTML(selectedReq, u.snapshotOpen, u.snapshotLimit, u.snapshotViewMode, u.expandedToolsReqId)}
         </section>
       </div>
     </div>
@@ -570,9 +570,8 @@ export function renderUsage(
   });
   const toolsToggle = el.querySelector<HTMLButtonElement>("[data-usage-tools-toggle]");
   toolsToggle?.addEventListener("click", () => {
-    const total = Number(toolsToggle.dataset.toolsTotal || TOOL_DISPLAY_LIMIT);
-    u.toolsOpen = !u.toolsOpen;
-    u.toolsLimit = u.toolsOpen ? total : TOOL_DISPLAY_LIMIT;
+    if (!selectedReq) return;
+    u.expandedToolsReqId = u.expandedToolsReqId === selectedReq.id ? null : selectedReq.id;
     renderUsage(el, state, ctx, { totalIn, totalOut });
     ctx.rehydrate("usage");
   });

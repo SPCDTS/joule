@@ -641,9 +641,12 @@ test('跨通道消息贴底与上翻发消息回底、子任务历史检视、�
       { id: 'two', key: 'other/test', startedAt: Date.now(), provider: 'other', model: 'other/test' },
       { id: 'unknown', key: '', startedAt: Date.now(), provider: 'faux', model: '' },
     ];
-    const usageToolNames = ['codemode', 'codemode', 'codemode', 'tool1', 'tool2', 'tool3', 'tool4', 'tool5', 'tool6', 'tool7', 'tool8', 'tool9'];
+    const usageToolPreviewNames = ['codemode', 'codemode', 'codemode', 'tool1', 'tool2', 'tool3', 'tool4', 'tool5', 'tool6', 'tool7', 'tool8'];
+    const usageToolNames = [...usageToolPreviewNames, 'tool9'];
+    let releaseToolsDetail: (() => void) | null = null;
+    const toolsDetailGate = new Promise<void>(resolve => { releaseToolsDetail = resolve; });
     const usageToolRequests = [
-      { id: 'tools-many', startedAt: Date.now(), provider: 'faux', model: 'test', status: 'done', costUsd: 0.12, inputTokens: 100, outputTokens: 50, thread: 'owner', actor: 'thread', purpose: 'conversation', binding: { turnId: 'turn:tools-many', inputId: 'web:tools-many', generation: 0 }, toolCalls: usageToolNames.map((name, i) => ({ id: `tools-call-${i}`, name })) },
+      { id: 'tools-many', startedAt: Date.now(), provider: 'faux', model: 'test', status: 'done', costUsd: 0.12, inputTokens: 100, outputTokens: 50, thread: 'owner', actor: 'thread', purpose: 'conversation', binding: { turnId: 'turn:tools-many', inputId: 'web:tools-many', generation: 0 }, toolCalls: usageToolPreviewNames.map((name, i) => ({ id: `tools-call-${i}`, name })) },
       { id: 'tools-empty', startedAt: Date.now() - 1, provider: 'faux', model: 'test', status: 'done', costUsd: 0.01, inputTokens: 80, outputTokens: 30, thread: 'owner', actor: 'thread', purpose: 'conversation', binding: { turnId: 'turn:tools-empty', inputId: 'web:tools-empty', generation: 0 }, toolCalls: [] },
     ];
     await browser.route(/\/admin\/usage(?:\?|$)/, async route => {
@@ -671,6 +674,7 @@ test('跨通道消息贴底与上翻发消息回底、子任务历史检视、�
       if (usageCase === 'tools') {
         if (url.pathname.startsWith('/admin/requests/')) {
           const id = url.pathname.split('/').pop() ?? '';
+          if (id === 'tools-many') await toolsDetailGate;
           const row = usageToolRequests.find(r => r.id === id)!;
           const names = id === 'tools-many' ? usageToolNames : [];
           return route.fulfill({
@@ -755,12 +759,19 @@ test('跨通道消息贴底与上翻发消息回底、子任务历史检视、�
     await expect(browser.locator('.u-reader-card .u-tools-section .hw-sub-pill')).toHaveCount(8);
     await expect(browser.locator('.u-reader-card .u-tools-section .hw-sub-pill').filter({ hasText: 'codemode' })).toHaveText('codemode ×3');
     await expect(browser.locator('.u-reader-card .u-tools-section .hw-sub-pill').filter({ hasText: 'tool1' })).toHaveText('tool1');
-    await expect(browser.locator('.u-reader-card [data-usage-tools-toggle]')).toHaveText('展开其余 2 项');
+    await expect(browser.locator('.u-reader-card [data-usage-tools-toggle]')).toHaveText('展开其余 1 项');
     await browser.locator('.u-reader-card [data-usage-tools-toggle]').click();
+    await expect(browser.locator('.u-reader-card .u-tools-section .hw-sub-pill')).toHaveCount(9);
+    await expect(browser.locator('.u-reader-card [data-usage-tools-toggle]')).toHaveText('收起');
+    releaseToolsDetail?.();
+    await expect(browser.locator('.u-reader-card .u-tools-section .hw-sub-pill')).toHaveCount(10);
+    await expect(browser.locator('.u-reader-card [data-usage-tools-toggle]')).toHaveText('收起');
+    await browser.locator('[data-req-id="tools-many"]').click();
     await expect(browser.locator('.u-reader-card .u-tools-section .hw-sub-pill')).toHaveCount(10);
     await expect(browser.locator('.u-reader-card [data-usage-tools-toggle]')).toHaveText('收起');
     await browser.locator('.u-reader-card [data-usage-tools-toggle]').click();
     await expect(browser.locator('.u-reader-card .u-tools-section .hw-sub-pill')).toHaveCount(8);
+    await expect(browser.locator('.u-reader-card [data-usage-tools-toggle]')).toHaveText('展开其余 2 项');
     await browser.locator('.u-reader-card [data-usage-tools-toggle]').click();
     await expect(browser.locator('.u-reader-card .u-tools-section .hw-sub-pill')).toHaveCount(10);
     await browser.locator('[data-req-id="tools-empty"]').click();
