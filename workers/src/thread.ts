@@ -536,6 +536,7 @@ export class ThreadDO extends DurableObject<Env> {
         await this.runtime.then(async r => { if (await this.idle(r)) r.clearTraceBinding(); }).catch(() => {});
       }
       if (row?.kind === "schedule") await this.reportScheduleRun(row, status, answer);
+      if (row) await this.ackExternalInboxRun(row, status);
       if (row?.kind === "event") { const outcome = await this.eventStatus(row); this.ctx.waitUntil(this.env.EVENTS.getByName("main").finishRun(messageId, outcome).catch(err => logDiag(this.env, this.ctx, { event: "event_finish_report_failed", thread: ns, turnId: row.turn_id ?? undefined, error: err, detail: { status: outcome } }))); }
       if (await this.database.get("SELECT 1 FROM inbound WHERE status='queued' AND revoked=0 AND when_busy IS NULL LIMIT 1")) await this.requestPump();
     }
@@ -825,6 +826,21 @@ export class ThreadDO extends DurableObject<Env> {
     }
     if (!p.owner || p.domain !== "owner" || p.delegated) return { kind: "none" };
     return { kind: "manage", actor: p.replyChannel === "web" || isWebAdmin(input!) ? "owner" : `qq:${p.actor}` };
+  }
+  private async ackExternalInboxRun(row: InboundRow, status: "done" | "failed"): Promise<void> {
+    if (status !== "done" || !row.message_id.startsWith("external-inbox:")) return;
+    const inboxId = row.message_id.slice("external-inbox:".length);
+    if (!inboxId || !this.env.MIND) return;
+    const sent = (await this.database.get<{ n: number }>(
+      "SELECT (SELECT COUNT(*) FROM outbox WHERE input_id=?) + (SELECT COUNT(*) FROM web_outputs WHERE input_id=?) AS n",
+      row.message_id, row.message_id,
+    ))?.n ?? 0;
+    if (!sent) return;
+    try {
+      await this.env.MIND.getByName("main").decideInbox(inboxId, "acked");
+    } catch (error) {
+      logDiag(this.env, this.ctx, { event: "external_inbox_ack_failed", thread: await this.namespace(), turnId: row.turn_id ?? undefined, error, detail: { inboxId } });
+    }
   }
   private async reportScheduleRun(row: InboundRow, status: "done" | "failed", answer: Awaited<ReturnType<Submission["wait"]>>["answer"]): Promise<void> {
     const key = parseScheduleInputKey(row.message_id); if (!key) return;

@@ -397,7 +397,7 @@ export function createMindExternalTools(
               senderId: caller.senderId,
               senderLabel: caller.senderLabel,
               summary: args.summary,
-            });
+            }, { notifyThread: true });
             recordAudit({ result: "ok", tool: "external_action", op: "relay" });
             return json({ status: "queued_for_owner", id: item.id });
           }
@@ -427,7 +427,7 @@ export function createMindExternalTools(
               senderId: caller.senderId,
               senderLabel: caller.senderLabel,
               summary: redactInPlace(`Joule 已以 ${caller.mailbox} 身份回复 ${caller.senderId}（${subj}）：${clean}`).text.slice(0, 180),
-            });
+            }, { notifyThread: true });
           } catch {}
           return json({ status: res.status, id: res.id });
         } catch (e) {
