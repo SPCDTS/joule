@@ -428,10 +428,26 @@
   flex-shrink: 0;
 }
 
+#module-stage[data-module="usage"] .u-tools-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  flex-shrink: 0;
+}
+
+#module-stage[data-module="usage"] .u-tools-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 #module-stage[data-module="usage"] #u-ctx-drawer,
 #module-stage[data-module="usage"] .u-breakdown,
 #module-stage[data-module="usage"] .u-reader-card > .fs-card-head,
-#module-stage[data-module="usage"] .u-reader-card > .hw-chip-list {
+#module-stage[data-module="usage"] .u-reader-card > .u-tools-section {
   flex-shrink: 0;
 }
 

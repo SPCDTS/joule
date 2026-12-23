@@ -20,6 +20,7 @@ import {
 } from "./trace-format";
 
 const SEG_COLORS = ["#07bbd1", "#a8feff", "#fcdf00", "#e0489a", "#6b7a94"] as const;
+const TOOL_DISPLAY_LIMIT = 8;
 const isSelectableModel = (model: string) => !!model && model !== "—";
 
 const PURPOSE_META: Record<string, { label: string; tone: string }> = {
@@ -206,6 +207,8 @@ function buildReaderHTML(
   snapshotOpen: boolean,
   snapshotLimit: number,
   viewMode: TraceViewMode,
+  toolsOpen: boolean,
+  toolsLimit: number,
 ): string {
   if (!item) {
     return emptyPlateHTML("EMPTY", "无匹配请求", "调整周期或筛选条件以查看对话转录与令牌分布");
@@ -217,6 +220,19 @@ function buildReaderHTML(
   const inPct = ((uncachedIn / totalTok) * 100).toFixed(1);
   const cachePct = ((item.cacheRead / totalTok) * 100).toFixed(1);
   const outPct = ((item.outTok / totalTok) * 100).toFixed(1);
+  const toolCounts = new Map<string, number>();
+  for (const tool of item.tools) toolCounts.set(tool, (toolCounts.get(tool) ?? 0) + 1);
+  const toolEntries = [...toolCounts.entries()];
+  const visibleTools = toolEntries.slice(0, toolsOpen ? Math.max(TOOL_DISPLAY_LIMIT, toolsLimit || TOOL_DISPLAY_LIMIT) : TOOL_DISPLAY_LIMIT);
+  const toolsSection = item.tools.length
+    ? `<section class="u-tools-section">
+        <div class="u-tools-head">
+          <span class="u-ctx-sec-lbl">本请求调用工具</span>
+          ${toolEntries.length > TOOL_DISPLAY_LIMIT ? `<button type="button" class="px-btn sm" data-usage-tools-toggle data-tools-total="${toolEntries.length}" aria-expanded="${toolsOpen ? "true" : "false"}">${toolsOpen ? "收起" : `展开其余 ${toolEntries.length - TOOL_DISPLAY_LIMIT} 项`}</button>` : ""}
+        </div>
+        <div class="hw-chip-list" data-usage-tools-list>${visibleTools.map(([name, count]) => `<span class="hw-sub-pill">${escapeHtml(count > 1 ? `${name} ×${count}` : name)}</span>`).join("")}</div>
+      </section>`
+    : "";
 
   return `
     <div class="fs-card-head">
@@ -247,7 +263,7 @@ function buildReaderHTML(
         <span class="${isErr ? "u-req-status is-err" : ""}">TTFT ${fmtLatency(item.ttftMs)} · 耗时 ${fmtLatency(item.durMs)} · ${isErr ? escapeHtml(item.status) : item.costUsd === null ? "未定价" : fmtCost(item.costUsd)}</span>
       </div>
     </div>
-    ${item.tools.length ? `<div class="hw-chip-list">${item.tools.map((t) => `<span class="hw-sub-pill">${escapeHtml(t)}</span>`).join("")}</div>` : ""}
+    ${toolsSection}
     <div class="u-transcript">${buildTranscriptHTML(item.io)}</div>
     ${buildContextSnapshotHTML(item, snapshotOpen, snapshotLimit, viewMode)}`;
 }
@@ -467,7 +483,7 @@ export function renderUsage(
           ${pagerHTML("u-pg", u.page, total)}
         </section>
         <section class="fs-card u-reader-card">
-          ${buildReaderHTML(selectedReq, u.snapshotOpen, u.snapshotLimit, u.snapshotViewMode)}
+          ${buildReaderHTML(selectedReq, u.snapshotOpen, u.snapshotLimit, u.snapshotViewMode, u.toolsOpen, u.toolsLimit)}
         </section>
       </div>
     </div>
@@ -551,6 +567,14 @@ export function renderUsage(
   const ctxDrawer = el.querySelector<HTMLDetailsElement>("#u-ctx-drawer");
   ctxDrawer?.addEventListener("toggle", () => {
     u.snapshotOpen = ctxDrawer.open;
+  });
+  const toolsToggle = el.querySelector<HTMLButtonElement>("[data-usage-tools-toggle]");
+  toolsToggle?.addEventListener("click", () => {
+    const total = Number(toolsToggle.dataset.toolsTotal || TOOL_DISPLAY_LIMIT);
+    u.toolsOpen = !u.toolsOpen;
+    u.toolsLimit = u.toolsOpen ? total : TOOL_DISPLAY_LIMIT;
+    renderUsage(el, state, ctx, { totalIn, totalOut });
+    ctx.rehydrate("usage");
   });
   el.querySelector("#u-ctx-more")?.addEventListener("click", () => {
     u.snapshotOpen = true;

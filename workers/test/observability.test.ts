@@ -298,6 +298,29 @@ describe("observability, requests ledger, diagnostics and tail worker", () => {
     expect((await adminReq("GET", `/admin/tools/${callMockId}`)).status).toBe(404);
     expect((await adminReq("GET", `/admin/tools/${linkedDetail.tools[0]!.id}`)).status).toBe(200);
 
+    const toolFilterTurn = "turn:tool-filter";
+    const makeToolFilterRequest = (id: string, toolCalls?: { id: string; name: string }[]) => {
+      const detail = makeDetail(id, Date.now());
+      detail.request.binding = { turnId: toolFilterTurn, inputId: `web:${id}`, generation: 0 };
+      if (toolCalls !== undefined) detail.request.toolCalls = toolCalls;
+      return detail;
+    };
+    const legacyToolRequest = makeToolFilterRequest("tool-filter-legacy");
+    const emptyToolRequest = makeToolFilterRequest("tool-filter-empty", []);
+    const matchingToolRequest = makeToolFilterRequest("tool-filter-matching", [{ id: "call-root", name: "root" }]);
+    await store.record(legacyToolRequest);
+    await store.record(emptyToolRequest);
+    await store.record(matchingToolRequest);
+    const toolFilterStarted = Date.now();
+    await store.recordBatch([
+      makeTool("tool-filter-root", toolFilterTurn, { callId: "call-root", name: "root", startedAt: toolFilterStarted }),
+      makeTool("tool-filter-child", toolFilterTurn, { callId: "call-child", parentCallId: "call-root", name: "child", startedAt: toolFilterStarted + 1 }),
+      makeTool("tool-filter-unrelated", toolFilterTurn, { callId: "call-unrelated", name: "unrelated", startedAt: toolFilterStarted + 2 }),
+    ]);
+    expect((await store.detail(emptyToolRequest.request.id))?.tools).toEqual([]);
+    expect((await store.detail(legacyToolRequest.request.id))?.tools.map(tool => tool.callId)).toEqual(["call-root", "call-child", "call-unrelated"]);
+    expect((await store.detail(matchingToolRequest.request.id))?.tools.map(tool => tool.callId)).toEqual(["call-root", "call-child"]);
+
     // actor filter for /admin/usage and /admin/requests (subagent UUID vs thread vs invalid)
     const subActorId = crypto.randomUUID(), subReqId = crypto.randomUUID();
     const baseSub = makeDetail(subReqId, Date.now());

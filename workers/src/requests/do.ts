@@ -419,8 +419,12 @@ export class RequestsDO extends DurableObject<Env> {
     if (request.binding) {
       const rows = sql.exec<{ record: string; available: number }>("SELECT record, payload IS NOT NULL AS available FROM tool_traces WHERE thread=? AND COALESCE(json_extract(record,'$.actor'),'thread')=? AND turn_id=? ORDER BY started, id", request.thread, request.actor, request.binding.turnId)
         .toArray().map(row => ({ ...JSON.parse(row.record) as ToolSummary, detailAvailable: !!row.available }));
-      const calls = new Set(request.toolCalls?.map(c => c.id));
-      tools = calls.size ? rows.filter(t => calls.has(t.callId) || (!!t.parentCallId && rows.some(p => calls.has(p.callId) && p.callId === t.parentCallId))) : rows;
+      if (request.toolCalls === undefined) {
+        tools = rows;
+      } else if (Array.isArray(request.toolCalls) && request.toolCalls.length) {
+        const calls = new Set(request.toolCalls.map(c => c.id));
+        tools = rows.filter(t => calls.has(t.callId) || (!!t.parentCallId && calls.has(t.parentCallId)));
+      }
     }
     const related = request.binding ? sql.exec<{ record: string }>("SELECT record FROM requests WHERE thread=? AND turn_id=? ORDER BY started,seq", request.thread, request.binding.turnId).toArray().map(row => JSON.parse(row.record) as RequestRecord) : [];
     return { ...snap, tools, related };

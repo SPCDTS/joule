@@ -629,7 +629,7 @@ test('跨通道消息贴底与上翻发消息回底、子任务历史检视、�
     compactMode = 'real';
 
     let sawErrorFilter = false;
-    let usageCase: 'real' | 'model-key' | 'unpriced' | 'mixed' | 'zero' = 'real';
+    let usageCase: 'real' | 'model-key' | 'tools' | 'unpriced' | 'mixed' | 'zero' = 'real';
     const requestModelQueries: Array<string | null> = [];
     const usageModels = [
       { model: 'faux/test', requests: 1, inputTokens: 800, outputTokens: 200 },
@@ -641,12 +641,20 @@ test('跨通道消息贴底与上翻发消息回底、子任务历史检视、�
       { id: 'two', key: 'other/test', startedAt: Date.now(), provider: 'other', model: 'other/test' },
       { id: 'unknown', key: '', startedAt: Date.now(), provider: 'faux', model: '' },
     ];
+    const usageToolNames = ['codemode', 'codemode', 'codemode', 'tool1', 'tool2', 'tool3', 'tool4', 'tool5', 'tool6', 'tool7', 'tool8', 'tool9'];
+    const usageToolRequests = [
+      { id: 'tools-many', startedAt: Date.now(), provider: 'faux', model: 'test', status: 'done', costUsd: 0.12, inputTokens: 100, outputTokens: 50, thread: 'owner', actor: 'thread', purpose: 'conversation', binding: { turnId: 'turn:tools-many', inputId: 'web:tools-many', generation: 0 }, toolCalls: usageToolNames.map((name, i) => ({ id: `tools-call-${i}`, name })) },
+      { id: 'tools-empty', startedAt: Date.now() - 1, provider: 'faux', model: 'test', status: 'done', costUsd: 0.01, inputTokens: 80, outputTokens: 30, thread: 'owner', actor: 'thread', purpose: 'conversation', binding: { turnId: 'turn:tools-empty', inputId: 'web:tools-empty', generation: 0 }, toolCalls: [] },
+    ];
     await browser.route(/\/admin\/usage(?:\?|$)/, async route => {
       if (usageCase === 'real') return route.continue();
       if (usageCase === 'model-key') {
         const key = new URL(route.request.url).searchParams.get('model');
         const matches = usageModels.filter(m => !key || m.model === key);
         return route.fulfill({ status: 200, json: { summary: { requests: matches.length, inputTokens: matches.reduce((s, m) => s + m.inputTokens, 0) }, models: matches, choices: ['faux/test', '', 'other/test', 'faux/test', 'extra/model'], series: [], bucket: 3600_000 } });
+      }
+      if (usageCase === 'tools') {
+        return route.fulfill({ status: 200, json: { summary: { requests: 2, inputTokens: 180, outputTokens: 80, cacheRead: 0, costUsd: 0.13, costMeasured: 2 }, models: [{ model: 'test', requests: 2, inputTokens: 180, outputTokens: 80, costUsd: 0.13, costMeasured: 2 }], choices: ['test'], series: [], bucket: 3600_000 } });
       }
       const summary = usageCase === 'unpriced' ? { requests: 1, costUsd: null, costMeasured: 0 } : usageCase === 'mixed' ? { requests: 2, costUsd: 0.12, costMeasured: 1 } : { requests: 1, costUsd: 0, costMeasured: 1 };
       const model = { model: 'pricing/test', inputTokens: 0, outputTokens: 0, ...summary };
@@ -659,6 +667,25 @@ test('跨通道消息贴底与上翻发消息回底、子任务历史检视、�
         const key = url.searchParams.get('model');
         requestModelQueries.push(key);
         return route.fulfill({ status: 200, json: { requests: modelKeyRequests.filter(r => !key || r.key === key) } });
+      }
+      if (usageCase === 'tools') {
+        if (url.pathname.startsWith('/admin/requests/')) {
+          const id = url.pathname.split('/').pop() ?? '';
+          const row = usageToolRequests.find(r => r.id === id)!;
+          const names = id === 'tools-many' ? usageToolNames : [];
+          return route.fulfill({
+            status: 200,
+            json: {
+              request: { ...row, toolCalls: names.map((name, i) => ({ id: `tools-call-${i}`, name })) },
+              detailAvailable: true,
+              context: { system: { text: '测试系统提示词', chars: 8, truncated: false }, messages: [{ role: 'user', text: '测试输入', chars: 4, truncated: false }], messageCount: 1 },
+              response: { text: '测试输出', chars: 4, truncated: false },
+              tools: names.map((name, i) => ({ id: `tools-trace-${i}`, callId: `tools-call-${i}`, name, status: 'done' })),
+              related: [],
+            },
+          });
+        }
+        return route.fulfill({ status: 200, json: { requests: usageToolRequests } });
       }
       if (usageCase !== 'real') {
         const costs = usageCase === 'unpriced' ? [null] : usageCase === 'mixed' ? [null, 0.12] : [0.12];
@@ -719,6 +746,28 @@ test('跨通道消息贴底与上翻发消息回底、子任务历史检视、�
     assert.equal(requestModelQueries.at(-1), 'other/test');
     await expect(browser.locator('#u-in')).toHaveText('200');
     assert.deepEqual(await browser.evaluate(() => [...document.querySelectorAll<HTMLElement>('[data-req-id]')].map(e => e.dataset.reqId)), ['two']);
+
+    usageCase = 'tools';
+    await app.open('/admin/?r=tools#v=usage');
+    await waitForModuleReady(browser, 'usage');
+    await expect(browser.locator('.u-reader-card .u-tools-section')).toBeVisible();
+    await expect(browser.locator('.u-reader-card')).toContainText('本请求调用工具');
+    await expect(browser.locator('.u-reader-card .u-tools-section .hw-sub-pill')).toHaveCount(8);
+    await expect(browser.locator('.u-reader-card .u-tools-section .hw-sub-pill').filter({ hasText: 'codemode' })).toHaveText('codemode ×3');
+    await expect(browser.locator('.u-reader-card .u-tools-section .hw-sub-pill').filter({ hasText: 'tool1' })).toHaveText('tool1');
+    await expect(browser.locator('.u-reader-card [data-usage-tools-toggle]')).toHaveText('展开其余 2 项');
+    await browser.locator('.u-reader-card [data-usage-tools-toggle]').click();
+    await expect(browser.locator('.u-reader-card .u-tools-section .hw-sub-pill')).toHaveCount(10);
+    await expect(browser.locator('.u-reader-card [data-usage-tools-toggle]')).toHaveText('收起');
+    await browser.locator('.u-reader-card [data-usage-tools-toggle]').click();
+    await expect(browser.locator('.u-reader-card .u-tools-section .hw-sub-pill')).toHaveCount(8);
+    await browser.locator('.u-reader-card [data-usage-tools-toggle]').click();
+    await expect(browser.locator('.u-reader-card .u-tools-section .hw-sub-pill')).toHaveCount(10);
+    await browser.locator('[data-req-id="tools-empty"]').click();
+    await expect(browser.locator('.u-reader-card .u-tools-section')).toHaveCount(0);
+    await browser.locator('[data-req-id="tools-many"]').click();
+    await expect(browser.locator('.u-reader-card .u-tools-section .hw-sub-pill')).toHaveCount(8);
+    await expect(browser.locator('.u-reader-card [data-usage-tools-toggle]')).toHaveText('展开其余 2 项');
 
     const pricingCases: Array<['unpriced' | 'mixed' | 'zero', string, string, string[], boolean]> = [
       ['unpriced', '—', '未定价 · 1 个模型', ['—'], true],
