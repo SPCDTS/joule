@@ -598,12 +598,12 @@
     <div class="chap-head">
       <p class="eyebrow">03 / MEMORY SYSTEM</p>
       <h2 class="chap-title">记忆系统</h2>
-      <p class="chap-note">自我认知、主人画像、联系人图谱、分级记忆与收件箱统一沉淀在全局单例 MindDO；窗口首轮锚定核心基线，切换发言者时按身份补充对应联系人记忆，细节由 LLM 按需调用 mind_recall 检索，并在外部通道出口叠加独立语义隐私安检。</p>
+      <p class="chap-note">自我认知、主人画像、联系人图谱、分级记忆与收件箱统一沉淀在全局单例 MindDO；窗口首轮锚定核心基线并在活跃期冻结前缀，闲置 65 分钟或管理台保存时仅在尾部增量追加变更段，压缩后重锚首位，细节由 LLM 按需调用 mind_recall 检索，并在外部通道出口叠加独立语义隐私安检。</p>
     </div>
 
     <div class="deploy-stage">
       <div class="deploy-scroll">
-        <svg id="memory-svg" class="deploy-svg diag-svg" viewBox="0 0 1160 440" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Joule MindDO 信息墙分层召回、遗忘重算画像与活跃窗口差异注入示意图">
+        <svg id="memory-svg" class="deploy-svg diag-svg" viewBox="0 0 1160 440" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Joule MindDO 信息墙分层召回、遗忘重算画像、前缀冻结与尾部增量系统更新示意图">
           <defs>
             <!-- Subtle dot-grid canvas -->
             <pattern id="mem-v2-dotGrid" width="22" height="22" patternUnits="userSpaceOnUse">
@@ -618,12 +618,11 @@
             </mask>
 
             <!-- Upward distillation veil gradient -->
-            <linearGradient id="mem-v2-distillGrad" x1="540" y1="226" x2="540" y2="166" gradientUnits="userSpaceOnUse">
+            <linearGradient id="mem-v2-distillGrad" x1="536" y1="224" x2="536" y2="162" gradientUnits="userSpaceOnUse">
               <stop offset="0%" stop-color="var(--amber)" stop-opacity="0.18" />
               <stop offset="100%" stop-color="var(--accent)" stop-opacity="0.22" />
             </linearGradient>
 
-            <!-- Ambient emerald aura behind 4 KiB core dossier -->
             <radialGradient id="mem-v2-dossierAura" cx="50%" cy="50%" r="50%">
               <stop offset="0%" stop-color="var(--accent)" stop-opacity="0.16" />
               <stop offset="100%" stop-color="var(--accent)" stop-opacity="0" />
@@ -643,7 +642,7 @@
               <path d="M 0 1.2 L 9 5 L 0 8.8 z" fill="var(--muted)" />
             </marker>
             <clipPath id="mem-v2-avatarClip">
-              <circle cx="376" cy="60" r="11.5" />
+              <circle cx="372" cy="56" r="11.5" />
             </clipPath>
           </defs>
 
@@ -651,234 +650,231 @@
           <rect width="1160" height="440" fill="url(#mem-v2-dotGrid)" mask="url(#mem-v2-gridMask)" />
 
           <!-- Subtle Ambient Glow behind Hot Dossier -->
-          <ellipse cx="540" cy="104" rx="220" ry="78" fill="url(#mem-v2-dossierAura)" />
+          <ellipse cx="536" cy="100" rx="220" ry="78" fill="url(#mem-v2-dossierAura)" />
 
           <!-- ==================== CONNECTION WIRES (ZERO CROSSINGS) ==================== -->
           <!-- Left -> Center -->
-          <path d="M 234 78 H 344" stroke="var(--accent)" stroke-width="1.8" marker-end="url(#mem-v2-arr-emerald)" />
-          <text x="289" y="68" text-anchor="middle" class="t-edge" fill="var(--accent)">直接保存</text>
+          <path d="M 222 74 H 340" stroke="var(--accent)" stroke-width="1.8" marker-end="url(#mem-v2-arr-emerald)" />
+          <text x="281" y="64" text-anchor="middle" class="t-edge" fill="var(--accent)">直接保存</text>
           <circle class="loop-dot" r="3" fill="var(--accent)">
-            <animateMotion dur="2.1s" begin="-0.3s" repeatCount="indefinite" path="M 234 78 H 344" />
+            <animateMotion dur="2.1s" begin="-0.3s" repeatCount="indefinite" path="M 222 74 H 340" />
           </circle>
 
-          <path d="M 234 161 C 280 161, 280 263, 326 263" stroke="var(--accent)" stroke-width="1.8" fill="none" marker-end="url(#mem-v2-arr-emerald)" />
-          <text x="282" y="150" text-anchor="middle" class="t-edge" fill="var(--accent)">mind_remember</text>
+          <path d="M 222 159 C 276 159, 276 263, 322 263" stroke="var(--accent)" stroke-width="1.8" fill="none" marker-end="url(#mem-v2-arr-emerald)" />
+          <text x="282" y="148" text-anchor="middle" class="t-edge" fill="var(--accent)">mind_remember</text>
           <circle class="loop-dot" r="3" fill="var(--accent)">
-            <animateMotion dur="2.0s" begin="-0.9s" repeatCount="indefinite" path="M 234 161 C 280 161, 280 263, 326 263" />
+            <animateMotion dur="2.0s" begin="-0.9s" repeatCount="indefinite" path="M 222 159 C 276 159, 276 263, 322 263" />
           </circle>
 
-          <path d="M 234 336 C 276 336, 286 288, 326 288" stroke="var(--amber)" stroke-width="1.7" fill="none" stroke-dasharray="4 4" marker-end="url(#mem-v2-arr-amber)" />
-          <text x="268" y="308" text-anchor="middle" class="t-edge" fill="var(--amber)">抽取</text>
+          <path d="M 222 336 C 272 336, 276 288, 322 288" stroke="var(--amber)" stroke-width="1.7" fill="none" stroke-dasharray="4 4" marker-end="url(#mem-v2-arr-amber)" />
+          <text x="262" y="305" text-anchor="middle" class="t-edge" fill="var(--amber)">抽取</text>
           <circle class="loop-dot" r="3" fill="var(--amber)">
-            <animateMotion dur="2.7s" begin="-1.3s" repeatCount="indefinite" path="M 234 336 C 276 336, 286 288, 326 288" />
+            <animateMotion dur="2.7s" begin="-1.3s" repeatCount="indefinite" path="M 222 336 C 272 336, 276 288, 322 288" />
           </circle>
-          <rect x="242" y="346" width="76" height="24" rx="6" fill="var(--amber-soft)" stroke="var(--amber)" stroke-opacity="0.52" stroke-dasharray="3 2" stroke-width="1" />
-          <text x="280" y="362" text-anchor="middle" class="t-sans" style="font-size:12px;font-weight:600" fill="var(--amber)">常驻北京</text>
+          <rect x="236" y="346" width="76" height="24" rx="6" fill="var(--amber-soft)" stroke="var(--amber)" stroke-opacity="0.52" stroke-dasharray="3 2" stroke-width="1" />
+          <text x="274" y="362" text-anchor="middle" class="t-sans" style="font-size:12px;font-weight:600" fill="var(--amber)">常驻北京</text>
 
           <!-- Center -> Right -->
-          <!-- 1. Dossier -> Context Prefix Core -->
-          <path d="M 732 124 H 856" stroke="var(--accent)" stroke-width="2" marker-end="url(#mem-v2-arr-emerald)" />
-          <text x="794" y="113" text-anchor="middle" class="t-edge" fill="var(--accent)">首轮锚定</text>
+          <path d="M 728 109 H 852" stroke="var(--accent)" stroke-width="2" marker-end="url(#mem-v2-arr-emerald)" />
+          <text x="790" y="98" text-anchor="middle" class="t-edge" fill="var(--accent)">首轮 / 压缩锚定</text>
           <circle class="loop-dot" r="3.2" fill="var(--accent)">
-            <animateMotion dur="2.0s" begin="-0.4s" repeatCount="indefinite" path="M 732 124 H 856" />
+            <animateMotion dur="2.0s" begin="-0.4s" repeatCount="indefinite" path="M 728 109 H 852" />
           </circle>
 
-          <!-- 2. Delta Row -> Context Prefix Delta -->
-          <path d="M 750 276 C 776 276, 784 155, 856 155" stroke="var(--accent)" stroke-width="1.6" stroke-dasharray="5 3" marker-end="url(#mem-v2-arr-emerald)" />
-          <text x="805" y="146" text-anchor="middle" class="t-edge" fill="var(--accent)">近期新记忆增量</text>
-          <circle class="loop-dot" r="3" fill="var(--accent)">
-            <animateMotion dur="2.4s" begin="-1.1s" repeatCount="indefinite" path="M 750 276 C 776 276, 784 155, 856 155" />
+          <path d="M 728 146 C 768 146, 764 239, 792 239" stroke="var(--accent)" stroke-width="1.5" stroke-dasharray="5 3" fill="none" />
+          <path d="M 746 276 C 770 276, 772 239, 792 239" stroke="var(--accent)" stroke-width="1.5" stroke-dasharray="5 3" fill="none" />
+          <path d="M 792 239 H 852" stroke="var(--accent)" stroke-width="1.6" stroke-dasharray="5 3" marker-end="url(#mem-v2-arr-emerald)" />
+          <text x="816" y="226" text-anchor="middle" class="t-edge" fill="var(--accent)">增量追加</text>
+          <circle class="loop-dot" r="2.8" fill="var(--accent)">
+            <animateMotion dur="2.6s" begin="-0.5s" repeatCount="indefinite" path="M 728 146 C 768 146, 764 239, 792 239 H 852" />
+          </circle>
+          <circle class="loop-dot" r="2.8" fill="var(--accent)">
+            <animateMotion dur="2.2s" begin="-1.4s" repeatCount="indefinite" path="M 746 276 C 770 276, 772 239, 792 239 H 852" />
           </circle>
 
-          <!-- 3. Bidirectional mind_recall -->
-          <path d="M 754 324 C 798 324, 814 243, 856 243" stroke="var(--muted)" stroke-width="1.6" stroke-dasharray="3 4" marker-start="url(#mem-v2-arr-muted)" marker-end="url(#mem-v2-arr-muted)" />
-          <text x="802" y="278" text-anchor="middle" class="t-edge" fill="var(--muted)">mind_recall</text>
+          <path d="M 750 327 C 790 327, 808 307, 852 307" stroke="var(--muted)" stroke-width="1.6" stroke-dasharray="3 4" fill="none" marker-start="url(#mem-v2-arr-muted)" marker-end="url(#mem-v2-arr-muted)" />
+          <text x="801" y="298" text-anchor="middle" class="t-edge" fill="var(--muted)">mind_recall</text>
 
-          <!-- 4. Inbox -> Turn 3 Dynamic Update -->
-          <path d="M 750 352 C 798 352, 814 300, 856 300" stroke="var(--amber)" stroke-width="1.8" marker-end="url(#mem-v2-arr-amber)" />
-          <text x="802" y="352" text-anchor="middle" class="t-edge" fill="var(--amber)">变更差异冻结</text>
+          <path d="M 746 352 C 790 352, 808 366, 852 366" stroke="var(--amber)" stroke-width="1.8" fill="none" marker-end="url(#mem-v2-arr-amber)" />
+          <text x="800" y="384" text-anchor="middle" class="t-edge" fill="var(--amber)">差异冻结</text>
           <circle class="loop-dot" r="3" fill="var(--amber)">
-            <animateMotion dur="2.4s" begin="-0.7s" repeatCount="indefinite" path="M 750 352 C 798 352, 814 300, 856 300" />
+            <animateMotion dur="2.4s" begin="-0.7s" repeatCount="indefinite" path="M 746 352 C 790 352, 808 366, 852 366" />
           </circle>
 
           <!-- ==================== LEFT COLUMN: CONCRETE INPUT SILHOUETTES ==================== -->
           <!-- 1. Admin Console Pill -->
           <g>
-            <rect x="20" y="46" width="214" height="64" rx="32" fill="var(--panel)" stroke="var(--line-strong)" stroke-width="1" />
-            <circle cx="44" cy="70" r="5" fill="var(--accent)" />
-            <text x="58" y="75" class="t-title" fill="var(--ink)">管理台直接编辑</text>
-            <text x="44" y="96" class="t-mono" fill="var(--muted)">编辑画像 · 遗忘触发重建</text>
+            <rect x="18" y="42" width="204" height="64" rx="32" fill="var(--panel)" stroke="var(--line-strong)" stroke-width="1" />
+            <circle cx="40" cy="66" r="5" fill="var(--accent)" />
+            <text x="54" y="71" class="t-title" fill="var(--ink)">管理台直接编辑</text>
+            <text x="40" y="92" class="t-mono" fill="var(--muted)">编辑画像 · 遗忘触发重建</text>
           </g>
 
           <!-- 2. Explicit Chat Speech Bubble -->
           <g>
-            <path d="M 34 134 H 220 A 14 14 0 0 1 234 148 V 174 A 14 14 0 0 1 220 188 H 46 L 30 198 L 34 186 A 14 14 0 0 1 20 174 V 148 A 14 14 0 0 1 34 134 Z"
+            <path d="M 32 132 H 208 A 14 14 0 0 1 222 146 V 172 A 14 14 0 0 1 208 186 H 44 L 28 196 L 32 184 A 14 14 0 0 1 18 172 V 146 A 14 14 0 0 1 32 132 Z"
               fill="var(--panel)" stroke="var(--accent)" stroke-opacity="0.48" stroke-width="1.3" />
-            <g transform="translate(31, 152) scale(0.72)" fill="var(--accent)">
+            <g transform="translate(28, 150) scale(0.72)" fill="var(--accent)">
               <path d="M6.79544 3.03531C8.05204 1.23874 10.0126 0.042174 12.7493 0.0424805C15.486 0.042787 17.4464 1.23932 18.7029 3.03575C19.9429 4.80872 20.478 7.13344 20.478 9.40764C20.478 9.54481 20.4745 9.74203 20.4711 9.90466L20.4666 10.1056L21.4578 12.5837C21.7412 13.3235 22.0251 14.1027 22.2345 14.7765C22.7325 16.3766 22.9107 17.5377 22.9255 18.3241C22.9328 18.7145 22.9003 19.0333 22.8345 19.2751C22.8021 19.3938 22.755 19.5194 22.6821 19.6296C22.6205 19.7226 22.4702 19.9091 22.2032 19.9414C21.9344 19.9739 21.713 19.8452 21.6002 19.7698C21.4647 19.6792 21.3338 19.5593 21.2156 19.4377C20.9767 19.1921 20.7243 18.871 20.5007 18.5654C20.4885 18.5488 20.4764 18.5322 20.4644 18.5156C20.1949 19.4871 19.6651 20.4984 18.8593 21.3764C19.2446 21.535 19.6304 21.7284 19.9335 21.9535C20.2212 22.1677 20.4027 22.4274 20.466 22.7125C20.5274 22.9887 20.4666 23.2386 20.3639 23.4124C20.2655 23.5785 20.1164 23.6694 20.023 23.7166C19.9188 23.7693 19.8041 23.8071 19.6949 23.8358C19.4753 23.8936 19.2031 23.9339 18.9091 23.9631C18.3165 24.022 17.5559 24.0434 16.7725 24.0422C15.2449 24.0398 13.5672 23.951 12.7528 23.8643C11.9383 23.9513 10.2605 24.0401 8.73288 24.0424C7.94939 24.0436 7.18876 24.0222 6.59608 23.9632C6.30207 23.9339 6.02982 23.8936 5.81012 23.8358C5.70089 23.8071 5.58628 23.7693 5.48207 23.7167C5.38879 23.6696 5.24052 23.5795 5.14207 23.4142C5.03786 23.2397 4.97592 22.9888 5.03753 22.7117C5.10123 22.4252 5.28375 22.1659 5.57249 21.9527C5.8763 21.7289 6.26103 21.5357 6.64501 21.3773C5.8388 20.499 5.30885 19.4873 5.0393 18.5154C5.02719 18.532 5.01503 18.5487 5.00282 18.5654C4.77918 18.8711 4.52676 19.1921 4.2879 19.4377C4.16971 19.5593 4.03884 19.6791 3.90345 19.7697C3.79082 19.8451 3.56935 19.9739 3.30055 19.9414L3.29911 19.9412C3.03518 19.9085 2.88493 19.7259 2.82169 19.6312C2.74791 19.5207 2.7002 19.3947 2.66748 19.2756C2.60087 19.0332 2.5681 18.714 2.57516 18.3237C2.58938 17.5372 2.76718 16.3763 3.26333 14.777C3.47269 14.1032 3.75615 13.3238 4.04036 12.5834L4.0431 12.5763L5.03119 10.1062C5.02991 10.0515 5.02831 9.98107 5.02672 9.9042C5.02336 9.74129 5.01996 9.5443 5.01996 9.40764C5.01996 7.13342 5.55527 4.80842 6.79544 3.03531Z" />
             </g>
-            <text x="53" y="166" class="t-title" fill="var(--ink)">“记住我日常用 M4 Mac”</text>
+            <text x="49" y="164" class="t-title" fill="var(--ink)">“记住我日常用 M4 Mac”</text>
           </g>
 
           <!-- 3. Async Extraction Multi-Step Turn Card -->
           <g>
-            <rect x="20" y="220" width="214" height="182" rx="14" fill="var(--panel)" stroke="var(--amber)" stroke-opacity="0.58" stroke-width="1.3" />
+            <rect x="18" y="220" width="204" height="182" rx="14" fill="var(--panel)" stroke="var(--amber)" stroke-opacity="0.58" stroke-width="1.3" />
             <!-- Header strip -->
-            <circle cx="34" cy="236" r="3.5" fill="var(--amber)" />
-            <text x="44" y="241" class="t-title" style="font-size:12.5px" fill="var(--ink)">异步抽取</text>
-            <text x="220" y="241" text-anchor="end" class="t-mono" fill="var(--muted)">回合结算</text>
-            <line x1="32" y1="249" x2="222" y2="249" stroke="var(--line-strong)" stroke-opacity="0.55" stroke-width="1" />
+            <circle cx="32" cy="236" r="3.5" fill="var(--amber)" />
+            <text x="42" y="241" class="t-title" style="font-size:12.5px" fill="var(--ink)">异步抽取</text>
+            <text x="210" y="241" text-anchor="end" class="t-mono" fill="var(--muted)">回合结算</text>
+            <line x1="28" y1="249" x2="212" y2="249" stroke="var(--line-strong)" stroke-opacity="0.55" stroke-width="1" />
 
             <!-- Bubble 1: User asks weather -->
-            <rect x="30" y="257" width="194" height="28" rx="8" fill="var(--ink)" fill-opacity="0.045" stroke="var(--line-strong)" stroke-opacity="0.4" stroke-width="0.8" />
-            <text x="38" y="275" class="t-sans" fill="var(--ink)">我：明天天气怎么样？</text>
+            <rect x="28" y="257" width="184" height="28" rx="8" fill="var(--ink)" fill-opacity="0.045" stroke="var(--line-strong)" stroke-opacity="0.4" stroke-width="0.8" />
+            <text x="36" y="275" class="t-sans" fill="var(--ink)">我：明天天气怎么样？</text>
 
             <!-- Bubble 2: Joule asks location -->
-            <rect x="30" y="292" width="194" height="28" rx="8" fill="var(--accent-soft)" stroke="var(--accent)" stroke-opacity="0.35" stroke-width="0.8" />
-            <circle cx="40" cy="306" r="3" fill="var(--accent)" />
-            <text x="49" y="310" class="t-sans" fill="var(--ink)">Joule：你在哪个城市？</text>
+            <rect x="28" y="292" width="184" height="28" rx="8" fill="var(--accent-soft)" stroke="var(--accent)" stroke-opacity="0.35" stroke-width="0.8" />
+            <circle cx="38" cy="306" r="3" fill="var(--accent)" />
+            <text x="47" y="310" class="t-sans" fill="var(--ink)">Joule：你在哪个城市？</text>
 
             <!-- Bubble 3: User answers with amber highlight -->
-            <rect x="30" y="327" width="194" height="28" rx="8" fill="var(--ink)" fill-opacity="0.045" stroke="var(--line-strong)" stroke-opacity="0.4" stroke-width="0.8" />
-            <text x="38" y="345" class="t-sans" fill="var(--ink)">我：我在</text>
-            <rect x="90" y="332" width="34" height="18" rx="4" fill="var(--amber-soft)" stroke="var(--amber)" stroke-opacity="0.55" stroke-width="0.9" />
-            <text x="107" y="345" text-anchor="middle" class="t-sans" style="font-size:12px;font-weight:600" fill="var(--amber)">北京</text>
+            <rect x="28" y="327" width="184" height="28" rx="8" fill="var(--ink)" fill-opacity="0.045" stroke="var(--line-strong)" stroke-opacity="0.4" stroke-width="0.8" />
+            <text x="36" y="345" class="t-sans" fill="var(--ink)">我：我在</text>
+            <rect x="88" y="332" width="34" height="18" rx="4" fill="var(--amber-soft)" stroke="var(--amber)" stroke-opacity="0.55" stroke-width="0.9" />
+            <text x="105" y="345" text-anchor="middle" class="t-sans" style="font-size:12px;font-weight:600" fill="var(--amber)">北京</text>
 
             <!-- Bubble 4: Joule gives weather -->
-            <rect x="30" y="362" width="194" height="28" rx="8" fill="var(--accent-soft)" stroke="var(--accent)" stroke-opacity="0.35" stroke-width="0.8" />
-            <circle cx="40" cy="376" r="3" fill="var(--accent)" />
-            <text x="49" y="380" class="t-sans" fill="var(--ink)">Joule：北京明日晴 12°C</text>
+            <rect x="28" y="362" width="184" height="28" rx="8" fill="var(--accent-soft)" stroke="var(--accent)" stroke-opacity="0.35" stroke-width="0.8" />
+            <circle cx="38" cy="376" r="3" fill="var(--accent)" />
+            <text x="47" y="380" class="t-sans" fill="var(--ink)">Joule：北京明日晴 12°C</text>
           </g>
 
           <!-- ==================== CENTER: HOT DOSSIER ON TOP, COLD LEDGER ON BOTTOM ==================== -->
           <!-- Upward Distillation Funnel connecting Ledger -> Dossier -->
-          <path d="M 416 226 C 436 196, 456 184, 472 166 H 608 C 624 184, 644 196, 664 226 Z" fill="url(#mem-v2-distillGrad)" />
-          <path d="M 440 226 C 454 198, 468 186, 480 166" stroke="var(--amber)" stroke-opacity="0.45" stroke-width="1.2" stroke-dasharray="3 3" />
-          <path d="M 640 226 C 626 198, 612 186, 600 166" stroke="var(--accent)" stroke-opacity="0.45" stroke-width="1.2" stroke-dasharray="3 3" />
+          <path d="M 412 224 C 432 194, 452 180, 468 162 H 604 C 620 180, 640 194, 660 224 Z" fill="url(#mem-v2-distillGrad)" />
+          <path d="M 436 224 C 450 196, 464 182, 476 162" stroke="var(--amber)" stroke-opacity="0.45" stroke-width="1.2" stroke-dasharray="3 3" />
+          <path d="M 636 224 C 622 196, 608 182, 596 162" stroke="var(--accent)" stroke-opacity="0.45" stroke-width="1.2" stroke-dasharray="3 3" />
           <circle class="loop-dot" r="2.8" fill="var(--amber)">
-            <animateMotion dur="2.5s" begin="-0.2s" repeatCount="indefinite" path="M 455 224 C 470 198, 482 184, 496 166" />
+            <animateMotion dur="2.5s" begin="-0.2s" repeatCount="indefinite" path="M 451 222 C 466 196, 478 180, 492 162" />
           </circle>
           <circle class="loop-dot" r="2.8" fill="var(--accent)">
-            <animateMotion dur="2.3s" begin="-1.2s" repeatCount="indefinite" path="M 625 224 C 610 198, 598 184, 584 166" />
+            <animateMotion dur="2.3s" begin="-1.2s" repeatCount="indefinite" path="M 621 222 C 606 196, 594 180, 580 162" />
           </circle>
 
           <!-- Floating Funnel Pill -->
-          <rect x="414" y="185" width="252" height="24" rx="12" fill="var(--bg)" stroke="var(--line-strong)" stroke-width="1" />
-          <text x="540" y="201" text-anchor="middle" class="t-mono" fill="var(--amber)">语义互补合并 · 遗忘脱离旧画像重算</text>
+          <rect x="410" y="182" width="252" height="24" rx="12" fill="var(--bg)" stroke="var(--line-strong)" stroke-width="1" />
+          <text x="536" y="198" text-anchor="middle" class="t-mono" fill="var(--amber)">语义互补合并 · 遗忘脱离旧画像重算</text>
 
           <!-- Top Hero: Elevated Core Dossier Card -->
           <g filter="url(#mem-v2-elevShadow)">
-            <rect x="348" y="40" width="384" height="126" rx="12" fill="var(--panel)" stroke="var(--line-strong)" stroke-width="1.2" />
+            <rect x="344" y="36" width="384" height="126" rx="12" fill="var(--panel)" stroke="var(--line-strong)" stroke-width="1.2" />
           </g>
           <!-- Owner Avatar Silhouette -->
           <g>
-            <circle cx="376" cy="60" r="12" fill="var(--accent-soft)" stroke="var(--accent)" stroke-opacity="0.45" stroke-width="1" />
+            <circle cx="372" cy="56" r="12" fill="var(--accent-soft)" stroke="var(--accent)" stroke-opacity="0.45" stroke-width="1" />
             <g clip-path="url(#mem-v2-avatarClip)" fill="var(--accent)">
-              <circle cx="376" cy="56.2" r="3.6" />
-              <path d="M 366.5 71.5 C 367.5 65.5, 371.2 63, 376 63 C 380.8 63, 384.5 65.5, 385.5 71.5 Z" />
+              <circle cx="372" cy="52.2" r="3.6" />
+              <path d="M 362.5 67.5 C 363.5 61.5, 367.2 59, 372 59 C 376.8 59, 380.5 61.5, 381.5 67.5 Z" />
             </g>
           </g>
-          <text x="396" y="65" class="t-title" fill="var(--ink)">自我与主人画像 · MindDO</text>
-          <rect x="614" y="49" width="102" height="22" rx="11" fill="var(--accent-soft)" />
-          <text x="665" y="64" text-anchor="middle" class="t-mono" fill="var(--accent)">2500 字预算</text>
-          <line x1="364" y1="80" x2="716" y2="80" stroke="var(--line)" stroke-width="1" />
-          <text x="368" y="102" class="t-sans" fill="var(--ink)">他常驻北京，日常使用 M4 Mac，平时直接说事即可。</text>
-          <text x="368" y="124" class="t-sans" fill="var(--muted)">协作时希望先自行排查推进，汇报先给结论，不附多余链接；</text>
-          <text x="368" y="146" class="t-sans" fill="var(--muted)">常驻 System Prompt 锚定前缀，压缩或隔夜闲置后无感刷新。</text>
+          <text x="392" y="61" class="t-title" fill="var(--ink)">自我与主人画像 · MindDO</text>
+          <rect x="610" y="45" width="102" height="22" rx="11" fill="var(--accent-soft)" />
+          <text x="661" y="60" text-anchor="middle" class="t-mono" fill="var(--accent)">2500 字预算</text>
+          <line x1="360" y1="76" x2="712" y2="76" stroke="var(--line)" stroke-width="1" />
+          <text x="364" y="98" class="t-sans" fill="var(--ink)">他常驻北京，日常使用 M4 Mac，平时直接说事即可。</text>
+          <text x="364" y="120" class="t-sans" fill="var(--muted)">协作时希望先自行排查推进，汇报先给结论，不附多余链接；</text>
+          <text x="364" y="142" class="t-sans" fill="var(--muted)">首轮锚定前缀，变更或闲置 65m 尾部增量追加，压缩后重锚。</text>
 
           <!-- Bottom Ledger: MindDO SQLite Table -->
           <g>
-            <rect x="330" y="226" width="420" height="176" rx="10" fill="var(--panel)" stroke="var(--line)" stroke-width="1.1" />
+            <rect x="326" y="224" width="420" height="178" rx="10" fill="var(--panel)" stroke="var(--line)" stroke-width="1.1" />
             <!-- Table Header Strip -->
-            <path d="M 330 236 A 10 10 0 0 1 340 226 H 740 A 10 10 0 0 1 750 236 V 250 H 330 Z" fill="var(--surface)" />
-            <line x1="330" y1="250" x2="750" y2="250" stroke="var(--line)" stroke-width="1" />
-            <text x="346" y="242" class="t-mono" fill="var(--ink)">MindDO · memories &amp; inbox</text>
-            <text x="734" y="242" text-anchor="end" class="t-mono" fill="var(--faint)">三级可见 · 信息墙隔离</text>
+            <path d="M 326 234 A 10 10 0 0 1 336 224 H 736 A 10 10 0 0 1 746 234 V 248 H 326 Z" fill="var(--surface)" />
+            <line x1="326" y1="248" x2="746" y2="248" stroke="var(--line)" stroke-width="1" />
+            <text x="342" y="240" class="t-mono" fill="var(--ink)">MindDO · memories &amp; inbox</text>
+            <text x="730" y="240" text-anchor="end" class="t-mono" fill="var(--faint)">三级可见 · 信息墙隔离</text>
 
             <!-- Row 1: Explicit Owner Memory -->
-            <circle cx="348" cy="263" r="3.5" fill="var(--accent)" />
-            <text x="360" y="267" class="t-mono" fill="var(--accent)">owner</text>
-            <text x="442" y="267" class="t-sans" fill="var(--ink)">日常使用 M4 Mac</text>
-            <rect x="676" y="254" width="58" height="18" rx="5" fill="var(--accent-soft)" />
-            <text x="705" y="267" text-anchor="middle" class="t-mono" fill="var(--accent)">显式写入</text>
+            <circle cx="344" cy="263" r="3.5" fill="var(--accent)" />
+            <text x="356" y="267" class="t-mono" fill="var(--accent)">owner</text>
+            <text x="438" y="267" class="t-sans" fill="var(--ink)">日常使用 M4 Mac</text>
+            <rect x="672" y="254" width="58" height="18" rx="5" fill="var(--accent-soft)" />
+            <text x="701" y="267" text-anchor="middle" class="t-mono" fill="var(--accent)">显式写入</text>
 
             <!-- Row 2: Async Extracted Memory -->
-            <circle cx="348" cy="288" r="3.5" fill="var(--amber)" />
-            <text x="360" y="292" class="t-mono" fill="var(--amber)">owner</text>
-            <text x="442" y="292" class="t-sans" fill="var(--ink)">常驻北京</text>
-            <rect x="676" y="279" width="58" height="18" rx="5" fill="var(--amber-soft)" />
-            <text x="705" y="292" text-anchor="middle" class="t-mono" fill="var(--amber)">异步抽取</text>
+            <circle cx="344" cy="288" r="3.5" fill="var(--amber)" />
+            <text x="356" y="292" class="t-mono" fill="var(--amber)">owner</text>
+            <text x="438" y="292" class="t-sans" fill="var(--ink)">常驻北京</text>
+            <rect x="672" y="279" width="58" height="18" rx="5" fill="var(--amber-soft)" />
+            <text x="701" y="292" text-anchor="middle" class="t-mono" fill="var(--amber)">异步抽取</text>
 
             <!-- Tier Divider -->
-            <line x1="342" y1="307" x2="640" y2="307" stroke="var(--accent)" stroke-opacity="0.55" stroke-width="1.2" stroke-dasharray="3 3" />
-            <text x="734" y="311" text-anchor="end" class="t-mono" fill="var(--accent)">归属主体 · 真实有效期</text>
+            <line x1="338" y1="307" x2="636" y2="307" stroke="var(--accent)" stroke-opacity="0.55" stroke-width="1.2" stroke-dasharray="3 3" />
+            <text x="730" y="311" text-anchor="end" class="t-mono" fill="var(--accent)">归属主体 · 真实有效期</text>
 
             <!-- Row 3: Time-bounded Subject Memory -->
-            <circle cx="348" cy="327" r="3.5" fill="var(--muted)" />
-            <text x="360" y="331" class="t-mono" fill="var(--muted)">project</text>
-            <text x="442" y="331" class="t-sans" fill="var(--muted)">cs-agent · 本周停发周报</text>
-            <text x="734" y="331" text-anchor="end" class="t-mono" fill="var(--faint)">到期自动失效</text>
+            <circle cx="344" cy="327" r="3.5" fill="var(--muted)" />
+            <text x="356" y="331" class="t-mono" fill="var(--muted)">project</text>
+            <text x="438" y="331" class="t-sans" fill="var(--muted)">cs-agent · 本周停发周报</text>
+            <text x="730" y="331" text-anchor="end" class="t-mono" fill="var(--faint)">到期自动失效</text>
 
             <!-- Row 4: External Inbox -->
-            <circle cx="348" cy="352" r="3.5" fill="var(--amber)" />
-            <text x="360" y="356" class="t-mono" fill="var(--amber)">inbox</text>
-            <text x="442" y="356" class="t-sans" fill="var(--ink)">#1eb9dcab 外部转达核对账单</text>
-            <rect x="676" y="343" width="58" height="18" rx="5" fill="var(--amber-soft)" />
-            <text x="705" y="356" text-anchor="middle" class="t-mono" fill="var(--amber)">收件箱</text>
+            <circle cx="344" cy="352" r="3.5" fill="var(--amber)" />
+            <text x="356" y="356" class="t-mono" fill="var(--amber)">inbox</text>
+            <text x="438" y="356" class="t-sans" fill="var(--ink)">#1eb9dcab 外部转达核对账单</text>
+            <rect x="672" y="343" width="58" height="18" rx="5" fill="var(--amber-soft)" />
+            <text x="701" y="356" text-anchor="middle" class="t-mono" fill="var(--amber)">收件箱</text>
 
             <!-- Row 5: Manual Tombstone vs Superseded -->
-            <text x="344" y="385" class="t-mono" fill="var(--danger)">×</text>
-            <text x="360" y="383" class="t-mono" fill="var(--danger)">owner</text>
-            <text x="442" y="383" class="t-sans" fill="var(--faint)">误抽条目</text>
-            <line x1="440" y1="379" x2="498" y2="379" stroke="var(--danger)" stroke-opacity="0.7" stroke-width="1.3" />
-            <rect x="628" y="370" width="106" height="18" rx="5" fill="var(--danger-soft)" />
-            <text x="681" y="383" text-anchor="middle" class="t-mono" fill="var(--danger)">手动墓碑 · 禁重抽</text>
+            <text x="340" y="385" class="t-mono" fill="var(--danger)">×</text>
+            <text x="356" y="383" class="t-mono" fill="var(--danger)">owner</text>
+            <text x="438" y="383" class="t-sans" fill="var(--faint)">误抽条目</text>
+            <line x1="436" y1="379" x2="494" y2="379" stroke="var(--danger)" stroke-opacity="0.7" stroke-width="1.3" />
+            <rect x="624" y="370" width="106" height="18" rx="5" fill="var(--danger-soft)" />
+            <text x="677" y="383" text-anchor="middle" class="t-mono" fill="var(--danger)">手动墓碑 · 禁重抽</text>
           </g>
 
           <!-- ==================== RIGHT COLUMN: LLM CONTEXT WINDOW MEMORY-MAP ==================== -->
           <g filter="url(#mem-v2-elevShadow)">
-            <rect x="862" y="40" width="274" height="362" rx="12" fill="var(--panel)" stroke="var(--line-strong)" stroke-width="1.1" />
+            <rect x="858" y="36" width="282" height="366" rx="12" fill="var(--panel)" stroke="var(--line-strong)" stroke-width="1.1" />
           </g>
           <!-- Header -->
-          <text x="880" y="66" class="t-title" fill="var(--ink)">活跃上下文窗口</text>
-          <text x="1118" y="66" text-anchor="end" class="t-mono" fill="var(--faint)">差异冻结</text>
-          <line x1="876" y1="78" x2="1122" y2="78" stroke="var(--line)" stroke-width="1" />
+          <text x="874" y="60" class="t-title" fill="var(--ink)">活跃上下文窗口</text>
+          <text x="1126" y="60" text-anchor="end" class="t-mono" fill="var(--faint)">增量保缓存</text>
+          <line x1="872" y1="70" x2="1126" y2="70" stroke="var(--line)" stroke-width="1" />
 
-          <!-- Top Emerald Band: System Prompt Anchor -->
-          <rect x="876" y="88" width="208" height="88" rx="8" fill="var(--accent-soft)" stroke="var(--accent)" stroke-opacity="0.35" stroke-width="1" />
-          <text x="888" y="106" class="t-mono" fill="var(--accent)">System Prompt · 窗口锚定</text>
-          <rect x="888" y="114" width="184" height="22" rx="4" fill="var(--panel)" />
-          <text x="896" y="129" class="t-sans" fill="var(--ink)">自我设定 + 主人画像</text>
-          <rect x="888" y="142" width="184" height="26" rx="4" fill="var(--panel)" stroke="var(--accent)" stroke-opacity="0.45" stroke-dasharray="3 2" />
-          <text x="896" y="159" class="t-mono" fill="var(--accent)">+ 近期未合入有效新记忆</text>
+          <rect x="872" y="78" width="214" height="62" rx="8" fill="var(--accent-soft)" stroke="var(--accent)" stroke-opacity="0.35" stroke-width="1" />
+          <text x="884" y="96" class="t-mono" fill="var(--accent)">System Prompt · 窗口锚定</text>
+          <rect x="882" y="104" width="194" height="26" rx="5" fill="var(--panel)" />
+          <text x="890" y="121" class="t-sans" fill="var(--ink)">自我设定 + 主人画像（冻结）</text>
+          <line x1="1094" y1="78" x2="1094" y2="140" stroke="var(--accent)" stroke-width="2.5" stroke-linecap="round" />
+          <text x="1117" y="113" text-anchor="middle" class="t-mono" fill="var(--accent)">SYS</text>
 
-          <!-- Ruler Ticks on Right Margin -->
-          <line x1="1092" y1="88" x2="1092" y2="176" stroke="var(--accent)" stroke-width="2.5" stroke-linecap="round" />
-          <text x="1126" y="136" text-anchor="end" class="t-mono" fill="var(--accent)">SYS</text>
+          <text x="876" y="162" class="t-mono" fill="var(--faint)">Turn 1~2 · 活跃期前缀冻结</text>
+          <rect x="872" y="169" width="214" height="24" rx="6" fill="var(--surface)" stroke="var(--line)" stroke-width="1" />
+          <text x="882" y="185" class="t-sans" style="font-size:11.5px" fill="var(--muted)">mind_remember 只写库，不改前缀</text>
+          <line x1="1094" y1="150" x2="1094" y2="193" stroke="var(--line-strong)" stroke-width="2" stroke-linecap="round" />
+          <text x="1117" y="176" text-anchor="middle" class="t-mono" style="font-size:11px" fill="var(--faint)">T1–2</text>
 
-          <!-- Turn 2 Band: Unchanged Omitted + On-demand Search -->
-          <text x="880" y="200" class="t-mono" fill="var(--faint)">Turn 1~2 · 回合零重复，按需检索</text>
-          <rect x="880" y="208" width="176" height="5" rx="2.5" fill="var(--line)" />
-          <rect x="880" y="218" width="132" height="5" rx="2.5" fill="var(--line)" />
-          <rect x="876" y="229" width="208" height="28" rx="7" fill="var(--surface)" stroke="var(--line-strong)" stroke-dasharray="3 3" />
-          <text x="888" y="247" class="t-mono" fill="var(--muted)">mind_recall 查联系人与历史</text>
-          <line x1="1092" y1="186" x2="1092" y2="258" stroke="var(--line-strong)" stroke-width="2" stroke-linecap="round" />
-          <text x="1126" y="226" text-anchor="end" class="t-mono" fill="var(--faint)">T2</text>
+          <rect x="872" y="202" width="214" height="74" rx="8" fill="var(--accent-soft)" stroke="var(--accent)" stroke-opacity="0.58" stroke-dasharray="4 3" stroke-width="1.2" />
+          <text x="884" y="220" class="t-mono" fill="var(--accent)">Turn 3 · 尾部增量 system</text>
+          <text x="884" y="239" class="t-sans" fill="var(--ink)">闲置 65m / 保存 → 仅追加变更段</text>
+          <text x="884" y="260" class="t-mono" style="font-size:11px" fill="var(--accent)">+ 未合入新记忆 · 命中旧前缀缓存</text>
+          <line x1="1094" y1="202" x2="1094" y2="276" stroke="var(--accent)" stroke-width="2.5" stroke-dasharray="4 3" stroke-linecap="round" />
+          <text x="1117" y="243" text-anchor="middle" class="t-mono" fill="var(--accent)">T3</text>
 
-          <!-- Turn 3 Band: Differential Inbox / State Change -->
-          <rect x="876" y="266" width="208" height="68" rx="8" fill="var(--amber-soft)" stroke="var(--amber)" stroke-opacity="0.45" stroke-width="1" />
-          <text x="888" y="284" class="t-mono" fill="var(--amber)">Turn 3 · 外部转达差异追加</text>
-          <text x="888" y="304" class="t-sans" fill="var(--ink)">未读收件箱：#1eb9dcab 核对账单</text>
-          <rect x="888" y="316" width="144" height="6" rx="3" fill="var(--amber)" fill-opacity="0.28" />
-          <line x1="1092" y1="266" x2="1092" y2="334" stroke="var(--amber)" stroke-width="2.5" stroke-linecap="round" />
-          <text x="1126" y="304" text-anchor="end" class="t-mono" fill="var(--amber)">T3</text>
+          <rect x="872" y="284" width="214" height="46" rx="7" fill="var(--surface)" stroke="var(--line-strong)" stroke-dasharray="3 3" />
+          <text x="884" y="302" class="t-mono" fill="var(--muted)">Turn 4 · 按需检索与换人补充</text>
+          <text x="884" y="320" class="t-sans" style="font-size:11.5px" fill="var(--muted)">mind_recall 查历史与联系人记忆</text>
+          <line x1="1094" y1="284" x2="1094" y2="330" stroke="var(--line-strong)" stroke-width="2" stroke-linecap="round" />
+          <text x="1117" y="311" text-anchor="middle" class="t-mono" fill="var(--faint)">T4</text>
 
-          <!-- Turn 4 Band: New Turn Appended & Compaction Re-anchor -->
-          <rect x="876" y="342" width="208" height="50" rx="8" fill="var(--surface)" stroke="var(--line-strong)" stroke-width="1" />
-          <text x="888" y="361" class="t-mono" fill="var(--ink)">Turn 4 · 压缩或闲置 65m 重锚</text>
-          <text x="888" y="380" class="t-sans" fill="var(--muted)">外部回合仅注发言者记忆，全程保缓存</text>
-          <line x1="1092" y1="342" x2="1092" y2="392" stroke="var(--line-strong)" stroke-width="2" stroke-linecap="round" />
-          <text x="1126" y="371" text-anchor="end" class="t-mono" fill="var(--faint)">T4</text>
+          <rect x="872" y="338" width="214" height="56" rx="8" fill="var(--amber-soft)" stroke="var(--amber)" stroke-opacity="0.45" stroke-width="1" />
+          <text x="884" y="356" class="t-mono" fill="var(--amber)">Turn 5 · 外部转达差异追加</text>
+          <text x="884" y="376" class="t-sans" fill="var(--ink)">未读收件箱：#1eb9dcab 核对账单</text>
+          <line x1="1094" y1="338" x2="1094" y2="394" stroke="var(--amber)" stroke-width="2.5" stroke-linecap="round" />
+          <text x="1117" y="370" text-anchor="middle" class="t-mono" fill="var(--amber)">T5</text>
         </svg>
       </div>
     </div>
