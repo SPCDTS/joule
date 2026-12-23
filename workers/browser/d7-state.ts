@@ -677,6 +677,7 @@ export interface D7State {
     snapshotOpen: boolean;
     snapshotViewMode: TraceViewMode;
     snapshotLimit: number;
+    expandedToolsReqId: string | null;
     reqTab: string;
     bars: UsageBucketBar[];
     totalIn: number;
@@ -1086,6 +1087,7 @@ export function createInitialState(): D7State {
       snapshotOpen: false,
       snapshotViewMode: "styled",
       snapshotLimit: 40,
+      expandedToolsReqId: null,
       reqTab: "snapshot",
       bars: [],
       totalIn: 0,
