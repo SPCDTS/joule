@@ -10,7 +10,7 @@ import { DEFAULT_TOOL_POLICY, isCapabilityEnabled, type ToolPolicyConfig } from 
 import { createSubagentCapabilityHost, installDelegatedCapabilities } from "../mcp/delegated";
 import { Type } from "typebox";
 import { formatBeijingTime } from "../memory/types";
-import { ModelAlarm, compactAndSwitchModel, loadProviderCatalogs, modelChange, openModels, planSwitchCompaction, remoteCredentials, sameSelection, usesDynamicCatalog, type ProviderCatalogs } from "../models";
+import { ModelAlarm, compactAndSwitchModel, loadProviderCatalogs, modelChange, openModels, remoteCredentials, sameSelection, shouldSwitchCompact, usesDynamicCatalog, type ProviderCatalogs } from "../models";
 import { appendTurnContext, PI_SAFETY_RULE, WEB_RULE } from "../prompt";
 import { withTraceInput } from "../requests/capture";
 import { notifyAdmin } from "../requests/live-hub";
@@ -229,7 +229,7 @@ export class SubagentDO extends DurableObject<Env> {
     while (this.steerDirty) {
       this.steerDirty = false; const meta = await this.meta(); if (!meta || meta.status !== "running") return;
       const runtime = existing ?? (this.runtime ? await this.runtime.catch(() => undefined) : undefined);
-      if (!runtime || runtime.switchCompactKeepTokens !== undefined || !sameSelection(meta.model, runtime.selection) || !await this.database.get("SELECT 1 FROM inbox WHERE status='running' LIMIT 1") || !(await runtime.harness.snapshot(LiveDoc, runtime.root.id, context))?.run) return;
+      if (!runtime || runtime.switchCompacting || !sameSelection(meta.model, runtime.selection) || !await this.database.get("SELECT 1 FROM inbox WHERE status='running' LIMIT 1") || !(await runtime.harness.snapshot(LiveDoc, runtime.root.id, context))?.run) return;
       for (const row of await this.database.all<InboxRow>("SELECT * FROM inbox WHERE status='queued' AND when_busy='steer' ORDER BY received_at,rowid")) {
         const latest = await this.meta(); if (!latest || latest.status !== "running" || !sameSelection(latest.model, runtime.selection)) return;
         await withTraceInput(row.request_id, () => runtime.root.submit({ type: "input", content: subagentInputContent(row), requestId: row.request_id, whenBusy: "steer" }, context));
@@ -250,9 +250,9 @@ export class SubagentDO extends DurableObject<Env> {
   }
   private async switchModel(runtime: SharedHarness, next: ModelSelection, meta: SubagentMeta) {
     if (usesDynamicCatalog(next.provider)) await this.refreshCatalogs(); else if (usesDynamicCatalog(runtime.selection.provider)) await this.refreshCatalogs().catch(() => {});
-    const plan = runtime.selection.provider === next.provider && runtime.selection.id === next.id ? undefined : planSwitchCompaction(await runtime.root.context(context));
-    if (!plan) { await runtime.root.configure(modelChange(next), context); runtime.selection = next; return; }
-    await compactAndSwitchModel(runtime, () => runtime.models, next, plan.keepRecentTokens, {
+    const needsCompact = !(runtime.selection.provider === next.provider && runtime.selection.id === next.id) && shouldSwitchCompact(await runtime.root.context(context));
+    if (!needsCompact) { await runtime.root.configure(modelChange(next), context); runtime.selection = next; return; }
+    await compactAndSwitchModel(runtime, () => runtime.models, next, {
       onPrimaryFailed: (_f, _t, error) => { if (error !== undefined) logDiag(this.env, this.ctx, { level: "warn", event: "subagent_switch_compact_failed", thread: meta.parent, actor: meta.id, error }); },
       onFallbackFailed: error => { logDiag(this.env, this.ctx, { level: "warn", event: "subagent_switch_fallback_compact_failed", thread: meta.parent, actor: meta.id, error }); },
     });
@@ -325,7 +325,7 @@ export class SubagentDO extends DurableObject<Env> {
     let prewarmDispatched = false;
     const shared = await openAgentHarness({
       env: this.env, ctx: this.ctx, storage: this.ctx.storage, thread: meta.parent, actor: meta.id, purpose: "subagent",
-      models: openModels(this.env, remoteCredentials(() => this.env.REGISTRY.getByName("main")), this.modelAlarm.fetch, () => this.catalogs), selection: meta.model, switchCompactKeepTokens: () => runtimeRef?.switchCompactKeepTokens,
+      models: openModels(this.env, remoteCredentials(() => this.env.REGISTRY.getByName("main")), this.modelAlarm.fetch, () => this.catalogs), selection: meta.model, switchCompacting: () => Boolean(runtimeRef?.switchCompacting),
       searchEnabled: () => isCapabilityEnabled(this.toolPolicy, domain, "web_search"),
       resolveTrace: async (harness, api, callContext) => {
         const live = await api.snapshot(LiveDoc, api.conversationId, callContext), first = live?.run?.inputs[0], last = live?.run?.inputs.at(-1);

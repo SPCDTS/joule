@@ -89,12 +89,12 @@ const TerminateRoundTask = defineTask<Record<string, never>, { phase: "run" }, A
   },
 });
 export const REPLY_GUARD_PROMPT = "系统提示：你刚才直接输出的文字用户看不到，且本轮尚未调用 sendIM 发送任何内容。若需要将上述内容回复给用户，请立即调用 sendIM 发送；若本轮确实无需对外回复，请直接结束且不要输出正文。";
-export type SharedHarness = { harness: Harness; root: Conversation; registry: Registry; models: MutableModels; selection: ModelSelection; switchCompactKeepTokens?: number; flushTelemetry(): Promise<void>; clearTraceBinding(expectedTurnId?: string): void };
+export type SharedHarness = { harness: Harness; root: Conversation; registry: Registry; models: MutableModels; selection: ModelSelection; switchCompacting?: boolean; flushTelemetry(): Promise<void>; clearTraceBinding(expectedTurnId?: string): void };
 export type Runtime = SharedHarness & { profile: ToolProfile; mcp: ThreadMcp; recovered: boolean };
 
 export async function openAgentHarness(opts: {
   env: Env; ctx: DurableObjectState; storage: DurableObjectStorage; thread: string; actor: string; purpose: "conversation" | "subagent";
-  models: MutableModels; selection: ModelSelection; switchCompactKeepTokens: () => number | undefined;
+  models: MutableModels; selection: ModelSelection; switchCompacting: () => boolean;
   resolveTrace: (harness: Harness, api: Pick<HookApi, "snapshot" | "conversationId">, callContext: Context) => Promise<RequestBinding | undefined>;
   installBeforeTrace?: (registry: Registry, getHarness: () => Harness) => void;
   installAfterTrace: (registry: Registry, getHarness: () => Harness, models: MutableModels) => void | Promise<void>;
@@ -126,7 +126,7 @@ export async function openAgentHarness(opts: {
   opts.installBeforeTrace?.(registry, () => harnessRef); registry.install(trace.extension); await opts.installAfterTrace(registry, () => harnessRef, models);
   const harness = await Harness.open(storage, {
     models, registry, env: target => opts.executionEnv(target, () => harnessRef), ...(opts.onWake ? { onWake: opts.onWake } : {}),
-    settings: () => { const keep = opts.switchCompactKeepTokens(); return { stream: { transport: "sse" }, steeringMode: "all", ...(keep !== undefined ? { compaction: { keepRecentTokens: keep }, retry: { enabled: false } } : {}) }; },
+    settings: () => ({ stream: { transport: "sse" }, steeringMode: "all", ...(opts.switchCompacting() ? { retry: { enabled: false } } : {}) }),
   }, context);
   harnessRef = harness;
   const root = await harness.root(context, { agent: modelChange(opts.selection) }), persisted = selectionFromAgent(await root.agent(context), opts.selection);
@@ -183,7 +183,7 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
     searchEnabled: () => host.searchAllowed(),
     compactionModel: async () => (await host.loadSettings(true)).backgroundModel,
     onCompactionStart: host.onCompactionStart,
-    switchCompactKeepTokens: () => runtimeRef?.switchCompactKeepTokens, onWake: wake => host.ctx.waitUntil(host.runtimeWake(wake)),
+    switchCompacting: () => Boolean(runtimeRef?.switchCompacting), onWake: wake => host.ctx.waitUntil(host.runtimeWake(wake)),
     resolveTrace: async (harness, api, c) => {
       const input = await host.currentInput(harness, api, api.conversationId, c);
       return input?.turn_id ? { turnId: input.turn_id, runInputId: (await host.currentRunInputId(harness, api, api.conversationId, c)) ?? input.message_id, inputId: input.message_id, generation: input.session_generation } : undefined;

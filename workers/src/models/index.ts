@@ -13,10 +13,9 @@ export { ModelAlarm, withAlarmWaitObserver } from "./alarm";
 export { MODEL_CREDENTIALS_SCHEMA, SqlCredentialStore, remoteCredentials, type CredentialLease } from "./credentials";
 export { agentSearchOption, hostedSearchSteps } from "./hosted-search";
 export {
-  boundCompactionResult, clampCompactionContext, compactAndSwitchModel, COMPACTION_MAX_CHARS, COMPACTION_MAX_OUTPUT_TOKENS,
-  COMPACTION_REASONING_MAX_OUTPUT_TOKENS, COMPACTION_SUMMARY_MAX_TOKENS, DEFAULT_SWITCH_COMPACT_TIMEOUT_MS,
-  estimateTextTokens, isModelCallable, modelChange, planSwitchCompaction, prepareCompactionRequest,
-  PRIOR_SUMMARY_COMPACTION_BUDGET_TOKENS, selectCompactionModel, selectionFromAgent,
+  clampCompactionContext, compactAndSwitchModel, DEFAULT_SWITCH_COMPACT_TIMEOUT_MS,
+  estimateTextTokens, isModelCallable, modelChange, prepareCompactionRequest,
+  selectCompactionModel, selectionFromAgent, shouldSwitchCompact,
   type SwitchCompactHooks, type SwitchCompactOptions, type SwitchCompactRuntime,
 } from "./switch-compact";
 

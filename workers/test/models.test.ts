@@ -285,7 +285,7 @@ describe("models, OAuth, providers, compaction and model_manage", () => {
       root: { compact: async () => { throw new Error("compact_failed"); }, configure: async () => { events.push("configure"); } } as unknown as models.SwitchCompactRuntime["root"],
       selection: { provider: "deepseek", id: "deepseek-chat" },
       clearTraceBinding: () => {},
-    }, () => ({ getModel: () => ({ id: "stub" }) as never, checkAuth: async () => ({ ok: true }) as never }), { provider: "google", id: "gemini-4-hydrogen" }, 2_000, {
+    }, () => ({ getModel: () => ({ id: "stub" }) as never, checkAuth: async () => ({ ok: true }) as never }), { provider: "google", id: "gemini-4-hydrogen" }, {
       onPrimaryFailed: async () => { await Promise.resolve(); events.push("primary_failed"); },
       onFallbackFailed: async () => { await Promise.resolve(); events.push("fallback_failed"); },
     });
@@ -311,7 +311,9 @@ describe("models, OAuth, providers, compaction and model_manage", () => {
     expect((await env.SUBAGENT.getByName(subagentName("owner", cid)).status())?.meta.model).toEqual({ provider: "faux", id: "pro" });
     expect(outputs.parent.some(o => o.includes("只有 owner 权限的非子任务交互回合"))).toBe(true);
 
-    // Live ThreadDO syncModel cross-provider switch compaction
+    expect(await owner.submit({ ...input(2, "积累上下文一", 10000001), text: "积累上下文一 " + "文".repeat(45_000) })).toEqual({ status: "done" });
+    expect(await owner.submit({ ...input(3, "积累上下文二", 10000001), text: "积累上下文二 " + "文".repeat(45_000) })).toEqual({ status: "done" });
+
     openSpy.mockRestore();
     await Promise.all([evictDurableObject(registry()), evictDurableObject(owner)]);
     await store().modify("google", async () => ({ type: "api_key", key: "synthetic-gemini" }));
@@ -323,7 +325,7 @@ describe("models, OAuth, providers, compaction and model_manage", () => {
     vi.spyOn(spec, "create").mockImplementation(opts => ({ ...origCreate(opts), stream: fauxG.provider.stream, streamSimple: fauxG.provider.streamSimple }));
     const rev = (await adminJson<ModelView>("GET", "/admin/model")).revision;
     expect((await admin("PUT", "/admin/model", { model: { provider: "google", id: gMod.id }, subagentModel: null, expectedRevision: rev })).status).toBe(200);
-    expect(await owner.submit(input(2, "触发切模型压缩", 10000001))).toEqual({ status: "done" });
+    expect(await owner.submit(input(4, "触发切模型压缩", 10000001))).toEqual({ status: "done" });
     await expect.poll(() => runInDurableObject(owner, async i => (await i.events({ kind: "session_compact", limit: 5 })).events.length), { timeout: 6_000 }).toBeGreaterThanOrEqual(1);
   });
 
@@ -351,7 +353,7 @@ describe("models, OAuth, providers, compaction and model_manage", () => {
       } as unknown as models.SwitchCompactRuntime["root"],
       selection: { provider: "openai-codex", id: "gpt-6-astra" },
       clearTraceBinding: () => {},
-    }, () => ({ getModel: () => ({ id: "stub" }) as never, checkAuth: async () => ({ ok: true }) as never }), { provider: "google", id: "gemini-4-carbon" }, 2_000, {
+    }, () => ({ getModel: () => ({ id: "stub" }) as never, checkAuth: async () => ({ ok: true }) as never }), { provider: "google", id: "gemini-4-carbon" }, {
       onPrimaryFailed: async (_f, _t, err) => { events.push(err instanceof Error ? err.message : "failed"); },
     }, { timeoutMs: 25 });
     expect(compactCalls).toBe(1);
@@ -398,19 +400,17 @@ describe("models, OAuth, providers, compaction and model_manage", () => {
     expect(await owner.submit(input(1, "先聊一轮 " + "B".repeat(38_000), 10000001))).toEqual({ status: "done" });
     expect(await owner.submit(input(2, "再聊一轮 " + "C".repeat(38_000), 10000001))).toEqual({ status: "done" });
 
-    // Trigger manual compaction on Codex Astra: must use reasoning.effort='low', no max_output_tokens, and bound saved summary
     const compactStart = await owner.compactSession("owner");
     expect(compactStart).toMatchObject({ status: "started" });
     await expect.poll(async () => (await owner.sessionHistory("owner")).entries.some(e => e.kind === "pi.compaction"), { timeout: 6_000 }).toBe(true);
     const compactReq = codexBodies.find(b => JSON.stringify(b.input).includes("context summarization assistant"));
     expect(compactReq).toBeDefined();
-    expect(compactReq).toMatchObject({ reasoning: { effort: "low" }, text: { verbosity: "low" } });
+    expect(compactReq).toMatchObject({ reasoning: { effort: "high" }, text: { verbosity: "low" } });
     expect("max_output_tokens" in compactReq!).toBe(false);
     const savedSummary = await runInDurableObject(owner, (_i, s) =>
       s.storage.sql.exec<{ record: string }>("SELECT record FROM pi_entries WHERE record LIKE '%pi.compaction%' ORDER BY id DESC LIMIT 1").one().record,
     );
-    expect(savedSummary.length).toBeLessThanOrEqual(models.COMPACTION_MAX_CHARS + 500);
-    expect(savedSummary).toContain("summary truncated at compaction budget");
+    expect(savedSummary).not.toContain("summary truncated at compaction budget");
 
     // Set backgroundModel -> google and trigger another manual compaction after one more turn
     const rev1 = (await adminJson<ModelView>("GET", "/admin/model")).revision;
@@ -428,14 +428,14 @@ describe("models, OAuth, providers, compaction and model_manage", () => {
       { timeout: 6_000 },
     ).toContainEqual(expect.objectContaining({ provider: "google", status: "done" }));
 
-    // Unset backgroundModel, hang Codex, inject fast switch timeout, switch to google, and verify queued turn finishes cleanly
+    expect(await owner.submit({ ...input(5, "继续追加上下文", 10000001), text: "继续追加上下文 " + "G".repeat(45_000) })).toEqual({ status: "done" });
     const rev2 = (await adminJson<ModelView>("GET", "/admin/model")).revision;
     expect((await admin("PUT", "/admin/model", { model: { provider: "google", id: gMod.id }, backgroundModel: null, expectedRevision: rev2 })).status).toBe(200);
     await runInDurableObject(owner, inst => {
       (inst as unknown as { switchCompactTimeoutMs: number }).switchCompactTimeoutMs = 60;
     });
     hangCodex = true;
-    expect(await owner.submit(input(5, "切模型后不能卡死", 10000001))).toEqual({ status: "done" });
+    expect(await owner.submit(input(6, "切模型后不能卡死", 10000001))).toEqual({ status: "done" });
     expect(abortedFetches).toBeGreaterThanOrEqual(1);
     const switchEvents = await runInDurableObject(owner, async i => (await i.events({ kind: "session_compact", limit: 10 })).events);
     expect(switchEvents.some(e => (e.detail as { reason?: string }).reason === "model_switch")).toBe(false);
