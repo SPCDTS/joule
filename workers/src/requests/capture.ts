@@ -8,7 +8,7 @@ import { defineExtension, GenerationTask, hook, ToolTask, type HookApi, type Too
 import type { Env } from "../env";
 import { withAlarmWaitObserver } from "../models/alarm";
 import { agentSearchOption, hostedSearchSteps } from "../models/hosted-search";
-import { boundCompactionResult, prepareCompactionRequest, selectCompactionModel } from "../models/switch-compact";
+import { prepareCompactionRequest, selectCompactionModel } from "../models/switch-compact";
 import type { ModelSelection } from "../settings";
 import { logDiag } from "../shared/diagnostics";
 import { isRecord } from "../shared/guards";
@@ -256,13 +256,12 @@ export function captureModels(
     const { context: preparedContext, options: rawPreparedOptions } = prepareCompactionRequest(target, c, o);
     const { apiKey: _crossProviderKey, ...restOptions } = rawPreparedOptions;
     const preparedOptions = target.provider !== m.provider ? restOptions : rawPreparedOptions;
-    const result = await observe(
+    return observe(
       target,
       preparedContext,
       (n, r) => base.streamSimple(target, preparedContext, { ...preparedOptions, ...events(n, r, preparedOptions) }),
       "compaction",
     ).result();
-    return boundCompactionResult(result);
   };
   const overrides = { stream, streamSimple, complete, completeSimple };
   return new Proxy(base, { get(target, key) { if (Object.hasOwn(overrides, key)) return Reflect.get(overrides, key); const v = Reflect.get(target, key, target); return typeof v === "function" ? v.bind(target) : v; } });

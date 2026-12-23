@@ -18,7 +18,7 @@ import { MCP_POLICY_SCHEMA } from "./mcp/policy";
 import { MCP_CATALOG_SCHEMA } from "./mcp/schema";
 import { MediaRepository, gcMediaTickets } from "./media/repository";
 import { EXTRACT_ALARM_DELAY_MS, EXTRACT_SCHEMA, MemoryExtractor, directComplete, type ExtractComplete } from "./memory/extractor";
-import { DEFAULT_SWITCH_COMPACT_TIMEOUT_MS, ModelAlarm, compactAndSwitchModel, hydrateCatalogs, isModelCallable, modelChange, openModels, planSwitchCompaction, remoteCredentials, sameSelection, type ProviderCatalogs } from "./models";
+import { DEFAULT_SWITCH_COMPACT_TIMEOUT_MS, ModelAlarm, compactAndSwitchModel, hydrateCatalogs, isModelCallable, modelChange, openModels, remoteCredentials, sameSelection, shouldSwitchCompact, type ProviderCatalogs } from "./models";
 import { inboundKey, ownerIds, scopeOf, type InboundInput, type Target, type TurnKind } from "./policy";
 import { captureModels, withTraceInput } from "./requests/capture";
 import { notifyAdmin } from "./requests/live-hub";
@@ -370,10 +370,10 @@ export class ThreadDO extends DurableObject<Env> {
     if (sameSelection(selection, runtime.selection)) return; if (this.switchCompacting) return "deferred";
     const [live, inbox] = await Promise.all([runtime.harness.snapshot(LiveDoc, runtime.root.id, context), runtime.harness.snapshot(InboxDoc, runtime.root.id, context)]);
     if (live?.run || live?.compactions?.length) return "deferred";
-    const plan = inbox?.items.length || (runtime.selection.provider === selection.provider && runtime.selection.id === selection.id) ? undefined : planSwitchCompaction(await runtime.root.context(context));
-    if (!plan) { await runtime.root.configure(modelChange(selection), context); runtime.selection = selection; return; }
+    const needsCompact = !(inbox?.items.length || (runtime.selection.provider === selection.provider && runtime.selection.id === selection.id)) && shouldSwitchCompact(await runtime.root.context(context));
+    if (!needsCompact) { await runtime.root.configure(modelChange(selection), context); runtime.selection = selection; return; }
     const ns = await this.namespace().catch(() => "");
-    const job = Promise.resolve().then(() => compactAndSwitchModel(runtime, () => this.models(), selection, plan.keepRecentTokens, {
+    const job = Promise.resolve().then(() => compactAndSwitchModel(runtime, () => this.models(), selection, {
       onPrimaryCompacted: async (taskId, from) => { await this.audit("session_compact", { taskId, status: "terminal", reason: "model_switch", model: `${from.provider}/${from.id}` }); },
       onPrimaryFailed: async (from, to, error) => { logDiag(this.env, this.ctx, { level: "warn", event: "model_switch_compact_failed", thread: ns || undefined, ...(error !== undefined ? { error } : {}), detail: { from: `${from.provider}/${from.id}`, to: `${to.provider}/${to.id}` } }); },
       onFallbackCompacted: async (taskId, to) => { await this.audit("session_compact", { taskId, status: "terminal", reason: "model_switch_fallback", model: `${to.provider}/${to.id}` }); },

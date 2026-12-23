@@ -6,15 +6,9 @@ import { googleProvider } from "@earendil-works/pi-ai/providers/google";
 import { describe, expect, it } from "vitest";
 import { codexModel } from "../src/models/providers/codex";
 import {
-  boundCompactionResult,
-  COMPACTION_MAX_CHARS,
-  COMPACTION_MAX_OUTPUT_TOKENS,
-  COMPACTION_REASONING_MAX_OUTPUT_TOKENS,
-  COMPACTION_SUMMARY_MAX_TOKENS,
-  estimateTextTokens,
   prepareCompactionRequest,
-  PRIOR_SUMMARY_COMPACTION_BUDGET_TOKENS,
   selectCompactionModel,
+  shouldSwitchCompact,
 } from "../src/models";
 import { buildRruleFromPreset, formatRelativeTime, formatRruleZh, formatScheduleRuleZh, formatUtcToBeijingInput, parseBeijingInputToUtc, parseRruleToPreset } from "../browser/ops-format";
 import { buildPairingPayload } from "../src/cua/pairing";
@@ -760,46 +754,38 @@ describe("compaction request normalization & summary caps", () => {
       ],
     };
 
-    // Codex Astra: supportsMaxOutputTokens=false, drops inherited high -> minimal (mapped to low), shrinks huge <summary> even below 272k window
     const codexPrep = prepareCompactionRequest(astra, rawCtx, { maxTokens: 13_107, reasoning: "high" });
-    expect(codexPrep.options.reasoning).toBe("minimal");
+    expect(codexPrep.options.reasoning).toBe("high");
     expect(codexPrep.options.maxTokens).toBe(13_107);
     const codexSys = codexPrep.context.messages[0]!.content as string;
     const codexText = (codexPrep.context.messages[1]!.content as { text: string }[])[0]!.text;
     expect(codexSys).toContain("Conciseness requirement:");
+    expect(codexSys).toContain("5,000 characters");
     expect(codexText).toContain("retain ONLY active goals");
     expect(codexText).toContain("[User]: 最新问题请保持");
-    expect(codexText).toContain("earlier summary truncated");
-    const priorMatch = /<summary>\n([\s\S]*?)\n<\/summary>/.exec(codexText);
-    expect(priorMatch).not.toBeNull();
-    expect(estimateTextTokens(priorMatch![0])).toBeLessThanOrEqual(PRIOR_SUMMARY_COMPACTION_BUDGET_TOKENS);
+    expect(codexText).not.toContain("earlier summary truncated");
 
-    // DeepSeek Flash: disables reasoning (undefined) and caps maxTokens <= 4096
     const dsPrep = prepareCompactionRequest(deepseekFlash, rawCtx, { maxTokens: 13_107, reasoning: "high" });
-    expect(dsPrep.options.reasoning).toBeUndefined();
-    expect(dsPrep.options.maxTokens).toBe(COMPACTION_MAX_OUTPUT_TOKENS);
+    expect(dsPrep.options.reasoning).toBe("high");
+    expect(dsPrep.options.maxTokens).toBe(13_107);
 
-    // Gemini 4 Neon: clamps reasoning to low (minimum supported) and caps maxTokens <= 6144
     const g4Prep = prepareCompactionRequest(gemini4, rawCtx, { maxTokens: 13_107, reasoning: "high" });
-    expect(g4Prep.options.reasoning).toBe("low");
-    expect(g4Prep.options.maxTokens).toBe(COMPACTION_REASONING_MAX_OUTPUT_TOKENS);
+    expect(g4Prep.options.reasoning).toBe("high");
+    expect(g4Prep.options.maxTokens).toBe(13_107);
 
-    // boundCompactionResult bounds runaway outputs cleanly while preserving normal/error responses
-    const bloated = Array.from({ length: 300 }, (_, i) => `- Section line ${i}: ${"x".repeat(160)}`).join("\n");
-    const bounded = boundCompactionResult({
-      role: "assistant",
-      content: [{ type: "text", text: bloated }],
-      api: "openai-codex-responses",
-      provider: "openai-codex",
-      model: "gpt-6.3-astra",
-      usage: { input: 100, output: 15_000, cacheRead: 0, cacheWrite: 0, totalTokens: 15_100, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
-      stopReason: "stop",
-      timestamp: 3,
-    });
-    const outSummary = bounded.content[0]!.type === "text" ? bounded.content[0]!.text : "";
-    expect(outSummary.length).toBeLessThanOrEqual(COMPACTION_MAX_CHARS);
-    expect(estimateTextTokens(outSummary)).toBeLessThanOrEqual(COMPACTION_SUMMARY_MAX_TOKENS);
-    expect(outSummary).toContain("summary truncated at compaction budget");
+    const overflowPrep = prepareCompactionRequest({ ...astra, contextWindow: 28_000 }, rawCtx, { maxTokens: 13_107, reasoning: "high" });
+    const overflowText = (overflowPrep.context.messages[1]!.content as { text: string }[])[0]!.text;
+    expect(overflowText).toContain("earlier conversation history omitted");
+    expect(overflowText).toContain("[User]: 最新问题请保持");
+
+    const makeView = (chars: number) => {
+      const earlier = { role: "user" as const, content: "earlier", timestamp: 0 };
+      const user = { role: "user" as const, content: "a".repeat(chars), timestamp: 1 };
+      const assistant = { role: "assistant" as const, content: [{ type: "text" as const, text: "b".repeat(chars) }], api: "openai-codex-responses" as const, provider: "openai-codex", model: "gpt-6.3-astra", usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, stopReason: "stop" as const, timestamp: 2 };
+      return { head: undefined, entries: [], contributions: [[earlier], [user], [assistant]], messages: [earlier, user, assistant] };
+    };
+    expect(shouldSwitchCompact(makeView(20_000))).toBe(false);
+    expect(shouldSwitchCompact(makeView(45_000))).toBe(true);
 
     // selectCompactionModel chooses valid callable backgroundModel and falls back otherwise
     expect((await selectCompactionModel(registryModels, astra, { provider: "deepseek", id: "deepseek-flash" }, rawCtx)).id).toBe("deepseek-flash");

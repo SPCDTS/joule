@@ -1466,7 +1466,9 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
       });
 
       const t = thread("owner");
-      await t.submitWeb("owner", crypto.randomUUID(), "积累上下文 " + "文".repeat(2_800));
+      await t.submitWeb("owner", crypto.randomUUID(), "积累上下文 " + "文".repeat(45_000));
+      await expect.poll(async () => (await threadView("owner").chatView("owner")).active, { timeout: 6_000 }).toBe(0);
+      await t.submitWeb("owner", crypto.randomUUID(), "积累上下文 " + "文".repeat(45_000));
       await expect.poll(async () => (await threadView("owner").chatView("owner")).active, { timeout: 6_000 }).toBe(0);
 
       // Verify active pi.compaction task row makes chatView report compacting=true without open()
