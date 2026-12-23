@@ -42,7 +42,7 @@ import { nativeSandboxClient } from "./native";
 import { ObjectFiles, persistentFileKey, temporaryFileRef } from "./object-files";
 import { layerfsMountProbeEnabled, layerfsTimingEnabled, type ColdStart, type LayerfsWarmSummary } from "./startup";
 import { isWorkspaceRunContended, MountTimingTracker, workspaceQueueWaitMs, type WorkspaceRunTiming, type WorkspaceTimingSummary } from "./timing";
-import { isRetainedClose, isRetainedDetach, sandboxIssueDiagDetail, WorkspaceManager, type RuntimeResetOptions, type ScratchStatus, type WorkspaceCancelInput, type WorkspaceOperation, type WorkspaceOperationResult, type WorkspacePrewarmOutcome, type WorkspaceQueueMeta, type WorkspaceRunResult } from "./workspace";
+import { isRetainedClose, isRetainedCommit, isRetainedDetach, sandboxIssueDiagDetail, WorkspaceManager, type RuntimeResetOptions, type ScratchStatus, type WorkspaceCancelInput, type WorkspaceOperation, type WorkspaceOperationResult, type WorkspacePrewarmOutcome, type WorkspaceQueueMeta, type WorkspaceRunResult } from "./workspace";
 
 export type SandboxRunWithTimingResult =
   | { outcome: { status: "committed"; result: WorkspaceOperationResult }; timing: WorkspaceRunTiming }
@@ -261,6 +261,7 @@ function mergeCancelSummaries(items: WorkspaceCancelSummary[]): WorkspaceCancelS
 export class SandboxDO extends DurableObject<Env> {
   static readonly IDLE_MS = SANDBOX_BASE_IDLE_MS;
   private static readonly BUSY_ALARM_DEFER_MS = 5_000;
+  private static readonly MAX_IDLE_STOP_FAILURES = 7;
   private static readonly MIN_IDLE_TIMEOUT_MS = 1_000;
   private static readonly MAX_IDLE_TIMEOUT_MS = 21_600_000;
   private ready = false;
@@ -288,6 +289,7 @@ export class SandboxDO extends DurableObject<Env> {
   private lastRealActivityAt = 0;
   private idleSweepInFlight: Promise<IdleSweep> | null = null;
   private idleStopFailures = 0;
+  private idleStopExhausted = false;
   private idleStopBackoffUntil: number | null = null;
   private alarmEarlySuppressedTarget: number | null = null;
   private lastEarlyAlarm: { target: number; observedAt: number } | null = null;
@@ -1029,6 +1031,7 @@ export class SandboxDO extends DurableObject<Env> {
   private resetIdleStopBackoff(): void {
     this.idleStopFailures = 0;
     this.idleStopBackoffUntil = null;
+    this.idleStopExhausted = false;
   }
   private async deferIdleStop(): Promise<IdleSweep> {
     const state = await this.readLifecycleState();
@@ -1036,8 +1039,18 @@ export class SandboxDO extends DurableObject<Env> {
     const now = Date.now();
     if (deadline !== null && deadline <= now) {
       this.idleStopFailures++;
-      this.idleStopBackoffUntil = now + Math.min(300_000, 30_000 * 2 ** (this.idleStopFailures - 1));
-      await this.reconcileAlarm().catch(() => {});
+      if (this.idleStopFailures >= SandboxDO.MAX_IDLE_STOP_FAILURES) {
+        this.idleStopExhausted = true;
+        this.idleStopBackoffUntil = null;
+        logDiag(this.env, this.ctx, {
+          level: "error", subsystem: "sandbox", actor: this.alertScope(), event: "sandbox_idle_stop_exhausted", code: "idle_stop_exhausted",
+          detail: { failures: this.idleStopFailures, hasUnknownOp: this.workspace.hasUnknownOp() },
+        });
+        await this.reconcileAlarm().catch(() => {});
+      } else {
+        this.idleStopBackoffUntil = now + Math.min(300_000, 30_000 * 2 ** (this.idleStopFailures - 1));
+        await this.reconcileAlarm().catch(() => {});
+      }
     }
     return { expired: false, settled: false, failed: true };
   }
@@ -1049,6 +1062,7 @@ export class SandboxDO extends DurableObject<Env> {
     return this.daemonCredsExpiresAt === null ? null : this.daemonCredsExpiresAt - 60_000;
   }
   private effectiveIdleDeadline(state: SandboxLifecycleState, containerRunning: boolean): number | null {
+    if (this.idleStopExhausted) return null;
     if (!containerRunning) return null;
     const epDeadline = episodeIdleDeadline(state.episode);
     const touchDeadline = this.lastRealActivityAt > 0 ? this.lastRealActivityAt + SandboxDO.IDLE_MS : null;
@@ -3103,6 +3117,14 @@ export class SandboxDO extends DurableObject<Env> {
       onSuccess();
       return false;
     } catch (error) {
+      if (!duringSetup && this.activeOps === 0 && opts.discard === true && isRetainedCommit(error)) {
+        onSuccess();
+        logDiag(this.env, this.ctx, {
+          level: "warn", subsystem: "sandbox", actor: this.alertScope(), event: "workspace_commit_custody_recovered", code: "commit_retained",
+          detail: { label, command: "workspace unmount", ...sandboxIssueDiagDetail(error), discard: true },
+        });
+        return true;
+      }
       if (!duringSetup && this.activeOps === 0 && opts.discard === true && isRetainedClose(error)) {
         onSuccess();
         logDiag(this.env, this.ctx, {
