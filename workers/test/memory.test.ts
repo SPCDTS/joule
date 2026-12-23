@@ -9,6 +9,7 @@ import type { Env } from "../src/env";
 import { runConsolidate, semanticConsolidateMemories, synthesizeMindProfile } from "../src/maintenance/consolidate";
 import { ExtractTimeout, isMemoryExtractPrompt, MEMORY_EXTRACT_PROMPT, MemoryExtractor, directComplete } from "../src/memory/extractor";
 import type { MindDO } from "../src/mind/do";
+import { DEFAULT_SELF_PERSONA } from "../src/mind/types";
 import { isOutboundPrivacyGuardPrompt } from "../src/mind/privacy-guard";
 import * as models from "../src/models";
 import { MIND_SYSTEM_ACTIVE_AT_KEY, MIND_SYSTEM_IDLE_REFRESH_MS } from "../src/thread/runtime";
@@ -272,12 +273,21 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
     });
 
     const auth = { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" };
+    const mind = env.MIND.getByName("main");
+    expect(await mind.getSelf()).toEqual({ id: "self", persona: DEFAULT_SELF_PERSONA, updatedAt: 0 });
+    expect((await mind.systemPromptSnapshot()).self).toEqual({ id: "self", persona: DEFAULT_SELF_PERSONA, updatedAt: 0 });
+    const initialOv = await (await worker.fetch(new Request("https://test/admin/mind/overview", { headers: auth }), { ...env, ADMIN_TOKEN: TOKEN })).json<{ self: { persona: string; updatedAt: number } }>();
+    expect(initialOv.self).toMatchObject({ persona: DEFAULT_SELF_PERSONA, updatedAt: 0 });
+
+    expect((await worker.fetch(new Request("https://test/admin/mind/self", { method: "PUT", headers: auth, body: JSON.stringify({ persona: "" }) }), { ...env, ADMIN_TOKEN: TOKEN })).status).toBe(200);
+    expect((await mind.getSelf()).persona).toBe("");
+
     expect((await worker.fetch(new Request("https://test/admin/mind/self", { method: "PUT", headers: auth, body: JSON.stringify({ persona: "字".repeat(3201) }) }), { ...env, ADMIN_TOKEN: TOKEN })).status).toBe(400);
     expect((await worker.fetch(new Request("https://test/admin/mind/owner", { method: "PUT", headers: auth, body: JSON.stringify({ summary: "字".repeat(2501) }) }), { ...env, ADMIN_TOKEN: TOKEN })).status).toBe(400);
     await worker.fetch(new Request("https://test/admin/mind/self", { method: "PUT", headers: auth, body: JSON.stringify({ persona: "我是 Joule，独立个人助手。" }) }), { ...env, ADMIN_TOKEN: TOKEN });
     await worker.fetch(new Request("https://test/admin/mind/owner", { method: "PUT", headers: auth, body: JSON.stringify({ summary: "主人画像：工程师" }) }), { ...env, ADMIN_TOKEN: TOKEN });
+    expect((await mind.getSelf()).persona).toBe("我是 Joule，独立个人助手。");
 
-    const mind = env.MIND.getByName("main");
     await mind.remember({ domain: "owner", visibility: "owner_private", trust: "owner_direct", text: "偏好深色模式", sourceThread: "owner", author: "owner" });
     await runInDurableObject(mind, async (_i, state) => {
       await state.storage.setAlarm(Date.now() + 60_000);

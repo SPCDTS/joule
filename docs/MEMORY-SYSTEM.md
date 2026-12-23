@@ -5,7 +5,7 @@ Joule 采用全局单例 `MindDO` 作为唯一长期记忆与认知事实源。�
 ## 1. 统一大脑 MindDO 与存储检索
 
 - **数据结构**：`MindDO`（`workers/src/mind/`）维护以下核心表：
-  - `self_identity`：Joule 统一自我设定（含人格定位、风格与边界，上限 `3,200` 字），全通道共用同一份自我认知。
+  - `self_identity`：Joule 统一自我设定（含人格定位、风格与边界，上限 `3,200` 字），全通道共用同一份自我认知。未自定义时默认回落到代码内置的 `DEFAULT_SELF_PERSONA`；已有自定义记录或显式保存为空时按库内原值生效，不覆盖既有数据。
   - `owner_profile`：夜间合成的主人画像摘要（上限 `2,500` 字，UTF-8 `4 KiB`），仅保留协作角色、技术关注与工作习惯，排除具体住址、财务金额与私人账号细节。
   - `people` 与 `person_identities`：跨 QQ、邮箱、GitHub 与 Web 的联系人档案及多通道身份绑定，支持新增、修改、解绑通道标识、合并重复档案与删除清理。
   - `memories`：按归属域 `domain`（`self`、`owner`、`person`、`world`、`project`）、可选归属主体 `subject`（如 `DNF`、`cs-agent`、`待办`，NFKC 规整上限 60 字）、三级可见性 `visibility`、关联联系人 `subject_person_id` 与真实时间有效期 `valid_from` / `valid_until`（毫秒时间戳，纯日期截止按北京时间当日 `23:59:59.999` 闭区间解析）存储，并通过 `forgotten_reason` 区分手动遗忘墓碑（`manual`）、演进替代（`superseded`）、语义合并（`merged`）、去重归档（`duplicate`）与过期归档（`expired`）。无明确提醒时间的主人待办直接记为 `domain="owner"`、`subject="待办"` 的普通记忆；需要按时间提醒或定时执行的事项统一走 `ScheduleDO`（支持一次性 `at` 与周期规则）。

@@ -3,7 +3,8 @@ import { normalizeMemoryKey } from "../src/mind/canonical";
 import { buildOutboundPrivacyPrompt, checkExternalOutboundPrivacy, findVerbatimPrivateLeak, splitDraftChunks } from "../src/mind/privacy-guard";
 import { buildProjection, renderSystemOwner, renderSystemSelf, SYSTEM_OWNER_SCOPE_HEADER } from "../src/mind/projection";
 import { buildSemanticConsolidationPlan, parseSemanticReply, validateSemanticActions } from "../src/mind/semantic";
-import type { MindMemoryRecord } from "../src/mind/types";
+import { DEFAULT_SELF_PERSONA, MIND_SELF_PERSONA_MAX, type MindMemoryRecord } from "../src/mind/types";
+import { containsSecret } from "../src/shared/redact";
 import { formatValidityDate, formatValidityWindow, parseValidityTimeMs } from "../src/memory/types";
 import { formatValidityInput } from "../browser/types";
 import { rankMindCandidates, segmentQueryTokens } from "../src/memory/search";
@@ -419,6 +420,10 @@ describe("non-keyword standing projection, speaker-switch turn diffing, and outb
     };
 
     expect(renderSystemSelf(self)).toBe(longPersona);
+    expect(DEFAULT_SELF_PERSONA.length).toBeGreaterThan(0);
+    expect(DEFAULT_SELF_PERSONA.length).toBeLessThanOrEqual(MIND_SELF_PERSONA_MAX);
+    expect(containsSecret(DEFAULT_SELF_PERSONA)).toBe(false);
+    expect(renderSystemSelf({ id: "self", persona: DEFAULT_SELF_PERSONA, updatedAt: 0 })).toBe(DEFAULT_SELF_PERSONA);
     const sysOwner = renderSystemOwner(owner, memories, now);
     expect(sysOwner).toContain(longOwnerSummary);
     expect(sysOwner).toContain("[project·cs-agent · 有效至 2027-01-31] 今日新记：生产数据库主节点迁往新加坡");
