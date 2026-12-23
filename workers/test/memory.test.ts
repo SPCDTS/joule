@@ -1462,4 +1462,43 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
     expect(recallEvents.events.length).toBeGreaterThanOrEqual(1);
     expect(guardEvents.events.some(e => e.detail.result === "blocked")).toBe(true);
   });
+
+  it("wakes owner via deliverAutonomous for external_action relay and auto-acks inbox only on delivery", async () => {
+    const mind = env.MIND.getByName("main");
+    const delivered: Array<{ text: string; target: unknown }> = [];
+    vi.spyOn(BridgeDO.prototype, "deliver").mockImplementation(async intent => {
+      delivered.push({ text: intent.text, target: intent.target });
+      return { id: intent.id, createdAt: Date.now(), updatedAt: Date.now(), payloadHash: "h", state: "sent", messageId: `m-${delivered.length}` };
+    });
+
+    const seen = scriptedModel([
+      { name: "external_action", args: { action: "relay", summary: "Bob 提醒今晚 8 点开会" } },
+      { name: "sendIM", args: { text: "已转达", final: true } },
+      { name: "sendIM", args: { text: "收到来自 Bob 的转达：今晚 8 点开会", final: true } },
+    ]);
+    expect(await owner().submit(input(201, "帮我转告主人今晚 8 点开会", 10000003))).toEqual({ status: "done" });
+    await expect.poll(async () => {
+      const items = await mind.listInbox();
+      return items.find(i => i.summary === "Bob 提醒今晚 8 点开会")?.status;
+    }, { timeout: 8_000 }).toBe("acked");
+    expect(await mind.listInbox("unread")).toEqual([]);
+    expect(seen.requests.some(r => r.user.includes("外部收件箱通知") && r.user.includes("Bob 提醒今晚 8 点开会") && r.user.includes("不可信通道"))).toBe(true);
+    expect(delivered.some(d => d.text.includes("收到来自 Bob 的转达：今晚 8 点开会"))).toBe(true);
+    await expect.poll(async () => runInDurableObject(owner(), (_i, s) =>
+      s.storage.sql.exec<{ status: string }>("SELECT status FROM inbound WHERE message_id LIKE 'external-inbox:%' ORDER BY rowid DESC LIMIT 1").toArray()[0]?.status,
+    ), { timeout: 6_000 }).toBe("done");
+
+    await evictDurableObject(owner());
+    const silentSeen = scriptedModel([
+      { name: "external_action", args: { action: "relay", summary: "Bob 第二条待转达消息" } },
+      { name: "sendIM", args: { text: "好的", final: true } },
+    ]);
+    expect(await owner().submit(input(202, "再转告主人一件事", 10000003))).toEqual({ status: "done" });
+    await expect.poll(() => silentSeen.requests.some(r => r.user.includes("Bob 第二条待转达消息")), { timeout: 8_000 }).toBe(true);
+    await expect.poll(async () => runInDurableObject(owner(), (_i, s) =>
+      s.storage.sql.exec<{ status: string }>("SELECT status FROM inbound WHERE message_id LIKE 'external-inbox:%' ORDER BY rowid DESC LIMIT 1").toArray()[0]?.status,
+    ), { timeout: 6_000 }).toBe("done");
+    const unread = await mind.listInbox("unread");
+    expect(unread.some(i => i.summary === "Bob 第二条待转达消息")).toBe(true);
+  });
 });
