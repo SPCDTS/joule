@@ -9,7 +9,7 @@ import type { LayerfsQuotaLedger } from "../src/sandbox/layerfs-quota-ledger";
 import { nativeSandboxClient, type NativeContainer, type NativeFiles } from "../src/sandbox/native";
 import { ObjectFiles, cleanupTemporaryObjects, persistentFileKey, temporaryFileRef } from "../src/sandbox/object-files";
 import { SandboxDO, createWorkspaceAdminApi } from "../src/sandbox/do";
-import { isRetainedClose, WorkspaceManager } from "../src/sandbox/workspace";
+import { isRetainedClose, isRetainedCommit, WorkspaceManager } from "../src/sandbox/workspace";
 import { resetDiagRateLimiterForTest } from "../src/shared/diagnostics";
 import { sha256Hex } from "../src/shared/hash";
 import { defaultSandboxId, SANDBOX_RESOURCE_LIMIT } from "../src/sandbox/resources";
@@ -4835,6 +4835,163 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
         level: "warn", stage: "unmount", event: "workspace_close_custody_recovered", code: "close_retained", detail: { ...failure, discard: true },
       });
     });
+  });
+
+  it("matches retained Commit custody only for admission failures", () => {
+    const failure = {
+      command: "workspace unmount", cliCode: "Unknown", cliPhase: "admission", errorClass: "cli_internal",
+      detail: "original Commit custody retained; cleanup deferred",
+    };
+    const matches = (patch: object, code: "workspace_conflict" | "persistence_failed" | "operation_unknown" = "workspace_conflict") =>
+      isRetainedCommit(new SandboxError(code, { ...failure, ...patch }));
+    for (const code of ["workspace_conflict", "persistence_failed", "operation_unknown"] as const) {
+      for (const stillMounted of [true, false, undefined]) expect(matches({ stillMounted }, code)).toBe(true);
+    }
+    for (const patch of [
+      { cliCode: "Failed" }, { cliPhase: "publish" }, { cliPhase: undefined }, { signal: "SIGTERM" },
+      { conflict: {} }, { holders: [{ machine: "host" }] }, { command: "workspace mount" }, { errorClass: "timeout" },
+      { detail: "original Commit custody retained; dirty" }, { detail: "original Commit custody retained; busy" },
+      { detail: "other custody retained" },
+    ]) expect(matches(patch)).toBe(false);
+  });
+
+  it("recovers retained Commit custody only for explicit discard destruction and halts idle-stop retries at cap", async () => {
+    resetDiagRateLimiterForTest();
+    await runInDurableObject(fixtureSandbox(), async (inst, state) => {
+      const host = inst as unknown as {
+        env: object; client: object; workspace: WorkspaceManager; activeOps: number;
+        destroyRuntime(reason: string, label: string, options: object): Promise<boolean>;
+        getOrCreateSubMountEntry(record: object): { client: object; workspace: WorkspaceManager };
+      };
+      Object.assign(host.env, { LAYERFS_STORE: { fetch: async () => Response.json({}) }, LAYERFS_STORE_TOKEN: "tok", LAYERFS_SIGNING_KEY: "key" });
+      await inst.setStorageMode("layerfs");
+      const container = { running: true, destroy: vi.fn(async () => { container.running = false; }) };
+      Object.defineProperty(state, "container", { configurable: true, value: container });
+      const failure = {
+        command: "workspace unmount", cliCode: "Unknown", cliPhase: "admission", errorClass: "cli_internal",
+        stillMounted: true, detail: "original Commit custody retained",
+      };
+      const retained = { unmounted: false, ...failure };
+      const unmount = vi.fn(async () => retained);
+      const onDiag = vi.fn();
+      Object.assign(host.client, { layerfsUnmount: unmount });
+      Object.assign((host.workspace as unknown as { deps: object }).deps, { onDiag });
+
+      await expect(host.workspace.unmountOnly(true)).rejects.toThrow("workspace_conflict");
+      await expect(inst.purge({ discard: false })).rejects.toThrow("workspace_conflict");
+      unmount.mockImplementationOnce(async () => { host.activeOps = 1; return retained; });
+      await expect(inst.purge({ discard: true })).rejects.toThrow("workspace_conflict");
+      host.activeOps = 0;
+      await expect(host.destroyRuntime("explicit_stop", "setup", { duringSetup: true })).rejects.toThrow("workspace_conflict");
+      expect(container.destroy).not.toHaveBeenCalled();
+      expect(onDiag).not.toHaveBeenCalledWith(expect.objectContaining({ event: "workspace_commit_custody_recovered" }));
+
+      host.workspace.markHydrated(Date.now() + 600_000);
+      await expect(inst.resetRuntime()).resolves.toMatchObject({ reset: true });
+      expect(container.destroy).toHaveBeenCalledTimes(1);
+      expect(host.workspace.isHydratedReady()).toBe(false);
+      expect(onDiag).toHaveBeenCalledWith(expect.objectContaining({
+        level: "warn", stage: "unmount", event: "workspace_commit_custody_recovered", code: "commit_retained",
+      }));
+
+      container.running = true;
+      container.destroy.mockClear();
+      onDiag.mockClear();
+      host.workspace.markHydrated(Date.now() + 600_000);
+      await expect(inst.resetLayerfs()).resolves.toMatchObject({ reset: true });
+      expect(container.destroy).toHaveBeenCalledTimes(1);
+      expect(host.workspace.isHydratedReady()).toBe(false);
+      expect(onDiag).toHaveBeenCalledWith(expect.objectContaining({ event: "workspace_commit_custody_recovered", code: "commit_retained" }));
+
+      container.running = true;
+      container.destroy.mockClear();
+      onDiag.mockClear();
+      unmount.mockClear();
+      const sub = host.getOrCreateSubMountEntry({
+        mountKey: "sub", mountName: "ws_sub", mountPath: "/workspaces/m/sub", project: "workspace", branch: "sa-sub",
+        forkFrom: "work", readOnly: true, createdAt: Date.now(),
+      });
+      Object.assign(sub.client, { layerfsUnmount: unmount });
+      host.workspace.markHydrated(Date.now() + 600_000);
+      sub.workspace.markHydrated(Date.now() + 600_000);
+      await expect(inst.purge({ discard: false })).rejects.toThrow("workspace_conflict");
+      expect(container.destroy).not.toHaveBeenCalled();
+      unmount.mockClear();
+      expect(await inst.purge({ discard: true })).toMatchObject({ reset: true });
+      expect(unmount).toHaveBeenCalledTimes(2);
+      expect(container.destroy).toHaveBeenCalledTimes(1);
+      expect(container.running).toBe(false);
+      expect(host.workspace.mountedCredsExpiry()).toBeNull();
+      expect(sub.workspace.mountedCredsExpiry()).toBeNull();
+      expect(onDiag).toHaveBeenCalledWith(expect.objectContaining({
+        level: "warn", stage: "unmount", event: "workspace_commit_custody_recovered", code: "commit_retained",
+      }));
+    });
+
+    const idleSbx = fixtureSandbox();
+    const nowStart = Date.now();
+    let now = nowStart;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const getAlarm = () => runInDurableObject(idleSbx, (_inst, state) => state.storage.getAlarm());
+    const container = { running: true, destroy: vi.fn(async () => { container.running = false; }) };
+    await runInDurableObject(idleSbx, async (inst, state) => {
+      const host = inst as unknown as {
+        env: object; client: object; workspace: WorkspaceManager;
+        touchContainerIdle(at: number): void;
+        reconcileAlarm(): Promise<void>;
+        idleStopFailures: number;
+        idleStopExhausted: boolean;
+        idleStopBackoffUntil: number | null;
+      };
+      Object.assign(host.env, { LAYERFS_STORE: { fetch: async () => Response.json({}) }, LAYERFS_STORE_TOKEN: "tok", LAYERFS_SIGNING_KEY: "key" });
+      await inst.setStorageMode("layerfs");
+      Object.defineProperty(state, "container", { configurable: true, value: container });
+      Object.assign(host.client, {
+        layerfsUnmount: vi.fn(async () => ({
+          unmounted: false, cliCode: "Dirty", errorClass: "cli_conflict", detail: "0 uncommitted change(s); unmount with discard to drop them",
+        })),
+      });
+      expect(host.workspace.hasUnknownOp()).toBe(false);
+      state.storage.sql.exec(
+        "INSERT INTO workspace_ops (op_key, op_id, fingerprint, state, result_json, error, issues_json, updated_at, mount_key) VALUES (?, ?, ?, ?, NULL, NULL, NULL, ?, ?)",
+        "workspace:op:u1", "u1", "fp1", "unknown", now, "default",
+      );
+      expect(host.workspace.hasUnknownOp()).toBe(true);
+      host.touchContainerIdle(now);
+      await host.reconcileAlarm();
+    });
+    const delays = [30_000, 60_000, 120_000, 240_000, 300_000, 300_000];
+    now += SandboxDO.IDLE_MS;
+    for (const expectedDelay of delays) {
+      await runDurableObjectAlarm(idleSbx);
+      expect(await getAlarm()).toBe(now + expectedDelay);
+      now += expectedDelay;
+    }
+    await runDurableObjectAlarm(idleSbx);
+    expect(await getAlarm()).toBeNull();
+    expect(container.running).toBe(true);
+    expect(container.destroy).not.toHaveBeenCalled();
+    await runInDurableObject(idleSbx, inst => {
+      const host = inst as unknown as {
+        idleStopFailures: number;
+        idleStopExhausted: boolean;
+        idleStopBackoffUntil: number | null;
+        workspace: WorkspaceManager;
+        touchContainerIdle(at: number): void;
+      };
+      expect(host.idleStopFailures).toBe(7);
+      expect(host.idleStopExhausted).toBe(true);
+      expect(host.idleStopBackoffUntil).toBeNull();
+      expect(host.workspace.hasUnknownOp()).toBe(true);
+      host.touchContainerIdle(now);
+      expect(host.idleStopFailures).toBe(0);
+      expect(host.idleStopExhausted).toBe(false);
+      expect(host.idleStopBackoffUntil).toBeNull();
+    });
+    const diagRes = await adminFetch("GET", "/admin/logs?subsystem=sandbox&limit=50");
+    expect(diagRes.status).toBe(200);
+    const diagLogs = ((await diagRes.json()) as { logs: Array<{ event: string; level: string; code: string; detail?: Record<string, unknown> }> }).logs;
+    expect(diagLogs.some(l => l.event === "sandbox_idle_stop_exhausted" && l.level === "error" && l.code === "idle_stop_exhausted" && l.detail?.failures === 7 && l.detail?.hasUnknownOp === true)).toBe(true);
   });
 
   it("recovers only irreversible Detach during destruction and keeps other mounts fail-closed", async () => {

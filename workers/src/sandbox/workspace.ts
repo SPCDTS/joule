@@ -123,6 +123,17 @@ export function isRetainedClose(error: unknown): boolean {
   return isRetainedTeardown(error, "Close");
 }
 
+export function isRetainedCommit(error: unknown): boolean {
+  const issues = extractLayerfsCliFailure(error);
+  return issues?.cliCode === "Unknown"
+    && issues.cliPhase === "admission"
+    && (!issues.command || issues.command === "workspace unmount")
+    && !issues.signal && !issues.conflict && !issues.holders?.length
+    && ["cli_internal", "cli_other", "fuse_error", "nonzero_exit"].includes(issues.errorClass)
+    && (issues.detail?.includes("original Commit custody retained") ?? false)
+    && !/busy|inuse|mountsactive|dirty|conflict|time(?:d? out|out)|aborted|still holds the mount/i.test(issues.detail ?? "");
+}
+
 export class WorkspaceManager {
   private queue: Promise<unknown> = Promise.resolve();
   private serialPending = 0;
@@ -454,6 +465,10 @@ export class WorkspaceManager {
     this.ensureTables();
     return Boolean(this.deps.storage.sql.exec("SELECT 1 FROM workspace_ops WHERE state='committed' LIMIT 1").toArray()[0]);
   }
+  hasUnknownOp(): boolean {
+    this.ensureTables();
+    return Boolean(this.deps.storage.sql.exec("SELECT 1 FROM workspace_ops WHERE state='unknown' LIMIT 1").toArray()[0]);
+  }
   mountedCredsExpiry(): number | null {
     return this.mountedCredsExpiresAt;
   }
@@ -531,6 +546,11 @@ export class WorkspaceManager {
     } catch (error) {
       const detail = { command: "workspace unmount", ...sandboxIssueDiagDetail(error) };
       const canRecover = forDestroy && !this.activeOp && (this.deps.canRecoverDetach?.() ?? true);
+      if (canRecover && discard === true && isRetainedCommit(error)) {
+        this.clearRuntimeState();
+        this.diag({ level: "warn", event: "workspace_commit_custody_recovered", stage: "unmount", code: "commit_retained", detail: { ...detail, discard: true } });
+        return { unmounted: false, forceDestroy: true };
+      }
       if (canRecover && discard === true && isRetainedClose(error)) {
         this.clearRuntimeState();
         this.diag({ level: "warn", event: "workspace_close_custody_recovered", stage: "unmount", code: "close_retained", detail: { ...detail, discard: true } });
