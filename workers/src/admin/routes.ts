@@ -440,7 +440,7 @@ const ADMIN_ROUTES: AdminRoute[] = [
   { method: "GET", path: new RegExp(`^/admin/threads/(?<key>${THREAD_KEY})/chat$`), handle: async ({ env, params, url }) => {
     const after = url.searchParams.get("after"), pending = url.searchParams.getAll("pending"), revision = url.searchParams.get("revision");
     if (revision !== null && (!/^\d{1,16}$/.test(revision) || !Number.isSafeInteger(Number(revision)))) throw new HttpError(400, "invalid_query");
-    if ((after !== null && (!/^\d{1,16}(?:\.\d+)?$/.test(after) || !Number.isFinite(Number(after)))) || pending.length > 100 || pending.some(id => !/^(?:qq:\d+|internal:[a-f0-9]{64}|web:[A-Za-z0-9-]+)$/.test(id))) throw new HttpError(400, "invalid_query");
+    if ((after !== null && (!/^\d{1,16}(?:\.\d+)?$/.test(after) || !Number.isFinite(Number(after)))) || pending.length > 100 || pending.some(id => !/^(?:qq:\d+|internal:[a-f0-9]{64}|web:[A-Za-z0-9-]+|peer:[0-9a-f-]{36})$/.test(id))) throw new HttpError(400, "invalid_query");
     return json(await (await knownThread(env, params.key!)).chatView(params.key!, after === null ? undefined : { after: Number(after), pending, ...(revision !== null ? { revision: Number(revision) } : {}) }));
   } },
   { method: "GET", path: new RegExp(`^/admin/threads/(?<key>${THREAD_KEY})/progress$`), handle: async ({ env, params, url }) => {

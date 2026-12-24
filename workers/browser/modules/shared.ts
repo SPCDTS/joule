@@ -4,7 +4,7 @@ import type { D7SyncController } from "../d7-sync";
 export const MODULE_SUBTABS: Record<string, string[]> = {
   memory: ["entries", "mind", "skills", "threads"],
   events: ["sources", "mail", "audit"],
-  mcp: ["servers", "cua", "cf"],
+  mcp: ["servers", "cua", "cf", "peers"],
   proposals: ["proposals", "inbox"],
   diag: ["health", "policy", "alerts", "ops"],
 };

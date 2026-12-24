@@ -76,7 +76,7 @@ export async function transcriptChat(
   }
   const reqId = "json_extract(s.record,'$.requestId')";
   const legacy = `CASE WHEN ${reqId} GLOB 'agent:*' THEN 'agent' WHEN ${reqId} GLOB 'subagent-report:*' THEN 'subagent' WHEN ${reqId} GLOB 'evt_*' THEN 'event' WHEN ${reqId} GLOB 'web:*' THEN 'web' WHEN ${reqId} GLOB 'run_*' OR ${reqId} GLOB 'commitment:*' OR ${reqId} GLOB 'proposal-approved:*' THEN 'schedule' END`;
-  const kind = `CASE WHEN i.kind='message' AND i.reply_channel='web' THEN 'web' ELSE COALESCE(i.kind,${legacy}) END`, pending = new Set(delta?.pending);
+  const kind = `CASE WHEN i.kind='message' AND i.reply_channel='web' AND i.peer_meta IS NOT NULL THEN 'peer' WHEN i.kind='message' AND i.reply_channel='web' THEN 'web' ELSE COALESCE(i.kind,${legacy}) END`, pending = new Set(delta?.pending);
   if (ready) {
     const resetEntryId = reset
       ? ((await db.get<{ id: number }>(
@@ -92,20 +92,24 @@ export async function transcriptChat(
       : "";
     const resetParam = reset ? [resetEntryId > 0 ? resetEntryId : reset.at] : [];
     const pushInput = (r: { key: string; kind: string; sender: string | null; body: string | null; placed: number; at: number; status: string | null; turnId: string | null }) => {
-      const id = r.kind === "web" ? r.key : "internal:" + sha256Hex(r.key);
+      const id = r.kind === "web" || r.kind === "peer" ? r.key : "internal:" + sha256Hex(r.key);
       if (delta && r.at < delta.after && !pending.has(id)) return;
       const cleanBody = r.body === null ? null : stripTurnContext(r.body);
-      const card = r.kind === "web" ? { name: "主人 (Web)", source: "web", text: cleanBody === null ? hidden : safeChatText(cleanBody, 16000) } : inputCard(r.kind, cleanBody, r.sender);
+      const card = r.kind === "web"
+        ? { name: "主人 (Web)", source: "web", text: cleanBody === null ? hidden : safeChatText(cleanBody, 16000) }
+        : r.kind === "peer"
+          ? { name: "Agent · " + (r.sender || "外部 Agent"), source: "peer", text: cleanBody === null ? hidden : safeChatText(cleanBody, 16000) }
+          : inputCard(r.kind, cleanBody, r.sender);
       output.push({ ...card, id, role: "user", at: r.at, status: r.placed ? r.status : r.status === "failed" ? "failed" : "waiting", text: r.placed ? card.text : "尚无入模记录", turnId: r.turnId, assets_json: "[]" });
     };
     const placedInputs = await db.all<{ key: string; kind: string; sender: string | null; body: string | null; placed: number; at: number; status: string | null; turnId: string | null }>(`
-      SELECT ${reqId} key,${kind} kind,i.agent_from sender,i.turn_id turnId,1 placed,i.status,${bounded("json_extract(e.record,'$.model[0].content')")} body,json_extract(e.record,'$.model[0].timestamp') at
+      SELECT ${reqId} key,${kind} kind,COALESCE(CASE WHEN i.peer_meta IS NOT NULL THEN i.nickname END, i.agent_from) sender,i.turn_id turnId,1 placed,i.status,${bounded("json_extract(e.record,'$.model[0].content')")} body,json_extract(e.record,'$.model[0].timestamp') at
       FROM pi_entries e JOIN pi_submissions s ON s.conversation_id=e.conversation_id AND json_extract(s.record,'$.type')='input' AND json_extract(s.record,'$.entry')=e.id LEFT JOIN inbound i ON i.message_id=${reqId}
       WHERE e.conversation_id=? AND json_extract(e.record,'$.kind')='pi.user' AND json_extract(e.record,'$.model[0].role')='user'
         ${resetClause}
         ${reset ? "AND (i.message_id IS NULL OR i.session_generation>=?)" : ""}
         ${delta && !pending.size ? "AND json_extract(e.record,'$.model[0].timestamp')>=?" : ""}
-        AND ${kind} IN ('agent','subagent','event','web','schedule')
+        AND ${kind} IN ('agent','subagent','event','web','peer','schedule')
       ORDER BY json_extract(e.record,'$.model[0].timestamp') DESC,e.id DESC LIMIT 100`, root, ...resetParam, ...(reset ? [reset.generation] : []), ...(delta && !pending.size ? [delta.after] : []));
     const waitingInputs = await db.all<{ key: string; kind: string; sender: string | null; body: string | null; placed: number; at: number; status: string | null; turnId: string | null }>(`
       SELECT i.message_id key,i.kind,i.agent_from sender,i.turn_id turnId,0 placed,i.status,NULL body,
@@ -190,11 +194,11 @@ export async function queryChatView(
     ...(delta ? [afterSec, ...pendingQq] : []),
     ...(latestReset ? [resetGen, hasMsgFloor ? latestReset.message_id_floor! : latestReset.at, resetGen, resetGen] : []));
   const webInRows = await db.all<ChatRow>(`
-    SELECT message_id AS id, 'user' AS role, CASE WHEN mail_meta IS NOT NULL THEN 'mail' ELSE 'web' END AS source, nickname AS name, text, received_at * 1000 AS at, status, '[]' AS assets_json, turn_id AS turnId FROM (
-      SELECT message_id, nickname, text, received_at, status, turn_id, mail_meta FROM (
-        SELECT message_id, nickname, text, received_at, status, turn_id, mail_meta FROM inbound WHERE reply_channel='web' AND kind='message' ${delta ? "AND received_at >= ?" : ""} ${latestReset ? "AND session_generation >= ?" : ""} ORDER BY received_at DESC, message_id DESC LIMIT 100
+    SELECT message_id AS id, 'user' AS role, CASE WHEN mail_meta IS NOT NULL THEN 'mail' WHEN peer_meta IS NOT NULL THEN 'peer' ELSE 'web' END AS source, CASE WHEN peer_meta IS NOT NULL THEN 'Agent · ' || nickname ELSE nickname END AS name, text, received_at * 1000 AS at, status, '[]' AS assets_json, turn_id AS turnId FROM (
+      SELECT message_id, nickname, text, received_at, status, turn_id, mail_meta, peer_meta FROM (
+        SELECT message_id, nickname, text, received_at, status, turn_id, mail_meta, peer_meta FROM inbound WHERE reply_channel='web' AND kind='message' ${delta ? "AND received_at >= ?" : ""} ${latestReset ? "AND session_generation >= ?" : ""} ORDER BY received_at DESC, message_id DESC LIMIT 100
       )
-      ${delta && pendingWeb.length ? `UNION SELECT message_id, nickname, text, received_at, status, turn_id, mail_meta FROM inbound WHERE reply_channel='web' AND kind='message' ${latestReset ? "AND session_generation >= ?" : ""} AND message_id IN (${pendingWeb.map(() => "?").join(",")})` : ""}
+      ${delta && pendingWeb.length ? `UNION SELECT message_id, nickname, text, received_at, status, turn_id, mail_meta, peer_meta FROM inbound WHERE reply_channel='web' AND kind='message' ${latestReset ? "AND session_generation >= ?" : ""} AND message_id IN (${pendingWeb.map(() => "?").join(",")})` : ""}
     )`,
     ...(delta ? [afterSec] : []),
     ...(latestReset ? [resetGen] : []),
@@ -217,7 +221,7 @@ export async function queryChatView(
   for (const row of await transcriptChat(db, delta, resetFloor)) byId.set(row.id, row);
   const merged = [...byId.values()].sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   return {
-    messages: merged.slice(-100).map(({ assets_json, ...r }) => ({ ...r, text: r.source === "qq" || r.source === "web" || r.source === "mail" ? safeChatText(r.text, r.text.length) : r.text, assets: JSON.parse(assets_json) as AssetRef[] })),
+    messages: merged.slice(-100).map(({ assets_json, ...r }) => ({ ...r, text: r.source === "qq" || r.source === "web" || r.source === "mail" || r.source === "peer" ? safeChatText(r.text, r.text.length) : r.text, assets: JSON.parse(assets_json) as AssetRef[] })),
     queued,
     active,
     compacting,

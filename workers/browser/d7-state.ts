@@ -500,6 +500,17 @@ export interface McpToolItem {
   readOnly: boolean;
 }
 
+export interface AgentPeerView {
+  id: string;
+  name: string;
+  domain: "autonomous" | "external";
+  enabled: boolean;
+  tokenPrefix: string;
+  revision: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface McpServerView {
   id: string;
   transport: string;
@@ -815,10 +826,14 @@ export interface D7State {
   };
 
   mcp: {
-    subtab: "servers" | "cua" | "cf";
+    subtab: "servers" | "cua" | "cf" | "peers";
     selectedServerId: string | null;
     expandedId: string | null;
     servers: McpServerView[];
+    peers: AgentPeerView[];
+    peerEndpoint: string;
+    selectedPeerId: string | null;
+    peerRevealed: { id: string; token: string; config: string } | null;
     cua: {
       configured: boolean;
       enabled: boolean;
@@ -1251,6 +1266,10 @@ export function createInitialState(): D7State {
       selectedServerId: null,
       expandedId: null,
       servers: [],
+      peers: [],
+      peerEndpoint: "",
+      selectedPeerId: null,
+      peerRevealed: null,
       cua: {
         configured: false,
         enabled: false,

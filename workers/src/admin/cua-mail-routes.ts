@@ -9,6 +9,7 @@ import { readMail, readRawMail } from "../mail/messages";
 import { LocalPart, SendDraft } from "../mail/model";
 import { connectionDigest, MCP_CONFIG, publicOrigin } from "../mcp/config";
 import { manageMcp, mcpChange, McpManageInput, setupFailure } from "../mcp/index";
+import { AGENT_PEER_ID_PATTERN, AgentPeerCreateSchema, AgentPeerError, AgentPeerUpdateSchema } from "../mcp/peers";
 import { McpConnection, safeError } from "../mcp/transport";
 import { adminJson as json, API_HEADERS, HttpError, readAdminBody, readAdminJson } from "../shared/http";
 import { SkillNameSchema } from "../skills";
@@ -26,6 +27,17 @@ async function mailResponse(work: () => Promise<Response>) {
 async function mcpSetup(work: () => Promise<Response>) {
   try { return await work(); }
   catch (e) { if (e instanceof HttpError) return json({ error: "invalid" }, 400); const code = setupFailure(e); return json({ error: code }, code === "conflict" ? 409 : 400); }
+}
+async function peerOp(work: () => Promise<Response>) {
+  try { return await work(); }
+  catch (e) {
+    if (e instanceof HttpError) return json({ error: e.message }, e.status);
+    if (e instanceof AgentPeerError || (e instanceof Error && e.message.startsWith("agent_peer:"))) {
+      const code = e instanceof AgentPeerError ? e.code : e.message.slice("agent_peer:".length);
+      return json({ error: code }, code === "not_found" ? 404 : code === "conflict" ? 409 : 400);
+    }
+    throw e;
+  }
 }
 async function cfOp(work: () => Promise<unknown>) {
   try { return json(await work()); }
@@ -51,6 +63,18 @@ export const CUA_MAIL_ROUTES: AdminRoute[] = [
     const result = await env.REGISTRY.getByName("main").mcpCredentialPut(params.id!, input.expectedRevision, input.headers);
     await env.THREAD.getByName("owner").recordMcpChange({ action: "credentials", server: params.id! });
     return json(result);
+  }) },
+  { method: "GET", path: "/admin/agent-peers", handle: async ({ env }) => json(await env.REGISTRY.getByName("main").agentPeersList()) },
+  { method: "POST", path: "/admin/agent-peers", handle: ({ env, request }) => peerOp(async () => {
+    const input = await readAdminBody(request, AgentPeerCreateSchema, { maxBytes: 4096 });
+    return json(await env.REGISTRY.getByName("main").agentPeerCreate(input), 201);
+  }) },
+  { method: "PATCH", path: new RegExp(`^/admin/agent-peers/(?<id>${AGENT_PEER_ID_PATTERN.slice(1, -1)})$`), handle: ({ env, request, params }) => peerOp(async () => {
+    const input = await readAdminBody(request, AgentPeerUpdateSchema, { maxBytes: 4096 });
+    return json(await env.REGISTRY.getByName("main").agentPeerUpdate(params.id!, input));
+  }) },
+  { method: "DELETE", path: new RegExp(`^/admin/agent-peers/(?<id>${AGENT_PEER_ID_PATTERN.slice(1, -1)})$`), handle: ({ env, params }) => peerOp(async () => {
+    return json(await env.REGISTRY.getByName("main").agentPeerDelete(params.id!));
   }) },
 
   { method: "POST", path: "/admin/cua/pair", handle: ({ env }) => issuePairing(env) },

@@ -15,3 +15,11 @@
 - 宿主验证来源、当前代次（`generation`）与文件边界（`/scratch/...`、`/out/...` 或 `r2://...`），单次最多 5 个文件、总计不超过 10 MiB。
 - 登录凭据禁止转发：所有输出、报告及附件在完整正文上校验已知凭据文件名与模式，命中后原地脱敏；已撤销或已重置代次的旧任务不再接受跨代重放。
 - 线程内子任务里程碑同步：自有子任务达到关键里程碑、遇明显卡点或需向父会话传递文件时，可通过限定父子通道的 `agent_send` 向父会话发送简短阶段进展并刷新宿主看门狗计时（不开放跨主线程通信，也不直接发 QQ）。
+
+## 3. 外部 Agent 双向 MCP 接入
+
+外部 Agent 可通过无状态远程 MCP 端点 `POST /mcp/peer` 调用 `ask_joule` 与 `poll_joule` 与 `ThreadDO("owner")` 开展多轮交互（令牌由 `RegistryDO` 的 `agent_peers` 表管理，详见 [动态 MCP 接入](MCP-SETUP.md#外部-agent-接入peer-mcp-server)）。
+
+- `autonomous` 委托域复用主人会话上下文，但锁定控制面与技能发布，Tier 2 动作仍须主人审批。
+- `external` 隔离域强制包裹 `<untrusted-external-message>`，限制在独立 `ext:private:peer:<id>` 沙箱与公开记忆视图，并经出站隐私安检。
+- 所有返回正文先执行 `redactInPlace` 脱敏，`jp_` 接入令牌本身亦纳入脱敏规则；`poll_joule` 仅允许查询调用方自身发起的回合。

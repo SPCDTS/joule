@@ -33,6 +33,7 @@ import type {
   ExternalInboxView,
   MailMessageView,
   McpServerView,
+  AgentPeerView,
   MemoryDomainMeta,
   MemoryItemView,
   ModelProviderItem,
@@ -179,6 +180,9 @@ export interface D7SyncController {
   gcSandbox(): Promise<void>;
   resetSandboxLayerfs(): Promise<void>;
   loadMcp(): Promise<void>;
+  createAgentPeer(input: { id: string; name: string; domain: "autonomous" | "external" }): Promise<boolean>;
+  updateAgentPeer(id: string, input: { expectedRevision: string; name?: string; domain?: "autonomous" | "external"; enabled?: boolean; rotateToken?: boolean }): Promise<boolean>;
+  deleteAgentPeer(id: string): Promise<boolean>;
   mcpManageAction(action: "put" | "login" | "probe" | "activate" | "disable" | "remove", payload: Record<string, unknown>): Promise<void>;
   loginMcpServer(serverId: string): Promise<string | null>;
   logoutMcpServer(serverId: string): Promise<void>;
@@ -2131,7 +2135,18 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     }
   };
 
-  const mcpParts = () => [loadServers(), loadDevices(), loadCloudflare(), loadChanges()];
+  const loadAgentPeers = async () => {
+    const res = await readApi(G.agentPeers, "GET", "/admin/agent-peers").catch(fallback(null));
+    if (res) {
+      state.mcp.peerEndpoint = res.endpoint;
+      state.mcp.peers = res.peers.map((p): AgentPeerView => ({ ...p }));
+      if (!state.mcp.selectedPeerId || !state.mcp.peers.some((x) => x.id === state.mcp.selectedPeerId)) {
+        state.mcp.selectedPeerId = state.mcp.peers[0]?.id ?? null;
+      }
+    }
+  };
+
+  const mcpParts = () => [loadServers(), loadDevices(), loadCloudflare(), loadChanges(), loadAgentPeers()];
   const loadMcp = () => Promise.all(mcpParts());
 
   const loadProposalList = async () => {
@@ -3712,6 +3727,57 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
 
     async loadMcp() {
       await loadParts("mcp", mcpParts()).catch(notifyError);
+    },
+
+    async createAgentPeer(input) {
+      try {
+        const res = await readApi(G.agentPeerResult, "POST", "/admin/agent-peers", input);
+        state.mcp.selectedPeerId = res.peer.id;
+        state.mcp.peerRevealed = res.token && res.config ? { id: res.peer.id, token: res.token, config: res.config } : null;
+        await loadAgentPeers();
+        cb.flashCore();
+        cb.renderOpenModule("mcp");
+        cb.showToast(`已创建外部 Agent「${res.peer.name}」`);
+        return true;
+      } catch (err) {
+        notifyError(err);
+        return false;
+      }
+    },
+
+    async updateAgentPeer(id, input) {
+      try {
+        const res = await readApi(G.agentPeerResult, "PATCH", `/admin/agent-peers/${encodeURIComponent(id)}`, input);
+        if (res.token && res.config) {
+          state.mcp.peerRevealed = { id: res.peer.id, token: res.token, config: res.config };
+        }
+        await loadAgentPeers();
+        cb.flashCore();
+        cb.renderOpenModule("mcp");
+        cb.showToast(input.rotateToken ? "已轮换令牌" : "已更新外部 Agent");
+        return true;
+      } catch (err) {
+        notifyError(err);
+        if (err instanceof ApiError && err.status === 409) await loadAgentPeers().catch(() => {});
+        cb.renderOpenModule("mcp");
+        return false;
+      }
+    },
+
+    async deleteAgentPeer(id) {
+      try {
+        await api("DELETE", `/admin/agent-peers/${encodeURIComponent(id)}`);
+        if (state.mcp.peerRevealed?.id === id) state.mcp.peerRevealed = null;
+        if (state.mcp.selectedPeerId === id) state.mcp.selectedPeerId = null;
+        await loadAgentPeers();
+        cb.flashCore();
+        cb.renderOpenModule("mcp");
+        cb.showToast("已删除外部 Agent");
+        return true;
+      } catch (err) {
+        notifyError(err);
+        return false;
+      }
     },
 
     async mcpManageAction(action, payload) {
