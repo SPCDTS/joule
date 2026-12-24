@@ -333,16 +333,7 @@ export class ThreadMcp {
       if (entry.catalog) this.install(entry, entry.catalog);
     }
   }
-  isMutationTool(nativeName: string): boolean {
-    for (const entry of this.entries.values()) {
-      const tool = entry.catalog?.tools.find(t => entry.catalog && toolNames(entry.catalog, t).nativeName === nativeName);
-      if (!tool) continue;
-      if (entry.server.id === "cua") return tool.name !== "list_spaces" && tool.name !== "list_tools";
-      return !(entry.server.tools.readOnly ?? []).includes(tool.name);
-    }
-    return false;
-  }
-  async captureCapabilities(authority: McpAuthority, selection?: McpToolSelection, options?: { readOnlyOnly?: boolean }): Promise<McpCapabilitySnapshot> {
+  async captureCapabilities(authority: McpAuthority, selection?: McpToolSelection): Promise<McpCapabilitySnapshot> {
     const catalogs: Catalog[] = [], resourceAllow: { server: string; prefixes: string[] }[] = [], environments: NonNullable<McpCapabilitySnapshot["environments"]> = [];
     let cua: McpCapabilitySnapshot["cua"];
     if (isPrivilegedThread(authority.scope) && authority.owner) for (const entry of this.entries.values()) if (entry.catalog) {
@@ -350,7 +341,6 @@ export class ThreadMcp {
       if (selected?.length === 0) continue;
       const tools: CatalogTool[] = [];
       for (const t of entry.catalog.tools) {
-        if (options?.readOnlyOnly && (entry.server.id === "cua" ? t.name !== "list_spaces" && t.name !== "list_tools" : !(entry.server.tools.readOnly ?? []).includes(t.name))) continue;
         if ((!selected || selected.includes(t.name)) && entry.server.tools.allow.includes(t.name) && await this.allowed(entry, authority, t.name)) tools.push(t);
       }
       if (entry.server.id === "cua" && tools.length) {

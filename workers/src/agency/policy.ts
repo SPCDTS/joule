@@ -14,8 +14,6 @@ export type TieredAction =
   | "gmail_send"
   | "outlook_send"
   | "mail_send"
-  | "github_write"
-  | "cua_write"
   | "cloudflare_mutate"
   | "control_plane";
 
@@ -29,8 +27,6 @@ const TIER_MAP: Record<TieredAction, ActionTier> = {
   gmail_send: 2,
   outlook_send: 2,
   mail_send: 2,
-  github_write: 2,
-  cua_write: 2,
   cloudflare_mutate: 2,
   control_plane: 2,
 };
@@ -43,12 +39,6 @@ export function classifyToolAction(toolName: string): TieredAction | undefined {
   if (toolName === "gmail_send") return "gmail_send";
   if (toolName === "outlook_send" || toolName === "outlook_reply") return "outlook_send";
   if (toolName === "mail_send") return "mail_send";
-  if (toolName.startsWith("mcp_github_") && /(create|update|delete|merge|comment|close|open|reopen|push|write|put|post|add|remove|assign|unassign|label|review|submit|approve|request|dismiss|edit|fork|archive|dispatch|rerun|cancel|trigger|publish|release)/i.test(toolName)) {
-    return "github_write";
-  }
-  if (toolName.startsWith("mcp_cua_") && !/(list_spaces|list_tools|get_screen_state|find_nodes)/i.test(toolName)) {
-    return "cua_write";
-  }
   if (/^(?:cf_|cloudflare_)/.test(toolName) || ["model_manage", "mcp_manage", "skill_publish", "cua_pair_device"].includes(toolName)) {
     return toolName.startsWith("cf_") || toolName.startsWith("cloudflare_") ? "cloudflare_mutate" : "control_plane";
   }

@@ -223,7 +223,7 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
                 return { block: "autonomous_turn_denied：当前后台自主执行域未开启该工具。" };
               }
               const tierAction = classifyToolAction(call.name);
-              const needsProp = Boolean((tierAction && requiresProposal(tierAction, true)) || mcp.isMutationTool(call.name));
+              const needsProp = Boolean(tierAction && requiresProposal(tierAction, true));
               if (needsProp) {
                 const approved = await host.env.MIND.getByName("main").findApprovedProposal("owner", call.name, call.arguments ?? {});
                 if (approved) { approvedProposals.set(call.id, approved.id); return; }

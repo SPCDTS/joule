@@ -24,7 +24,7 @@ export const EXECUTION_DOMAINS: readonly DomainMeta[] = [
     label: "后台自主",
     badge: "Tier 2 审批",
     summary: "定时任务与提案续推回合，支持隔离子任务与高危外发挂起审批。",
-    isolation: "Tier 2 外发或 MCP 写入自动生成待审提案",
+    isolation: "Tier 2 邮件外发自动生成待审提案；启用 mcp_tools 后 MCP 与设备可直接执行",
   },
   {
     id: "external",
@@ -230,7 +230,7 @@ export const TOOL_POLICY_CATALOG: readonly ToolCapabilitySpec[] = [
     tools: ["mcp_*"],
     codemode: true,
     defaultOwner: true, defaultAutonomous: true, defaultExternal: false,
-    externalLocked: true, tier2InAutonomous: true, lockReason: "直接连接主人个人设备与外部账号，禁止外部通道触发",
+    externalLocked: true, lockReason: "直接连接主人个人设备与外部账号，禁止外部通道触发",
   },
   {
     id: "schedule",

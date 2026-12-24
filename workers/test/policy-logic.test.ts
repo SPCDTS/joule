@@ -238,6 +238,8 @@ describe("identity, inbound classification & action tiers", () => {
     expect(classifyToolAction("gmail_send")).toBe("gmail_send");
     expect(classifyToolAction("external_action")).toBe("mail_reply");
     expect(classifyToolAction("mcp_manage")).toBe("control_plane");
+    expect(classifyToolAction("mcp_cua_space_bash_deadbeef")).toBeUndefined();
+    expect(classifyToolAction("mcp_github_create_issue_deadbeef")).toBeUndefined();
     expect(requiresProposal("gmail_send", true)).toBe(true);
     expect(requiresProposal("mail_send", true)).toBe(true);
     expect(requiresProposal("gmail_send", false)).toBe(false);

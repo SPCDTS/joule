@@ -195,7 +195,7 @@ export class ThreadSubagentRuntime {
   }
   async subagentMcp(id: string, call: { name: string; args: unknown; operationId: string }): ReturnType<SubagentCapabilityHost["subagentMcp"]> {
     const [v, access, mcp] = await Promise.all([this.verifiedChild(id), this.validateSubagentAccess(id), this.deps.openMcp()]);
-    if (!v || v.domain === "external" || (v.domain === "autonomous" && mcp.isMutationTool(call.name))) return errOut("delegation_denied");
+    if (!v || v.domain === "external" || !v.as.owner) return errOut("delegation_denied");
     return access?.capabilities.mcp ? mcp.invoke({ ...call, operationId: "sub:" + id + ":" + call.operationId, snapshot: access.capabilities.mcp }, async () => (await this.validateSubagentAccess(id))?.authority) : errOut("delegation_denied");
   }
   async subagentSkill(id: string, input: { name: string; path?: string }): ReturnType<SubagentCapabilityHost["subagentSkill"]> {
@@ -409,7 +409,7 @@ export class ThreadSubagentRuntime {
       } else if (!coding || isExt) {
         if (sandboxId || sandboxStorage) throw new Error("permission_denied");
       }
-      const freshMcp = authority && mcp ? await mcp.captureCapabilities(authority, mcpTools, principal.domain === "autonomous" ? { readOnlyOnly: true } : undefined) : undefined, skillRuntime = !isExt && canUseSkillRuntime(principal, policy) ? await this.deps.env.REGISTRY.getByName("main").skillRuntimeSnapshot(scope) : undefined;
+      const freshMcp = authority && mcp ? await mcp.captureCapabilities(authority, mcpTools) : undefined, skillRuntime = !isExt && canUseSkillRuntime(principal, policy) ? await this.deps.env.REGISTRY.getByName("main").skillRuntimeSnapshot(scope) : undefined;
       const sharedCapExtras = {
         ...(freshMcp && (freshMcp.tools.length || freshMcp.resourceAllow?.length) ? { mcp: freshMcp } : {}),
         ...(skillRuntime?.grants.length ? { skillRuntime } : {}),
