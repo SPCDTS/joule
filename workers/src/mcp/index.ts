@@ -316,7 +316,7 @@ export class ThreadMcp {
   }
   private async allowed(entry: Entry, a: McpAuthority, tool?: string): Promise<boolean> {
     if (!isPrivilegedThread(a.scope) || !a.owner) return false;
-    if (entry.server.id === "cua") return (entry.server.transport.kind === "reverse-websocket" || !!this.config.cuaAndroid?.devices.length) && !!entry.server.access.revision && a.scope === this.scope && cuaSubject(a) && !!tool && isCuaTool(tool) && entry.server.tools.allow.includes(tool) && (!isCuaDeviceOperation(tool) || a.kind === "message" || a.kind === "subagent");
+    if (entry.server.id === "cua") return (entry.server.transport.kind === "reverse-websocket" || !!this.config.cuaAndroid?.devices.length) && !!entry.server.access.revision && a.scope === this.scope && cuaSubject(a) && !!tool && isCuaTool(tool) && entry.server.tools.allow.includes(tool) && (!isCuaDeviceOperation(tool) || a.kind === "message" || a.kind === "subagent" || a.kind === "schedule");
     if (!await this.policy.allows(a, entry.server, tool)) return false;
     if (!tool || !isEnvironmentTool(tool)) return true;
     const access = await this.policy.environments(a, entry.server); return access.kind === "all" || access.envIds.length > 0;

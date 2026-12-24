@@ -32,6 +32,6 @@
   - `cua.list_tools({ space: "android:phone-1", service: "driver" })`：查询该手机开放给当前会话的 Driver 工具；
   - `cua.call_tool({ space: "android:phone-1", service: "driver", tool: "...", arguments: { ... } })`：按 `space` 路由到对应手机执行。
 - **权限规则**：
-  - **主人授权回合（`owner` 与启用 `mcp_tools` 的 `autonomous` 回合）**：已启用的设备免管理台在线逐次点击，可执行读屏（`screen`）、常规交互（`interaction`）与敏感操作（`sensitive`）；删除或改写文件、读写剪贴板等高敏操作由助手向主人确认，自主回合写入类 Cua 操作经 `ActionProposal` 审批（自主子任务仅可只读查询）；高危扩展意图与 Shell 默认拦截。
+  - **主人授权回合（`owner` 与启用 `mcp_tools` 的主人 `autonomous` 回合，含其派出的自主子任务）**：已启用的设备免管理台在线逐次点击，可直接执行读屏（`screen`）、常规交互（`interaction`）与敏感操作（`sensitive`）；删除或改写文件、读写剪贴板等高敏操作由助手向主人确认；高危扩展意图与 Shell 默认拦截。
   - **外部通道（`external`）**：永久锁定，不开放任何 Cua 设备发现或调用能力。
   - 修改设备 URL 或凭据时会自动失效旧凭据及进行中的子 agent 快照，需重新启用或重新测试连接。
