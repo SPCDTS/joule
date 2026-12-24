@@ -4,7 +4,7 @@
 
 ## 1. 请求入口与消息执行
 
-`workers/src/index.ts` 提供公开 Landing 页（`/`、`/landing.<hash>.js`、`/joule.<hash>.png`）、`/healthz`、`/onebot` NapCat 反向 WebSocket、`/cua/join/*` 桌面设备配对、管理台与管理 API、私有媒体下载、MCP OAuth 与定时任务入口。公开 `/healthz` 仅证明 Worker 存活，不访问 DO；运行详情位于鉴权的 `/admin/health`，管理数据和写操作必须携带 Bearer `ADMIN_TOKEN` 或经 `POST /admin/session` 签发的 `HttpOnly` 会话票据（配合 `X-Joule-Admin: 1` 同源头校验）。Codex 配对入口先校验票据格式，再按实际流字节读取最多 64 KiB JSON，令牌字段最多 16,384 字符，最终由 Registry 校验并消费票据。
+`workers/src/index.ts` 提供公开 Landing 页（`/`、`/landing.<hash>.js`、`/joule.<hash>.png`）、`/healthz`、`/onebot` NapCat 反向 WebSocket、`/cua/join/*` 桌面设备配对、`/mcp/peer` 外部 Agent 无状态 MCP 入口、管理台与管理 API、私有媒体下载、MCP OAuth 与定时任务入口。公开 `/healthz` 仅证明 Worker 存活，不访问 DO；运行详情位于鉴权的 `/admin/health`，管理数据和写操作必须携带 Bearer `ADMIN_TOKEN` 或经 `POST /admin/session` 签发的 `HttpOnly` 会话票据（配合 `X-Joule-Admin: 1` 同源头校验）。Codex 配对入口先校验票据格式，再按实际流字节读取最多 64 KiB JSON，令牌字段最多 16,384 字符，最终由 Registry 校验并消费票据。
 
 1. 独立 NapCat（可选）经 `/onebot` 连接 `BridgeDO`；Bridge 校验身份、触发条件和作用域，记录消息并路由到 `ThreadDO`。
 2. 所有消息渠道、Joule 邮箱外部来信、事件分诊与定时自主工作全部路由至单一 `ThreadDO("owner")` 执行（不同渠道共用 11 个固定静态顶层工具以保障提示词前缀缓存，写操作、发信、定时、生图与控制面工具集中在 `codemode` 命名空间内调用，在工具钩子与每轮上下文中按来源域隔离能力与视角；回复按原入站目标投递回对应 QQ 私聊、QQ 群聊、网页或邮箱线程）。

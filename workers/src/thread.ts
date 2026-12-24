@@ -28,12 +28,12 @@ import type { ScheduleAccess } from "./schedule/tools";
 import { effectiveSettings, threadOpsSettings, type ModelSelection, type Settings } from "./settings";
 import { wakeBy as wakeAlarmBy } from "./shared/alarm";
 import { classifyError, logDiag } from "./shared/diagnostics";
-import { safeClip } from "./shared/redact";
+import { safeClip, redactInPlace } from "./shared/redact";
 import { defaultSandboxLifecyclePolicy, resolvePrewarmIntent } from "./sandbox/lifecycle";
 import { SkillCatalog } from "./skills";
 import { RETENTION_MS, subagentName } from "./subagent/model";
 import { ParentSubagents, SUBAGENT_SCHEMA } from "./subagent/parent";
-import { AGENT_WAKE, RECOVERY_MS, RUNTIME_WAKE, canCoalesceSubagentRows, dropLegacyProjections, isInboundMail, isLifecycleSubagentReport, isWeb, isWebAdmin, profileOf, subagentIdOfReport, targetOf, turnOrigin, type InboundRow, type SubagentBatchMeta, type TurnResult } from "./thread/model";
+import { AGENT_WAKE, RECOVERY_MS, RUNTIME_WAKE, canCoalesceSubagentRows, dropLegacyProjections, isInboundMail, isLifecycleSubagentReport, isWeb, isWebAdmin, parsePeerMeta, profileOf, subagentIdOfReport, targetOf, turnOrigin, type InboundRow, type SubagentBatchMeta, type TurnResult } from "./thread/model";
 import { ThreadPolicy } from "./thread/policy";
 import { applyToolProfile, MIND_SYSTEM_ACTIVE_AT_KEY, openThreadRuntime, readAnswerText, type Runtime } from "./thread/runtime";
 import { ThreadSubagentRuntime } from "./thread/subagent";
@@ -90,6 +90,7 @@ export class ThreadDO extends DurableObject<Env> {
   private currentSearchAllowed = true;
   private runtime?: Promise<Runtime>; private admissions: Promise<void> = Promise.resolve();
   private readonly waiters = new Map<string, (admission: Admission | undefined) => void>(); private readonly settling = new Map<string, Admission>(); private readonly alarmCommands: (() => Promise<void>)[] = [];
+  private readonly peerWaiters = new Map<string, Set<() => void>>();
   private readonly activePrewarms = new Map<string, Promise<unknown>>();
   private runtimeStarted = false; private extracting?: Promise<void>; private idleWait?: Promise<void>; private switchCompacting?: Promise<void>; private hadCompaction = false;
   private subagentCoalesceMs = SUBAGENT_COALESCE_MS;
@@ -131,6 +132,7 @@ export class ThreadDO extends DurableObject<Env> {
         session_generation: "INTEGER NOT NULL DEFAULT 0", kind: "TEXT NOT NULL DEFAULT 'message'", reply_channel: "TEXT NOT NULL DEFAULT 'qq'", admitted_at: "INTEGER",
         agent_from: "TEXT", agent_hash: "TEXT", agent_files: "TEXT", agent_authority: "TEXT", mission_id: "TEXT", turn_context: "TEXT", workspace_epoch: "TEXT", revoked: "INTEGER NOT NULL DEFAULT 0",
         mail_meta: "TEXT",
+        peer_meta: "TEXT",
         coalesced_into: "TEXT",
       })) if (!inCols.has(name)) await tx.exec(`ALTER TABLE inbound ADD COLUMN ${name} ${def}`);
       if (inCols.has("persona_text")) await tx.exec("ALTER TABLE inbound DROP COLUMN persona_text");
@@ -478,6 +480,7 @@ export class ThreadDO extends DurableObject<Env> {
             const ns = await this.namespace();
             logDiag(this.env, this.ctx, { event: "thread_admit_failed", thread: ns, turnId: row.turn_id ?? undefined, error, detail: { messageId: row.message_id, kind: row.kind } });
             await this.database.run("UPDATE inbound SET status='failed' WHERE message_id=?", row.message_id);
+            this.ctx.waitUntil(this.notifyPeerWaiters(row.message_id));
             if (ns) notifyAdmin(this.env, this.ctx, { topics: ["chat"], thread: ns, actor: "thread" });
           }
           this.track(row.message_id, sub);
@@ -503,7 +506,7 @@ export class ThreadDO extends DurableObject<Env> {
       const ns = await this.namespace(), extractor = await this.extractor(ns);
       const owners = ownerIds(this.env);
       const ownerIn = owners.length ? `user_id IN (${owners.map(() => "?").join(",")})` : "0";
-      const extractableFilter = `(reply_channel='web' AND mail_meta IS NULL AND user_id IN ('owner','admin:web')) OR (reply_channel='qq' AND mail_meta IS NULL AND (self_id='' OR user_id!=self_id) AND (chat_kind='private' OR NOT (${ownerIn})))`;
+      const extractableFilter = `(reply_channel='web' AND mail_meta IS NULL AND peer_meta IS NULL AND user_id IN ('owner','admin:web')) OR (reply_channel='qq' AND mail_meta IS NULL AND (self_id='' OR user_id!=self_id) AND (chat_kind='private' OR NOT (${ownerIn})))`;
       const row = await this.database.transaction(async tx => {
         const r = await tx.get<InboundRow>(
           "UPDATE inbound SET status=?,turn_id=COALESCE(turn_id, CASE WHEN coalesced_into IS NOT NULL THEN (SELECT p.turn_id FROM inbound p WHERE p.message_id=inbound.coalesced_into) END, ?) WHERE message_id=? RETURNING *",
@@ -515,6 +518,7 @@ export class ThreadDO extends DurableObject<Env> {
         return r;
       });
       if (row) {
+        this.ctx.waitUntil(this.notifyPeerWaiters(messageId));
         notifyAdmin(this.env, this.ctx, { topics: ["chat"], thread: ns, actor: "thread" });
         await this.env.REGISTRY.getByName("main").recordTurn({ scope: ns, origin: turnOrigin(row), outcome: status === "done" ? "ok" : authFailed ? "auth_failed" : "failed" }).catch(err => logDiag(this.env, this.ctx, { event: "turn_outcome_report_failed", thread: ns, turnId: row.turn_id ?? undefined, error: err }));
         if (row.turn_id) {
@@ -615,6 +619,144 @@ export class ThreadDO extends DurableObject<Env> {
       if (inserted) notifyAdmin(this.env, this.ctx, { topics: ["chat"], thread: "owner", actor: "thread" });
       return inserted ? "accepted" : "duplicate";
     });
+  }
+  private wakePeerKey(key: string): void {
+    const set = this.peerWaiters.get(key);
+    if (!set) return;
+    this.peerWaiters.delete(key);
+    for (const wake of set) wake();
+  }
+  private async notifyPeerWaiters(inputId: string): Promise<void> {
+    this.wakePeerKey(inputId);
+    const subId = subagentIdOfReport(inputId);
+    if (!subId) return;
+    try {
+      const rec = await this.database.get<{ origin_json: string }>("SELECT origin_json FROM subagents WHERE id=?", subId);
+      if (!rec) return;
+      const origin = JSON.parse(rec.origin_json) as { sourceInputId?: unknown };
+      if (typeof origin.sourceInputId === "string" && origin.sourceInputId) this.wakePeerKey(origin.sourceInputId);
+    } catch {}
+  }
+  private async readPeerTurnState(turnId: string, peerId: string): Promise<
+    | { ok: false; error: "not_found" }
+    | { ok: true; turnId: string; status: "queued" | "working" | "completed" | "failed" | "canceled"; replies: string[]; messages: Array<{ id: string; text: string; at: number }>; pendingSubagents: number; retryAfterMs?: number }
+  > {
+    await this.initialize();
+    const row = await this.database.get<InboundRow>("SELECT * FROM inbound WHERE message_id=?", turnId);
+    if (!row || row.user_id !== `peer:${peerId}` || !parsePeerMeta(row)) return { ok: false, error: "not_found" };
+    const subRows = await this.database.all<{ id: string; status: string }>(
+      "SELECT id, status FROM subagents WHERE revoked=0 AND json_extract(origin_json,'$.sourceInputId')=?",
+      turnId,
+    );
+    const subIds = subRows.map(s => s.id);
+    const reportRows = subIds.length
+      ? await this.database.all<{ message_id: string; status: string }>(
+          `SELECT message_id, status FROM inbound WHERE kind='subagent' AND revoked=0 AND substr(message_id,17,36) IN (${subIds.map(() => "?").join(",")})`,
+          ...subIds,
+        )
+      : [];
+    const inputIds = [turnId, ...reportRows.map(r => r.message_id)];
+    const outputRows = await this.database.all<{ id: string; text: string; at: number }>(
+      `SELECT id, text, at FROM web_outputs WHERE input_id IN (${inputIds.map(() => "?").join(",")}) ORDER BY rowid ASC`,
+      ...inputIds,
+    );
+    const messages = outputRows.map(o => ({ id: o.id, text: redactInPlace(o.text).text, at: o.at }));
+    const pendingSubagents = subRows.filter(s => s.status === "running").length + reportRows.filter(r => r.status === "queued").length;
+    const status: "queued" | "working" | "completed" | "failed" | "canceled" = row.revoked
+      ? "canceled"
+      : row.status === "failed"
+        ? "failed"
+        : row.status === "queued" && !row.turn_id
+          ? "queued"
+          : row.status === "queued" || pendingSubagents > 0
+            ? "working"
+            : "completed";
+    if (status === "completed" && !messages.length) {
+      const hasPi = await this.database.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pi_submissions'");
+      if (hasPi) {
+        const fallback = await this.database.get<{ answer_id: number | null; at: number | null; body: string | null }>(
+          `SELECT json_extract(s.record,'$.answer') AS answer_id,
+                  json_extract(e.record,'$.model[0].timestamp') AS at,
+                  (SELECT group_concat(json_extract(b.value,'$.text'), char(10)) FROM json_each(e.record,'$.model[0].content') b WHERE json_extract(b.value,'$.type')='text') AS body
+           FROM pi_submissions s
+           LEFT JOIN pi_entries e ON e.conversation_id=s.conversation_id AND e.id=json_extract(s.record,'$.answer')
+           WHERE json_extract(s.record,'$.type')='input' AND json_extract(s.record,'$.requestId')=?
+           ORDER BY s.rowid DESC LIMIT 1`,
+          turnId,
+        );
+        if (fallback?.body?.trim()) {
+          messages.push({
+            id: `answer:${fallback.answer_id ?? turnId}`,
+            text: redactInPlace(fallback.body.trim()).text,
+            at: fallback.at ?? Date.now(),
+          });
+        }
+      }
+    }
+    return {
+      ok: true,
+      turnId,
+      status,
+      replies: messages.map(m => m.text),
+      messages,
+      pendingSubagents,
+      ...(status === "working" || status === "queued" ? { retryAfterMs: 5000 } : {}),
+    };
+  }
+  private async waitPeerTurn(turnId: string, peerId: string, waitMs: number) {
+    const bounded = Math.max(0, Math.min(20_000, Math.trunc(waitMs)));
+    const deadline = Date.now() + bounded;
+    for (;;) {
+      const state = await this.readPeerTurnState(turnId, peerId);
+      if (!state.ok || state.status === "completed" || state.status === "failed" || state.status === "canceled") return state;
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) return state;
+      await new Promise<void>(resolve => {
+        let settled = false;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          const set = this.peerWaiters.get(turnId);
+          if (set) {
+            set.delete(finish);
+            if (!set.size) this.peerWaiters.delete(turnId);
+          }
+          resolve();
+        };
+        const timer = setTimeout(finish, remaining);
+        let set = this.peerWaiters.get(turnId);
+        if (!set) { set = new Set(); this.peerWaiters.set(turnId, set); }
+        set.add(finish);
+      });
+    }
+  }
+  async peerAsk(input: { peerId: string; peerName: string; domain: "autonomous" | "external"; message: string; waitMs?: number }) {
+    if (!this.ctx.id.equals(this.env.THREAD.idFromName("owner"))) throw new Error("owner_thread_required");
+    const text = input.message.trim();
+    if (!text || text.length > 16_000) throw new Error("invalid_peer_message");
+    const turnId = `peer:${crypto.randomUUID()}`;
+    const meta = JSON.stringify({ peerId: input.peerId, peerName: input.peerName, domain: input.domain });
+    await this.serial(async () => {
+      await this.initialize();
+      await this.bindNamespace("owner");
+      await this.database.transaction(async tx => {
+        await tx.run(
+          "INSERT INTO inbound(message_id,platform_message_id,user_id,self_id,text,received_at,status,chat_kind,chat_id,nickname,scope_name,kind,reply_channel,session_generation,peer_meta) VALUES(?,?,?,?,?,?,'queued','private',?,?,?,'message','web',(SELECT generation FROM session_state WHERE id=1),?)",
+          turnId, turnId, `peer:${input.peerId}`, "", text, Date.now() / 1000,
+          `peer:${input.peerId}`, input.peerName, input.peerName, meta,
+        );
+        await clearCoalesce(this.ctx.storage);
+        await this.armPump();
+      });
+      notifyAdmin(this.env, this.ctx, { topics: ["chat"], thread: "owner", actor: "thread" });
+    });
+    return this.waitPeerTurn(turnId, input.peerId, input.waitMs ?? 15_000);
+  }
+  async peerPoll(input: { peerId: string; turnId: string; waitMs?: number }) {
+    if (!this.ctx.id.equals(this.env.THREAD.idFromName("owner"))) throw new Error("owner_thread_required");
+    if (!/^peer:[0-9a-f-]{36}$/.test(input.turnId)) return { ok: false as const, error: "not_found" as const };
+    return this.waitPeerTurn(input.turnId, input.peerId, input.waitMs ?? 15_000);
   }
   private async queueInput(input: InboundInput): Promise<"accepted" | "duplicate"> { return (await this.enqueue(input, false)) ? "accepted" : "duplicate"; }
 
@@ -966,6 +1108,7 @@ export class ThreadDO extends DurableObject<Env> {
       await tx.run("UPDATE inbound SET revoked=1 WHERE revoked=0");
       await tx.run("UPDATE subagents SET revoked=1 WHERE revoked=0");
     });
+    for (const key of [...this.peerWaiters.keys()]) this.wakePeerKey(key);
     const children = (await this.subagents.list()).filter(c => c.status === "running"); await Promise.all(children.map(c => this.subagents.cancel(c.id)));
     this.ctx.waitUntil(this.cancelPrewarms().catch(() => {}));
     if (!await this.database.get("SELECT 1 FROM inbound WHERE status='queued' LIMIT 1")) {

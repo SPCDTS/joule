@@ -68,3 +68,18 @@ Windows runner 的固定 `env_*` 工具遵循单主人权限模型：仅向 `own
 - 注册节点可发送文本帧 `ping`，平台自动回复 `pong`。管理台显示的在线状态仅代表注册连接。
 
 可参考 `workers/test/mcp-reverse.test.ts` 中用标准 SDK Server 处理会话的可运行例子。
+
+## 外部 Agent 接入（Peer MCP Server）
+
+其他 Agent（如 Claude Code、Codex 或其他支持远程 Streamable HTTP MCP 的客户端）可通过无状态 `POST /mcp/peer` 与 Joule 双向多轮交互，无需对方具备公网地址，也不新增顶层模型工具：
+
+- **令牌与权限管理**：在管理台「MCP → 外部 Agent」创建接入身份，选择执行域（`autonomous` 同主人委托域或 `external` 独立隔离域）。令牌以 `jp_` 开头并在 `RegistryDO` 的 `agent_peers` 表仅保存 SHA-256 哈希，创建或轮换后仅一次性回显明文令牌与连接配置 JSON。
+- **管理 API**（沿用管理员 Bearer 或会话票据鉴权）：
+  - `GET /admin/agent-peers`：列出已登记外部 Agent（不含明文令牌）与 `/mcp/peer` 地址。
+  - `POST /admin/agent-peers`：传入 `{ id, name, domain }` 创建并签发一次性令牌。
+  - `PATCH /admin/agent-peers/:id`：传入 `expectedRevision` 与可选 `name`、`domain`、`enabled` 或 `rotateToken`，按版本并发控制更新或轮换令牌。
+  - `DELETE /admin/agent-peers/:id`：移除外部 Agent 并立即作废令牌。
+- **暴露工具**（需携带 `Authorization: Bearer jp_...`，非 `POST` 请求返回 `405`）：
+  - `ask_joule(message, wait_seconds?)`：写入 `ThreadDO("owner")` 队列并最多等待 20 秒（默认 15 秒）；快回合直接返回 `status: "completed"` 与 `replies`，长任务或已派生子任务时返回 `status: "working"` 与 `turn_id`。
+  - `poll_joule(turn_id, wait_seconds?)`：轮询当前 Peer 自己发起的回合直至终态，禁止跨 Peer 读取。
+- **隔离与脱敏**：`autonomous` 域锁定控制面与技能发布，Tier 2 高危动作仍自动生成待审提案；`external` 域沿用独立 `ext:private:peer:<id>` 沙箱与媒体隔离及隐私安检。所有返回文本先经 `redactInPlace` 脱敏再交付，Peer 回合不进入主人自动记忆抽取队列。

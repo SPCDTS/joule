@@ -1,6 +1,6 @@
 import { htmlToText } from "./html";
 
-type SecretKind = "pem" | "github_pat" | "google_key" | "openai_key" | "aws_key" | "jwt" | "bearer_header" | "url_userinfo" | "kv_secret";
+type SecretKind = "pem" | "github_pat" | "google_key" | "openai_key" | "aws_key" | "jwt" | "bearer_header" | "url_userinfo" | "kv_secret" | "peer_token";
 type RedactResult = { text: string; redacted: boolean; kinds: SecretKind[] };
 
 const SECRET_KEY = String.raw`(?:api[_-]?key|apikey|token|secret|password|passwd|authorization|cookie|credentials?)`;
@@ -52,6 +52,7 @@ export function redactInPlace(text: string): RedactResult {
   let out = text
     .replace(/-----BEGIN ([A-Z ]*PRIVATE KEY)-----[\s\S]*?(?:-----END \1-----|$)/gi, () => (kinds.add("pem"), "[私钥已隐藏]"))
     .replace(/\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/g, () => (kinds.add("github_pat"), "[令牌已隐藏]"))
+    .replace(/\bjp_[A-Za-z0-9_-]{43}\b/g, () => (kinds.add("peer_token"), "[令牌已隐藏]"))
     .replace(/\b(?:AIza[0-9A-Za-z_-]{35,}|ya29\.[0-9A-Za-z._-]{20,})\b/g, () => (kinds.add("google_key"), "[令牌已隐藏]"))
     .replace(/\bAKIA[0-9A-Z]{16}\b/g, () => (kinds.add("aws_key"), "[令牌已隐藏]"));
   out = redactMultilineSecrets(out, kinds)

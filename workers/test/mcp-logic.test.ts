@@ -4,6 +4,9 @@ import { ANDROID_CAPABILITIES, androidCapability, arcServerConfig, arcServerId, 
 import { DEFAULT_MCP_LIMITS, MCP_CONFIG, parseMcpConfig, toolNames } from "../src/mcp/config";
 import { compileMcpSchema, convertMcpResult, cuaMcpInstructions, makeCatalog } from "../src/mcp/schema";
 import { boundedFetch } from "../src/mcp/transport";
+import { AGENT_PEER_TOKEN_PATTERN, cleanAgentPeerName, generateAgentPeerToken, peerMcpConfigSnippet } from "../src/mcp/peers";
+import { redactInPlace } from "../src/shared/redact";
+import { externalScopeOf, isAutonomousPeer, isExternalPeer, isExternalUntrustedRow, isInboundPeer, isOwnerDirectMessage, isWebAdmin, parsePeerMeta, profileOf } from "../src/thread/model";
 import seedFixture from "./fixtures/mcp.json";
 
 const FIXTURE_CONFIG = parseMcpConfig(seedFixture);
@@ -122,5 +125,59 @@ describe("Cua Android pure helpers", () => {
     expect(oauthCfg.credential).toMatchObject({ kind: "oauth", registration: "cimd", clientMetadataUrl: "https://agent.example.test/oauth/client-metadata.json" });
     expect(CUA_ANDROID_BASE_TOOLS.map(t => t.name)).toEqual(["list_spaces", "list_tools", "call_tool"]);
     expect(virtualCuaServer("android", "https://agent.example.test").tools.readOnly).toEqual(["list_spaces", "list_tools"]);
+  });
+});
+
+describe("Agent peer pure helpers", () => {
+  it("generates and redacts peer tokens, builds MCP snippets, and maps peer execution domains", () => {
+    const token = generateAgentPeerToken();
+    expect(AGENT_PEER_TOKEN_PATTERN.test(token)).toBe(true);
+    expect(cleanAgentPeerName("  Claude\u0000 Code  ")).toBe("Claude Code");
+    expect(() => cleanAgentPeerName("   ")).toThrow("agent_peer:invalid");
+    const snippet = JSON.parse(peerMcpConfigSnippet("https://agent.example.test/mcp/peer", token)) as {
+      mcpServers: { joule: { type: string; url: string; headers: { Authorization: string } } };
+    };
+    expect(snippet.mcpServers.joule.type).toBe("http");
+    expect(snippet.mcpServers.joule.url).toBe("https://agent.example.test/mcp/peer");
+    expect(snippet.mcpServers.joule.headers.Authorization).toBe(`Bearer ${token}`);
+    expect(redactInPlace(`leaked ${token} value`).text).toBe("leaked [令牌已隐藏] value");
+
+    const baseRow = {
+      kind: "message" as const,
+      reply_channel: "web" as const,
+      chat_kind: "private" as const,
+      chat_id: "peer:claude",
+      user_id: "peer:claude",
+      mail_meta: null,
+      message_id: "peer:11111111-1111-4111-8111-111111111111",
+      platform_message_id: "peer:11111111-1111-4111-8111-111111111111",
+      self_id: "",
+      text: "hi",
+      received_at: 1,
+      status: "queued" as const,
+      nickname: "Claude",
+      session_generation: 0,
+      scope_name: "Claude",
+      turn_id: null,
+      when_busy: null,
+    };
+    const autoRow = { ...baseRow, peer_meta: JSON.stringify({ peerId: "claude", peerName: "Claude", domain: "autonomous" }) };
+    const extRow = { ...baseRow, peer_meta: JSON.stringify({ peerId: "ext-bot", peerName: "Ext Bot", domain: "external" }) };
+    const badRow = { ...baseRow, peer_meta: JSON.stringify({ peerId: "BAD", peerName: "Bad", domain: "owner" }) };
+
+    expect(parsePeerMeta(badRow)).toBeUndefined();
+    expect(isInboundPeer(autoRow)).toBe(true);
+    expect(isAutonomousPeer(autoRow)).toBe(true);
+    expect(isExternalPeer(autoRow)).toBe(false);
+    expect(isWebAdmin(autoRow)).toBe(false);
+    expect(isOwnerDirectMessage({ QQ_OWNER: "1" }, autoRow)).toBe(false);
+    expect(isExternalUntrustedRow({ QQ_OWNER: "1" }, autoRow)).toBe(false);
+    expect(profileOf(autoRow, { QQ_OWNER: "1" })).toBe("peer_autonomous");
+    expect(externalScopeOf(autoRow)).toBe("peer:claude");
+
+    expect(isExternalPeer(extRow)).toBe(true);
+    expect(isExternalUntrustedRow({ QQ_OWNER: "1" }, extRow)).toBe(true);
+    expect(profileOf(extRow, { QQ_OWNER: "1" })).toBe("ext:peer:ext-bot");
+    expect(externalScopeOf(extRow)).toBe("peer:ext-bot");
   });
 });

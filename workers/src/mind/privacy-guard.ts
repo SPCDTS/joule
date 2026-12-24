@@ -25,7 +25,7 @@ export const isOutboundPrivacyGuardPrompt = (text: string): boolean =>
 export interface OutboundPrivacyCheckInput extends OutboundPrivacySnapshot {
   draftText: string;
   externalPromptText: string;
-  channel: "qq" | "email";
+  channel: "qq" | "email" | "peer";
   scope: string;
   senderId: string;
   senderLabel: string;

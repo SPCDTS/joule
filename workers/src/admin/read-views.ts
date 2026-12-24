@@ -3,7 +3,7 @@ import { createWorkspaceAdminApi } from "../sandbox/do";
 
 export type AdminContext = { env: Env; ctx?: ExecutionContext; request: Request; url: URL; params: Record<string, string> };
 export type AdminRoute = {
-  method: "GET" | "POST" | "PUT" | "DELETE";
+  method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
   path: string | RegExp;
   public?: true;
   handle(ctx: AdminContext): Promise<Response>;

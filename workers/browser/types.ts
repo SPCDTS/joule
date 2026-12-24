@@ -309,6 +309,16 @@ export interface WorkspaceSummary {
 }
 export interface WorkspaceResourceItem { id: string; owner: string; createdAt: number; kind: "cloudflare"; providerId: "cloudflare"; name: string; sourceId?: string; label?: string; storage?: "scratch" | "layerfs"; parentSandboxId?: string; branch?: string; readOnly?: boolean; isDefault: boolean; runningSubagents: number; activeBranches?: number }
 export interface WorkspaceResourcesResponse { assignedSandboxId: string; capacity: number; resources: WorkspaceResourceItem[] }
+export interface AgentPeerRecord {
+  id: string;
+  name: string;
+  domain: "autonomous" | "external";
+  enabled: boolean;
+  tokenPrefix: string;
+  revision: string;
+  createdAt: number;
+  updatedAt: number;
+}
 export interface McpServerRecord { online?: boolean; server: { id: string; enabled: boolean; transport: { kind?: string; url: string; headers: Record<string, string> }; credential: { kind: string; scope?: string }; resourceAllow: string[]; access: { revision?: string }; tools: { allow: string[]; readOnly?: string[] } }; revision: string; credentialSet: boolean; discovered: { name: string; description: string; declaration?: string; inputSchema?: string; outputSchema?: string; schemaTruncated?: boolean }[] | null }
 export interface SkillRuntimeOverview { skills: { skill: string; description: string; enabled: boolean; deps: string | null; state: { error: "unavailable" } | { skill: string; updatedAt: number; totalBytes: number; fileCount: number; files: { path: string; bytes: number }[] } }[] }
 export interface CuaDevice { id: string; name: string; os: string; status: string; defaultName?: string; alias?: string; missing?: boolean; arc?: { url: string; auth: "token" | "oauth"; scope?: string; enabled: boolean; revision: string; credentialSet: boolean; ready: boolean; oauthStatus?: string } }
@@ -414,6 +424,8 @@ export const G = {
   workspace: asRec<WorkspaceSummary>(r => isStr(r.container) && isRec(r.scratch) && isRec(r.objects) && isArr(r.objects.files)),
   workspaceResources: asRec<WorkspaceResourcesResponse>(r => isStr(r.assignedSandboxId) && isNum(r.capacity) && isArr(r.resources)),
   mcpServers: asRec<{ servers: McpServerRecord[] }>(r => isArr(r.servers)),
+  agentPeers: asRec<{ endpoint: string; peers: AgentPeerRecord[] }>(r => isStr(r.endpoint) && isArr(r.peers)),
+  agentPeerResult: asRec<{ peer: AgentPeerRecord; endpoint: string; token?: string; config?: string }>(r => isRec(r.peer) && isStr(r.endpoint) && optStr(r.token) && optStr(r.config)),
   cuaDir: asRec<CuaDirectory>(r => isStr(r.revision) && isArr(r.devices)),
   mailSettings: asRec<MailSettings>(r => isStr(r.domain) && isBool(r.configured) && isArr(r.addresses)),
   mailPage: asRec<MailPage>(r => isArr(r.messages)),

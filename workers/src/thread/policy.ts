@@ -5,7 +5,7 @@ import { childAddress } from "../communication/service";
 import type { Env } from "../env";
 import type { McpAuthority, McpCapabilitySnapshot } from "../mcp/policy";
 import { isOwnerActor } from "../identity";
-import { isInboundMail, isWebAdmin, type InboundRow } from "./model";
+import { isInboundMail, isWebAdmin, parsePeerMeta, type InboundRow } from "./model";
 
 export interface PolicySubagentAccess {
   sourceInputId: string; origin: { replyChannel?: "qq" | "web"; domain?: ExecutionDomain; inboundMail?: true; sourceInputId?: string; generation?: number };
@@ -36,6 +36,12 @@ export class ThreadPolicy {
     if (!input.turn_id) return;
     if (isInboundMail(input)) {
       return { domain: "external", scope, actor: input.user_id || "email", owner: false, inboundMail: true, generation, replyChannel: "web", turnId: input.turn_id, inputId: input.message_id };
+    }
+    const peer = parsePeerMeta(input);
+    if (peer) {
+      return peer.domain === "autonomous"
+        ? { domain: "autonomous", scope, actor: `peer:${peer.peerId}`, owner: true, generation, replyChannel: "web", sourceInputId: input.message_id, turnId: input.turn_id, inputId: input.message_id }
+        : { domain: "external", scope, actor: `peer:${peer.peerId}`, owner: false, generation, replyChannel: "web", sourceInputId: input.message_id, turnId: input.turn_id, inputId: input.message_id };
     }
     if (input.self_id && input.user_id === input.self_id) return;
     if (input.kind === "message") {

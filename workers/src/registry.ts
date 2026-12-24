@@ -13,6 +13,7 @@ import { CUA_ANDROID_BASE_TOOLS, AndroidDeviceStore, arcServerConfig, arcServerI
 import type { CuaNameInput } from "./cua/contracts";
 import { CuaGrants } from "./cua/grants";
 import { MCP_CONFIG, connectionDigest, isOAuthServer, publicOrigin, type McpConfig, type OAuthServer } from "./mcp/config";
+import { AgentPeerStore, peerMcpConfigSnippet, type AgentPeerCreateInput, type AgentPeerUpdateInput } from "./mcp/peers";
 import { DiscoverySchema, OAuthFailure, discover, exchange, oauthErrorCode, TokenRejected, type OAuthTokens } from "./mcp/oauth";
 import { McpServerStore, type ServerSelectionInput, type ServerSetupInput } from "./mcp/servers";
 import { MODEL_CREDENTIALS_SCHEMA, SqlCredentialStore, openModels, providerStatuses, selectionProblem, usesDynamicCatalog, type CredentialLease, type ProviderStatus } from "./models";
@@ -37,7 +38,7 @@ type PutSettingsResult = { ok: true; current: SettingsSnapshot } | { ok: false; 
 export class RegistryDO extends DurableObject<Env> {
   private readonly alertStore = new AlertStore(this.ctx.storage);
   private readonly vault = new TokenVault(this.env.OAUTH_STORE_KEY); private readonly mcpServers = new McpServerStore(this.ctx.storage, this.vault, this.env.PUBLIC_ORIGIN);
-  private readonly androidDevices = new AndroidDeviceStore(this.ctx.storage, this.vault, this.env.PUBLIC_ORIGIN); private readonly cuaGrants = new CuaGrants(this.ctx.storage); private readonly cloudflare = new CloudflareGrant(this.ctx.storage.sql, this.vault, this.env);
+  private readonly androidDevices = new AndroidDeviceStore(this.ctx.storage, this.vault, this.env.PUBLIC_ORIGIN); private readonly cuaGrants = new CuaGrants(this.ctx.storage); private readonly agentPeers = new AgentPeerStore(this.ctx.storage); private readonly cloudflare = new CloudflareGrant(this.ctx.storage.sql, this.vault, this.env);
   private readonly cloudManager = new CloudflareManagement(this.ctx.storage.sql, scope => this.lock("cf:grant", async () => {
     if (!this.cloudflare.status().domain) throw new Error("device_cloudflare_denied");
     const s = await this.cloudflare.settings(); if (!this.cloudflare.status().scopes.includes(scope)) throw new Error("device_cloudflare_denied"); return s;
@@ -67,7 +68,7 @@ export class RegistryDO extends DurableObject<Env> {
       ${MODEL_CREDENTIALS_SCHEMA}; ${CHATGPT_SCHEMA} ${SKILLS_SCHEMA};`);
     ctx.storage.transactionSync(() => {
       if (this.mcpServers.initialize().purgedLegacyAndroid) this.ctx.storage.sql.exec("DELETE FROM mcp_oauth_tokens WHERE server_id='android'; DELETE FROM mcp_oauth_logins WHERE server_id='android';");
-      this.androidDevices.initialize(); this.cuaGrants.initialize(); this.cloudflare.initialize(); this.cloudManager.initialize();
+      this.androidDevices.initialize(); this.cuaGrants.initialize(); this.agentPeers.initialize(); this.cloudflare.initialize(); this.cloudManager.initialize();
       this.ctx.storage.sql.exec("DROP TABLE IF EXISTS grants; DROP TABLE IF EXISTS agent_edges; DROP TABLE IF EXISTS agent_edge_audit; DROP TABLE IF EXISTS skill_runtime_grants; DROP TABLE IF EXISTS cua_device_grants; DELETE FROM settings WHERE key='persona';");
     });
     this.mcpMigration = ctx.blockConcurrencyWhile(async () => this.evictReverseBridges(await this.mcpServers.migrateLegacyExternalAccounts(this.env)));
@@ -118,6 +119,25 @@ export class RegistryDO extends DurableObject<Env> {
     return this.mcpServers.cuaDirectoryToolsJson(digestValue) ?? (this.androidDevices.listEnabledSync().devices.length > 0 ? JSON.stringify({ tools: CUA_ANDROID_BASE_TOOLS }) : undefined);
   }
   cuaRevision() { return this.cuaGrants.revision(); }
+  agentPeersList() {
+    return { peers: this.agentPeers.list(), endpoint: publicOrigin(this.env.PUBLIC_ORIGIN) + "/mcp/peer" };
+  }
+  agentPeerCreate(input: AgentPeerCreateInput) {
+    const endpoint = publicOrigin(this.env.PUBLIC_ORIGIN) + "/mcp/peer";
+    const res = this.agentPeers.create(input);
+    return { ...res, endpoint, config: peerMcpConfigSnippet(endpoint, res.token) };
+  }
+  agentPeerUpdate(id: string, input: AgentPeerUpdateInput) {
+    const endpoint = publicOrigin(this.env.PUBLIC_ORIGIN) + "/mcp/peer";
+    const res = this.agentPeers.update(id, input);
+    return { ...res, endpoint, ...(res.token ? { config: peerMcpConfigSnippet(endpoint, res.token) } : {}) };
+  }
+  agentPeerDelete(id: string) {
+    return this.agentPeers.delete(id);
+  }
+  agentPeerAuthenticate(token: string) {
+    return this.agentPeers.authenticate(token);
+  }
   cuaAccessState(scope: string, _serverRevision: string, configDigest: string, space?: string): { current: boolean; deviceRevision?: string } {
     if (!MCP_CONFIG.enabled || !isPrivilegedThread(scope)) return { current: false };
     if (space?.startsWith("android:")) {

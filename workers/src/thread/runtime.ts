@@ -52,7 +52,7 @@ import { createOpsExtension } from "../tools/ops";
 import { clearThreadSteps, createStepsExtension } from "../tools/steps";
 import { createWebPageTool } from "../tools/web-page";
 import { createWorkspaceAdminExtension } from "../tools/workspace-admin";
-import { EXTERNAL_MAIL_TOOLS, externalScopeOf, isInboundMail, isWeb, isWebAdmin, parseMailMeta, targetOf, type InboundRow, type ToolProfile } from "./model";
+import { EXTERNAL_MAIL_TOOLS, externalScopeOf, isInboundMail, isInboundPeer, isWeb, isWebAdmin, parseMailMeta, targetOf, type InboundRow, type ToolProfile } from "./model";
 import type { PreparedTurnContext } from "./turn-context";
 
 const context = BACKGROUND_CONTEXT;
@@ -276,7 +276,7 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
       };
       const guardExternalOutbound = async (
         input: InboundRow,
-        channel: "qq" | "email",
+        channel: "qq" | "email" | "peer",
         senderId: string,
         senderLabel: string,
         draftText: string,
@@ -287,7 +287,7 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
           ? ` OR (reply_channel='qq' AND chat_kind='private' AND (self_id='' OR user_id!=self_id) AND user_id IN (${owners.map(() => "?").join(",")}))`
           : "";
         const [snapshot, recentOwnerRows] = await Promise.all([
-          host.env.MIND.getByName("main").privacyGuardSnapshot({ channel, senderId, sourceThread: ns }).catch(() => undefined),
+          host.env.MIND.getByName("main").privacyGuardSnapshot({ channel: channel === "peer" ? "qq" : channel, senderId, sourceThread: ns }).catch(() => undefined),
           host.database.all<{ text: string }>(
             `SELECT text FROM inbound
              WHERE session_generation=? AND revoked=0 AND kind='message' AND mail_meta IS NULL
@@ -416,6 +416,7 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
               const mail = parseMailMeta(i);
               if (mail) return { thread: ns, channel: "email", senderId: mail.sender, senderLabel: mail.senderLabel, mailbox: mail.mailbox, mailId: mail.mailId, subject: mail.subject };
               if (i.self_id && i.user_id === i.self_id) return undefined;
+              if (isInboundPeer(i)) return undefined;
               return { thread: ns, channel: "qq", senderId: i.user_id, senderLabel: i.nickname || i.user_id };
             },
             draft => host.env.EVENTS.getByName("main").sendMail(draft),
@@ -451,11 +452,11 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
               if (items.length && (!principal || !canUseMedia(principal, "media_send", policy))) throw new Error("external_media_denied");
               const to: Target | undefined = target ? (target.startsWith("qq:group:") ? { kind: "group", groupId: target.slice(9) } : { kind: "private", userId: target.slice(11) }) : undefined;
               const cleaned = cleanOutgoing(rawText);
-              const outText = principal?.domain === "external" || (principal?.domain === "autonomous" && to && scopeOf(to) !== scopeOf(targetOf(input)))
+              const outText = isInboundPeer(input) || principal?.actor.startsWith("peer:") || principal?.domain === "external" || (principal?.domain === "autonomous" && to && scopeOf(to) !== scopeOf(targetOf(input)))
                 ? redactInPlace(cleaned).text
                 : cleaned;
               if (principal?.domain === "external" && !principal.eventTriage && outText.trim()) {
-                const check = await guardExternalOutbound(input, "qq", input.user_id, input.nickname || input.user_id, outText);
+                const check = await guardExternalOutbound(input, isInboundPeer(input) ? "peer" : "qq", input.user_id, input.nickname || input.user_id, outText);
                 if (!check.allow) {
                   return {
                     isError: true,
@@ -590,7 +591,7 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
           if (!p) return undefined;
           if (!isCapabilityEnabled(await host.loadToolPolicy(), p.domain, "mind_recall")) return undefined;
           if (p.owner && p.domain !== "external") return { mode: "owner" as const };
-          if (isExternalIsolated(p)) return { mode: "external" as const, channel: "qq" as const, senderId: p.actor };
+          if (isExternalIsolated(p)) return { mode: "external" as const, channel: isInboundPeer(i!) ? "email" as const : "qq" as const, senderId: p.actor };
           return undefined;
         },
         (kind, detail) => host.audit(kind, detail),

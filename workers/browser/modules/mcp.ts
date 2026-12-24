@@ -14,6 +14,7 @@ import {
 
 let armedDeleteServerId: string | null = null;
 let armedDeleteCuaId: string | null = null;
+let armedDeletePeerId: string | null = null;
 let selectedCuaId: string | null = null;
 
 function renderSubbarHTML(state: D7State): string {
@@ -26,6 +27,7 @@ function renderSubbarHTML(state: D7State): string {
       ["servers", "MCP"],
       ["cua", "设备"],
       ["cf", "Cloudflare"],
+      ["peers", "外部 Agent"],
     ],
     m.subtab,
     "data-mcptab",
@@ -37,6 +39,7 @@ function renderSubbarHTML(state: D7State): string {
         <span class="px-badge ${enabledSrvs > 0 ? "ok" : ""}">${enabledSrvs}/${m.servers.length} 服务在线</span>
         <span class="px-badge ${onDevs > 0 ? "ok" : ""}">${onDevs}/${m.cua.devices.length} 设备</span>
         <span class="px-badge ${m.cloudflare.authorized ? (pendingCf > 0 ? "warn" : "ok") : "warn"}">CF ${m.cloudflare.authorized ? (pendingCf > 0 ? `${pendingCf} 待核` : "已授权") : "未授权"}</span>
+        <span class="px-badge ${m.peers.some((p) => p.enabled) ? "ok" : ""}">${m.peers.filter((p) => p.enabled).length}/${m.peers.length} Peer</span>
       </div>
     </div>`;
 }
@@ -547,6 +550,119 @@ function renderCloudflareCanvas(m: D7State["mcp"]): string {
     </div>`;
 }
 
+function renderPeersCanvas(m: D7State["mcp"]): string {
+  const peers = m.peers;
+  const activePeer = peers.find((p) => p.id === m.selectedPeerId) || peers[0] || null;
+  if (activePeer && armedDeletePeerId !== activePeer.id) {
+    armedDeletePeerId = null;
+  }
+  const enabledCount = peers.filter((p) => p.enabled).length;
+  const endpoint = m.peerEndpoint || `${location.origin}/mcp/peer`;
+
+  const revealedHTML = m.peerRevealed
+    ? `
+      <div class="mcp-spotlight-stage">
+        <div class="hw-slot-top">
+          <span class="px-badge warn">一次性令牌 · ${escapeHtml(m.peerRevealed.id)}</span>
+          <div class="m-row-right">
+            <button type="button" class="px-btn sm accent" id="peer-copy-cfg">复制配置</button>
+            <button type="button" class="px-btn sm" id="peer-copy-tok">复制令牌</button>
+            <button type="button" class="px-btn sm" id="peer-hide-tok">隐藏</button>
+          </div>
+        </div>
+        <pre class="mono" style="margin:0;padding:10px;border:1px solid var(--line);overflow:auto;font-size:11px;line-height:1.45">${escapeHtml(m.peerRevealed.config)}</pre>
+        <div class="muted" style="font-size:11px">请立即保存。关闭或刷新后服务端不再回显明文令牌，遗失可点「轮换令牌」。</div>
+      </div>`
+    : "";
+
+  const listHTML = peers
+    .map((p) => {
+      const isSelected = activePeer?.id === p.id;
+      return `
+        <div class="mcp-srv-card ${isSelected ? "is-on" : ""}" data-peer-sel="${escapeHtml(p.id)}">
+          <div class="hw-slot-top">
+            <div class="m-row-main">
+              <span class="${p.enabled ? "hw-pulse-dot" : "p-pip muted"}"></span>
+              <span class="mono mcp-row-title" title="${escapeHtml(p.id)}">${escapeHtml(p.name)}</span>
+            </div>
+            <div class="m-row-right">
+              <button type="button" class="px-switch ${p.enabled ? "is-on" : ""}" data-peer-tog="${escapeHtml(p.id)}" aria-label="${escapeHtml(p.id)}"></button>
+            </div>
+          </div>
+          <div class="hw-slot-top">
+            <div class="m-row-main" style="gap:6px">
+              <span class="hw-sub-pill">${escapeHtml(p.id)}</span>
+              <span class="px-badge ${p.domain === "autonomous" ? "warn" : ""}">${p.domain === "autonomous" ? "同主人" : "外部隔离"}</span>
+            </div>
+            <span class="mono muted" style="font-size:10.5px">${escapeHtml(p.tokenPrefix)}…</span>
+          </div>
+        </div>`;
+    })
+    .join("");
+
+  const detailHTML = activePeer
+    ? `
+      <div class="fs-card-head">
+        <div class="m-row-main">
+          <span class="${activePeer.enabled ? "hw-pulse-dot" : "p-pip muted"}"></span>
+          <span class="mono mcp-detail-title">${escapeHtml(activePeer.name)}</span>
+          <span class="px-badge ${activePeer.enabled ? "ok" : ""}">${activePeer.enabled ? "已启用" : "已停用"}</span>
+        </div>
+        <div class="m-row-right">
+          <button type="button" class="px-btn sm" data-peer-rot="${escapeHtml(activePeer.id)}">轮换令牌</button>
+          <button type="button" class="px-btn sm danger" data-peer-del="${escapeHtml(activePeer.id)}">${armedDeletePeerId === activePeer.id ? "确认移除" : "移除"}</button>
+        </div>
+      </div>
+      ${specGridHTML([
+        ["Peer ID", activePeer.id, undefined],
+        ["执行域", activePeer.domain === "autonomous" ? "autonomous（锁定控制面）" : "external（独立隔离）", activePeer.domain === "autonomous" ? "amber" : undefined],
+        ["令牌前缀", `${activePeer.tokenPrefix}…`, undefined],
+        ["MCP 端点", endpoint, "accent"],
+      ])}
+      <div class="mcp-spotlight-stage">
+        <div class="muted" style="font-size:11.5px">在 Claude Code、Codex 或其他支持 Streamable HTTP MCP 的客户端中配置 POST 端点并携带 Bearer 令牌，即可调用 ask_joule 与 poll_joule。</div>
+      </div>`
+    : emptyPlateHTML("PEER-00", "暂无外部 Agent 接入", "在左侧创建 Peer 令牌后，把 MCP 配置贴入对方客户端即可双向对话");
+
+  return `
+    <div class="fs-canvas is-fill m-stagger" style="--row-i:2">
+      <div class="fs-hero">
+        <div class="fs-hero-metrics">
+          ${fsHeroMetricHTML("MCP 端点", endpoint, "无状态 Streamable HTTP", "accent")}
+          ${fsHeroMetricHTML("已启用 Peer", `${enabledCount}/${peers.length}`, "Bearer Token", enabledCount > 0 ? "accent" : "")}
+        </div>
+      </div>
+      ${revealedHTML}
+      <div class="fs-split is-equal is-fill">
+        <div class="fs-card mcp-card-fill">
+          <div class="fs-card-head">
+            <span class="fs-card-title">已登记外部 Agent</span>
+            <span class="mono muted" style="font-size:11px">${peers.length} 个</span>
+          </div>
+          <form id="peer-add-form" style="display:flex;flex-direction:column;gap:8px;padding-bottom:10px;border-bottom:1px solid var(--line)">
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+              <input class="px-input" id="peer-in-id" placeholder="ID，如 claude-code" pattern="[a-z][a-z0-9_-]{0,47}" required>
+              <input class="px-input" id="peer-in-name" placeholder="显示名称，如 Claude Code" maxlength="64" required>
+            </div>
+            <div style="display:flex;gap:8px;align-items:center">
+              <select class="px-select" id="peer-in-domain" style="flex:1">
+                <option value="autonomous">同主人（autonomous · 禁控制面，Tier 2 需审批）</option>
+                <option value="external">外部隔离（external · 独立沙箱与公开记忆）</option>
+              </select>
+              <button type="submit" class="px-btn sm accent">+ 创建令牌</button>
+            </div>
+          </form>
+          <div class="fs-stream">
+            ${listHTML || emptyPlateHTML("PEER-EMPTY", "尚未创建令牌", "创建后仅显示一次明文令牌")}
+          </div>
+        </div>
+        <div class="fs-card">
+          ${detailHTML}
+        </div>
+      </div>
+    </div>`;
+}
+
 export function renderMcp(el: HTMLElement, state: D7State, ctx: ModCtx): void {
   const m = state.mcp;
   const subCanvasHTML =
@@ -554,7 +670,9 @@ export function renderMcp(el: HTMLElement, state: D7State, ctx: ModCtx): void {
       ? renderServersCanvas(m)
       : m.subtab === "cua"
         ? renderCuaCanvas(m)
-        : renderCloudflareCanvas(m);
+        : m.subtab === "peers"
+          ? renderPeersCanvas(m)
+          : renderCloudflareCanvas(m);
 
   setHtml(el, `
     ${stageHeaderHTML("mcp", state)}
@@ -566,6 +684,8 @@ export function renderMcp(el: HTMLElement, state: D7State, ctx: ModCtx): void {
     tabEl.addEventListener("click", () => {
       armedDeleteServerId = null;
       armedDeleteCuaId = null;
+      armedDeletePeerId = null;
+      if (tabEl.dataset.mcptab !== "peers") m.peerRevealed = null;
       ctx.setSubtab("mcp", tabEl.dataset.mcptab!);
     }),
   );
@@ -812,6 +932,65 @@ export function renderMcp(el: HTMLElement, state: D7State, ctx: ModCtx): void {
         armedDeleteCuaId = null;
         if (selectedCuaId === id) selectedCuaId = null;
         void ctx.sync.deleteAndroidDevice(id, d.revision || "absent");
+      }),
+    );
+  } else if (m.subtab === "peers") {
+    el.querySelector<HTMLFormElement>("#peer-add-form")?.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      const id = el.querySelector<HTMLInputElement>("#peer-in-id")?.value.trim() ?? "";
+      const name = el.querySelector<HTMLInputElement>("#peer-in-name")?.value.trim() ?? "";
+      const domain = el.querySelector<HTMLSelectElement>("#peer-in-domain")?.value === "external" ? "external" : "autonomous";
+      if (!id || !name) return;
+      void ctx.sync.createAgentPeer({ id, name, domain });
+    });
+    el.querySelector("#peer-copy-cfg")?.addEventListener("click", () => {
+      if (m.peerRevealed) {
+        navigator.clipboard?.writeText(m.peerRevealed.config).catch(() => {});
+        ctx.toast("已复制 MCP 配置");
+      }
+    });
+    el.querySelector("#peer-copy-tok")?.addEventListener("click", () => {
+      if (m.peerRevealed) {
+        navigator.clipboard?.writeText(m.peerRevealed.token).catch(() => {});
+        ctx.toast("已复制令牌");
+      }
+    });
+    el.querySelector("#peer-hide-tok")?.addEventListener("click", () => {
+      m.peerRevealed = null;
+      ctx.refresh();
+    });
+    el.querySelectorAll<HTMLElement>("[data-peer-sel]").forEach((rowEl) =>
+      rowEl.addEventListener("click", (ev) => {
+        if ((ev.target as Element).closest("button")) return;
+        m.selectedPeerId = rowEl.dataset.peerSel!;
+        armedDeletePeerId = null;
+        ctx.refresh();
+      }),
+    );
+    el.querySelectorAll<HTMLElement>("[data-peer-tog]").forEach((ctrl) =>
+      ctrl.addEventListener("click", () => {
+        const p = m.peers.find((x) => x.id === ctrl.dataset.peerTog);
+        if (!p) return;
+        void ctx.sync.updateAgentPeer(p.id, { expectedRevision: p.revision, enabled: !p.enabled });
+      }),
+    );
+    el.querySelectorAll<HTMLElement>("[data-peer-rot]").forEach((ctrl) =>
+      ctrl.addEventListener("click", () => {
+        const p = m.peers.find((x) => x.id === ctrl.dataset.peerRot);
+        if (!p) return;
+        void ctx.sync.updateAgentPeer(p.id, { expectedRevision: p.revision, rotateToken: true });
+      }),
+    );
+    el.querySelectorAll<HTMLElement>("[data-peer-del]").forEach((ctrl) =>
+      ctrl.addEventListener("click", () => {
+        const id = ctrl.dataset.peerDel!;
+        if (armedDeletePeerId !== id) {
+          armedDeletePeerId = id;
+          ctx.refresh();
+          return;
+        }
+        armedDeletePeerId = null;
+        void ctx.sync.deleteAgentPeer(id);
       }),
     );
   } else {
