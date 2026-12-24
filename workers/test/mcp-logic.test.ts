@@ -141,6 +141,11 @@ describe("Agent peer pure helpers", () => {
     expect(snippet.mcpServers.joule.url).toBe("https://agent.example.test/mcp/peer");
     expect(snippet.mcpServers.joule.headers.Authorization).toBe(`Bearer ${token}`);
     expect(redactInPlace(`leaked ${token} value`).text).toBe("leaked [令牌已隐藏] value");
+    const dashToken = `jp_${"a".repeat(42)}-`;
+    expect(redactInPlace(`tok ${dashToken} end`).text).toBe("tok [令牌已隐藏] end");
+    expect(redactInPlace(`{"t":"${dashToken}"}`).text).toBe('{"t":"[令牌已隐藏]"}');
+    expect(redactInPlace(dashToken).text).toBe("[令牌已隐藏]");
+    expect(redactInPlace(`my_${dashToken}_`).text).toBe("my_[令牌已隐藏]_");
 
     const baseRow = {
       kind: "message" as const,

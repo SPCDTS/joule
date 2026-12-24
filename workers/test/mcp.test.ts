@@ -304,6 +304,16 @@ describe("MCP onboarding, Reverse WS, OAuth, CodeMode, approvals and delegation"
       { name: "sendIM", args: { text: `第一轮收到，令牌=${peerSecret}`, final: true } },
       { name: "sendIM", args: { text: "第二轮已核对历史暗号", final: true } },
       { name: "sendIM", args: { text: "external-ok", final: true } },
+      { name: "subagent", args: { action: "spawn", task: "子任务检查" } },
+      { name: "", args: {} },
+      { name: "", args: {} },
+      { name: "sendIM", args: { text: "child-done-autonomous", final: true } },
+      { name: "subagent", args: { action: "spawn", task: "外部隔离子任务" } },
+      { name: "", args: {} },
+      { name: "", args: {} },
+      { name: "sendIM", args: { text: "child-done-external", final: true } },
+      { name: "", args: {} },
+      { name: "", args: {} },
     ]);
 
     const ask1Res = await mcpRpc(autoData.token, {
@@ -346,6 +356,49 @@ describe("MCP onboarding, Reverse WS, OAuth, CodeMode, approvals and delegation"
     expect(JSON.parse(extAskJson.result.content[0]!.text).status).toBe("completed");
     expect(model.requests[2]?.user).toContain('<untrusted-external-message channel="peer"');
     expect(model.requests[2]?.user).toContain("外部不可信 Agent");
+    expect(model.requests[2]?.user).not.toContain("external_action(note/relay)");
+
+    const chatRows = await env.THREAD.getByName("owner").chatView("owner");
+    expect(chatRows.messages.filter(m => m.id === turn1.turnId)).toHaveLength(1);
+    expect(chatRows.messages.find(m => m.id === turn1.turnId)?.source).toBe("peer");
+
+    const autoSubRes = await mcpRpc(autoData.token, {
+      jsonrpc: "2.0", id: 10, method: "tools/call",
+      params: { name: "ask_joule", arguments: { message: "派子任务处理", wait_seconds: 10 } },
+    });
+    const autoSubJson = await autoSubRes.json() as { result: { content: Array<{ text: string }> } };
+    const autoSubTurn = JSON.parse(autoSubJson.result.content[0]!.text) as { ok: boolean; turnId: string; status: string; replies: string[] };
+    expect(autoSubTurn.ok).toBe(true);
+    expect(autoSubTurn.status).toBe("completed");
+    expect(autoSubTurn.replies.join("\n")).toContain("child-done-autonomous");
+
+    const pollAutoSub = await mcpRpc(autoData.token, {
+      jsonrpc: "2.0", id: 13, method: "tools/call",
+      params: { name: "poll_joule", arguments: { turn_id: autoSubTurn.turnId, wait_seconds: 0 } },
+    });
+    const pollAutoSubJson = await pollAutoSub.json() as { result: { content: Array<{ text: string }> } };
+    const polledAuto = JSON.parse(pollAutoSubJson.result.content[0]!.text) as { ok: boolean; status: string; replies: string[] };
+    expect(polledAuto.ok).toBe(true);
+    expect(polledAuto.status).toBe("completed");
+    expect(polledAuto.replies.join("\n")).toContain("child-done-autonomous");
+
+    const extSubRes = await mcpRpc(extCreated.token, {
+      jsonrpc: "2.0", id: 12, method: "tools/call",
+      params: { name: "ask_joule", arguments: { message: "外部派子任务", wait_seconds: 10 } },
+    });
+    const extSubJson = await extSubRes.json() as { result: { content: Array<{ text: string }> } };
+    const extSubTurn = JSON.parse(extSubJson.result.content[0]!.text) as { status: string; replies: string[] };
+    expect(extSubTurn.status).toBe("completed");
+    expect(extSubTurn.replies.join("\n")).toContain("child-done-external");
+
+    const extNoSendRes = await mcpRpc(extCreated.token, {
+      jsonrpc: "2.0", id: 11, method: "tools/call",
+      params: { name: "ask_joule", arguments: { message: "不调 sendIM 的外部消息", wait_seconds: 10 } },
+    });
+    const extNoSendJson = await extNoSendRes.json() as { result: { content: Array<{ text: string }> } };
+    const extNoSendTurn = JSON.parse(extNoSendJson.result.content[0]!.text) as { status: string; replies: string[] };
+    expect(extNoSendTurn.status).toBe("completed");
+    expect(extNoSendTurn.replies).toEqual([]);
 
     const conflict = await callAdmin("/admin/agent-peers/claude-code", "PATCH", { expectedRevision: "stale", enabled: false });
     expect(conflict.status).toBe(409);

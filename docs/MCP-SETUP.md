@@ -80,6 +80,6 @@ Windows runner 的固定 `env_*` 工具遵循单主人权限模型：仅向 `own
   - `PATCH /admin/agent-peers/:id`：传入 `expectedRevision` 与可选 `name`、`domain`、`enabled` 或 `rotateToken`，按版本并发控制更新或轮换令牌。
   - `DELETE /admin/agent-peers/:id`：移除外部 Agent 并立即作废令牌。
 - **暴露工具**（需携带 `Authorization: Bearer jp_...`，非 `POST` 请求返回 `405`）：
-  - `ask_joule(message, wait_seconds?)`：写入 `ThreadDO("owner")` 队列并最多等待 20 秒（默认 15 秒）；快回合直接返回 `status: "completed"` 与 `replies`，长任务或已派生子任务时返回 `status: "working"` 与 `turn_id`。
-  - `poll_joule(turn_id, wait_seconds?)`：轮询当前 Peer 自己发起的回合直至终态，禁止跨 Peer 读取。
+  - `ask_joule(message, wait_seconds?)`：写入 `ThreadDO("owner")` 队列并最多等待 20 秒（默认 15 秒）；快回合直接返回 `status: "completed"`、`turnId` 与 `replies`，长任务或已派生子任务时返回 `status: "working"` 与 `turnId`。
+  - `poll_joule(turn_id, wait_seconds?)`：传入 `ask_joule` 返回的 `turnId`，轮询当前 Peer 自己发起的回合直至终态，禁止跨 Peer 读取。
 - **隔离与脱敏**：`autonomous` 域锁定控制面与技能发布，Tier 2 高危动作仍自动生成待审提案；`external` 域沿用独立 `ext:private:peer:<id>` 沙箱与媒体隔离及隐私安检。所有返回文本先经 `redactInPlace` 脱敏再交付，Peer 回合不进入主人自动记忆抽取队列。

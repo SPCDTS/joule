@@ -24,7 +24,7 @@ const PollJouleSchema = Type.Object({
 const PEER_TOOLS = [
   {
     name: "ask_joule",
-    description: "向 Joule 发送一条消息并等待回复。Joule 运行在连续单会话中，多轮追问或补充说明只需再次调用 ask_joule。若在 wait_seconds 内完成，直接返回 status=\"completed\" 与 replies；若仍在运行或已派出子任务，返回 status=\"working\" 与 turn_id，随后调用 poll_joule(turn_id) 获取最终结果。",
+    description: "向 Joule 发送一条消息并等待回复。Joule 运行在连续单会话中，多轮追问或补充说明只需再次调用 ask_joule。若在 wait_seconds 内完成，直接返回 status=\"completed\" 与 replies；若仍在运行或已派出子任务，返回 status=\"working\" 与 turnId，随后调用 poll_joule(turn_id=turnId) 获取最终结果。",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -125,6 +125,7 @@ export async function handlePeerMcpRequest(request: Request, env: Env): Promise<
   const transport = new WebStandardStreamableHTTPServerTransport({
     sessionIdGenerator: undefined,
     enableJsonResponse: true,
+    maxRequestBodySize: 128 * 1024,
   });
 
   try {

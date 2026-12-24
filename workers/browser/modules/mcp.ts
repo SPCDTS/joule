@@ -945,14 +945,12 @@ export function renderMcp(el: HTMLElement, state: D7State, ctx: ModCtx): void {
     });
     el.querySelector("#peer-copy-cfg")?.addEventListener("click", () => {
       if (m.peerRevealed) {
-        navigator.clipboard?.writeText(m.peerRevealed.config).catch(() => {});
-        ctx.toast("已复制 MCP 配置");
+        void navigator.clipboard?.writeText(m.peerRevealed.config).then(() => ctx.toast("已复制 MCP 配置"), () => ctx.toast("复制失败，请手动选择文本"));
       }
     });
     el.querySelector("#peer-copy-tok")?.addEventListener("click", () => {
       if (m.peerRevealed) {
-        navigator.clipboard?.writeText(m.peerRevealed.token).catch(() => {});
-        ctx.toast("已复制令牌");
+        void navigator.clipboard?.writeText(m.peerRevealed.token).then(() => ctx.toast("已复制令牌"), () => ctx.toast("复制失败，请手动选择文本"));
       }
     });
     el.querySelector("#peer-hide-tok")?.addEventListener("click", () => {

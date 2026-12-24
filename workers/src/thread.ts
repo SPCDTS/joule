@@ -29,6 +29,7 @@ import { effectiveSettings, threadOpsSettings, type ModelSelection, type Setting
 import { wakeBy as wakeAlarmBy } from "./shared/alarm";
 import { classifyError, logDiag } from "./shared/diagnostics";
 import { safeClip, redactInPlace } from "./shared/redact";
+import { cleanOutgoing } from "./send-clean";
 import { defaultSandboxLifecyclePolicy, resolvePrewarmIntent } from "./sandbox/lifecycle";
 import { SkillCatalog } from "./skills";
 import { RETENTION_MS, subagentName } from "./subagent/model";
@@ -361,7 +362,10 @@ export class ThreadDO extends DurableObject<Env> {
         for (const row of batch) await tx.run("UPDATE inbound SET status='failed' WHERE message_id=?", row.message_id);
       });
       if (ns) notifyAdmin(this.env, this.ctx, { topics: ["chat"], thread: ns, actor: "thread" });
-      for (const row of batch) this.track(row.message_id, undefined);
+      for (const row of batch) {
+        this.ctx.waitUntil(this.notifyPeerWaiters(row.message_id));
+        this.track(row.message_id, undefined);
+      }
       return;
     }
     for (const row of batch) this.track(row.message_id, sub);
@@ -643,7 +647,8 @@ export class ThreadDO extends DurableObject<Env> {
   > {
     await this.initialize();
     const row = await this.database.get<InboundRow>("SELECT * FROM inbound WHERE message_id=?", turnId);
-    if (!row || row.user_id !== `peer:${peerId}` || !parsePeerMeta(row)) return { ok: false, error: "not_found" };
+    const peerMeta = row ? parsePeerMeta(row) : undefined;
+    if (!row || !peerMeta || row.user_id !== `peer:${peerId}` || peerMeta.peerId !== peerId) return { ok: false, error: "not_found" };
     const subRows = await this.database.all<{ id: string; status: string }>(
       "SELECT id, status FROM subagents WHERE revoked=0 AND json_extract(origin_json,'$.sourceInputId')=?",
       turnId,
@@ -671,7 +676,7 @@ export class ThreadDO extends DurableObject<Env> {
           : row.status === "queued" || pendingSubagents > 0
             ? "working"
             : "completed";
-    if (status === "completed" && !messages.length) {
+    if (status === "completed" && !messages.length && peerMeta.domain !== "external") {
       const hasPi = await this.database.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pi_submissions'");
       if (hasPi) {
         const fallback = await this.database.get<{ answer_id: number | null; at: number | null; body: string | null }>(
@@ -684,11 +689,12 @@ export class ThreadDO extends DurableObject<Env> {
            ORDER BY s.rowid DESC LIMIT 1`,
           turnId,
         );
-        if (fallback?.body?.trim()) {
+        const cleaned = fallback?.body ? cleanOutgoing(fallback.body).trim() : "";
+        if (cleaned) {
           messages.push({
-            id: `answer:${fallback.answer_id ?? turnId}`,
-            text: redactInPlace(fallback.body.trim()).text,
-            at: fallback.at ?? Date.now(),
+            id: `answer:${fallback?.answer_id ?? turnId}`,
+            text: redactInPlace(cleaned).text,
+            at: fallback?.at ?? Date.now(),
           });
         }
       }

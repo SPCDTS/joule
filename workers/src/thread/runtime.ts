@@ -591,7 +591,7 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
           if (!p) return undefined;
           if (!isCapabilityEnabled(await host.loadToolPolicy(), p.domain, "mind_recall")) return undefined;
           if (p.owner && p.domain !== "external") return { mode: "owner" as const };
-          if (isExternalIsolated(p)) return { mode: "external" as const, channel: isInboundPeer(i!) ? "email" as const : "qq" as const, senderId: p.actor };
+          if (isExternalIsolated(p)) return { mode: "external" as const, channel: "qq" as const, senderId: p.actor };
           return undefined;
         },
         (kind, detail) => host.audit(kind, detail),

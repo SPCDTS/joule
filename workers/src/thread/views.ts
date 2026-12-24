@@ -92,7 +92,7 @@ export async function transcriptChat(
       : "";
     const resetParam = reset ? [resetEntryId > 0 ? resetEntryId : reset.at] : [];
     const pushInput = (r: { key: string; kind: string; sender: string | null; body: string | null; placed: number; at: number; status: string | null; turnId: string | null }) => {
-      const id = r.kind === "web" ? r.key : "internal:" + sha256Hex(r.key);
+      const id = r.kind === "web" || r.kind === "peer" ? r.key : "internal:" + sha256Hex(r.key);
       if (delta && r.at < delta.after && !pending.has(id)) return;
       const cleanBody = r.body === null ? null : stripTurnContext(r.body);
       const card = r.kind === "web"

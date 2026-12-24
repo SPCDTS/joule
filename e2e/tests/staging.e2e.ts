@@ -20,11 +20,13 @@ test('外部 Agent 经 /mcp/peer 双向交互与令牌吊销', async () => {
   await requireModel();
   const peerId = `e2e-${Date.now().toString(36)}`;
   const nonce = `PEER-${Math.random().toString(36).slice(2, 10).toUpperCase()}`;
-  const created = await admin<{ peer: { id: string; revision: string }; token: string }>('/admin/agent-peers', {
-    method: 'POST',
-    body: { id: peerId, name: 'Staging E2E Peer', domain: 'autonomous' },
+  const created = await admin<{ peer: { id: string; revision: string }; token: string }>('/admin/agent-peers', 'POST', {
+    id: peerId,
+    name: 'Staging E2E Peer',
+    domain: 'autonomous',
   });
   assert.ok(created.token.startsWith('jp_'));
+  let activeToken = created.token;
   const mcpCall = async (token: string, id: number, method: string, params: Record<string, unknown> = {}) => {
     const res = await fetch(`${origin}/mcp/peer`, {
       method: 'POST',
@@ -53,6 +55,12 @@ test('外部 Agent 经 /mcp/peer 双向交互与令牌吊销', async () => {
     return cur;
   };
   try {
+    const initRes = await mcpCall(created.token, 0, 'initialize', {
+      protocolVersion: '2025-03-26',
+      capabilities: {},
+      clientInfo: { name: 'joule-staging-e2e', version: '1.0.0' },
+    });
+    assert.equal(initRes.status, 200);
     const listRes = await mcpCall(created.token, 1, 'tools/list');
     assert.equal(listRes.status, 200);
     const listJson = await listRes.json() as { result: { tools: Array<{ name: string }> } };
@@ -84,14 +92,15 @@ test('外部 Agent 经 /mcp/peer 双向交互与令牌吊销', async () => {
     assert.equal(turn2.status, 'completed');
     assert.ok((turn2.replies ?? []).join('\n').includes(nonce), `次轮回复未记住暗号: ${JSON.stringify(turn2.replies)}`);
 
-    const rotated = await admin<{ peer: { revision: string }; token: string }>(`/admin/agent-peers/${encodeURIComponent(peerId)}`, {
-      method: 'PATCH',
-      body: { expectedRevision: created.peer.revision, rotateToken: true },
+    const rotated = await admin<{ peer: { revision: string }; token: string }>(`/admin/agent-peers/${encodeURIComponent(peerId)}`, 'PATCH', {
+      expectedRevision: created.peer.revision,
+      rotateToken: true,
     });
+    activeToken = rotated.token;
     assert.equal((await mcpCall(created.token, 4, 'tools/list')).status, 401);
     assert.equal((await mcpCall(rotated.token, 5, 'tools/list')).status, 200);
   } finally {
-    await admin(`/admin/agent-peers/${encodeURIComponent(peerId)}`, { method: 'DELETE' }).catch(() => {});
+    await admin(`/admin/agent-peers/${encodeURIComponent(peerId)}`, 'DELETE').catch(() => {});
   }
-  assert.equal((await mcpCall(created.token, 6, 'tools/list')).status, 401);
+  assert.equal((await mcpCall(activeToken, 6, 'tools/list')).status, 401);
 });

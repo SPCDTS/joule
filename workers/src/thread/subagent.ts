@@ -23,7 +23,7 @@ import type { SkillCatalog } from "../skills";
 import { confirmedIdentity, isValidMergeTargetBranch, mergeValidationError, ReclaimTimer, subagentName, summarizeSubagentCancellation, type ParentSubagentStatus, type SubagentCancellation, type SubagentCapabilities, type SubagentIdentity, type SubagentReport, type SubagentWorkspacePlacement } from "../subagent/model";
 import type { BatchMergeItem, BatchMergeReply, MergeOptions, ParentSubagents, ReclaimReply, SubagentCaller, SubagentCallerSelection, SubagentOrigin, SubagentReply, SubagentWorkspaceInit } from "../subagent/parent";
 import { notifyAdmin } from "../requests/live-hub";
-import { isInboundMail, isWeb, isWebAdmin, subagentIdOfReport, targetOf, type InboundRow } from "./model";
+import { isInboundMail, isWeb, isWebAdmin, parsePeerMeta, subagentIdOfReport, targetOf, type InboundRow } from "./model";
 
 export interface ThreadSubagentDeps {
   env: Env; ctx: DurableObjectState; database: DurableObjectSqliteDatabase; subagents: ParentSubagents; skills: SkillCatalog;
@@ -79,7 +79,12 @@ export class ThreadSubagentRuntime {
     const scope = await this.deps.namespace(), replyChannel: "qq" | "web" = access.origin.replyChannel === "web" ? "web" : "qq";
     const source = await this.deps.database.get<InboundRow>("SELECT * FROM inbound WHERE message_id=?", access.origin.sourceInputId);
     if (!source || source.revoked || source.session_generation !== generation || source.reply_channel !== replyChannel) return;
-    if (source.kind === "schedule") {
+    const peer = parsePeerMeta(source);
+    if (peer) {
+      if (scope !== "owner" || source.user_id !== `peer:${peer.peerId}` || as.userId !== source.user_id) return;
+      if (as.owner !== (peer.domain === "autonomous")) return;
+      if (peer.domain === "external" && scopeOf(targetOf(source)) !== scopeOf(access.origin.target)) return;
+    } else if (source.kind === "schedule") {
       const expectedActor = source.user_id || "owner";
       if (scope !== "owner" || !as.owner || access.origin.inboundMail || as.userId !== expectedActor) return;
     } else if (as.owner) {
@@ -89,7 +94,7 @@ export class ThreadSubagentRuntime {
       if (scopeOf(targetOf(source)) !== scopeOf(access.origin.target)) return;
       if (scope !== "owner" && scope !== scopeOf(access.origin.target)) return;
     }
-    const domain: ExecutionDomain = access.origin.domain ?? (source.kind === "schedule" ? "autonomous" : as.owner ? "owner" : "external");
+    const domain: ExecutionDomain = access.origin.domain ?? (peer ? peer.domain : source.kind === "schedule" ? "autonomous" : as.owner ? "owner" : "external");
     if (domain === "external" && isInboundMail(source)) return;
     return { access, as, generation, scope, replyChannel, source, domain };
   }
@@ -374,7 +379,10 @@ export class ThreadSubagentRuntime {
     if (input?.kind !== "subagent" || input.revoked || !input.turn_id || (Boolean(input.self_id) && input.user_id === input.self_id) || input.session_generation !== await this.deps.sessionGeneration()) return;
     const sourceId = subagentIdOfReport(input.message_id), sourceAccess = sourceId ? await this.subagentAccess(sourceId, true) : undefined;
     if (!sourceId || !sourceAccess) return;
-    const owner = isWebAdmin(input) ? this.deps.ctx.id.equals(this.deps.env.THREAD.idFromName("owner")) : ownerIds(this.deps.env).includes(input.user_id) || (input.user_id === "owner" && sourceAccess.authority.owner);
+    const peerReport = sourceAccess.origin.replyChannel === "web" && sourceAccess.authority.actor.startsWith("peer:");
+    const owner = peerReport
+      ? sourceAccess.authority.owner && input.reply_channel === "web" && input.user_id === sourceAccess.authority.actor && this.deps.ctx.id.equals(this.deps.env.THREAD.idFromName("owner"))
+      : isWebAdmin(input) ? this.deps.ctx.id.equals(this.deps.env.THREAD.idFromName("owner")) : ownerIds(this.deps.env).includes(input.user_id) || (input.user_id === "owner" && sourceAccess.authority.owner);
     if (sourceAccess.authority.actor === input.user_id && sourceAccess.authority.generation === input.session_generation && sourceAccess.authority.replyChannel === input.reply_channel && sourceAccess.authority.owner === owner) return { sourceId, sourceAccess, owner };
   }
   async subagentCaller(input: InboundRow | undefined, { spawn = false, subagentId, sandboxId, sandbox, sandboxPlacement, sandboxStorage, sandboxSeed, sandboxLabel, commit, autoCommit, mcpTools }: SubagentCallerSelection): Promise<SubagentCaller | undefined> {
