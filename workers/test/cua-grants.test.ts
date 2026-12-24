@@ -197,6 +197,13 @@ describe("Cua pairing, grants, cap_epochs, Android ARC, and legacy trigger clean
 
         expect((await go("android_get_screen_state", "ok1")).isError).not.toBe(true);
         expect((await mcp.invoke({ name: callName, args: { space, service: "driver", tool: "android_get_screen_state", arguments: {} }, operationId: "priv-denied" }, async () => privWho)).isError).toBe(true);
+        const schedWho = { ...ownerWho, kind: "schedule" as const };
+        const schedSnap = await mcp.captureCapabilities(schedWho);
+        expect(schedSnap.tools).toContain(callName);
+        expect((await mcp.invoke({ name: callName, args: { space, service: "driver", tool: "android_get_screen_state", arguments: {} }, operationId: "sched-ok", snapshot: schedSnap }, async () => schedWho)).isError).not.toBe(true);
+        const nonOwnerSched = { ...schedWho, owner: false };
+        expect((await mcp.captureCapabilities(nonOwnerSched)).tools).toEqual([]);
+        expect((await mcp.invoke({ name: callName, args: { space, service: "driver", tool: "android_get_screen_state", arguments: {} }, operationId: "sched-non-owner" }, async () => nonOwnerSched)).isError).toBe(true);
 
         // Mid-flight device toggle redacts result with outcome_unknown
         const waiting = go("android_get_screen_state", "revoked-in-flight", { hold: true });

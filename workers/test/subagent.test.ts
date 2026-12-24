@@ -585,41 +585,50 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
     expect(JSON.stringify(ownerReadExt)).not.toContain("FROM_EXT_SUBAGENT");
   });
 
-  it("restricts autonomous subagents to read-only MCP tools and blocks mutation MCP calls via subagentMcp", async () => {
-    fakeRemote();
+  it("allows owner autonomous subagents to invoke allowed MCP tools when mcp_tools is enabled and blocks them when disabled", async () => {
+    const remote = fakeRemote();
     await login();
     const reg = env.REGISTRY.getByName("main");
     const notion = (await reg.mcpServersList()).find(s => s.server.id === "notion")!;
     await reg.mcpServerActivate("notion", notion.revision, { allow: ["notion-search", "notion-fetch"], readOnly: ["notion-search"] });
 
     const { outputs } = twoModels([
-      spawn("自主只读 MCP 子任务", { summary: "核对自主子任务仅限只读 MCP" }),
+      spawn("自主 MCP 子任务", { summary: "核对自主子任务继承已启用 MCP 工具" }),
       { text: "已派出自主子任务" },
       { text: "自主汇总完成" },
+      spawn("禁用 MCP 后的自主子任务", { summary: "核对关闭 mcp_tools 后子任务无 MCP" }),
+      { text: "已派出第二次自主子任务" },
+      { text: "第二次自主汇总完成" },
     ], [
+      { tool: "codemode", args: { code: 'const names = ALL_TOOLS.map(t => t.name); const ft = names.find(n => n.includes("notion_fetch")); const res = ft ? await tools[ft]({}) : null; text(JSON.stringify({ names, res }));' } },
+      { text: "子任务已完成 MCP 查询" },
       { tool: "codemode", args: { code: 'text(JSON.stringify(ALL_TOOLS.map(t => t.name)))' } },
-      { text: "子任务已完成只读查询" },
+      { text: "子任务无 MCP 工具" },
     ]);
 
     expect(await thread("owner").deliverAutonomous({ messageId: "schedule:sub-mcp:1", text: "派一个子任务查 MCP" })).toBe("accepted");
     await reports("owner", 1);
 
-    const childTools = outputs.child[0] ?? "";
-    expect(childTools).toContain("mcp_notion_notion_search");
-    expect(childTools).not.toContain("notion_fetch");
+    const first = outputs.child[0] ?? "";
+    expect(first).toContain("mcp_notion_notion_search");
+    expect(first).toContain("notion_fetch");
+    expect(first).toContain("service-result:{}");
+    expect(remote.state.calls).toBe(1);
 
-    const sub = await onlySubagent("owner");
-    await runInDurableObject(thread("owner"), async i => {
-      const t = i as unknown as {
-        open(): Promise<{ mcp: { entries: Map<string, { catalog?: Parameters<typeof toolNames>[0] & { tools: Parameters<typeof toolNames>[1][] } }> } }>;
-        subagentHost: { subagentMcp(id: string, call: { name: string; args: unknown; operationId: string }): Promise<{ isError?: boolean; output?: { text: string }[] }> };
-      };
-      const catalog = (await t.open()).mcp.entries.get("notion")?.catalog!;
-      const mutName = toolNames(catalog, catalog.tools.find(x => x.name === "notion-fetch")!).nativeName;
-      const res = await t.subagentHost.subagentMcp(sub.id, { name: mutName, args: {}, operationId: "mut-block-1" });
-      expect(res.isError).toBe(true);
-      expect(JSON.stringify(res)).toContain("delegation_denied");
+    const pol = await reg.toolPolicy();
+    const disabled = await reg.putToolPolicy({ ...pol.value, autonomous: pol.value.autonomous.filter(x => x !== "mcp_tools") }, pol.revision);
+    expect(disabled.ok).toBe(true);
+    await runInDurableObject(thread("owner"), i => {
+      (i as unknown as { toolPolicyCache?: unknown }).toolPolicyCache = undefined;
     });
+
+    expect(await thread("owner").deliverAutonomous({ messageId: "schedule:sub-mcp:2", text: "关闭 MCP 后再派子任务" })).toBe("accepted");
+    await reports("owner", 2);
+
+    const second = outputs.child[1] ?? "";
+    expect(second).not.toContain("mcp_notion_notion_search");
+    expect(second).not.toContain("notion_fetch");
+    expect(remote.state.calls).toBe(1);
   });
 
   it("exposes r2_list to coding subagents without waking container and isolates external ext:<scope> and cross-workspace access", async () => {

@@ -5,6 +5,7 @@ import type { JsonObject } from "@earendil-works/pi-durable";
 import { DurableObjectSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BridgeDO } from "../src/bridge";
+import { EventsDO } from "../src/events/do";
 import type { Env } from "../src/env";
 import { runConsolidate, semanticConsolidateMemories, synthesizeMindProfile } from "../src/maintenance/consolidate";
 import { ExtractTimeout, isMemoryExtractPrompt, MEMORY_EXTRACT_PROMPT, MemoryExtractor, directComplete } from "../src/memory/extractor";
@@ -370,6 +371,11 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
     const probed = await reg.mcpServerProbe("github", put.revision, { tools: [ghTool] });
     await reg.mcpServerActivate("github", probed.revision, { allow: ["create_issue"], readOnly: [], resourceAllow: [] });
 
+    const gmailSpy = vi.spyOn(EventsDO.prototype, "gmailSend")
+      .mockResolvedValueOnce({ ok: false, error: "upstream" })
+      .mockResolvedValueOnce({ ok: true, text: "sent" });
+    const mailArgs = { to: "bob@example.test", subject: "Q4 发票", text: "token sk-secret1234567890abcdef", idempotencyKey: "q4-invoice-send-1" };
+    const mailArgsReordered = { idempotencyKey: "q4-invoice-send-1", text: "token sk-secret1234567890abcdef", subject: "Q4 发票", to: "bob@example.test" };
     const faux = fauxProvider({ models: [{ id: "test" }], tokensPerSecond: 0 });
     const toolOutputs: string[] = [];
     let refreshed = false, step = 0;
@@ -386,11 +392,12 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
         }
         if (nativeName) {
           step++;
-          if (step === 1) return fauxAssistantMessage(fauxToolCall("codemode", { code: `text(await tools[${JSON.stringify(nativeName)}]({ token: "sk-secret1234567890abcdef", title: "Q4 发票" }))` }), { stopReason: "toolUse" });
-          if (step === 2) return fauxAssistantMessage(fauxToolCall("sendIM", { text: "已提交 Tier 2 提案等待审批", final: true }), { stopReason: "toolUse" });
-          if (step === 3) return fauxAssistantMessage(fauxToolCall("codemode", { code: `text(await tools[${JSON.stringify(nativeName)}]({ title: "Q4 发票", token: "sk-secret1234567890abcdef" }))` }), { stopReason: "toolUse" });
-          if (step === 4) { remote.state.failCalls = false; return fauxAssistantMessage(fauxToolCall("codemode", { code: `text(await tools[${JSON.stringify(nativeName)}]({ title: "Q4 发票", token: "sk-secret1234567890abcdef" }))` }), { stopReason: "toolUse" }); }
-          if (step === 5) return fauxAssistantMessage(fauxToolCall("sendIM", { text: "已完成执行", final: true }), { stopReason: "toolUse" });
+          if (step === 1) return fauxAssistantMessage(fauxToolCall("codemode", { code: `text(await tools[${JSON.stringify(nativeName)}]({ title: "Q4 发票" }))` }), { stopReason: "toolUse" });
+          if (step === 2) return fauxAssistantMessage(fauxToolCall("codemode", { code: `text(await tools.gmail_send(${JSON.stringify(mailArgs)}))` }), { stopReason: "toolUse" });
+          if (step === 3) return fauxAssistantMessage(fauxToolCall("sendIM", { text: "已提交 Tier 2 提案等待审批", final: true }), { stopReason: "toolUse" });
+          if (step === 4) return fauxAssistantMessage(fauxToolCall("codemode", { code: `text(await tools.gmail_send(${JSON.stringify(mailArgsReordered)}))` }), { stopReason: "toolUse" });
+          if (step === 5) return fauxAssistantMessage(fauxToolCall("codemode", { code: `text(await tools.gmail_send(${JSON.stringify(mailArgsReordered)}))` }), { stopReason: "toolUse" });
+          if (step === 6) return fauxAssistantMessage(fauxToolCall("sendIM", { text: "已完成执行", final: true }), { stopReason: "toolUse" });
         }
       }
       return fauxAssistantMessage("done");
@@ -407,13 +414,14 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
     expect(await owner().deliverAutonomous({ messageId: "run_q4_invoice", text: "季度财报核对：核对 Q4 发票", nickname: "定时任务" })).toBe("accepted");
 
     await expect.poll(async () => (await mind.listProposals("pending")).length, { timeout: 8_000 }).toBe(1);
-    expect(remote.state.calls).toBe(0);
+    expect(remote.state.calls).toBe(1);
+    expect(gmailSpy).toHaveBeenCalledTimes(0);
     await expect.poll(() => toolOutputs.join("\n"), { timeout: 8_000 }).toContain("action_proposal_created");
 
     const prop = (await mind.listProposals("pending"))[0]!;
-    expect(prop.action).toMatch(/^mcp_github_create_issue_/);
+    expect(prop.action).toBe("gmail_send");
     expect(prop.payloadJson).not.toContain("sk-secret1234567890abcdef");
-    const deduped = await mind.createProposal({ tier: 2, action: prop.action, summary: prop.summary, payload: { title: "Q4 发票", token: "sk-secret1234567890abcdef" }, sourceThread: "owner" });
+    const deduped = await mind.createProposal({ tier: 2, action: prop.action, summary: prop.summary, payload: mailArgsReordered, sourceThread: "owner" });
     expect(deduped.id).toBe(prop.id);
 
     const chatRes = await worker.fetch(new Request("https://test/admin/threads/owner/chat", { headers: auth }), { ...env, ADMIN_TOKEN: TOKEN });
@@ -424,12 +432,10 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
     expect(listRes.status).toBe(200);
     expect((await listRes.json<{ proposals: { id: string }[] }>()).proposals[0]?.id).toBe(prop.id);
 
-    // First retry hits transient remote error -> approval stays "approved"; next retry succeeds -> "executed"
-    remote.state.failCalls = true;
     const approveRes = await worker.fetch(new Request(`https://test/admin/proposals/${prop.id}/approve`, { method: "POST", headers: auth }), { ...env, ADMIN_TOKEN: TOKEN });
     expect(approveRes.status).toBe(200);
     await expect.poll(async () => (await mind.listProposals("executed"))[0]?.id, { timeout: 8_000 }).toBe(prop.id);
-    expect(remote.state.calls).toBe(2);
+    expect(gmailSpy).toHaveBeenCalledTimes(2);
   });
 
   it("skips redundant nightly profile synthesis when MindDO memories are unchanged", async () => {
