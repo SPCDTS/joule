@@ -23,7 +23,7 @@ import { checkExternalOutboundPrivacy } from "../mind/privacy-guard";
 import { renderSystemOwner, renderSystemSelf } from "../mind/projection";
 import { createMindExtension, createMindExternalTools } from "../mind/tools";
 import { MediaRepository, mediaErrorDetail, MediaTrace, type AssetRef } from "../media/repository";
-import { BYTE_COMPACT_THRESHOLD_BYTES, hostedSearchSteps, modelChange, planByteCompaction, selectionFromAgent } from "../models";
+import { BYTE_COMPACT_THRESHOLD_BYTES, estimateMessagesBytes, hostedSearchSteps, modelChange, planByteCompaction, selectionFromAgent } from "../models";
 import { ownerIds, scopeOf, type Target, type TurnKind } from "../policy";
 import { BASE_IDENTITY_RULE, CODEMODE_ROUTING_RULE, DELEGATION_RULE, DIGITAL_HOME_RULE, PI_SAFETY_RULE, SEND_RULE, WEB_RULE } from "../prompt";
 import { captureModels, requestTrace } from "../requests/capture";
@@ -329,8 +329,12 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
         hooks: [hook(GenerationTask, {
           beforeRequest: async ({ messages }, api, c) => {
             if (runtimeRef) {
-              const plan = planByteCompaction(await runtimeRef.root.context(c));
-              runtimeRef.byteCompactKeepTokens = plan.totalBytes >= BYTE_COMPACT_THRESHOLD_BYTES ? plan.keepRecentTokens : undefined;
+              if (estimateMessagesBytes(messages) >= BYTE_COMPACT_THRESHOLD_BYTES) {
+                const plan = planByteCompaction(await runtimeRef.root.context(c));
+                runtimeRef.byteCompactKeepTokens = plan.totalBytes >= BYTE_COMPACT_THRESHOLD_BYTES ? plan.keepRecentTokens : undefined;
+              } else if (!runtimeRef.switchCompacting) {
+                runtimeRef.byteCompactKeepTokens = undefined;
+              }
             }
             const active = await host.prepareTurnContexts(getHarness(), api, api.conversationId, c, messages);
             if (active && host.schedulePrewarm) {

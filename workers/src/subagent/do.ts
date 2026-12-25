@@ -1,7 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { SqliteExecutor } from "@earendil-works/chord/sqlite";
-import { defineExtension, defineTool, GenerationTask, hook, LiveDoc, section, ToolTask, type Submission } from "@earendil-works/pi-durable";
+import { defineExtension, defineTool, GenerationTask, hook, InboxDoc, LiveDoc, section, ToolTask, type Submission } from "@earendil-works/pi-durable";
 import { DurableObjectSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { agentSendTool, fingerprint, importFiles, redactReport, sendAgent, verifyMessage, type AgentMessage, type AgentReceipt, type AgentSend } from "../communication/service";
 import { SUBAGENT_READ_IM_DESCRIPTION, SUBAGENT_READ_IM_PARAMETERS } from "../context";
@@ -10,7 +10,7 @@ import { DEFAULT_TOOL_POLICY, isCapabilityEnabled, type ToolPolicyConfig } from 
 import { createSubagentCapabilityHost, installDelegatedCapabilities } from "../mcp/delegated";
 import { Type } from "typebox";
 import { formatBeijingTime } from "../memory/types";
-import { BYTE_COMPACT_THRESHOLD_BYTES, ModelAlarm, compactAndSwitchModel, loadProviderCatalogs, modelChange, openModels, planByteCompaction, remoteCredentials, sameSelection, shouldSwitchCompact, usesDynamicCatalog, type ProviderCatalogs } from "../models";
+import { BYTE_COMPACT_THRESHOLD_BYTES, DEFAULT_SWITCH_COMPACT_TIMEOUT_MS, ModelAlarm, compactAndSwitchModel, compactWithTimeout, estimateMessagesBytes, loadProviderCatalogs, modelChange, openModels, planByteCompaction, remoteCredentials, sameSelection, shouldSwitchCompact, usesDynamicCatalog, type ProviderCatalogs } from "../models";
 import { appendTurnContext, PI_SAFETY_RULE, WEB_RULE } from "../prompt";
 import { withTraceInput } from "../requests/capture";
 import { notifyAdmin } from "../requests/live-hub";
@@ -262,15 +262,16 @@ export class SubagentDO extends DurableObject<Env> {
     await this.database.run("UPDATE inbox SET status='running' WHERE request_id=? AND status='queued'", row.request_id);
     const runtime = await this.open(), currentMeta = await this.meta();
     if (currentMeta && !sameSelection(currentMeta.model, runtime.selection)) await this.switchModel(runtime, currentMeta.model, currentMeta);
-    const bytePlan = planByteCompaction(await runtime.root.context(context));
-    if (bytePlan.shouldCompact && bytePlan.keepRecentTokens !== undefined) {
-      runtime.byteCompactKeepTokens = bytePlan.keepRecentTokens;
-      try {
-        const task = await runtime.root.compact(undefined, context), done = await runtime.harness.waitForTask(task, context);
-        if (done.state.status === "terminal" && done.state.outcome.status === "completed" && currentMeta) await this.env.THREAD.getByName(currentMeta.parent).subagentAudit("session_compact", { taskId: Number(task), status: "terminal", reason: "byte_budget", actor: currentMeta.id });
-        else logDiag(this.env, this.ctx, { level: "warn", event: "subagent_byte_budget_compact_failed", thread: currentMeta?.parent, actor: currentMeta?.id, detail: { taskId: Number(task) } });
-      } catch (error) { logDiag(this.env, this.ctx, { level: "warn", event: "subagent_byte_budget_compact_failed", thread: currentMeta?.parent, actor: currentMeta?.id, error }); }
-      finally { runtime.byteCompactKeepTokens = undefined; }
+    const [live, inbox] = await Promise.all([runtime.harness.snapshot(LiveDoc, runtime.root.id, context), runtime.harness.snapshot(InboxDoc, runtime.root.id, context)]);
+    if (!live?.run && !live?.compactions?.length && !inbox?.items.length) {
+      const bytePlan = planByteCompaction(await runtime.root.context(context));
+      if (bytePlan.shouldCompact && bytePlan.keepRecentTokens !== undefined) {
+        try {
+          const res = await compactWithTimeout(runtime, { timeoutMs: DEFAULT_SWITCH_COMPACT_TIMEOUT_MS, keepRecentTokens: bytePlan.keepRecentTokens });
+          if (res.status === "compacted" && currentMeta) await this.env.THREAD.getByName(currentMeta.parent).subagentAudit("session_compact", { taskId: res.taskId, status: "terminal", reason: "byte_budget", actor: currentMeta.id });
+          else if (res.status === "failed" || res.status === "timed_out") logDiag(this.env, this.ctx, { level: "warn", event: "subagent_byte_budget_compact_failed", thread: currentMeta?.parent, actor: currentMeta?.id, detail: { taskId: res.taskId, status: res.status, totalBytes: bytePlan.totalBytes } });
+        } catch (error) { logDiag(this.env, this.ctx, { level: "warn", event: "subagent_byte_budget_compact_failed", thread: currentMeta?.parent, actor: currentMeta?.id, error, detail: { totalBytes: bytePlan.totalBytes } }); }
+      }
     }
     this.toolPolicy = await this.env.REGISTRY.getByName("main").toolPolicy().then(r => r.value, () => DEFAULT_TOOL_POLICY);
     const { harness, root } = runtime, whenBusy = row.when_busy === "steer" ? "steer" : "followUp";
@@ -353,10 +354,14 @@ export class SubagentDO extends DurableObject<Env> {
           ],
           hooks: [
             hook(GenerationTask, {
-              beforeRequest: async (_request, _api, callContext) => {
+              beforeRequest: async ({ messages }, _api, callContext) => {
                 if (runtimeRef) {
-                  const plan = planByteCompaction(await runtimeRef.root.context(callContext));
-                  runtimeRef.byteCompactKeepTokens = plan.totalBytes >= BYTE_COMPACT_THRESHOLD_BYTES ? plan.keepRecentTokens : undefined;
+                  if (estimateMessagesBytes(messages) >= BYTE_COMPACT_THRESHOLD_BYTES) {
+                    const plan = planByteCompaction(await runtimeRef.root.context(callContext));
+                    runtimeRef.byteCompactKeepTokens = plan.totalBytes >= BYTE_COMPACT_THRESHOLD_BYTES ? plan.keepRecentTokens : undefined;
+                  } else if (!runtimeRef.switchCompacting) {
+                    runtimeRef.byteCompactKeepTokens = undefined;
+                  }
                 }
                 this.lastEventAt = Date.now();
                 if (this.activeTools.size === 0) this.livePhase = "model";

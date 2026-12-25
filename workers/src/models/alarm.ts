@@ -6,11 +6,15 @@ export const MAX_MODEL_REQUEST_BYTES = 18 * 1024 * 1024;
 
 type ModelAlarmOptions = { maxBodyBytes?: number };
 
-async function readBounded(stream: ReadableStream<Uint8Array>, limit: number): Promise<ArrayBuffer> {
+async function readBounded(stream: ReadableStream<Uint8Array>, limit: number, signal?: AbortSignal): Promise<ArrayBuffer> {
   const reader = stream.getReader(), chunks: Uint8Array[] = [];
   let bytes = 0;
   try {
     for (;;) {
+      if (signal?.aborted) {
+        await reader.cancel(signal.reason).catch(() => {});
+        signal.throwIfAborted();
+      }
       const { done, value } = await reader.read();
       if (done) break;
       bytes += value.byteLength;
@@ -21,6 +25,11 @@ async function readBounded(stream: ReadableStream<Uint8Array>, limit: number): P
       chunks.push(value);
     }
   } finally { reader.releaseLock(); }
+  if (chunks.length === 1) {
+    const only = chunks[0]!;
+    if (only.byteOffset === 0 && only.byteLength === only.buffer.byteLength && only.buffer instanceof ArrayBuffer) return only.buffer;
+    return only.slice().buffer;
+  }
   const body = new Uint8Array(bytes);
   let offset = 0;
   for (const chunk of chunks) { body.set(chunk, offset); offset += chunk.byteLength; }
@@ -44,12 +53,12 @@ export class ModelAlarm {
     let bytes = 0;
     if (typeof bodyInput === "string") bytes = Buffer.byteLength(bodyInput, "utf8");
     else if (bodyInput instanceof ArrayBuffer || ArrayBuffer.isView(bodyInput)) bytes = bodyInput.byteLength;
-    else if (bodyInput instanceof Blob) { bytes = bodyInput.size; if (bytes <= this.maxBodyBytes) body = await bodyInput.arrayBuffer(); }
-    else if (bodyInput instanceof ReadableStream) { body = await readBounded(bodyInput as ReadableStream<Uint8Array>, this.maxBodyBytes); bytes = (body as ArrayBuffer).byteLength; }
+    else if (bodyInput instanceof Blob) { bytes = bodyInput.size; }
+    else if (bodyInput instanceof ReadableStream) { body = await readBounded(bodyInput as ReadableStream<Uint8Array>, this.maxBodyBytes, signal); bytes = (body as ArrayBuffer).byteLength; }
     else if (bodyInput) {
       const normalized = new Request(sourceRequest ?? input, init);
       normalized.headers.forEach((value, key) => headers.set(key, value));
-      body = normalized.body ? await readBounded(normalized.body, this.maxBodyBytes) : undefined;
+      body = normalized.body ? await readBounded(normalized.body, this.maxBodyBytes, signal) : undefined;
       bytes = body ? (body as ArrayBuffer).byteLength : 0;
     }
     if (bytes > this.maxBodyBytes) throw new Error(`request_too_large: model request body (${bytes} bytes) exceeds limit (${this.maxBodyBytes} bytes)`);

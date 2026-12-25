@@ -11,7 +11,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { isMemoryExtractPrompt } from "../src/memory/extractor";
 import { isOutboundPrivacyGuardPrompt } from "../src/mind/privacy-guard";
 import * as models from "../src/models";
-import { BYTE_COMPACT_KEEP_RECENT_BYTES, BYTE_COMPACT_THRESHOLD_BYTES, ModelAlarm, MODEL_PROVIDERS, MAX_MODEL_REQUEST_BYTES, estimateContextBytes, estimateMessageBytes, planByteCompaction, remoteCredentials, withAlarmWaitObserver } from "../src/models";
+import { BYTE_COMPACT_KEEP_RECENT_BYTES, BYTE_COMPACT_THRESHOLD_BYTES, ModelAlarm, MODEL_PROVIDERS, MAX_MODEL_REQUEST_BYTES, compactWithTimeout, estimateContextBytes, estimateMessageBytes, estimateMessagesBytes, planByteCompaction, remoteCredentials, withAlarmWaitObserver } from "../src/models";
 import { CODEX_BASE_URL, CODEX_CLIENT_ID, CODEX_MODELS_URL, CODEX_SPEC, OAuthRefreshError, codexFetch, codexModel, isChatGPTCredential, isCloudflareEdgeBlock403 } from "../src/models/providers/codex";
 import { preserveGooglePrefixCache, withGoogleSearch } from "../src/models/providers/google";
 import { RegistryDO, type ModelView } from "../src/registry";
@@ -79,6 +79,19 @@ describe("byte-aware model requests and compaction", () => {
     controller.abort(new Error("cancelled"));
     await expect(pendingAbort).rejects.toThrow("cancelled");
 
+    const okBlob = new Blob(["1234"], { type: "text/plain" });
+    const okBlobReadSpy = vi.spyOn(okBlob, "arrayBuffer");
+    await alarm.fetch("https://model.test", { method: "POST", body: okBlob });
+    expect(okBlobReadSpy).not.toHaveBeenCalled();
+    expect(fetchSpy).toHaveBeenLastCalledWith("https://model.test", expect.objectContaining({ body: okBlob }));
+
+    const singleChunk = new Uint8Array([9, 8, 7]);
+    const singleStream = new ReadableStream<Uint8Array>({
+      start(ctrl) { ctrl.enqueue(singleChunk); ctrl.close(); },
+    });
+    await alarm.fetch("https://model.test", { method: "POST", body: singleStream });
+    expect(fetchSpy).toHaveBeenLastCalledWith("https://model.test", expect.objectContaining({ body: singleChunk.buffer }));
+
     const oversizedBlob = new Blob(["1234567"]);
     const blobReadSpy = vi.spyOn(oversizedBlob, "arrayBuffer");
     await expect(alarm.fetch("https://model.test", { method: "POST", body: oversizedBlob })).rejects.toThrow(/request_too_large/i);
@@ -100,7 +113,7 @@ describe("byte-aware model requests and compaction", () => {
     await expect(alarm.fetch(oversizedRequest)).rejects.toThrow(/request_too_large/i);
 
     await expect(alarm.fetch("https://model.test", { method: "POST", body: "你好a" })).rejects.toThrow(/request_too_large/i);
-    expect(setAlarm).toHaveBeenCalledTimes(5);
+    expect(setAlarm).toHaveBeenCalledTimes(7);
     expect(MAX_MODEL_REQUEST_BYTES).toBe(18 * 1024 * 1024);
     expect(isContextOverflow({ role: "assistant", content: [], stopReason: "error", errorMessage: "request_too_large: model request body (7 bytes) exceeds limit (6 bytes)", provider: "test", model: "test", api: "test", timestamp: Date.now(), usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } })).toBe(true);
   });
@@ -126,8 +139,47 @@ describe("byte-aware model requests and compaction", () => {
 
     const noCandidateView = { head: undefined, contributions: [[assistant], [toolImage]] } as never;
     expect(planByteCompaction(noCandidateView, 100, 100).shouldCompact).toBe(false);
+    expect(estimateMessagesBytes([old, assistant, toolImage, recentUser])).toBe(estimateMessageBytes(old) + estimateMessageBytes(assistant) + estimateMessageBytes(toolImage) + estimateMessageBytes(recentUser) + 16);
     expect(BYTE_COMPACT_THRESHOLD_BYTES).toBe(12 * 1024 * 1024);
     expect(BYTE_COMPACT_KEEP_RECENT_BYTES).toBe(4 * 1024 * 1024);
+  });
+
+  it("awaits submissionId, distinguishes noop, aborts timeouts, and clears flags in compactWithTimeout", async () => {
+    const clearTraceBinding = vi.fn();
+    const waitSub = vi.fn(async () => ({ status: "done" }));
+    const abortTask = vi.fn(async () => {});
+    const runtime = {
+      selection: { provider: "test", id: "m" },
+      switchCompacting: false,
+      byteCompactKeepTokens: undefined as number | undefined,
+      clearTraceBinding,
+      root: { compact: vi.fn(async () => 42) },
+      harness: {
+        waitForTask: vi.fn(async () => ({ state: { status: "terminal", outcome: { status: "completed", result: { submissionId: 7 } } } })),
+        submission: vi.fn(async () => ({ wait: waitSub })),
+        abortTask,
+      },
+    };
+    const compacted = await compactWithTimeout(runtime as never, { keepRecentTokens: 123, timeoutMs: 1_000 });
+    expect(compacted).toEqual({ status: "compacted", taskId: 42 });
+    expect(waitSub).toHaveBeenCalledTimes(1);
+    expect(runtime.switchCompacting).toBe(false);
+    expect(runtime.byteCompactKeepTokens).toBeUndefined();
+
+    runtime.harness.waitForTask.mockResolvedValueOnce({ state: { status: "terminal", outcome: { status: "completed", result: { submissionId: undefined as never } } } });
+    const noop = await compactWithTimeout(runtime as never, { keepRecentTokens: 123, timeoutMs: 1_000 });
+    expect(noop).toEqual({ status: "noop", taskId: 42 });
+    expect(runtime.switchCompacting).toBe(false);
+    expect(runtime.byteCompactKeepTokens).toBeUndefined();
+
+    let settleHung: (() => void) | undefined;
+    abortTask.mockImplementationOnce(async () => { settleHung?.(); });
+    runtime.harness.waitForTask.mockImplementationOnce(() => new Promise(resolve => { settleHung = () => resolve({ state: { status: "terminal", outcome: { status: "aborted" } } } as never); }));
+    const timedOut = await compactWithTimeout(runtime as never, { keepRecentTokens: 456, timeoutMs: 15 });
+    expect(timedOut).toEqual({ status: "timed_out", taskId: 42 });
+    expect(abortTask).toHaveBeenCalledWith(42, expect.anything());
+    expect(runtime.switchCompacting).toBe(false);
+    expect(runtime.byteCompactKeepTokens).toBeUndefined();
   });
 });
 

@@ -13,8 +13,8 @@ export { MAX_MODEL_REQUEST_BYTES, ModelAlarm, withAlarmWaitObserver } from "./al
 export { MODEL_CREDENTIALS_SCHEMA, SqlCredentialStore, remoteCredentials, type CredentialLease } from "./credentials";
 export { agentSearchOption, hostedSearchSteps } from "./hosted-search";
 export {
-  BYTE_COMPACT_KEEP_RECENT_BYTES, BYTE_COMPACT_THRESHOLD_BYTES, clampCompactionContext, compactAndSwitchModel, DEFAULT_SWITCH_COMPACT_TIMEOUT_MS,
-  estimateContextBytes, estimateMessageBytes, estimateTextTokens, isModelCallable, modelChange, planByteCompaction, prepareCompactionRequest,
+  BYTE_COMPACT_KEEP_RECENT_BYTES, BYTE_COMPACT_THRESHOLD_BYTES, clampCompactionContext, compactAndSwitchModel, compactWithTimeout, DEFAULT_SWITCH_COMPACT_TIMEOUT_MS,
+  estimateContextBytes, estimateMessageBytes, estimateMessagesBytes, estimateTextTokens, isModelCallable, modelChange, planByteCompaction, prepareCompactionRequest,
   selectCompactionModel, selectionFromAgent, shouldSwitchCompact,
   type SwitchCompactHooks, type SwitchCompactOptions, type SwitchCompactRuntime,
 } from "./switch-compact";

@@ -57,6 +57,9 @@ export function estimateMessageBytes(message: Message): number {
   }
   return bytes;
 }
+export function estimateMessagesBytes(messages: readonly Message[]): number {
+  return messages.reduce((total, message) => total + estimateMessageBytes(message), 16);
+}
 export function estimateContextBytes(view: ContextView): number {
   return view.contributions.reduce((total, contribution) => total + contribution.reduce((sum, message) => sum + estimateMessageBytes(message), 0) + 16, 0);
 }
@@ -228,7 +231,7 @@ export async function selectCompactionModel(
 }
 
 export const modelChange = (selection: ModelSelection) => ({ model: { provider: selection.provider, modelId: selection.id }, thinkingLevel: selection.reasoningEffort ?? null });
-export type SwitchCompactRuntime = { harness: Harness; root: Conversation; selection: ModelSelection; switchCompacting?: boolean; clearTraceBinding(): void };
+export type SwitchCompactRuntime = { harness: Harness; root: Conversation; selection: ModelSelection; switchCompacting?: boolean; byteCompactKeepTokens?: number; clearTraceBinding(): void };
 export type SwitchCompactHooks = {
   onPrimaryCompacted?: (taskId: number, from: ModelSelection, to: ModelSelection) => Promise<void>;
   onPrimaryFailed?: (from: ModelSelection, to: ModelSelection, error?: unknown) => void | Promise<void>;
@@ -249,11 +252,14 @@ async function raceTimeout<T>(work: Promise<T>, ms: number): Promise<{ timedOut:
   }
 }
 
-async function runSwitchCompact(
+export async function compactWithTimeout(
   runtime: SwitchCompactRuntime,
-  timeoutMs = DEFAULT_SWITCH_COMPACT_TIMEOUT_MS,
+  options: { timeoutMs?: number; keepRecentTokens?: number } = {},
 ): Promise<{ status: "compacted" | "noop" | "failed" | "timed_out"; taskId: number }> {
-  runtime.switchCompacting = true; runtime.clearTraceBinding();
+  const timeoutMs = options.timeoutMs ?? DEFAULT_SWITCH_COMPACT_TIMEOUT_MS;
+  runtime.switchCompacting = true;
+  if (options.keepRecentTokens !== undefined) runtime.byteCompactKeepTokens = options.keepRecentTokens;
+  runtime.clearTraceBinding();
   try {
     const task = await runtime.root.compact(undefined, BACKGROUND_CONTEXT);
     const donePromise = runtime.harness.waitForTask(task, BACKGROUND_CONTEXT);
@@ -272,7 +278,10 @@ async function runSwitchCompact(
       return { status: "noop", taskId: Number(task) };
     }
     return { status: "failed", taskId: Number(task) };
-  } finally { runtime.switchCompacting = false; }
+  } finally {
+    runtime.switchCompacting = false;
+    if (options.keepRecentTokens !== undefined) runtime.byteCompactKeepTokens = undefined;
+  }
 }
 export async function compactAndSwitchModel(
   runtime: SwitchCompactRuntime, models: () => Pick<Models, "getModel" | "checkAuth">,
@@ -283,7 +292,7 @@ export async function compactAndSwitchModel(
   if (await isModelCallable(models(), from)) {
     let failed: { error?: unknown } | undefined;
     try {
-      const res = await runSwitchCompact(runtime, timeoutMs);
+      const res = await compactWithTimeout(runtime, { timeoutMs });
       if (res.status === "timed_out") {
         settled = true;
         failed = { error: new Error("switch_compact_timeout") };
@@ -298,7 +307,7 @@ export async function compactAndSwitchModel(
   await runtime.root.configure(modelChange(selection), BACKGROUND_CONTEXT); runtime.selection = selection;
   if (!settled && await isModelCallable(models(), selection)) {
     try {
-      const res = await runSwitchCompact(runtime, timeoutMs);
+      const res = await compactWithTimeout(runtime, { timeoutMs });
       if (res.status === "compacted") await hooks.onFallbackCompacted?.(res.taskId, selection);
       else if (res.status === "timed_out") await hooks.onFallbackFailed?.(new Error("switch_compact_timeout"));
     } catch (error) { await hooks.onFallbackFailed?.(error); }
