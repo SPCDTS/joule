@@ -1242,7 +1242,7 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
       const polSnap = await env.REGISTRY.getByName("main").toolPolicy();
       await env.REGISTRY.getByName("main").putToolPolicy({
         ...polSnap.value,
-        autonomous: polSnap.value.autonomous.filter(id => id !== "coding"),
+        background: polSnap.value.background.filter(id => id !== "coding"),
       }, polSnap.revision);
 
       const respond: FauxResponseFactory = async transcript => {

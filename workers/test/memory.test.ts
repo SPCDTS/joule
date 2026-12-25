@@ -438,6 +438,42 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
     expect(gmailSpy).toHaveBeenCalledTimes(2);
   });
 
+  it("supports direct IM Tier 2 proposal approval by short ID and marks proposal executed in the same turn", async () => {
+    const mind = env.MIND.getByName("main");
+    const mailArgs = { to: "alice@example.test", subject: "IM 审批邮件", text: "hello", idempotencyKey: "im-approve-1" };
+    const prop = await mind.createProposal({ tier: 2, action: "gmail_send", summary: "给 Alice 发确认邮件", payload: mailArgs, sourceThread: "owner" });
+    const shortId = prop.id.slice(0, 8);
+    expect(await mind.getProposal(`#${shortId}`)).toMatchObject({ id: prop.id });
+
+    const gmailSpy = vi.spyOn(EventsDO.prototype, "gmailSend").mockResolvedValue({ ok: true, text: "sent-im" });
+    const faux = fauxProvider({ models: [{ id: "test" }], tokensPerSecond: 0 });
+    const userContexts: string[] = [];
+    let step = 0;
+    const respond: FauxResponseFactory = transcript => {
+      faux.setResponses([respond]);
+      for (const m of transcript.messages) {
+        if (m.role === "user") userContexts.push(typeof m.content === "string" ? m.content : m.content.filter(b => b.type === "text").map(b => b.text).join(""));
+      }
+      step++;
+      if (step === 1) return fauxAssistantMessage(fauxToolCall("codemode", { code: `text(await tools.proposal_decide({ id: "#${shortId}", decision: "approved" }))` }), { stopReason: "toolUse" });
+      if (step === 2) return fauxAssistantMessage(fauxToolCall("codemode", { code: `text(await tools.gmail_send(${JSON.stringify(mailArgs)}))` }), { stopReason: "toolUse" });
+      if (step === 3) return fauxAssistantMessage(fauxToolCall("sendIM", { text: "已批准并发送邮件", final: true }), { stopReason: "toolUse" });
+      return fauxAssistantMessage("done");
+    };
+    faux.setResponses([respond]);
+    vi.spyOn(models, "openModels").mockImplementation((_env, credentials) => {
+      const registry = createModels({ credentials });
+      registry.setProvider(faux.provider);
+      return registry;
+    });
+
+    await owner().submitWeb("owner", `web-approve-${shortId}`, `批准 #${shortId}`);
+    await expect.poll(async () => (await mind.getProposal(prop.id))?.status, { timeout: 8_000 }).toBe("executed");
+    expect(userContexts.join("\n")).toContain("<pending-proposals>");
+    expect(userContexts.join("\n")).toContain(`#${shortId}`);
+    expect(gmailSpy).toHaveBeenCalledTimes(1);
+  });
+
   it("skips redundant nightly profile synthesis when MindDO memories are unchanged", async () => {
     await owner().stats();
     const mind = env.MIND.getByName("main");

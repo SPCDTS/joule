@@ -180,8 +180,8 @@ export interface D7SyncController {
   gcSandbox(): Promise<void>;
   resetSandboxLayerfs(): Promise<void>;
   loadMcp(): Promise<void>;
-  createAgentPeer(input: { id: string; name: string; domain: "autonomous" | "external" }): Promise<boolean>;
-  updateAgentPeer(id: string, input: { expectedRevision: string; name?: string; domain?: "autonomous" | "external"; enabled?: boolean; rotateToken?: boolean }): Promise<boolean>;
+  createAgentPeer(input: { id: string; name: string; trust: "trusted" | "sandboxed" }): Promise<boolean>;
+  updateAgentPeer(id: string, input: { expectedRevision: string; name?: string; trust?: "trusted" | "sandboxed"; enabled?: boolean; rotateToken?: boolean }): Promise<boolean>;
   deleteAgentPeer(id: string): Promise<boolean>;
   mcpManageAction(action: "put" | "login" | "probe" | "activate" | "disable" | "remove", payload: Record<string, unknown>): Promise<void>;
   loginMcpServer(serverId: string): Promise<string | null>;
@@ -2234,23 +2234,22 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         label: c.label,
         description: c.description,
         tools: c.tools,
-        defaultOwner: c.defaultOwner,
-        defaultAuto: c.defaultAutonomous,
+        defaultBg: c.defaultBackground,
         defaultExt: c.defaultExternal,
-        ownerLocked: c.ownerLocked,
-        autoLocked: c.autonomousLocked,
+        bgLocked: c.backgroundLocked,
         extLocked: c.externalLocked,
+        tier2InBackground: c.tier2InBackground,
+        externalIsolated: c.externalIsolated,
       }));
     }
     state.diag.policy.revision = snap.revision;
     state.diag.policy.revNum = revSuffixToNum(snap.revision);
-    state.diag.policy.owner = [...snap.value.owner];
     state.diag.policy.saved = {
-      autonomous: [...snap.value.autonomous],
+      background: [...snap.value.background],
       external: [...snap.value.external],
     };
     state.diag.policy.draft = {
-      autonomous: [...snap.value.autonomous],
+      background: [...snap.value.background],
       external: [...snap.value.external],
     };
   };
@@ -4068,8 +4067,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       try {
         const res = await readApi(G.anyRec, "PUT", "/admin/tool-policy", {
           value: {
-            owner: state.diag.policy.owner,
-            autonomous: state.diag.policy.draft.autonomous,
+            background: state.diag.policy.draft.background,
             external: state.diag.policy.draft.external,
           },
           expected: state.diag.policy.revision,
@@ -4078,11 +4076,11 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
           state.diag.policy.revision = res.current.revision;
           state.diag.policy.revNum = revSuffixToNum(res.current.revision);
           state.diag.policy.saved = {
-            autonomous: [...res.current.value.autonomous],
+            background: [...res.current.value.background],
             external: [...res.current.value.external],
           };
           state.diag.policy.draft = {
-            autonomous: [...res.current.value.autonomous],
+            background: [...res.current.value.background],
             external: [...res.current.value.external],
           };
         } else {

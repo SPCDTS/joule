@@ -704,7 +704,7 @@ body.is-live-off .live-dot { background: var(--amber); animation: blinkSquare 1s
 .trace-split { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .trace-tree { display: flex; flex-direction: column; gap: 2px; max-height: 210px; overflow-y: auto; }
 .policy-matrix { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 170px; overflow-y: auto; padding-right: 4px; }
-.policy-head, .policy-row { display: grid; grid-template-columns: 1fr 56px 56px 56px; gap: 8px; align-items: center; padding: 5px 0; border-bottom: 1px solid rgba(136, 148, 170, 0.08); }
+.policy-head, .policy-row { display: grid; grid-template-columns: 1fr 64px; gap: 8px; align-items: center; padding: 5px 0; border-bottom: 1px solid rgba(136, 148, 170, 0.08); }
 .policy-head { font-family: var(--mono); font-size: 10px; color: var(--muted); position: sticky; top: -4px; background: #090c12; border-bottom: 1px solid var(--line-strong); box-shadow: 0 6px 10px -4px rgba(9, 12, 18, 0.98); z-index: 2; padding: 8px 0 6px; }
 .policy-head span:not(:first-child) { text-align: center; }
 .ops-kv-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }

@@ -14,7 +14,7 @@ import { cleanFileName } from "../media/model";
 import { temporaryFileRef } from "../sandbox/object-files";
 import { digest, environmentCallAllowed, intersectEnvironments, isEnvironmentTool, isOAuthServer, jsonBytes, MCP_CONFIG, noEnvironments, serverDigest, toolNames, type CatalogTool, type EnvironmentAccess, type McpConfig, type McpServerConfig } from "./config";
 import { discover, oauthErrorCode } from "./oauth";
-import { McpPolicyError, McpPolicyStore, mcpCallerScope, sameMcpOrigin, type McpAuthority, type McpCapabilitySnapshot, type McpToolSelection } from "./policy";
+import { isTrustedMcpAuthority, McpPolicyError, McpPolicyStore, mcpCallerScope, sameMcpOrigin, type McpAuthority, type McpCapabilitySnapshot, type McpToolSelection } from "./policy";
 import { allowedResource, boundedJson, compileMcpSchema, convertMcpResult, cuaMcpInstructions, makeCatalog, MCP_RESULT_INSTRUCTIONS, mcpCodemodeResult, mcpCodemodeSchema, mcpFailure, resourceInCatalog, restoreCatalog, saveCatalog, type Catalog } from "./schema";
 import { McpSetupError, ServerId, ServerSelection, ServerSetup } from "./servers";
 import { McpConnection, safeError } from "./transport";
@@ -77,7 +77,7 @@ export class ThreadMcp {
           structuredOutputSchema: mcpCodemodeSchema(), replay: "safe", callers: ["tools"], execute: async (args, api, ctx) => mcpCodemodeResult(await this.resourceCall(args.server, action, args.uri, () => this.authorize(api, ctx), ctx)) })),
       ] }));
   }
-  async canUseCodemode(api: ToolExecutionApi, context: Context) { const a = await this.authorize(api, context); return !!a && a.kind !== "event" && await this.hasAccess(a); }
+  async canUseCodemode(api: ToolExecutionApi, context: Context) { const a = await this.authorize(api, context); return !!a && await this.hasAccess(a); }
 
   async syncConfig(config: McpConfig): Promise<void> {
     const key = (c: McpConfig) => digest([c.enabled, c.servers, c.limits, c.cuaSpaces ?? [], c.cuaDesktop ?? false, c.cuaAndroid ?? null]);
@@ -233,7 +233,7 @@ export class ThreadMcp {
         const scope = this.callerScope(authority);
         if (entry.server.id === "cua") {
           const rev = entry.server.access.revision;
-          if (!rev || (snapshot && snapshot.cua?.revision !== rev) || ((authority.subagentId || authority.kind === "subagent") && !snapshot?.cua)) return failWith("denied");
+          if (!rev || (snapshot && snapshot.cua?.revision !== rev) || (authority.subagentId && !snapshot?.cua)) return failWith("denied");
           const post = await this.cuaState(entry, authority.scope, rev, targetSpace);
           if (!post.current || (cuaAndroid && !post.deviceRevision)) return failWith("denied");
           if ((cuaAndroid || protectedDirectory) && (this.callerScope(initial) !== scope || initRev !== rev || (cuaAndroid && post.deviceRevision !== initState?.deviceRevision))) return failWith("denied");
@@ -315,14 +315,14 @@ export class ThreadMcp {
     return result;
   }
   private async allowed(entry: Entry, a: McpAuthority, tool?: string): Promise<boolean> {
-    if (!isPrivilegedThread(a.scope) || !a.owner) return false;
-    if (entry.server.id === "cua") return (entry.server.transport.kind === "reverse-websocket" || !!this.config.cuaAndroid?.devices.length) && !!entry.server.access.revision && a.scope === this.scope && cuaSubject(a) && !!tool && isCuaTool(tool) && entry.server.tools.allow.includes(tool) && (!isCuaDeviceOperation(tool) || a.kind === "message" || a.kind === "subagent" || a.kind === "schedule");
+    if (!isTrustedMcpAuthority(a)) return false;
+    if (entry.server.id === "cua") return (entry.server.transport.kind === "reverse-websocket" || !!this.config.cuaAndroid?.devices.length) && !!entry.server.access.revision && a.scope === this.scope && cuaSubject(a) && !!tool && isCuaTool(tool) && entry.server.tools.allow.includes(tool);
     if (!await this.policy.allows(a, entry.server, tool)) return false;
     if (!tool || !isEnvironmentTool(tool)) return true;
     const access = await this.policy.environments(a, entry.server); return access.kind === "all" || access.envIds.length > 0;
   }
   private async hasAccess(a: McpAuthority) {
-    if (a.kind === "event" || !isPrivilegedThread(a.scope) || !a.owner) return false;
+    if (!isTrustedMcpAuthority(a)) return false;
     for (const e of this.entries.values()) if (await this.allowed(e, a) || await Promise.all(e.server.tools.allow.map(t => this.allowed(e, a, t))).then(r => r.some(Boolean))) return true;
     return false;
   }
@@ -336,7 +336,7 @@ export class ThreadMcp {
   async captureCapabilities(authority: McpAuthority, selection?: McpToolSelection): Promise<McpCapabilitySnapshot> {
     const catalogs: Catalog[] = [], resourceAllow: { server: string; prefixes: string[] }[] = [], environments: NonNullable<McpCapabilitySnapshot["environments"]> = [];
     let cua: McpCapabilitySnapshot["cua"];
-    if (isPrivilegedThread(authority.scope) && authority.owner) for (const entry of this.entries.values()) if (entry.catalog) {
+    if (isTrustedMcpAuthority(authority)) for (const entry of this.entries.values()) if (entry.catalog) {
       const selected = selection?.filter(r => r.server === entry.server.id).flatMap(r => r.tools);
       if (selected?.length === 0) continue;
       const tools: CatalogTool[] = [];
@@ -384,7 +384,7 @@ export class ThreadMcp {
     const entry = this.entries.get(serverId); if (!entry || entry.server.id === "cua" || !entry.server.resourceAllow.length) return mcpFailure("denied");
     const origin = await authorize(); if (!origin || !isPrivilegedThread(origin.scope) || !await this.allowed(entry, origin)) return mcpFailure("denied");
     const snapshotPrefixes = snapshot?.resourceAllow?.find(r => r.server === serverId)?.prefixes;
-    const allowed = async () => { const l = await authorize(); return !!l && l.kind === origin.kind && l.owner === origin.owner && sameMcpOrigin(l, origin) && l.subagentId === origin.subagentId && l.continuationInputId === origin.continuationInputId && this.entries.get(serverId) === entry && await this.current(entry) && await this.allowed(entry, l); };
+    const allowed = async () => { const l = await authorize(); return !!l && l.trust === origin.trust && sameMcpOrigin(l, origin) && l.subagentId === origin.subagentId && l.continuationInputId === origin.continuationInputId && this.entries.get(serverId) === entry && await this.current(entry) && await this.allowed(entry, l); };
     try {
       const result = await this.queued(entry, context.abortSignal, async signal => {
         if (!await allowed()) return mcpFailure("denied");

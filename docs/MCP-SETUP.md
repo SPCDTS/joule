@@ -26,7 +26,7 @@
 - Token 选项在左侧选择服务后，展开右侧「凭据配置」填写认证头名称和值；`Authorization` 可直接填 Token，页面补上 `Bearer`。服务要求其他认证头时填写对应名称和完整值。API 支持多个认证头。
 - OAuth 选项点击「OAuth」或「OAuth 登录」跳转授权，授权完成后可点击「刷新目录」或「登出 OAuth」；点击「探测」拉取工具目录后点击对应工具的「允许」与「只读」，再启用开关。
 - 重新保存已有连接会清除旧凭据、工具选择和检测结果。只换 Token 时在右侧「凭据配置」点击「保存凭据」。
-- 停用保留配置及凭据；移除删除配置和该服务的 OAuth 登录数据。MCP 服务遵循单主人模型，仅向 `owner` 与启用 `mcp_tools` 的主人 `autonomous` 授权回合（含其派出的自主子任务）开放（`external` 域与非主人自主回合永久锁定）；更换连接或凭据会清除已发现的工具目录，需在「MCP → MCP」点击「探测」并重新启用。
+- 停用保留配置及凭据；移除删除配置和该服务的 OAuth 登录数据。MCP 服务遵循单主人模型，仅向 `trust: "trusted"` 回合开放（后台 `schedule` / `peer` 需启用 `toolPolicy.background` 的 `mcp_tools`，`sandboxed` 与 `readonly` 永久锁定）；更换连接或凭据会清除已发现的工具目录，需在「MCP → MCP」点击「探测」并重新启用。
 
 Token 不通过聊天或模型工具参数接收，不回显。凭据使用现有 `OAUTH_STORE_KEY` 加密保存在 Registry；不要更换这把密钥。变更审计复用 owner 会话的 `mcp_management` 事件，只包含服务 ID、操作和来源，不含凭据。
 
@@ -48,11 +48,11 @@ Token 不通过聊天或模型工具参数接收，不回显。凭据使用现�
 
 ## 个人设备与 Windows Sandbox
 
-个人设备和持久 VM 共用 `cua`。设备卡默认显示主机名，管理台支持自定义显示名。模型用 `list_spaces` 选择可用设备，再用 `list_tools(service=driver)` 查询该卡的 Driver 工具与参数契约。为目标设备启用对应工具后，`owner` 授权回合、启用 `mcp_tools` 的主人 `autonomous` 回合及其授权子任务均可直接调用通用 `space_bash`（短命令）、`space_job`（Linux/macOS 后台长任务）、`space_write`（设备内写文本文件）和完整 `call_tool(service=driver)`（桌面操作与截图），写操作经持久防重放回执保护。设备隔离、桥安全边界与验证清单见 [Cua 设备接入](DEVICE-MCP.md)。
+个人设备和持久 VM 共用 `cua`。设备卡默认显示主机名，管理台支持自定义显示名。模型用 `list_spaces` 选择可用设备，再用 `list_tools(service=driver)` 查询该卡的 Driver 工具与参数契约。为目标设备启用对应工具后，可信主人直连回合、启用 `mcp_tools` 的可信后台回合（定时任务与 `trusted` Peer）及其授权子任务均可直接调用通用 `space_bash`（短命令）、`space_job`（Linux/macOS 后台长任务）、`space_write`（设备内写文本文件）和完整 `call_tool(service=driver)`（桌面操作与截图），写操作经持久防重放回执保护。设备隔离、桥安全边界与验证清单见 [Cua 设备接入](DEVICE-MCP.md)。
 
 Cloudflare 容器提供会话私有的编码工作区。临时 Windows Sandbox 单独登记为提供 `env_*` 的宿主机服务。[WSB 配置](WINDOWS-MCP.md)
 
-Windows runner 的固定 `env_*` 工具遵循单主人权限模型：仅向 `owner` 与启用 `mcp_tools` 的主人 `autonomous` 回合（含其派出的自主子任务）开放调用，`external` 外部回合与非主人自主回合永久锁定不开放环境控制工具。可在管理台「MCP → MCP」或 `codemode` 的 `tools.mcp_manage` 中按服务配置启用工具列表，固定工具名与宿主元数据协议见 [Windows MCP](WINDOWS-MCP.md)；`env_list`、`env_status`、`env_job_get` 标记为「只读」，Tier 2 邮件外发与控制面动作仍须生成 `ActionProposal` 审批。
+Windows runner 的固定 `env_*` 工具遵循单主人权限模型：仅向 `trust: "trusted"` 回合开放调用（后台需启用 `mcp_tools`），`sandboxed` 与 `readonly` 回合永久锁定不开放环境控制工具。可在管理台「MCP → MCP」或 `codemode` 的 `tools.mcp_manage` 中按服务配置启用工具列表，固定工具名与宿主元数据协议见 [Windows MCP](WINDOWS-MCP.md)；`env_list`、`env_status`、`env_job_get` 标记为「只读」，Tier 2 邮件外发动作仍须生成 `ActionProposal` 审批。
 
 ## 不开放入站端口的节点：反向 WebSocket
 
@@ -73,13 +73,13 @@ Windows runner 的固定 `env_*` 工具遵循单主人权限模型：仅向 `own
 
 其他 Agent（如 Claude Code、Codex 或其他支持远程 Streamable HTTP MCP 的客户端）可通过无状态 `POST /mcp/peer` 与 Joule 双向多轮交互，无需对方具备公网地址，也不新增顶层模型工具：
 
-- **令牌与权限管理**：在管理台「MCP → 外部 Agent」创建接入身份，选择执行域（`autonomous` 同主人委托域或 `external` 独立隔离域）。令牌以 `jp_` 开头并在 `RegistryDO` 的 `agent_peers` 表仅保存 SHA-256 哈希，创建或轮换后仅一次性回显明文令牌与连接配置 JSON。
+- **令牌与权限管理**：在管理台「MCP → 外部 Agent」创建接入身份，选择信任等级（`trusted` 可信己方 Agent 或 `sandboxed` 外部隔离 Agent）。令牌以 `jp_` 开头并在 `RegistryDO` 的 `agent_peers` 表仅保存 SHA-256 哈希（旧库启动时原子迁移 `domain` 列为 `trust`），创建或轮换后仅一次性回显明文令牌与连接配置 JSON。
 - **管理 API**（沿用管理员 Bearer 或会话票据鉴权）：
   - `GET /admin/agent-peers`：列出已登记外部 Agent（不含明文令牌）与 `/mcp/peer` 地址。
-  - `POST /admin/agent-peers`：传入 `{ id, name, domain }` 创建并签发一次性令牌。
-  - `PATCH /admin/agent-peers/:id`：传入 `expectedRevision` 与可选 `name`、`domain`、`enabled` 或 `rotateToken`，按版本并发控制更新或轮换令牌。
+  - `POST /admin/agent-peers`：传入 `{ id, name, trust }` 创建并签发一次性令牌。
+  - `PATCH /admin/agent-peers/:id`：传入 `expectedRevision` 与可选 `name`、`trust`、`enabled` 或 `rotateToken`，按版本并发控制更新或轮换令牌。
   - `DELETE /admin/agent-peers/:id`：移除外部 Agent 并立即作废令牌。
 - **暴露工具**（需携带 `Authorization: Bearer jp_...`，非 `POST` 请求返回 `405`）：
   - `ask_joule(message, wait_seconds?)`：写入 `ThreadDO("owner")` 队列并最多等待 20 秒（默认 15 秒）；快回合直接返回 `status: "completed"`、`turnId` 与 `replies`，长任务或已派生子任务时返回 `status: "working"` 与 `turnId`。
   - `poll_joule(turn_id, wait_seconds?)`：传入 `ask_joule` 返回的 `turnId`，轮询当前 Peer 自己发起的回合直至终态，禁止跨 Peer 读取。
-- **隔离与脱敏**：`autonomous` 域锁定控制面与技能发布，Tier 2 高危动作仍自动生成待审提案；`external` 域沿用独立 `ext:private:peer:<id>` 沙箱与媒体隔离及隐私安检。所有返回文本先经 `redactInPlace` 脱敏再交付，Peer 回合不进入主人自动记忆抽取队列。
+- **隔离与脱敏**：`trusted` 信任级锁定控制面与技能发布，允许跨会话只读查阅 IM 历史（`readIM`）与向主人 QQ 私聊通知（`sendIM(target="qq:private:<owner>")`），禁止向第三方群或好友跨会话发消息，Tier 2 高危动作自动生成 `#8位短ID` 待审提案（可直接在 IM 或管理台批准）；`sandboxed` 信任级沿用独立 `ext:private:peer:<id>` 沙箱与媒体隔离及隐私安检。所有返回文本先经 `redactInPlace` 脱敏再交付，Peer 回合不进入主人自动记忆抽取队列。

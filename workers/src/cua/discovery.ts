@@ -25,7 +25,7 @@ export function cuaCallIsReadOnly(name: string, args: Record<string, unknown>) {
   if (name !== 'call_tool' || (typeof args.space === 'string' && args.space.startsWith('android:')) || typeof args.tool !== 'string') return false;
   return CUA_DRIVER_READ_ONLY_TOOLS.has(args.tool) || (args.tool === 'check_permissions' && isPlainRecord(args.arguments) && args.arguments.prompt === false);
 }
-export const cuaSubject = (a: McpAuthority) => !(a.kind === 'agent' || a.kind === 'event' || (a.kind === 'subagent' && !a.subagentId)) && a.scope === 'owner' && a.owner;
+export const cuaSubject = (a: McpAuthority) => a.trust === 'trusted' && a.scope === 'owner';
 export async function cuaDirectory(env: Env) {
   const registry = env.REGISTRY.getByName('main'), config = await registry.mcpConfig();
   const server = config.servers.find(row => row.id === 'cua' && row.transport.kind === 'reverse-websocket');

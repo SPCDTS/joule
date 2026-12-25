@@ -19,7 +19,7 @@ export type SubagentCodingOperation =
   | { kind: "write"; operationId: string; path: string; content: string }
   | { kind: "edit"; operationId: string; path: string; edits: { oldText: string; newText: string }[] };
 export interface SubagentCapabilityHost {
-  validateSubagentAccess(id: string): Promise<{ authority: McpAuthority; capabilities: SubagentCapabilities; sandbox?: SandboxResource; sandboxName?: string } | undefined>;
+  validateSubagentAccess(id: string): Promise<{ authority?: McpAuthority; capabilities: SubagentCapabilities; sandbox?: SandboxResource; sandboxName?: string } | undefined>;
   subagentMcp(id: string, call: { name: string; args: unknown; operationId: string }): Promise<ToolExecutionResult>;
   subagentSkill(id: string, input: { name: string; path?: string }): Promise<ToolExecutionResult>;
   subagentSkillList(id: string): Promise<ToolExecutionResult>;
@@ -90,7 +90,7 @@ export function createSubagentCapabilityHost(stub: object | (() => object)): Sub
   const placementSchema = Type.Union([Type.Literal("shared"), Type.Literal("isolated")]);
   const modeSchema = Type.Union([placementSchema, Type.Literal("branch"), Type.Literal("snapshot")]);
   const accessSchema = Type.Object({
-    authority: McpAuthoritySchema, sandbox: Type.Optional(SandboxResourceSchema), sandboxName: Type.Optional(Type.String()),
+    authority: Type.Optional(McpAuthoritySchema), sandbox: Type.Optional(SandboxResourceSchema), sandboxName: Type.Optional(Type.String()),
     capabilities: Type.Object({
       sandboxId: Type.Optional(Type.String()),
       sandboxExplicit: Type.Optional(Type.Boolean()),

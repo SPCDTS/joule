@@ -2,11 +2,12 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { describe, expect, it, vi } from "vitest";
 import {
   canDeliverCrossScope, canDeliverToOwnerDirect, canManageControlPlane, canOrchestrateSubagents,
-  canUseCoding, canUseMedia, canUseSkillRuntime, canUseSteps, isExternalIsolated, type PolicyPrincipal,
+  canReadCrossScope, canUseCoding, canUseMcp, canUseMedia, canUseSkillRuntime, canUseSteps, canUseWebSearch,
+  shouldRedactOutbound, type TurnPrincipal,
 } from "../src/auth/policy";
 import {
   capabilityForToolName, DEFAULT_TOOL_POLICY, formatExternalTurnCapabilities,
-  hasAnyCodemodeCapability, isToolAllowedInDomain, normalizeToolPolicy,
+  hasAnyCodemodeCapability, isToolAllowedInScope, normalizeToolPolicy,
 } from "../src/auth/tool-policy";
 import { classifyActionTier, classifyToolAction, requiresProposal } from "../src/agency/policy";
 import { isOwnerActor, ownerDeliveryTarget, ownerQqId, ownerQqTarget, resolveChannelKind } from "../src/identity";
@@ -36,7 +37,7 @@ function qqInput(messageId: number, text = "你好", userId = 10000003, groupId?
 const secrets = { QQ_OWNER: "10000001,10000002", QQ_ALLOW_USERS: " 10000003 ", QQ_ALLOW_GROUPS: "200000001" };
 const policy = policyFrom(secrets, defaultSettings(secrets));
 
-describe("QQ routing & PolicyPrincipal", () => {
+describe("QQ routing & TurnPrincipal", () => {
   it("renders segments, enforces trigger rules, routes scopes, and ignores malformed events", () => {
     const msg = normalizeMessage({ ...qqEvent(1), sender: { card: "名\n[来源]", nickname: "ignored" }, message: [
       { type: "reply", data: { id: 12 } }, { type: "at", data: { qq: "10000000" } },
@@ -61,87 +62,102 @@ describe("QQ routing & PolicyPrincipal", () => {
     expect(normalizeMessage(qqEvent(1, "文".repeat(17000)))?.text).toHaveLength(16000);
   });
 
-  it("enforces ExecutionDomain capability checks and dynamic toolPolicy toggles", () => {
-    const base: PolicyPrincipal = { domain: "owner", scope: "owner", actor: "10000001", owner: true, generation: 1, replyChannel: "qq", sourceInputId: "in-1" };
-    const cont: PolicyPrincipal = { ...base, delegated: true };
-    const sub: PolicyPrincipal = { ...cont, subagentId: "sub-1" };
-    const extQq: PolicyPrincipal = { domain: "external", scope: "owner", actor: "10000003", owner: false, generation: 1, replyChannel: "qq", sourceInputId: "in-2" };
-    const extGroupCont: PolicyPrincipal = { domain: "external", scope: "group:200000001", actor: "10000003", owner: false, delegated: true, generation: 1, replyChannel: "qq", sourceInputId: "in-1" };
-    const extMail: PolicyPrincipal = { domain: "external", scope: "owner", actor: "stranger@example.test", owner: false, inboundMail: true, generation: 1, replyChannel: "web" };
-    const extEvent: PolicyPrincipal = { domain: "external", scope: "owner", actor: "event", owner: false, eventTriage: true, generation: 1, replyChannel: "qq" };
-    const auto: PolicyPrincipal = { ...base, domain: "autonomous", actor: "owner" };
+  it("enforces TurnPrincipal capability checks and dynamic toolPolicy toggles", () => {
+    const direct: TurnPrincipal = { trust: "trusted", mode: "direct", scope: "owner", actor: "10000001", delegated: false, generation: 1, replyChannel: "qq", sourceInputId: "in-1" };
+    const cont: TurnPrincipal = { ...direct, delegated: true };
+    const sub: TurnPrincipal = { ...cont, sourceChildId: "sub-1" };
+    const sched: TurnPrincipal = { ...direct, mode: "schedule", actor: "owner" };
+    const peerTrusted: TurnPrincipal = { ...direct, mode: "peer", actor: "peer:claude", replyChannel: "web" };
+    const extQq: TurnPrincipal = { trust: "sandboxed", channel: "qq", scope: "owner", externalScope: "private:10000003", actor: "10000003", delegated: false, generation: 1, replyChannel: "qq", sourceInputId: "in-2" };
+    const extGroupCont: TurnPrincipal = { trust: "sandboxed", channel: "qq", scope: "group:200000001", externalScope: "group:200000001", actor: "10000003", delegated: true, generation: 1, replyChannel: "qq", sourceInputId: "in-1" };
+    const extMail: TurnPrincipal = { trust: "readonly", source: "mail", scope: "owner", actor: "stranger@example.test", generation: 1, replyChannel: "web" };
+    const extEvent: TurnPrincipal = { trust: "readonly", source: "event", scope: "owner", actor: "event", generation: 1, replyChannel: "qq" };
 
-    expect(isExternalIsolated(extQq)).toBe(true);
-    expect(isExternalIsolated(extMail)).toBe(false);
-    expect(isExternalIsolated(extEvent)).toBe(false);
-
-    // Owner & autonomous
     expect(canOrchestrateSubagents(cont)).toBe(true);
     expect(canOrchestrateSubagents(sub)).toBe(true);
-    expect(canOrchestrateSubagents(auto)).toBe(true);
+    expect(canOrchestrateSubagents(sched)).toBe(true);
+    expect(canOrchestrateSubagents(peerTrusted)).toBe(true);
     expect(canOrchestrateSubagents(extQq)).toBe(true);
     expect(canOrchestrateSubagents(extGroupCont)).toBe(false);
     expect(canOrchestrateSubagents(extMail)).toBe(false);
     expect(canOrchestrateSubagents(extEvent)).toBe(false);
 
-    // Coding & skill runtime
-    expect(canUseCoding(base)).toBe(true);
+    expect(canUseCoding(direct)).toBe(true);
     expect(canUseCoding(sub)).toBe(true);
-    expect(canUseCoding(auto)).toBe(true);
+    expect(canUseCoding(sched)).toBe(true);
     expect(canUseCoding(extQq)).toBe(true);
     expect(canUseCoding(extMail)).toBe(false);
     expect(canUseCoding(extEvent)).toBe(false);
-    expect(canUseCoding({ ...base, scope: "private:10000003", owner: false })).toBe(false);
+    expect(canUseCoding({ ...extQq, scope: "private:10000003" })).toBe(false);
     expect(canUseSkillRuntime(cont)).toBe(true);
-    expect(canUseSkillRuntime(auto)).toBe(true);
+    expect(canUseSkillRuntime(sched)).toBe(true);
     expect(canUseSkillRuntime(extQq)).toBe(false);
+    expect(canUseMcp(direct)).toBe(true);
+    expect(canUseMcp(sched)).toBe(true);
+    expect(canUseMcp(peerTrusted)).toBe(true);
+    expect(canUseMcp(extQq)).toBe(false);
+    expect(canUseMcp(extEvent)).toBe(false);
+    expect(canUseWebSearch(direct)).toBe(true);
+    expect(canUseWebSearch(sched)).toBe(true);
+    expect(canUseWebSearch(extQq)).toBe(true);
+    expect(canUseWebSearch(extMail)).toBe(false);
+    expect(canUseWebSearch(extEvent)).toBe(false);
 
-    // Control plane & cross-scope delivery
-    expect(canManageControlPlane(base)).toBe(true);
+    expect(canManageControlPlane(direct)).toBe(true);
     expect(canManageControlPlane(cont)).toBe(false);
-    expect(canManageControlPlane(auto)).toBe(false);
-    expect(canDeliverToOwnerDirect(base)).toBe(true);
+    expect(canManageControlPlane(sched)).toBe(false);
+    expect(canManageControlPlane(peerTrusted)).toBe(false);
+    expect(canDeliverToOwnerDirect(direct)).toBe(true);
     expect(canDeliverToOwnerDirect(cont)).toBe(true);
-    expect(canDeliverToOwnerDirect(auto)).toBe(true);
-    expect(canDeliverToOwnerDirect({ ...auto, owner: false })).toBe(false);
+    expect(canDeliverToOwnerDirect(sched)).toBe(true);
+    expect(canDeliverToOwnerDirect(peerTrusted)).toBe(true);
     expect(canDeliverToOwnerDirect(extQq)).toBe(false);
     expect(canDeliverToOwnerDirect(extMail)).toBe(false);
     expect(canDeliverToOwnerDirect(extEvent)).toBe(false);
-    expect(canDeliverCrossScope(base)).toBe(true);
-    expect(canDeliverCrossScope(auto)).toBe(true);
-    expect(canDeliverCrossScope({ ...auto, owner: false })).toBe(false);
+    expect(canDeliverCrossScope(direct)).toBe(true);
+    expect(canDeliverCrossScope(sched)).toBe(true);
+    expect(canDeliverCrossScope(peerTrusted)).toBe(false);
     expect(canDeliverCrossScope(cont)).toBe(false);
     expect(canDeliverCrossScope(extQq)).toBe(false);
+    expect(canReadCrossScope(direct)).toBe(true);
+    expect(canReadCrossScope(sched)).toBe(true);
+    expect(canReadCrossScope(peerTrusted)).toBe(true);
+    expect(canReadCrossScope(cont)).toBe(false);
+    expect(canReadCrossScope(extQq)).toBe(false);
+    expect(shouldRedactOutbound(direct, true)).toBe(false);
+    expect(shouldRedactOutbound(sched, false)).toBe(false);
+    expect(shouldRedactOutbound(sched, true)).toBe(true);
+    expect(shouldRedactOutbound(peerTrusted, false)).toBe(true);
+    expect(shouldRedactOutbound(extQq, false)).toBe(true);
+    expect(shouldRedactOutbound(undefined, false)).toBe(true);
 
-    // Steps & media
-    expect(canUseSteps(base)).toBe(true);
-    expect(canUseSteps(auto)).toBe(false);
+    expect(canUseSteps(direct)).toBe(true);
+    expect(canUseSteps(sched)).toBe(false);
     expect(canUseSteps(extQq)).toBe(false);
     expect(canUseMedia(cont, "media_recall")).toBe(true);
     expect(canUseMedia(cont, "media_send")).toBe(true);
-    expect(canUseMedia(auto, "media_send")).toBe(true);
-    expect(canUseMedia(auto, "media_send", normalizeToolPolicy({ autonomous: [], external: [] }))).toBe(false);
+    expect(canUseMedia(sched, "media_send")).toBe(true);
+    expect(canUseMedia(sched, "media_send", normalizeToolPolicy({ background: [], external: [] }))).toBe(false);
     expect(canUseMedia(extQq, "media_recall")).toBe(true);
     expect(canUseMedia(extQq, "media_send")).toBe(true);
     expect(canUseMedia(extMail, "media_recall")).toBe(false);
     expect(canUseMedia(extEvent, "media_send")).toBe(false);
 
-    // Dynamic policy overrides + normalization + tool lookup
-    const normalized = normalizeToolPolicy({
+    const legacyNormalized = normalizeToolPolicy({
       autonomous: ["send_message", "send_file", "qq_read", "skill_publish", "control_plane", "external_action", "sandbox_manage"],
       external: ["send_message", "qq_read", "mind_write", "control_plane", "unknown_tool"],
     });
-    expect(normalized.autonomous).toEqual(["sendIM", "readIM"]);
-    expect(normalized.external).toEqual(["sendIM", "readIM"]);
-    expect(normalized.owner.length).toBeGreaterThanOrEqual(19);
+    expect(legacyNormalized.background).toEqual(["sendIM", "readIM"]);
+    expect(legacyNormalized.external).toEqual(["sendIM", "readIM"]);
 
-    const minimal = normalizeToolPolicy({ autonomous: ["sendIM"], external: ["sendIM"] });
-    expect(canUseCoding(extQq, normalized)).toBe(false);
-    expect(canOrchestrateSubagents(extQq, normalized)).toBe(false);
-    expect(canOrchestrateSubagents(auto, normalized)).toBe(false);
-    expect(canUseMedia(extQq, "media_recall", normalized)).toBe(true);
+    const minimal = normalizeToolPolicy({ background: ["sendIM"], external: ["sendIM"] });
+    expect(canUseCoding(extQq, legacyNormalized)).toBe(false);
+    expect(canOrchestrateSubagents(extQq, legacyNormalized)).toBe(false);
+    expect(canOrchestrateSubagents(sched, legacyNormalized)).toBe(false);
+    expect(canUseMedia(extQq, "media_recall", legacyNormalized)).toBe(true);
     expect(canUseMedia(extQq, "media_recall", minimal)).toBe(false);
-    expect(hasAnyCodemodeCapability(normalized, "external")).toBe(false);
+    expect(canUseMcp(sched, minimal)).toBe(false);
+    expect(hasAnyCodemodeCapability(legacyNormalized, "external")).toBe(false);
     expect(hasAnyCodemodeCapability(DEFAULT_TOOL_POLICY, "external")).toBe(true);
 
     expect(capabilityForToolName("mcp_manage")).toBe("control_plane");
@@ -150,23 +166,23 @@ describe("QQ routing & PolicyPrincipal", () => {
     expect(capabilityForToolName("skill_list")).toBe("skill_bash");
     expect(capabilityForToolName("read_skill")).toBe("read_skill");
     expect(capabilityForToolName("r2_list")).toBe("coding");
-    expect(isToolAllowedInDomain(DEFAULT_TOOL_POLICY, "external", "bash")).toBe(true);
-    expect(isToolAllowedInDomain(DEFAULT_TOOL_POLICY, "external", "r2_list")).toBe(true);
-    expect(isToolAllowedInDomain(DEFAULT_TOOL_POLICY, "external", "file_copy")).toBe(true);
-    expect(isToolAllowedInDomain(DEFAULT_TOOL_POLICY, "external", "sendIM")).toBe(true);
-    expect(isToolAllowedInDomain(DEFAULT_TOOL_POLICY, "external", "readIM")).toBe(true);
-    expect(isToolAllowedInDomain(DEFAULT_TOOL_POLICY, "external", "send_message")).toBe(false);
-    expect(isToolAllowedInDomain(DEFAULT_TOOL_POLICY, "external", "send_file")).toBe(false);
-    expect(isToolAllowedInDomain(DEFAULT_TOOL_POLICY, "external", "qq_read")).toBe(false);
-    expect(isToolAllowedInDomain(DEFAULT_TOOL_POLICY, "external", "r2_read")).toBe(false);
-    expect(isToolAllowedInDomain(DEFAULT_TOOL_POLICY, "external", "r2_write")).toBe(false);
-    expect(isToolAllowedInDomain(DEFAULT_TOOL_POLICY, "external", "mind_remember")).toBe(false);
-    expect(isToolAllowedInDomain(normalized, "external", "bash")).toBe(false);
-    expect(isToolAllowedInDomain(normalized, "external", "r2_list")).toBe(false);
-    expect(isToolAllowedInDomain(normalized, "external", "file_copy")).toBe(false);
+    expect(isToolAllowedInScope(DEFAULT_TOOL_POLICY, "external", "bash")).toBe(true);
+    expect(isToolAllowedInScope(DEFAULT_TOOL_POLICY, "external", "r2_list")).toBe(true);
+    expect(isToolAllowedInScope(DEFAULT_TOOL_POLICY, "external", "file_copy")).toBe(true);
+    expect(isToolAllowedInScope(DEFAULT_TOOL_POLICY, "external", "sendIM")).toBe(true);
+    expect(isToolAllowedInScope(DEFAULT_TOOL_POLICY, "external", "readIM")).toBe(true);
+    expect(isToolAllowedInScope(DEFAULT_TOOL_POLICY, "external", "send_message")).toBe(false);
+    expect(isToolAllowedInScope(DEFAULT_TOOL_POLICY, "external", "send_file")).toBe(false);
+    expect(isToolAllowedInScope(DEFAULT_TOOL_POLICY, "external", "qq_read")).toBe(false);
+    expect(isToolAllowedInScope(DEFAULT_TOOL_POLICY, "external", "r2_read")).toBe(false);
+    expect(isToolAllowedInScope(DEFAULT_TOOL_POLICY, "external", "r2_write")).toBe(false);
+    expect(isToolAllowedInScope(DEFAULT_TOOL_POLICY, "external", "mind_remember")).toBe(false);
+    expect(isToolAllowedInScope(legacyNormalized, "external", "bash")).toBe(false);
+    expect(isToolAllowedInScope(legacyNormalized, "external", "r2_list")).toBe(false);
+    expect(isToolAllowedInScope(legacyNormalized, "external", "file_copy")).toBe(false);
     expect(formatExternalTurnCapabilities(DEFAULT_TOOL_POLICY)).toContain("ext:<scope>");
     expect(formatExternalTurnCapabilities(DEFAULT_TOOL_POLICY)).toContain("generate_image（经 codemode 调用并在本会话隔离空间生成 r2://.tmp/... 图片，用 sendIM(attachments) 发送）");
-    expect(formatExternalTurnCapabilities(normalized)).toContain("文件读写与沙箱脚本");
+    expect(formatExternalTurnCapabilities(legacyNormalized)).toContain("文件读写与沙箱脚本");
     expect(PI_SAFETY_RULE).toContain("外部通道隔离模式");
     expect(PI_SAFETY_RULE).toContain("以 <turn-identity> 声明的本回合可用与锁定能力为准");
     expect(PI_SAFETY_RULE).not.toContain("生图、设备、MCP");

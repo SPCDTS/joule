@@ -12,12 +12,12 @@ export interface ToolPolicyCatalogItem {
   label: string;
   description?: string;
   tools?: string[];
-  defaultOwner?: boolean;
-  defaultAuto: boolean;
+  defaultBg: boolean;
   defaultExt: boolean;
-  ownerLocked?: boolean;
-  autoLocked?: boolean;
+  bgLocked?: boolean;
   extLocked?: boolean;
+  tier2InBackground?: boolean;
+  externalIsolated?: boolean;
 }
 
 export interface ModelProviderItem {
@@ -503,7 +503,7 @@ export interface McpToolItem {
 export interface AgentPeerView {
   id: string;
   name: string;
-  domain: "autonomous" | "external";
+  trust: "trusted" | "sandboxed";
   enabled: boolean;
   tokenPrefix: string;
   revision: string;
@@ -891,9 +891,8 @@ export interface D7State {
       revNum: number;
       query: string;
       category: string;
-      owner: string[];
-      saved: { autonomous: string[]; external: string[] };
-      draft: { autonomous: string[]; external: string[] };
+      saved: { background: string[]; external: string[] };
+      draft: { background: string[]; external: string[] };
     };
     alerts: DiagAlertView[];
     opsSettings: {
@@ -960,27 +959,27 @@ export const TOOL_POLICY_CATEGORIES_DEFAULT: ToolCategoryMeta[] = [
 ];
 
 export const TOOL_POLICY_CATALOG_DEFAULT: ToolPolicyCatalogItem[] = [
-  { id: "sendIM", category: "messaging", label: "发送消息与附件", defaultAuto: true, defaultExt: true, ownerLocked: true },
-  { id: "readIM", category: "messaging", label: "读取聊天与媒体", defaultAuto: true, defaultExt: true },
-  { id: "generate_image", category: "messaging", label: "订阅生图与改图", defaultAuto: true, defaultExt: true },
-  { id: "external_action", category: "messaging", label: "外部观察与转达", defaultAuto: false, defaultExt: true, autoLocked: true },
-  { id: "web_search", category: "web", label: "服务端联网搜索", defaultAuto: true, defaultExt: true },
-  { id: "web_page", category: "web", label: "读取公开网页", defaultAuto: true, defaultExt: true },
-  { id: "read_skill", category: "web", label: "查阅已启用技能", defaultAuto: true, defaultExt: true },
-  { id: "coding", category: "sandbox", label: "编码沙箱与文件", defaultAuto: true, defaultExt: true },
-  { id: "sandbox_manage", category: "sandbox", label: "管理沙箱资源池", defaultAuto: false, defaultExt: false, autoLocked: true, extLocked: true },
-  { id: "subagent", category: "orchestration", label: "派发异步子任务", defaultAuto: true, defaultExt: true },
-  { id: "update_steps", category: "orchestration", label: "维护任务进度卡", defaultAuto: false, defaultExt: false, extLocked: true },
-  { id: "mind_recall", category: "mind", label: "只读检索记忆", defaultAuto: true, defaultExt: true },
-  { id: "mind_write", category: "mind", label: "写入记忆与联系人", defaultAuto: true, defaultExt: false, extLocked: true },
-  { id: "mind_admin", category: "mind", label: "收件箱与提案审批", defaultAuto: false, defaultExt: false, extLocked: true },
-  { id: "mail_read", category: "integrations", label: "读取主人邮箱", defaultAuto: true, defaultExt: false, extLocked: true },
-  { id: "mail_send", category: "integrations", label: "对外发送邮件", defaultAuto: true, defaultExt: false, extLocked: true },
-  { id: "mcp_tools", category: "integrations", label: "扩展 MCP 与设备节点", defaultAuto: true, defaultExt: false, extLocked: true },
-  { id: "schedule", category: "integrations", label: "定时任务管理", defaultAuto: true, defaultExt: false, extLocked: true },
-  { id: "skill_bash", category: "admin", label: "运行加密技能沙箱", defaultAuto: true, defaultExt: false, extLocked: true },
-  { id: "skill_publish", category: "admin", label: "发布全局技能", defaultAuto: false, defaultExt: false, autoLocked: true, extLocked: true },
-  { id: "control_plane", category: "admin", label: "运维、模型与配对", defaultAuto: false, defaultExt: false, autoLocked: true, extLocked: true },
+  { id: "sendIM", category: "messaging", label: "发送消息与附件", defaultBg: true, defaultExt: true, externalIsolated: true },
+  { id: "readIM", category: "messaging", label: "读取聊天与媒体", defaultBg: true, defaultExt: true, externalIsolated: true },
+  { id: "generate_image", category: "messaging", label: "订阅生图与改图", defaultBg: true, defaultExt: true, externalIsolated: true },
+  { id: "external_action", category: "messaging", label: "外部观察与转达", defaultBg: false, defaultExt: true, bgLocked: true },
+  { id: "web_search", category: "web", label: "服务端联网搜索", defaultBg: true, defaultExt: true },
+  { id: "web_page", category: "web", label: "读取公开网页", defaultBg: true, defaultExt: true },
+  { id: "read_skill", category: "web", label: "查阅已启用技能", defaultBg: true, defaultExt: true },
+  { id: "coding", category: "sandbox", label: "编码沙箱与文件", defaultBg: true, defaultExt: true, externalIsolated: true },
+  { id: "sandbox_manage", category: "sandbox", label: "管理沙箱资源池", defaultBg: false, defaultExt: false, bgLocked: true, extLocked: true },
+  { id: "subagent", category: "orchestration", label: "派发异步子任务", defaultBg: true, defaultExt: true, externalIsolated: true },
+  { id: "update_steps", category: "orchestration", label: "维护任务进度卡", defaultBg: false, defaultExt: false, extLocked: true },
+  { id: "mind_recall", category: "mind", label: "只读检索记忆", defaultBg: true, defaultExt: true, externalIsolated: true },
+  { id: "mind_write", category: "mind", label: "写入记忆与联系人", defaultBg: true, defaultExt: false, extLocked: true },
+  { id: "mind_admin", category: "mind", label: "收件箱与提案审批", defaultBg: false, defaultExt: false, bgLocked: true, extLocked: true },
+  { id: "mail_read", category: "integrations", label: "读取主人邮箱", defaultBg: true, defaultExt: false, extLocked: true },
+  { id: "mail_send", category: "integrations", label: "对外发送邮件", defaultBg: true, defaultExt: false, extLocked: true, tier2InBackground: true },
+  { id: "mcp_tools", category: "integrations", label: "扩展 MCP 与设备节点", defaultBg: true, defaultExt: false, extLocked: true },
+  { id: "schedule", category: "integrations", label: "定时任务管理", defaultBg: true, defaultExt: false, extLocked: true },
+  { id: "skill_bash", category: "admin", label: "运行加密技能沙箱", defaultBg: true, defaultExt: false, extLocked: true },
+  { id: "skill_publish", category: "admin", label: "发布全局技能", defaultBg: false, defaultExt: false, bgLocked: true, extLocked: true },
+  { id: "control_plane", category: "admin", label: "运维、模型与配对", defaultBg: false, defaultExt: false, bgLocked: true, extLocked: true },
 ];
 
 export const STRICT_EXTERNAL_CAPS = ["sendIM", "readIM", "web_page", "external_action"];
@@ -1337,13 +1336,12 @@ export function createInitialState(): D7State {
         revNum: 1,
         query: "",
         category: "all",
-        owner: TOOL_POLICY_CATALOG_DEFAULT.map((c) => c.id),
         saved: {
-          autonomous: TOOL_POLICY_CATALOG_DEFAULT.filter((c) => c.defaultAuto).map((c) => c.id),
+          background: TOOL_POLICY_CATALOG_DEFAULT.filter((c) => c.defaultBg).map((c) => c.id),
           external: TOOL_POLICY_CATALOG_DEFAULT.filter((c) => c.defaultExt).map((c) => c.id),
         },
         draft: {
-          autonomous: TOOL_POLICY_CATALOG_DEFAULT.filter((c) => c.defaultAuto).map((c) => c.id),
+          background: TOOL_POLICY_CATALOG_DEFAULT.filter((c) => c.defaultBg).map((c) => c.id),
           external: TOOL_POLICY_CATALOG_DEFAULT.filter((c) => c.defaultExt).map((c) => c.id),
         },
       },

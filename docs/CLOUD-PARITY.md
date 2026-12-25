@@ -42,7 +42,7 @@ BridgeDO 是 QQ 唯一发送事实源，RegistryDO 保存授权、技能 CAS 与
 ### 2.2 统一主人权限、技能与运维配置
 
 - **单主人与隔离通道**：管理台 `admin:web` 与可选的 `QQ_OWNER` 统一识别为主人（`workers/src/identity.ts`）。已移除外部多租户能力授权、`ScheduleDO` 非主人调度及跨主线程 `agent_send`；普通 QQ `group:<id>` 与 `private:<id>` 保留纯对话并严格零高危工具。
-- **分级自治与提案（`ActionProposal`）**：`autonomous` 后台自主回合支持 Tier 0/1 工具自动执行；当 `autonomous` 域启用 `mcp_tools` 时，主人自主回合及其派出的子任务可直接执行已授权的 MCP 与设备工具；Tier 2 邮件外发（`mail_send`、`gmail_send`、`outlook_send`、`outlook_reply`）与控制面操作由 `beforeTool` 自动拦截并写入 `MindDO` 的 `action_proposals` 队列，待主人确认后放行。
+- **分级自治与提案（`ActionProposal`）**：`trust: "trusted"` 后台回合（`schedule` / `peer`）支持 Tier 0/1 工具自动执行；当 `toolPolicy.background` 启用 `mcp_tools` 时，可信后台回合及其派出的子任务可直接执行已授权的 MCP 与设备工具；Tier 2 邮件外发（`mail_send`、`gmail_send`、`outlook_send`、`outlook_reply`）由 `beforeTool` 自动拦截并写入 `MindDO` 的 `action_proposals` 队列，生成 `#8位短ID` 供主人在 IM 或管理台批准，主人直连回合批准并执行后由 `afterTool` 自动标记为 `executed`。
 - **技能 CAS**：`skillRevision` / `skillPublish(input, expected | "absent")` 原子 CAS，所有变更递增独立修订防 ABA（自我设定已统一收敛至 `MindDO.self_identity`）。
 - **运维配置与告警**：`opsSettings` / `putOpsSettings` 独立 CAS，管理发送限速（默认每会话 6/分、60/时、全局 30/分、熔断 60/10 分）、告警节流（同类 10 分钟、owner 私聊 30 分钟）、各线程保留期与整理开关，以及 `sandbox` 生命周期与实验对照配置（`keepalive` 与 `prewarm` 默认均关闭，支持 `SANDBOX_KEEPALIVE_ENABLED`、`SANDBOX_PREWARM_ENABLED`；`inlineCommit` 默认开启、支持 `SANDBOX_INLINE_COMMIT=0` 切回双调用；`scratchInstance` 默认 `lite`、支持 `SANDBOX_SCRATCH_INSTANCE=basic` 并在下次冷启动生效）。修改 `PUT /admin/ops-settings` 时同步失效 `owner` 与隔离沙箱的策略缓存。`Thread` 回合结算调用 `recordTurn`；网页来源告警仅在管理台展示。5 分钟 Cron 驱动 `Bridge.tick()` 与 `Registry.opsTick()`。
 
@@ -97,7 +97,7 @@ BridgeDO 是 QQ 唯一发送事实源，RegistryDO 保存授权、技能 CAS 与
   - **推理期定向预启动（`prewarm`）**：仅在模型推理期通过异步非阻塞路径派发，不阻塞就绪的模型请求与 `ThreadDO.alarm()` 首行派发；仅对已授权 `coding` 且明确指明目标工作区的回合生效，普通闲聊、只读事件、外部来信及纯 `r2://` 查询均不触发。同一工作区并发预热与正式请求自动单飞合并；未初始化 `layerfs` 仅预热空容器而不提前初始化项目或分支，已初始化 `layerfs` 使用短时限前缀凭据按 `existingOnly` 只读预挂载；预热失败仅记诊断与指标而不中断主流程；会话重置、手动停止、停用编码权限、取消子任务或回收工作区时立即取消并清理未消费的预热容器。
   - **容器运行时长**。每个 `SandboxDO` 的 `totalContainerSeconds` 累加已结算周期与当前周期的运行秒数，包含按需启动、预启动等待和空闲保温。实时统计和停机结算都以最后一次操作后的空闲到期时间为上限。尚无操作时从启动时刻计算空闲期限。预启动命中后沿用同一周期，失败时计入已等待的时间。`extraContainerSeconds` 只统计保温和预启动的额外时长。同一周期的额外时长已包含在总时长内。升级时保留原有增量统计，已结束周期的总时长不回填。
   - **指标拆分口径**：`SandboxDO.telemetry()` 与 `lifecycleStatus()` 暴露 `running_base`、`running_keepalive`、`running_prewarmed`、`stopped` 与 `unavailable` 状态；容器空闲到期停机、未消费预热超时回收或状态查询发现逾期时均结算 `prewarmWasted` 与保温增量秒数。系统按 `turnId` 与目标工作区联合判定每回合首次容器操作（同一回合串行访问多个工作区时各工作区均单独计入 `firstOp`），分别统计冷启动比例、保温命中与额外秒数、预热命中/浪费/合并/错误率与额外秒数，以及首条命令 P50/P95 耗时；遥测与日志不记录原始命令、文件路径或凭据。
-- **工作区与持久目录（`r2://home/`）**：`owner` 与开启编码的 `autonomous` 回合访问主人工作区（`r2://home/` 保存长期笔记、草稿与正式交付物，`/scratch` 作临时工作台）；`skill_inspect` 与 `skill_publish` 仅对 `owner` 交互回合开放。白名单 QQ 外部回合与外部子任务启用编码时，统一隔离在独立的 `SandboxDO("ext:<scope>")` 与 `MediaRepository("ext:<scope>")`，无法读写主人工作区或跨会话文件；陌生邮件与事件分诊维持极简只读边界。管理台「沙箱」支持多工作区切换、多级目录树预览与在线编辑上传。
+- **工作区与持久目录（`r2://home/`）**：`trusted` 直连回合与开启编码的 `trusted` 后台回合访问主人工作区（`r2://home/` 保存长期笔记、草稿与正式交付物，`/scratch` 作临时工作台）；`skill_inspect` 与 `skill_publish` 仅对主人直连交互回合开放。白名单 QQ 外部回合、`sandboxed` Peer 与外部子任务启用编码时，统一隔离在独立的 `SandboxDO("ext:<scope>")` 与 `MediaRepository("ext:<scope>")`，无法读写主人工作区或跨会话文件；陌生邮件与事件分诊维持极简只读边界。管理台「沙箱」支持多工作区切换、多级目录树预览与在线编辑上传。
 
 ### 3.3 Code Mode 输出文件环境
 
@@ -116,7 +116,7 @@ BridgeDO 是 QQ 唯一发送事实源，RegistryDO 保存授权、技能 CAS 与
 - **只读 Skill 物化与可选依赖**：`/opt/skill` 以 `root:root` 只读物化 `SKILL.md` 及技能全部附件；若附件包含 `package.json` + `package-lock.json`，容器冷启动时联网运行 `npm ci --no-audit --no-fund --ignore-scripts --omit=dev --maxsockets=4`（超时 90 秒，结果经 R2 `dir-cache` 跨冷启动缓存）将依赖安装到只读 `/opt/skill-deps`，并通过 `/opt/skill/node_modules` 符号链接与 `NODE_PATH` 同时暴露给 ESM 与 CJS 脚本（不计入状态快照）。
 - **状态隔离与产物出口**：`/opt/skill-state`（同时暴露为 `SKILL_STATE_DIR`、`HOME=/opt/skill-state/home`、`XDG_CONFIG_HOME=/opt/skill-state/.config`、`XDG_DATA_HOME=/opt/skill-state/.local/share`）保存 CLI/SDK/脚本落盘的登录态；`/opt/skill-out`（`SKILL_OUT_DIR`）作为单次运行产物出口，运行结束后校验无软链接并按最多 5 个文件、总计 8 MiB 写入调用方 `r2://.tmp/...` 后清空。
 - **自动加密写回与并发保护**：同一个 Skill 的所有操作（含 `skill_bash`、查看、导入与清空）经串行队列执行（在途总上限 4 个，超限返回 `skill_busy`），避免并发刷新一次性 `refresh_token`。进程正常退出即对 `/opt/skill-state` 做快照，使用 `TokenVault`（`AES-GCM` + AAD 绑定）串行加密写入 R2（保留最近 3 个历史版本并自动清理被淘汰版本不再引用的孤儿密文 blob）；超时或容器异常直接回滚并销毁容器，不提交半截状态。`skill_bash` 在超时、信号终止或非零退出时返回 `isError: true`，同时保留 `structuredOutput` 与结果 JSON 中的 `ok`、`timedOut`、`rolledBack`、`stateRevision` 及失败说明，确保轨迹失败统计与管理台「异常」筛选准确反映失败和回滚。删除 Skill 时同步清理加密登录态。
-- **单主人运行边界**：仅 `owner` 交互回合可调用 `skill_state_import`（从 `/scratch/...` 或 `r2://...` 拷贝）、`skill_state_list` 与 `skill_state_clear`；`owner` 与启用 `skill_bash` 的 `autonomous` 授权回合（及授权子任务）可调用 `skill_list` 与 `skill_bash`。`external` 外部回合可按策略调用只读 `read_skill`，但由 `beforeTool` 硬锁定加密技能容器与登录态管理。`read_skill` 在技能不存在或已停用、附件路径非法或附件缺失时返回 `isError: true` 并保留具体原因，确保执行轨迹失败计数与管理台「异常」筛选准确标识异常。
+- **单主人运行边界**：仅主人直连交互回合可调用 `skill_state_import`（从 `/scratch/...` 或 `r2://...` 拷贝）、`skill_state_list` 与 `skill_state_clear`；`trusted` 直连回合与启用 `skill_bash` 的 `trusted` 后台回合（及授权子任务）可调用 `skill_list` 与 `skill_bash`。`sandboxed` 外部回合可按策略调用只读 `read_skill`，但由 `beforeTool` 硬锁定加密技能容器与登录态管理。`read_skill` 在技能不存在或已停用、附件路径非法或附件缺失时返回 `isError: true` 并保留具体原因，确保执行轨迹失败计数与管理台「异常」筛选准确标识异常。
 
 ## 4. MCP 与子 agent 能力委派
 
@@ -135,5 +135,5 @@ BridgeDO 是 QQ 唯一发送事实源，RegistryDO 保存授权、技能 CAS 与
 
 ### 4.3 MCP 权限与防重放机制
 
-- MCP 服务与远程设备仅向 `owner` 及已启用的 `autonomous` 回合开放；`beforeTool`、`ThreadMcp.invoke` 与能力矩阵三层校验身份，在 `external` 外部回合彻底锁定禁止调用。
-- `autonomous` 域启用 `mcp_tools` 时，主人自主回合及其派出的子任务可直接调用已授权的 MCP 与设备工具（如需关闭可在管理台「诊断 → 权限」停用 `mcp_tools`）；Tier 2 邮件外发与控制面动作仍自动拦截生成 `ActionProposal`，主人批准后凭原参数放行。写操作保留持久防重放表 `mcp_invocations`，执行中若 DO 中断，下次 `restore` 将 `executing` 标为 `outcome_unknown` 绝不重放。
+- MCP 服务与远程设备仅向 `trust: "trusted"` 回合开放（`McpAuthority` 结构仅表达 `{ trust: "trusted", scope: "owner", ... }`）；`beforeTool`、`ThreadMcp.invoke` 与能力矩阵三层校验身份，在 `sandboxed` 与 `readonly` 回合彻底锁定禁止调用。
+- `toolPolicy.background` 启用 `mcp_tools` 时，可信后台回合及其派出的子任务可直接调用已授权的 MCP 与设备工具（如需关闭可在管理台「诊断 → 权限」停用 `mcp_tools`）；Tier 2 邮件外发仍自动拦截生成 `#8位短ID` 的 `ActionProposal`，主人批准后凭原参数放行。写操作保留持久防重放表 `mcp_invocations`，执行中若 DO 中断，下次 `restore` 将 `executing` 标为 `outcome_unknown` 绝不重放。

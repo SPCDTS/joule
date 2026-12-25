@@ -6,7 +6,7 @@ import { compileMcpSchema, convertMcpResult, cuaMcpInstructions, makeCatalog } f
 import { boundedFetch } from "../src/mcp/transport";
 import { AGENT_PEER_TOKEN_PATTERN, cleanAgentPeerName, generateAgentPeerToken, peerMcpConfigSnippet } from "../src/mcp/peers";
 import { redactInPlace } from "../src/shared/redact";
-import { externalScopeOf, isAutonomousPeer, isExternalPeer, isExternalUntrustedRow, isInboundPeer, isOwnerDirectMessage, isWebAdmin, parsePeerMeta, profileOf } from "../src/thread/model";
+import { externalScopeOf, isExternalUntrustedRow, isInboundPeer, isOwnerDirectMessage, isSandboxedPeer, isTrustedPeer, isWebAdmin, parsePeerMeta, profileOf } from "../src/thread/model";
 import seedFixture from "./fixtures/mcp.json";
 
 const FIXTURE_CONFIG = parseMcpConfig(seedFixture);
@@ -166,23 +166,27 @@ describe("Agent peer pure helpers", () => {
       turn_id: null,
       when_busy: null,
     };
-    const autoRow = { ...baseRow, peer_meta: JSON.stringify({ peerId: "claude", peerName: "Claude", domain: "autonomous" }) };
-    const extRow = { ...baseRow, peer_meta: JSON.stringify({ peerId: "ext-bot", peerName: "Ext Bot", domain: "external" }) };
-    const badRow = { ...baseRow, peer_meta: JSON.stringify({ peerId: "BAD", peerName: "Bad", domain: "owner" }) };
+    const trustedRow = { ...baseRow, peer_meta: JSON.stringify({ peerId: "claude", peerName: "Claude", trust: "trusted" }) };
+    const legacyAutoRow = { ...baseRow, peer_meta: JSON.stringify({ peerId: "legacy-auto", peerName: "Legacy", domain: "autonomous" }) };
+    const legacyExtRow = { ...baseRow, peer_meta: JSON.stringify({ peerId: "legacy-ext", peerName: "LegacyExt", domain: "external" }) };
+    const sandboxedRow = { ...baseRow, peer_meta: JSON.stringify({ peerId: "ext-bot", peerName: "Ext Bot", trust: "sandboxed" }) };
+    const badRow = { ...baseRow, peer_meta: JSON.stringify({ peerId: "BAD", peerName: "Bad", trust: "owner" }) };
 
     expect(parsePeerMeta(badRow)).toBeUndefined();
-    expect(isInboundPeer(autoRow)).toBe(true);
-    expect(isAutonomousPeer(autoRow)).toBe(true);
-    expect(isExternalPeer(autoRow)).toBe(false);
-    expect(isWebAdmin(autoRow)).toBe(false);
-    expect(isOwnerDirectMessage({ QQ_OWNER: "1" }, autoRow)).toBe(false);
-    expect(isExternalUntrustedRow({ QQ_OWNER: "1" }, autoRow)).toBe(false);
-    expect(profileOf(autoRow, { QQ_OWNER: "1" })).toBe("peer_autonomous");
-    expect(externalScopeOf(autoRow)).toBe("peer:claude");
+    expect(parsePeerMeta(legacyAutoRow)?.trust).toBe("trusted");
+    expect(parsePeerMeta(legacyExtRow)?.trust).toBe("sandboxed");
+    expect(isInboundPeer(trustedRow)).toBe(true);
+    expect(isTrustedPeer(trustedRow)).toBe(true);
+    expect(isSandboxedPeer(trustedRow)).toBe(false);
+    expect(isWebAdmin(trustedRow)).toBe(false);
+    expect(isOwnerDirectMessage({ QQ_OWNER: "1" }, trustedRow)).toBe(false);
+    expect(isExternalUntrustedRow({ QQ_OWNER: "1" }, trustedRow)).toBe(false);
+    expect(profileOf(trustedRow, { QQ_OWNER: "1" })).toBe("peer_trusted");
+    expect(externalScopeOf(trustedRow)).toBe("peer:claude");
 
-    expect(isExternalPeer(extRow)).toBe(true);
-    expect(isExternalUntrustedRow({ QQ_OWNER: "1" }, extRow)).toBe(true);
-    expect(profileOf(extRow, { QQ_OWNER: "1" })).toBe("ext:peer:ext-bot");
-    expect(externalScopeOf(extRow)).toBe("peer:ext-bot");
+    expect(isSandboxedPeer(sandboxedRow)).toBe(true);
+    expect(isExternalUntrustedRow({ QQ_OWNER: "1" }, sandboxedRow)).toBe(true);
+    expect(profileOf(sandboxedRow, { QQ_OWNER: "1" })).toBe("ext:peer:ext-bot");
+    expect(externalScopeOf(sandboxedRow)).toBe("peer:ext-bot");
   });
 });
