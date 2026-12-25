@@ -149,7 +149,7 @@ describe("GitHub webhooks, triage, Connect OAuth and ThreadDO admission", () => 
       sessionGeneration: async () => 0,
       serial: (w: () => Promise<void>) => w(), open: async () => runtime,
       database: { all: vi.fn(async () => rows.filter(r => r.when_busy === null)), run: vi.fn() },
-      idle: vi.fn(async () => !busy), syncModel: vi.fn(),
+      idle: vi.fn(async () => !busy), syncModel: vi.fn(), maybeByteCompact: vi.fn(),
       applyProfile: vi.fn(async (_r: unknown, v: string) => { runtime.profile = v; }),
       env: { EVENTS: { getByName: () => ({ claimGitHubRun: claim }) }, REQUESTS: env.REQUESTS },
       admit: vi.fn(async (_r: unknown, r: typeof rows[number]) => { admitted.push(r.message_id); r.when_busy = "followUp"; return {}; }),

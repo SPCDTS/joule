@@ -18,7 +18,7 @@ import { MCP_POLICY_SCHEMA } from "./mcp/policy";
 import { MCP_CATALOG_SCHEMA } from "./mcp/schema";
 import { MediaRepository, gcMediaTickets } from "./media/repository";
 import { EXTRACT_ALARM_DELAY_MS, EXTRACT_SCHEMA, MemoryExtractor, directComplete, type ExtractComplete } from "./memory/extractor";
-import { DEFAULT_SWITCH_COMPACT_TIMEOUT_MS, ModelAlarm, compactAndSwitchModel, hydrateCatalogs, isModelCallable, modelChange, openModels, remoteCredentials, sameSelection, shouldSwitchCompact, type ProviderCatalogs } from "./models";
+import { BYTE_COMPACT_THRESHOLD_BYTES, DEFAULT_SWITCH_COMPACT_TIMEOUT_MS, ModelAlarm, compactAndSwitchModel, compactWithTimeout, hydrateCatalogs, isModelCallable, modelChange, openModels, planByteCompaction, remoteCredentials, sameSelection, shouldSwitchCompact, type ProviderCatalogs } from "./models";
 import { inboundKey, ownerIds, scopeOf, type InboundInput, type Target, type TurnKind } from "./policy";
 import { captureModels, withTraceInput } from "./requests/capture";
 import { notifyAdmin } from "./requests/live-hub";
@@ -93,7 +93,7 @@ export class ThreadDO extends DurableObject<Env> {
   private readonly waiters = new Map<string, (admission: Admission | undefined) => void>(); private readonly settling = new Map<string, Admission>(); private readonly alarmCommands: (() => Promise<void>)[] = [];
   private readonly peerWaiters = new Map<string, Set<() => void>>();
   private readonly activePrewarms = new Map<string, Promise<unknown>>();
-  private runtimeStarted = false; private extracting?: Promise<void>; private idleWait?: Promise<void>; private switchCompacting?: Promise<void>; private hadCompaction = false;
+  private runtimeStarted = false; private extracting?: Promise<void>; private idleWait?: Promise<void>; private switchCompacting?: Promise<void>; private byteCompactBlockedBytes?: number; private hadCompaction = false;
   private subagentCoalesceMs = SUBAGENT_COALESCE_MS;
   private switchCompactTimeoutMs = DEFAULT_SWITCH_COMPACT_TIMEOUT_MS;
   private readonly skills = new SkillCatalog(() => this.env.REGISTRY.getByName("main"));
@@ -291,6 +291,7 @@ export class ThreadDO extends DurableObject<Env> {
     if (ns) notifyAdmin(this.env, this.ctx, { topics: ["chat"], thread: ns, actor: "thread" });
   }
   private audit(kind: string, detail: object, db: Pick<DurableObjectSqliteDatabase, "run"> = this.database) { return db.run("INSERT INTO events(at,kind,detail) VALUES (?,?,?)", Date.now(), kind, JSON.stringify(detail)); }
+  async subagentAudit(kind: string, detail: object) { await this.initialize(); return this.audit(kind, detail); }
 
   private async admit({ harness, root, mcp }: Runtime, row: InboundRow, contentOverride?: string): Promise<Submission> {
     const ns = await this.namespace();
@@ -393,6 +394,35 @@ export class ThreadDO extends DurableObject<Env> {
     if (ns) notifyAdmin(this.env, this.ctx, { topics: ["chat"], thread: ns, actor: "thread" });
     this.ctx.waitUntil(job); return "deferred";
   }
+  private async maybeByteCompact(runtime: Runtime): Promise<"deferred" | undefined> {
+    if (this.switchCompacting) return "deferred";
+    if (!await this.idle(runtime)) return;
+    const plan = planByteCompaction(await runtime.root.context(context));
+    if (plan.totalBytes < BYTE_COMPACT_THRESHOLD_BYTES) { this.byteCompactBlockedBytes = undefined; return; }
+    if (!plan.shouldCompact || plan.keepRecentTokens === undefined) return;
+    if (this.byteCompactBlockedBytes !== undefined && plan.totalBytes <= this.byteCompactBlockedBytes) return;
+    const ns = await this.namespace().catch(() => "");
+    const job = Promise.resolve().then(async () => {
+      const res = await compactWithTimeout(runtime, { timeoutMs: this.switchCompactTimeoutMs, keepRecentTokens: plan.keepRecentTokens });
+      if (res.status === "compacted") {
+        this.byteCompactBlockedBytes = undefined;
+        await this.audit("session_compact", { taskId: res.taskId, status: "terminal", reason: "byte_budget" });
+      } else {
+        this.byteCompactBlockedBytes = plan.totalBytes;
+        if (res.status === "failed" || res.status === "timed_out") logDiag(this.env, this.ctx, { level: "warn", event: "byte_budget_compact_failed", thread: ns || undefined, detail: { taskId: res.taskId, status: res.status, totalBytes: plan.totalBytes } });
+      }
+    }).catch(error => {
+      this.byteCompactBlockedBytes = plan.totalBytes;
+      logDiag(this.env, this.ctx, { level: "warn", event: "byte_budget_compact_failed", thread: ns || undefined, error, detail: { totalBytes: plan.totalBytes } });
+    }).finally(async () => {
+      this.switchCompacting = undefined;
+      if (ns) notifyAdmin(this.env, this.ctx, { topics: ["chat"], thread: ns, actor: "thread" });
+      await this.requestPump().catch(() => {});
+    });
+    this.switchCompacting = job;
+    if (ns) notifyAdmin(this.env, this.ctx, { topics: ["chat"], thread: ns, actor: "thread" });
+    this.ctx.waitUntil(job); return "deferred";
+  }
   private async idle({ harness, root }: Runtime): Promise<boolean> {
     if (this.switchCompacting) return false;
     const [live, inbox] = await Promise.all([harness.snapshot(LiveDoc, root.id, context), harness.snapshot(InboxDoc, root.id, context)]);
@@ -455,6 +485,7 @@ export class ThreadDO extends DurableObject<Env> {
         if (rows.some(github) && !await this.idle(runtime)) { waitForIdle(); for (const r of rows) if (github(r)) deferred.add(r.message_id); rows = rows.filter(r => !deferred.has(r.message_id)); }
         const barrier = rows.findIndex(r => profileOf(r, this.env) !== runtime.profile), admissible = rows.slice(0, barrier < 0 ? rows.length : barrier);
         if (admissible.length && await this.syncModel(runtime) === "deferred") { waitForIdle(); return; }
+        if (admissible.length && await this.maybeByteCompact(runtime) === "deferred") { waitForIdle(); return; }
         for (let idx = 0; idx < admissible.length;) {
           const row = admissible[idx]!;
           if (row.kind === "subagent") {

@@ -9,6 +9,8 @@ import type { ModelSelection } from "../settings";
 const DEFAULT_KEEP_RECENT_TOKENS = 20_000, ASCII_W = 0.28, NON_ASCII_W = 0.85, IMAGE_TOKENS = 1_400;
 export const DEFAULT_SWITCH_COMPACT_TIMEOUT_MS = 60_000;
 const ABORT_SETTLE_WAIT_MS = 1_500;
+export const BYTE_COMPACT_THRESHOLD_BYTES = 12 * 1024 * 1024;
+export const BYTE_COMPACT_KEEP_RECENT_BYTES = 4 * 1024 * 1024;
 const EFFORTS = new Set<string>(["low", "medium", "high", "xhigh"]);
 const safeJson = (v: unknown): string => { try { return JSON.stringify(v) ?? "undefined"; } catch { return "[unserializable]"; } };
 
@@ -27,6 +29,39 @@ function estimateMessageTokens(m: Message): number {
   let t = 0;
   for (const b of m.content) t += b.type === "text" ? estimateTextTokens(b.text) : b.type === "thinking" ? estimateTextTokens(b.thinking) : estimateTextTokens(b.name) + estimateTextTokens(safeJson(b.arguments));
   return t;
+}
+const utf8Bytes = (value: string) => Buffer.byteLength(value, "utf8");
+function estimateJsonValueBytes(value: unknown): number {
+  if (typeof value === "string") return utf8Bytes(value) + 2;
+  if (typeof value === "number" || typeof value === "boolean") return String(value).length;
+  if (value === null || value === undefined) return 4;
+  if (Array.isArray(value)) return 2 + value.reduce((total, item) => total + estimateJsonValueBytes(item) + 1, 0);
+  if (typeof value === "object") return 2 + Object.entries(value).reduce((total, [key, item]) => total + utf8Bytes(key) + 3 + estimateJsonValueBytes(item) + 1, 0);
+  return 4;
+}
+export function estimateMessageBytes(message: Message): number {
+  let bytes = 48;
+  if (message.role === "system") {
+    bytes += utf8Bytes(getSystemMessageText(message));
+    bytes += estimateJsonValueBytes(message.toolsAdded) + estimateJsonValueBytes(message.toolsRemoved);
+  } else if (message.role === "user" || message.role === "toolResult") {
+    if (typeof message.content === "string") bytes += utf8Bytes(message.content);
+    else for (const block of message.content) bytes += 24 + (block.type === "text" ? utf8Bytes(block.text) : block.data.length);
+  } else {
+    for (const block of message.content) {
+      bytes += 24;
+      if (block.type === "text") bytes += utf8Bytes(block.text);
+      else if (block.type === "thinking") bytes += utf8Bytes(block.thinking);
+      else bytes += utf8Bytes(block.name) + utf8Bytes(block.id) + estimateJsonValueBytes(block.arguments);
+    }
+  }
+  return bytes;
+}
+export function estimateMessagesBytes(messages: readonly Message[]): number {
+  return messages.reduce((total, message) => total + estimateMessageBytes(message), 16);
+}
+export function estimateContextBytes(view: ContextView): number {
+  return view.contributions.reduce((total, contribution) => total + contribution.reduce((sum, message) => sum + estimateMessageBytes(message), 0) + 16, 0);
 }
 function sliceTailByTokens(text: string, minStart: number, maxTokens: number): string {
   if (maxTokens <= 0 || minStart >= text.length) return "";
@@ -69,6 +104,26 @@ function simulateSelectCut(contributions: ContextView["contributions"], start: n
     cut = candidates.find(c => c >= i) ?? candidates.at(-1); break;
   }
   return cut !== undefined && hasDialogueBefore(contributions, start, cut) ? cut : undefined;
+}
+export function planByteCompaction(view: ContextView, thresholdBytes = BYTE_COMPACT_THRESHOLD_BYTES, keepRecentBytes = BYTE_COMPACT_KEEP_RECENT_BYTES): { shouldCompact: boolean; totalBytes: number; keepRecentTokens?: number } {
+  const { contributions } = view, totalBytes = estimateContextBytes(view), start = view.head === undefined ? 0 : 1;
+  if (totalBytes < thresholdBytes) return { shouldCompact: false, totalBytes };
+  const candidates: number[] = [];
+  for (let i = start; i < contributions.length; i++) if (isCutCandidate(contributions, i)) candidates.push(i);
+  if (!candidates.length) return { shouldCompact: false, totalBytes };
+  let bytes = 0, boundary: number | undefined;
+  for (let i = contributions.length - 1; i >= start; i--) {
+    for (const message of contributions[i]!) bytes += estimateMessageBytes(message);
+    if (bytes >= keepRecentBytes) { boundary = i; break; }
+  }
+  if (boundary === undefined) return { shouldCompact: false, totalBytes };
+  const cut = candidates.find(candidate => candidate >= boundary) ?? candidates.at(-1);
+  if (cut === undefined || !hasDialogueBefore(contributions, start, cut)) return { shouldCompact: false, totalBytes };
+  let tailTokens = 0;
+  for (let i = cut; i < contributions.length; i++) for (const message of contributions[i]!) tailTokens += piEstimateMessageTokens(message);
+  const keepRecentTokens = Math.max(1, tailTokens);
+  if (simulateSelectCut(contributions, start, candidates, keepRecentTokens) === undefined) return { shouldCompact: false, totalBytes };
+  return { shouldCompact: true, totalBytes, keepRecentTokens };
 }
 export function shouldSwitchCompact(view: ContextView, keepRecentTokens = DEFAULT_KEEP_RECENT_TOKENS): boolean {
   const { contributions } = view, start = view.head === undefined ? 0 : 1, candidates: number[] = [];
@@ -176,7 +231,7 @@ export async function selectCompactionModel(
 }
 
 export const modelChange = (selection: ModelSelection) => ({ model: { provider: selection.provider, modelId: selection.id }, thinkingLevel: selection.reasoningEffort ?? null });
-export type SwitchCompactRuntime = { harness: Harness; root: Conversation; selection: ModelSelection; switchCompacting?: boolean; clearTraceBinding(): void };
+export type SwitchCompactRuntime = { harness: Harness; root: Conversation; selection: ModelSelection; switchCompacting?: boolean; byteCompactKeepTokens?: number; clearTraceBinding(): void };
 export type SwitchCompactHooks = {
   onPrimaryCompacted?: (taskId: number, from: ModelSelection, to: ModelSelection) => Promise<void>;
   onPrimaryFailed?: (from: ModelSelection, to: ModelSelection, error?: unknown) => void | Promise<void>;
@@ -197,11 +252,14 @@ async function raceTimeout<T>(work: Promise<T>, ms: number): Promise<{ timedOut:
   }
 }
 
-async function runSwitchCompact(
+export async function compactWithTimeout(
   runtime: SwitchCompactRuntime,
-  timeoutMs = DEFAULT_SWITCH_COMPACT_TIMEOUT_MS,
+  options: { timeoutMs?: number; keepRecentTokens?: number } = {},
 ): Promise<{ status: "compacted" | "noop" | "failed" | "timed_out"; taskId: number }> {
-  runtime.switchCompacting = true; runtime.clearTraceBinding();
+  const timeoutMs = options.timeoutMs ?? DEFAULT_SWITCH_COMPACT_TIMEOUT_MS;
+  runtime.switchCompacting = true;
+  if (options.keepRecentTokens !== undefined) runtime.byteCompactKeepTokens = options.keepRecentTokens;
+  runtime.clearTraceBinding();
   try {
     const task = await runtime.root.compact(undefined, BACKGROUND_CONTEXT);
     const donePromise = runtime.harness.waitForTask(task, BACKGROUND_CONTEXT);
@@ -220,7 +278,10 @@ async function runSwitchCompact(
       return { status: "noop", taskId: Number(task) };
     }
     return { status: "failed", taskId: Number(task) };
-  } finally { runtime.switchCompacting = false; }
+  } finally {
+    runtime.switchCompacting = false;
+    if (options.keepRecentTokens !== undefined) runtime.byteCompactKeepTokens = undefined;
+  }
 }
 export async function compactAndSwitchModel(
   runtime: SwitchCompactRuntime, models: () => Pick<Models, "getModel" | "checkAuth">,
@@ -231,7 +292,7 @@ export async function compactAndSwitchModel(
   if (await isModelCallable(models(), from)) {
     let failed: { error?: unknown } | undefined;
     try {
-      const res = await runSwitchCompact(runtime, timeoutMs);
+      const res = await compactWithTimeout(runtime, { timeoutMs });
       if (res.status === "timed_out") {
         settled = true;
         failed = { error: new Error("switch_compact_timeout") };
@@ -246,7 +307,7 @@ export async function compactAndSwitchModel(
   await runtime.root.configure(modelChange(selection), BACKGROUND_CONTEXT); runtime.selection = selection;
   if (!settled && await isModelCallable(models(), selection)) {
     try {
-      const res = await runSwitchCompact(runtime, timeoutMs);
+      const res = await compactWithTimeout(runtime, { timeoutMs });
       if (res.status === "compacted") await hooks.onFallbackCompacted?.(res.taskId, selection);
       else if (res.status === "timed_out") await hooks.onFallbackFailed?.(new Error("switch_compact_timeout"));
     } catch (error) { await hooks.onFallbackFailed?.(error); }

@@ -23,7 +23,7 @@ import { checkExternalOutboundPrivacy } from "../mind/privacy-guard";
 import { renderSystemOwner, renderSystemSelf } from "../mind/projection";
 import { createMindExtension, createMindExternalTools } from "../mind/tools";
 import { MediaRepository, mediaErrorDetail, MediaTrace, type AssetRef } from "../media/repository";
-import { hostedSearchSteps, modelChange, selectionFromAgent } from "../models";
+import { BYTE_COMPACT_THRESHOLD_BYTES, estimateMessagesBytes, hostedSearchSteps, modelChange, planByteCompaction, selectionFromAgent } from "../models";
 import { ownerIds, scopeOf, type Target, type TurnKind } from "../policy";
 import { BASE_IDENTITY_RULE, CODEMODE_ROUTING_RULE, DELEGATION_RULE, DIGITAL_HOME_RULE, PI_SAFETY_RULE, SEND_RULE, WEB_RULE } from "../prompt";
 import { captureModels, requestTrace } from "../requests/capture";
@@ -89,7 +89,7 @@ const TerminateRoundTask = defineTask<Record<string, never>, { phase: "run" }, A
   },
 });
 export const REPLY_GUARD_PROMPT = "系统提示：你刚才直接输出的文字用户看不到，且本轮尚未调用 sendIM 发送任何内容。若需要将上述内容回复给用户，请立即调用 sendIM 发送；若本轮确实无需对外回复，请直接结束且不要输出正文。";
-export type SharedHarness = { harness: Harness; root: Conversation; registry: Registry; models: MutableModels; selection: ModelSelection; switchCompacting?: boolean; flushTelemetry(): Promise<void>; clearTraceBinding(expectedTurnId?: string): void };
+export type SharedHarness = { harness: Harness; root: Conversation; registry: Registry; models: MutableModels; selection: ModelSelection; switchCompacting?: boolean; byteCompactKeepTokens?: number; flushTelemetry(): Promise<void>; clearTraceBinding(expectedTurnId?: string): void };
 export type Runtime = SharedHarness & { profile: ToolProfile; mcp: ThreadMcp; recovered: boolean };
 
 export async function openAgentHarness(opts: {
@@ -103,6 +103,7 @@ export async function openAgentHarness(opts: {
   onWake?: (wake: ReturnType<Harness["wake"]>) => void;
   compactionModel?: () => ModelSelection | undefined | Promise<ModelSelection | undefined>;
   onCompactionStart?: () => void;
+  getByteCompactKeepTokens?: () => number | undefined;
 }): Promise<SharedHarness> {
   let harnessRef!: Harness;
   const trace = requestTrace(opts.env, opts.ctx, opts.thread, (api, c) => opts.resolveTrace(harnessRef, api, c), opts.actor);
@@ -126,7 +127,7 @@ export async function openAgentHarness(opts: {
   opts.installBeforeTrace?.(registry, () => harnessRef); registry.install(trace.extension); await opts.installAfterTrace(registry, () => harnessRef, models);
   const harness = await Harness.open(storage, {
     models, registry, env: target => opts.executionEnv(target, () => harnessRef), ...(opts.onWake ? { onWake: opts.onWake } : {}),
-    settings: () => ({ stream: { transport: "sse" }, steeringMode: "all", ...(opts.switchCompacting() ? { retry: { enabled: false } } : {}) }),
+    settings: () => ({ stream: { transport: "sse" }, steeringMode: "all", ...(opts.getByteCompactKeepTokens?.() !== undefined ? { compaction: { keepRecentTokens: opts.getByteCompactKeepTokens() } } : {}), ...(opts.switchCompacting() ? { retry: { enabled: false } } : {}) }),
   }, context);
   harnessRef = harness;
   const root = await harness.root(context, { agent: modelChange(opts.selection) }), persisted = selectionFromAgent(await root.agent(context), opts.selection);
@@ -183,6 +184,7 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
     searchEnabled: () => host.searchAllowed(),
     compactionModel: async () => (await host.loadSettings(true)).backgroundModel,
     onCompactionStart: host.onCompactionStart,
+    getByteCompactKeepTokens: () => runtimeRef?.byteCompactKeepTokens,
     switchCompacting: () => Boolean(runtimeRef?.switchCompacting), onWake: wake => host.ctx.waitUntil(host.runtimeWake(wake)),
     resolveTrace: async (harness, api, c) => {
       const input = await host.currentInput(harness, api, api.conversationId, c);
@@ -326,6 +328,14 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
         name: "cs-turn-context",
         hooks: [hook(GenerationTask, {
           beforeRequest: async ({ messages }, api, c) => {
+            if (runtimeRef) {
+              if (estimateMessagesBytes(messages) >= BYTE_COMPACT_THRESHOLD_BYTES) {
+                const plan = planByteCompaction(await runtimeRef.root.context(c));
+                runtimeRef.byteCompactKeepTokens = plan.totalBytes >= BYTE_COMPACT_THRESHOLD_BYTES ? plan.keepRecentTokens : undefined;
+              } else if (!runtimeRef.switchCompacting) {
+                runtimeRef.byteCompactKeepTokens = undefined;
+              }
+            }
             const active = await host.prepareTurnContexts(getHarness(), api, api.conversationId, c, messages);
             if (active && host.schedulePrewarm) {
               host.ctx.waitUntil(Promise.resolve().then(() => host.schedulePrewarm!(active)).catch(() => {}));
