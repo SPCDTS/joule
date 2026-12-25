@@ -227,7 +227,7 @@ test('权限与配额落库、沙箱文件编辑/重命名失败保护、LayerFS
     await waitForModuleReady(browser, 'diag');
     await expect(browser.locator('#pol-q')).toBeVisible();
     await browser.locator('#pol-q').fill('subagent');
-    await browser.locator('[data-pol="auto:subagent"]').click();
+    await browser.locator('[data-pol="auto"][data-pol-id="subagent"]').click();
     assert.equal((await clickWait(browser, '#pol-save', 'PUT', '**/admin/tool-policy')).status, 200);
     const updatedPolicy = await admin<{ value: { autonomous: string[] } }>('/admin/tool-policy');
     assert.equal(updatedPolicy.value.autonomous.includes('subagent'), !hadAutoSubagent);
@@ -629,7 +629,9 @@ test('跨通道消息贴底与上翻发消息回底、子任务历史检视、�
     compactMode = 'real';
 
     let sawErrorFilter = false;
-    let usageCase: 'real' | 'model-key' | 'tools' | 'unpriced' | 'mixed' | 'zero' = 'real';
+    let usageCase: 'real' | 'model-key' | 'tools' | 'colon-locate' | 'unpriced' | 'mixed' | 'zero' = 'real';
+    const colonLocateRequests: Array<Record<string, unknown>> = [{ id: 'colon-locate-request', startedAt: Date.now(), provider: 'faux', model: 'test', status: 'done', thread: 'group:12345', actor: 'thread', purpose: 'conversation', binding: { turnId: 'answer:67890', inputId: 'web:colon-locate', generation: 0 } }];
+    const colonTraceUrls: string[] = [];
     const requestModelQueries: Array<string | null> = [];
     const usageModels = [
       { model: 'faux/test', requests: 1, inputTokens: 800, outputTokens: 200 },
@@ -659,6 +661,7 @@ test('跨通道消息贴底与上翻发消息回底、子任务历史检视、�
       if (usageCase === 'tools') {
         return route.fulfill({ status: 200, json: { summary: { requests: 2, inputTokens: 180, outputTokens: 80, cacheRead: 0, costUsd: 0.13, costMeasured: 2 }, models: [{ model: 'test', requests: 2, inputTokens: 180, outputTokens: 80, costUsd: 0.13, costMeasured: 2 }], choices: ['test'], series: [], bucket: 3600_000 } });
       }
+      if (usageCase === 'colon-locate') return route.fulfill({ status: 200, json: { summary: { requests: 1, inputTokens: 0, outputTokens: 0 }, models: [{ model: 'test', requests: 1, inputTokens: 0, outputTokens: 0 }], choices: ['test'], series: [], bucket: 3600_000 } });
       const summary = usageCase === 'unpriced' ? { requests: 1, costUsd: null, costMeasured: 0 } : usageCase === 'mixed' ? { requests: 2, costUsd: 0.12, costMeasured: 1 } : { requests: 1, costUsd: 0, costMeasured: 1 };
       const model = { model: 'pricing/test', inputTokens: 0, outputTokens: 0, ...summary };
       await route.fulfill({ status: 200, json: { summary, models: [model], series: [], choices: [model.model], bucket: 3600_000 } });
@@ -691,6 +694,7 @@ test('跨通道消息贴底与上翻发消息回底、子任务历史检视、�
         }
         return route.fulfill({ status: 200, json: { requests: usageToolRequests } });
       }
+      if (usageCase === 'colon-locate') return route.fulfill({ status: 200, json: { requests: colonLocateRequests } });
       if (usageCase !== 'real') {
         const costs = usageCase === 'unpriced' ? [null] : usageCase === 'mixed' ? [null, 0.12] : [0.12];
         const rows = costs.map((costUsd, i) => ({ id: `req-${i}`, startedAt: Date.now(), provider: 'pricing', model: 'test', status: 'done', costUsd }));
@@ -703,6 +707,14 @@ test('跨通道消息贴底与上翻发消息回底、子任务历史检视、�
         return route.fulfill({ status: res.status, body: await res.text() });
       }
       if (url.searchParams.get('status') === 'error') sawErrorFilter = true;
+      await route.continue();
+    });
+    await browser.route(/\/admin\/threads\/.*\/trace(?:\?|$)/, async route => {
+      if (usageCase === 'colon-locate') {
+        const url = new URL(route.request.url);
+        colonTraceUrls.push(url.pathname + url.search);
+        return route.fulfill({ status: 200, json: { thread: 'group:12345', turnId: 'answer:67890', observations: [] } });
+      }
       await route.continue();
     });
 
@@ -750,6 +762,16 @@ test('跨通道消息贴底与上翻发消息回底、子任务历史检视、�
     assert.equal(requestModelQueries.at(-1), 'other/test');
     await expect(browser.locator('#u-in')).toHaveText('200');
     assert.deepEqual(await browser.evaluate(() => [...document.querySelectorAll<HTMLElement>('[data-req-id]')].map(e => e.dataset.reqId)), ['two']);
+
+    usageCase = 'colon-locate';
+    await app.open('/admin/?r=colon-locate#v=usage');
+    await waitForModuleReady(browser, 'usage');
+    const colonLocate = browser.locator('[data-req-locate]');
+    await expect(colonLocate).toBeVisible();
+    assert.deepEqual(await browser.evaluate(() => { const el = document.querySelector<HTMLElement>('[data-req-locate]'); return { thread: el?.dataset.reqLocateThread, turn: el?.dataset.reqLocateTurn }; }), { thread: 'group:12345', turn: 'answer:67890' });
+    await colonLocate.click();
+    await waitForModuleReady(browser, 'chat');
+    assert.deepEqual(colonTraceUrls, ['/admin/threads/group%3A12345/trace?turn=answer%3A67890']);
 
     usageCase = 'tools';
     await app.open('/admin/?r=tools#v=usage');
@@ -954,10 +976,10 @@ test('记忆 409 冲突提示与服务端分页、联系人增改、农历任务
     await browser.evaluate(() => { location.hash = '#v=proposals'; });
     await waitForModuleReady(browser, 'proposals');
     await expect(browser.locator('#module-stage')).toContainText('发周报邮件');
-    await browser.locator(`[data-p-act="approve:${propId}"]`).click();
+    await browser.locator(`[data-p-act="approve"][data-p-id="${propId}"]`).click();
     await expect(browser.locator('#module-stage')).toContainText('已批准');
     await browser.locator('[data-ptab="inbox"]').click();
-    await browser.locator(`[data-ex-act="ack:${inboxId}"]`).click();
+    await browser.locator(`[data-ex-act="ack"][data-ex-id="${inboxId}"]`).click();
     await expect(async () => { assert.equal(inboxAcked, true); }).toPass();
   } finally {
     await browser.unrouteAll();
@@ -1270,6 +1292,11 @@ test('模型预设与推理强度、MCP 与 Cua Android ARC 真实增删改、�
 
 test('降级态下故障主题色与就绪健康态指示色解耦', { session: 'console-admin' }, async ({ app, browser }) => {
   try {
+    const colonAlertId = JSON.stringify(['event_source', 'github', 'qq', 'paused:github:499500']);
+    const plainAlertId = JSON.stringify(['model_failures', 'owner', 'qq', 'burst']);
+    const alertStatuses = new Map([[colonAlertId, 'unacked'], [plainAlertId, 'unacked']]);
+    const alertCalls: Array<{ id: string; decision: string }> = [];
+    let alertFixture = false;
     await browser.route('**/admin/health', async route => {
       const res = await route.fetch(), raw: unknown = await res.json();
       const base = isRecord(raw) ? raw : {}, comps = isRecord(base.components) ? base.components : {};
@@ -1279,7 +1306,26 @@ test('降级态下故障主题色与就绪健康态指示色解耦', { session: 
       const res = await route.fetch(), raw: unknown = await res.json();
       await route.fulfill({ status: 200, json: { ...(isRecord(raw) ? raw : {}), commit, bridge: { connected: false, selfId: '10001', ignored: 0 } } });
     });
-    await browser.route('**/admin/alerts*', async route => route.fulfill({ status: 200, json: { alerts: [] } }));
+    await browser.route(/\/admin\/alerts(?:\/|\?|$)/, async route => {
+      const url = new URL(route.request.url);
+      if (route.request.method === 'POST') {
+        const match = /^\/admin\/alerts\/([^/]+)\/(ack|resolve)$/.exec(url.pathname);
+        assert.ok(match, url.pathname);
+        const id = decodeURIComponent(match[1]!);
+        const decision = match[2]!;
+        alertCalls.push({ id, decision });
+        assert.ok(alertStatuses.has(id), `unexpected alert id: ${id}`);
+        alertStatuses.set(id, decision === 'ack' ? 'acked' : 'resolved');
+        return route.fulfill({ status: 200, json: { id, decision } });
+      }
+      const alerts = alertFixture
+        ? [colonAlertId, plainAlertId].map((id, i) => {
+            const st = alertStatuses.get(id) ?? 'unacked';
+            return { id, scope: i === 0 ? 'qq' : 'owner', origin: 'qq', message: `告警 ${i}`, updatedAt: Date.now(), lastSeenAt: Date.now(), occurrences: 1, status: st, ackedAt: st === 'acked' || st === 'resolved' ? Date.now() : null, closedAt: st === 'resolved' ? Date.now() : null };
+          })
+        : [];
+      return route.fulfill({ status: 200, json: { alerts } });
+    });
     await browser.route('**/admin/deliveries*', async route => route.fulfill({ status: 200, json: { deliveries: [{ id: 'delivery-ok', state: 'sent', messageId: '42', createdAt: Date.now() }, { id: 'delivery-failed', state: 'failed', error: 'IM 断线', createdAt: Date.now() }] } }));
     await browser.setViewport({ width: 1440, height: 960 });
     await app.open('/admin/');
@@ -1305,6 +1351,25 @@ test('降级态下故障主题色与就绪健康态指示色解耦', { session: 
     await browser.locator('[data-dtab="alerts"]').click();
     await expect(browser.locator('.diag-alerts-split .px-badge.ok')).toBeVisible();
     await assertColor('.diag-alerts-split .px-badge.ok', ok, { pseudo: '::before' });
+    alertFixture = true;
+    await app.open('/admin/?r=alerts-colon#v=diag/alerts');
+    await waitForModuleReady(browser, 'diag');
+    await browser.locator('[data-al-filter="all"]').click();
+    await expect(browser.locator('[data-al-sel]')).toHaveCount(2);
+    for (const [index, id] of [colonAlertId, plainAlertId].entries()) {
+      const card = browser.locator('[data-al-sel]').nth(index);
+      await card.click();
+      await expect(browser.locator('[data-al-act="ack"][data-al-id]')).toHaveAttribute('data-al-id', id);
+      await Promise.all([browser.waitForResponse({ method: 'POST', url: '**/admin/alerts/**/ack' }), browser.locator('[data-al-act="ack"][data-al-id]').click()]);
+      await expect(card).toContainText('已确认');
+      await expect(browser.locator('[data-al-act="resolve"][data-al-id]')).toHaveAttribute('data-al-id', id);
+      await Promise.all([browser.waitForResponse({ method: 'POST', url: '**/admin/alerts/**/resolve' }), browser.locator('[data-al-act="resolve"][data-al-id]').click()]);
+      await expect(card).toContainText('已关闭');
+    }
+    assert.deepEqual(alertCalls, [
+      { id: colonAlertId, decision: 'ack' }, { id: colonAlertId, decision: 'resolve' },
+      { id: plainAlertId, decision: 'ack' }, { id: plainAlertId, decision: 'resolve' },
+    ]);
     await browser.locator('[data-dtab="ops"]').click();
     await expect(browser.locator('#ops-save-btn')).toBeVisible();
     await assertColor('#ops-save-btn', diagAccent);

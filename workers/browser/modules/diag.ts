@@ -161,8 +161,8 @@ function renderPolicyTab(state: D7State): string {
               <span class="hw-sub-pill diag-cat-chip">${escapeHtml(catLabel)}</span>
             </div>
             <button type="button" class="policy-cell is-on is-locked is-locked-allow" disabled aria-label="主人域锁定放行" title="主人域锁定放行">🔒✓</button>
-            <button type="button" class="policy-cell ${onA ? "is-on" : ""} ${c.autoLocked ? "is-locked" : ""}" ${c.autoLocked ? "disabled" : ""} data-pol="auto:${escapeHtml(c.id)}" ${c.autoLocked ? 'aria-label="锁定禁用" title="锁定禁用"' : ""}>${c.autoLocked ? "⊘" : onA ? "■" : "·"}</button>
-            <button type="button" class="policy-cell ${onE ? "is-on" : ""} ${c.extLocked ? "is-locked" : ""}" ${c.extLocked ? "disabled" : ""} data-pol="ext:${escapeHtml(c.id)}" ${c.extLocked ? 'aria-label="锁定禁用" title="锁定禁用"' : ""}>${c.extLocked ? "⊘" : onE ? "■" : "·"}</button>
+            <button type="button" class="policy-cell ${onA ? "is-on" : ""} ${c.autoLocked ? "is-locked" : ""}" ${c.autoLocked ? "disabled" : ""} data-pol="auto" data-pol-id="${escapeHtml(c.id)}" ${c.autoLocked ? 'aria-label="锁定禁用" title="锁定禁用"' : ""}>${c.autoLocked ? "⊘" : onA ? "■" : "·"}</button>
+            <button type="button" class="policy-cell ${onE ? "is-on" : ""} ${c.extLocked ? "is-locked" : ""}" ${c.extLocked ? "disabled" : ""} data-pol="ext" data-pol-id="${escapeHtml(c.id)}" ${c.extLocked ? 'aria-label="锁定禁用" title="锁定禁用"' : ""}>${c.extLocked ? "⊘" : onE ? "■" : "·"}</button>
           </div>`;
           })
           .join("")}
@@ -251,8 +251,8 @@ function renderAlertsTab(state: D7State): string {
       <div class="diag-dossier-foot">
         <span class="mono muted" style="font-size:11.5px">告警节流 ${ops.alertThrottleMinutes}m · 主人提醒节流 ${ops.ownerAlertThrottleMinutes}m · 单聊熔断 ${ops.chatBreakerMinutes}m</span>
         <div class="m-row-right">
-          ${activeAlert.status === "unacked" ? `<button type="button" class="px-btn sm accent" data-al-act="ack:${escapeHtml(activeAlert.id)}">确认</button>` : ""}
-          ${activeAlert.status !== "resolved" ? `<button type="button" class="px-btn sm" data-al-act="resolve:${escapeHtml(activeAlert.id)}">关闭</button>` : ""}
+          ${activeAlert.status === "unacked" ? `<button type="button" class="px-btn sm accent" data-al-act="ack" data-al-id="${escapeHtml(activeAlert.id)}">确认</button>` : ""}
+          ${activeAlert.status !== "resolved" ? `<button type="button" class="px-btn sm" data-al-act="resolve" data-al-id="${escapeHtml(activeAlert.id)}">关闭</button>` : ""}
           <button type="button" class="px-btn sm ${ops.alertOwner ? "" : "accent"}" id="diag-al-mute">${ops.alertOwner ? "静默主人推送" : "恢复主人推送"}</button>
           ${hasThreadTarget || activeAlert.thread === "owner" ? `<button type="button" class="px-btn sm" data-al-nav="${escapeHtml(activeAlert.thread)}">定位会话 →</button>` : ""}
         </div>
@@ -574,8 +574,9 @@ export function renderDiag(el: HTMLElement, state: D7State, ctx: ModCtx): void {
     });
     el.querySelectorAll<HTMLElement>("[data-pol]").forEach((polEl) =>
       polEl.addEventListener("click", () => {
-        const [dom, id] = polEl.dataset.pol!.split(":");
-        if (!id) return;
+        const dom = polEl.dataset.pol;
+        const id = polEl.dataset.polId;
+        if (!id || (dom !== "auto" && dom !== "ext")) return;
         const arr = dom === "auto" ? pol.draft.autonomous : pol.draft.external;
         const next = arr.includes(id) ? arr.filter((x) => x !== id) : [...arr, id];
         if (dom === "auto") pol.draft.autonomous = next;
@@ -613,7 +614,8 @@ export function renderDiag(el: HTMLElement, state: D7State, ctx: ModCtx): void {
     el.querySelectorAll<HTMLElement>("[data-al-act]").forEach((actEl) =>
       actEl.addEventListener("click", (e) => {
         e.stopPropagation();
-        const [dec, id] = actEl.dataset.alAct!.split(":");
+        const dec = actEl.dataset.alAct;
+        const id = actEl.dataset.alId;
         if (id && (dec === "ack" || dec === "resolve")) void ctx.sync.decideAlert(id, dec);
       }),
     );

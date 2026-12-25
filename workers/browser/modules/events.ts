@@ -308,13 +308,13 @@ function renderSourcesTab(evs: D7State["events"]): string {
                 ${gh.identities
                   .map(
                     (u) =>
-                      `<span class="hw-chip is-on">${escapeHtml(u.login)} <button type="button" class="px-btn sm" data-gh-sync="${u.id}">同步</button> <button type="button" class="px-btn sm danger" data-gh-disconn="user:${u.id}">撤销</button></span>`,
+                      `<span class="hw-chip is-on">${escapeHtml(u.login)} <button type="button" class="px-btn sm" data-gh-sync="${u.id}">同步</button> <button type="button" class="px-btn sm danger" data-gh-disconn="user" data-gh-disconn-id="${u.id}">撤销</button></span>`,
                   )
                   .join("")}
                 ${gh.installations
                   .map(
                     (ins) =>
-                      `<span class="hw-chip">#${ins.installationId} ${escapeHtml(ins.login)} (${escapeHtml(ins.status)}) <button type="button" class="px-btn sm danger" data-gh-disconn="installation:${ins.installationId}">断开</button></span>`,
+                      `<span class="hw-chip">#${ins.installationId} ${escapeHtml(ins.login)} (${escapeHtml(ins.status)}) <button type="button" class="px-btn sm danger" data-gh-disconn="installation" data-gh-disconn-id="${ins.installationId}">断开</button></span>`,
                   )
                   .join("")}
               </div>`
@@ -724,8 +724,8 @@ export function renderEvents(el: HTMLElement, state: D7State, ctx: ModCtx): Modu
     );
     el.querySelectorAll<HTMLElement>("[data-gh-disconn]").forEach((btn) =>
       btn.addEventListener("click", () => {
-        const [kind, rawId] = btn.dataset.ghDisconn!.split(":");
-        const id = Number(rawId);
+        const kind = btn.dataset.ghDisconn;
+        const id = Number(btn.dataset.ghDisconnId);
         if ((kind === "user" || kind === "installation") && Number.isInteger(id) && id > 0) {
           void ctx.sync.disconnectGitHubConnect(kind, id);
         }
