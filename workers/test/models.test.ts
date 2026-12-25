@@ -1,7 +1,9 @@
-import type { Api, Model, StreamOptions } from "@earendil-works/pi-ai";
+import type { Api, Message, Model, StreamOptions } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall, type FauxResponseFactory } from "@earendil-works/pi-ai/providers/faux";
 import { normalizeContext } from "@earendil-works/pi-ai/utils/transcript";
+import { estimateMessageTokens } from "@earendil-works/pi-ai/utils/estimate";
+import { isContextOverflow } from "@earendil-works/pi-ai/utils/overflow";
 import type { JsonObject } from "@earendil-works/pi-durable";
 import { abortAllDurableObjects, env, evictDurableObject, reset, runInDurableObject } from "cloudflare:test";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
@@ -9,7 +11,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { isMemoryExtractPrompt } from "../src/memory/extractor";
 import { isOutboundPrivacyGuardPrompt } from "../src/mind/privacy-guard";
 import * as models from "../src/models";
-import { ModelAlarm, MODEL_PROVIDERS, remoteCredentials } from "../src/models";
+import { BYTE_COMPACT_KEEP_RECENT_BYTES, BYTE_COMPACT_THRESHOLD_BYTES, ModelAlarm, MODEL_PROVIDERS, MAX_MODEL_REQUEST_BYTES, estimateContextBytes, estimateMessageBytes, planByteCompaction, remoteCredentials, withAlarmWaitObserver } from "../src/models";
 import { CODEX_BASE_URL, CODEX_CLIENT_ID, CODEX_MODELS_URL, CODEX_SPEC, OAuthRefreshError, codexFetch, codexModel, isChatGPTCredential, isCloudflareEdgeBlock403 } from "../src/models/providers/codex";
 import { preserveGooglePrefixCache, withGoogleSearch } from "../src/models/providers/google";
 import { RegistryDO, type ModelView } from "../src/registry";
@@ -46,6 +48,88 @@ const scopes = "openid profile email offline_access";
 const accessToken = (subject = "subject-a") =>
   [btoa('{"alg":"RS256"}'), btoa(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "account-" + subject } })), "sig"].join(".");
 const catalog = [{ slug: "gpt-6-astra", display_name: "GPT Astra", visibility: "list" }, { slug: "gpt-6-sol", display_name: "GPT Sol", visibility: "hidden" }];
+
+describe("byte-aware model requests and compaction", () => {
+  it("passes string and binary bodies through ModelAlarm, preserves headers/signal/onWait, and rejects oversized bodies before scheduling", async () => {
+    const alarmRef: { current?: ModelAlarm } = {};
+    const setAlarm = vi.fn(async () => { queueMicrotask(() => alarmRef.current?.dispatch()); }), waitUntil = vi.fn((work: Promise<unknown>) => work);
+    const alarm = new ModelAlarm({ storage: { setAlarm }, waitUntil } as never, { maxBodyBytes: 6 });
+    alarmRef.current = alarm;
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response("ok"));
+    const bytes = new Uint8Array([1, 2, 3, 4]);
+    const waited: number[] = [];
+    await withAlarmWaitObserver(ms => waited.push(ms), () => alarm.fetch("https://model.test", { method: "POST", body: bytes }));
+    expect(fetchSpy).toHaveBeenLastCalledWith("https://model.test", expect.objectContaining({ body: bytes }));
+    expect(waited).toHaveLength(1);
+    expect(waited[0]).toBeGreaterThanOrEqual(0);
+
+    const buffer = new ArrayBuffer(3);
+    await alarm.fetch("https://model.test", { method: "POST", body: buffer });
+    expect(fetchSpy).toHaveBeenLastCalledWith("https://model.test", expect.objectContaining({ body: buffer }));
+
+    await alarm.fetch("https://model.test", { method: "POST", body: "你a" });
+    expect(fetchSpy).toHaveBeenLastCalledWith("https://model.test", expect.objectContaining({ body: "你a" }));
+
+    await alarm.fetch("https://model.test", { method: "POST", body: new URLSearchParams({ a: "1" }) });
+    const paramsInit = fetchSpy.mock.calls.at(-1)?.[1] as RequestInit;
+    expect(new Headers(paramsInit.headers).get("content-type")).toContain("application/x-www-form-urlencoded");
+
+    const controller = new AbortController();
+    const pendingAbort = alarm.fetch("https://model.test", { method: "POST", body: "ok", signal: controller.signal });
+    controller.abort(new Error("cancelled"));
+    await expect(pendingAbort).rejects.toThrow("cancelled");
+
+    const oversizedBlob = new Blob(["1234567"]);
+    const blobReadSpy = vi.spyOn(oversizedBlob, "arrayBuffer");
+    await expect(alarm.fetch("https://model.test", { method: "POST", body: oversizedBlob })).rejects.toThrow(/request_too_large/i);
+    expect(blobReadSpy).not.toHaveBeenCalled();
+
+    let pulls = 0, cancelled = false;
+    const oversizedStream = new ReadableStream<Uint8Array>({
+      pull(ctrl) {
+        pulls++;
+        ctrl.enqueue(new Uint8Array([1, 2, 3, 4]));
+      },
+      cancel() { cancelled = true; },
+    }, { highWaterMark: 0 });
+    await expect(alarm.fetch("https://model.test", { method: "POST", body: oversizedStream })).rejects.toThrow(/request_too_large/i);
+    expect(cancelled).toBe(true);
+    expect(pulls).toBe(2);
+
+    const oversizedRequest = new Request("https://model.test", { method: "POST", body: "1234567" });
+    await expect(alarm.fetch(oversizedRequest)).rejects.toThrow(/request_too_large/i);
+
+    await expect(alarm.fetch("https://model.test", { method: "POST", body: "你好a" })).rejects.toThrow(/request_too_large/i);
+    expect(setAlarm).toHaveBeenCalledTimes(5);
+    expect(MAX_MODEL_REQUEST_BYTES).toBe(18 * 1024 * 1024);
+    expect(isContextOverflow({ role: "assistant", content: [], stopReason: "error", errorMessage: "request_too_large: model request body (7 bytes) exceeds limit (6 bytes)", provider: "test", model: "test", api: "test", timestamp: Date.now(), usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } })).toBe(true);
+  });
+
+  it("budgets image bytes and selects exact tail tokens without double-counting", () => {
+    const old = { role: "user", content: "x".repeat(4_000) } as Message;
+    const assistant = { role: "assistant", content: [{ type: "toolCall", id: "c1", name: "shot", arguments: {} }] } as unknown as Message;
+    const toolImage = { role: "toolResult", toolCallId: "c1", toolName: "shot", isError: false, content: [{ type: "image", data: "a".repeat(2_000), mimeType: "image/png" }] } as Message;
+    const recentUser = { role: "user", content: "latest reply" } as Message;
+    const view = { head: undefined, contributions: [[old], [assistant], [toolImage], [recentUser]] } as never;
+    expect(estimateMessageBytes(toolImage)).toBeGreaterThan(2_000);
+    const total = estimateContextBytes(view);
+    const plan = planByteCompaction(view, total - 1, 1_500);
+    expect(plan.shouldCompact).toBe(true);
+    expect(plan.keepRecentTokens).toBe(Math.max(1, estimateMessageTokens(recentUser)));
+    expect(planByteCompaction(view, total + 1, 1_500).shouldCompact).toBe(false);
+
+    const hugeTail = { role: "user", content: [{ type: "image", data: "b".repeat(2_000), mimeType: "image/png" }] } as Message;
+    const hugeView = { head: undefined, contributions: [[old], [hugeTail]] } as never;
+    const hugePlan = planByteCompaction(hugeView, 1_000, 500);
+    expect(hugePlan.shouldCompact).toBe(true);
+    expect(hugePlan.keepRecentTokens).toBe(Math.max(1, estimateMessageTokens(hugeTail)));
+
+    const noCandidateView = { head: undefined, contributions: [[assistant], [toolImage]] } as never;
+    expect(planByteCompaction(noCandidateView, 100, 100).shouldCompact).toBe(false);
+    expect(BYTE_COMPACT_THRESHOLD_BYTES).toBe(12 * 1024 * 1024);
+    expect(BYTE_COMPACT_KEEP_RECENT_BYTES).toBe(4 * 1024 * 1024);
+  });
+});
 
 type Begin = { url: string; verifier: string; redirectUri: string; state: string };
 type Step = { tool: string; args: JsonObject } | { text: string } | ((outputs: string[]) => Step);

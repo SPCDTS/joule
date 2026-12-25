@@ -10,7 +10,7 @@ import { DEFAULT_TOOL_POLICY, isCapabilityEnabled, type ToolPolicyConfig } from 
 import { createSubagentCapabilityHost, installDelegatedCapabilities } from "../mcp/delegated";
 import { Type } from "typebox";
 import { formatBeijingTime } from "../memory/types";
-import { ModelAlarm, compactAndSwitchModel, loadProviderCatalogs, modelChange, openModels, remoteCredentials, sameSelection, shouldSwitchCompact, usesDynamicCatalog, type ProviderCatalogs } from "../models";
+import { BYTE_COMPACT_THRESHOLD_BYTES, ModelAlarm, compactAndSwitchModel, loadProviderCatalogs, modelChange, openModels, planByteCompaction, remoteCredentials, sameSelection, shouldSwitchCompact, usesDynamicCatalog, type ProviderCatalogs } from "../models";
 import { appendTurnContext, PI_SAFETY_RULE, WEB_RULE } from "../prompt";
 import { withTraceInput } from "../requests/capture";
 import { notifyAdmin } from "../requests/live-hub";
@@ -262,6 +262,16 @@ export class SubagentDO extends DurableObject<Env> {
     await this.database.run("UPDATE inbox SET status='running' WHERE request_id=? AND status='queued'", row.request_id);
     const runtime = await this.open(), currentMeta = await this.meta();
     if (currentMeta && !sameSelection(currentMeta.model, runtime.selection)) await this.switchModel(runtime, currentMeta.model, currentMeta);
+    const bytePlan = planByteCompaction(await runtime.root.context(context));
+    if (bytePlan.shouldCompact && bytePlan.keepRecentTokens !== undefined) {
+      runtime.byteCompactKeepTokens = bytePlan.keepRecentTokens;
+      try {
+        const task = await runtime.root.compact(undefined, context), done = await runtime.harness.waitForTask(task, context);
+        if (done.state.status === "terminal" && done.state.outcome.status === "completed" && currentMeta) await this.env.THREAD.getByName(currentMeta.parent).subagentAudit("session_compact", { taskId: Number(task), status: "terminal", reason: "byte_budget", actor: currentMeta.id });
+        else logDiag(this.env, this.ctx, { level: "warn", event: "subagent_byte_budget_compact_failed", thread: currentMeta?.parent, actor: currentMeta?.id, detail: { taskId: Number(task) } });
+      } catch (error) { logDiag(this.env, this.ctx, { level: "warn", event: "subagent_byte_budget_compact_failed", thread: currentMeta?.parent, actor: currentMeta?.id, error }); }
+      finally { runtime.byteCompactKeepTokens = undefined; }
+    }
     this.toolPolicy = await this.env.REGISTRY.getByName("main").toolPolicy().then(r => r.value, () => DEFAULT_TOOL_POLICY);
     const { harness, root } = runtime, whenBusy = row.when_busy === "steer" ? "steer" : "followUp";
     let settled: Awaited<ReturnType<Submission["wait"]>>;
@@ -327,6 +337,7 @@ export class SubagentDO extends DurableObject<Env> {
       env: this.env, ctx: this.ctx, storage: this.ctx.storage, thread: meta.parent, actor: meta.id, purpose: "subagent",
       models: openModels(this.env, remoteCredentials(() => this.env.REGISTRY.getByName("main")), this.modelAlarm.fetch, () => this.catalogs), selection: meta.model, switchCompacting: () => Boolean(runtimeRef?.switchCompacting),
       searchEnabled: () => isCapabilityEnabled(this.toolPolicy, domain, "web_search"),
+      getByteCompactKeepTokens: () => runtimeRef?.byteCompactKeepTokens,
       resolveTrace: async (harness, api, callContext) => {
         const live = await api.snapshot(LiveDoc, api.conversationId, callContext), first = live?.run?.inputs[0], last = live?.run?.inputs.at(-1);
         if (!first || !last) return;
@@ -342,7 +353,11 @@ export class SubagentDO extends DurableObject<Env> {
           ],
           hooks: [
             hook(GenerationTask, {
-              beforeRequest: async () => {
+              beforeRequest: async (_request, _api, callContext) => {
+                if (runtimeRef) {
+                  const plan = planByteCompaction(await runtimeRef.root.context(callContext));
+                  runtimeRef.byteCompactKeepTokens = plan.totalBytes >= BYTE_COMPACT_THRESHOLD_BYTES ? plan.keepRecentTokens : undefined;
+                }
                 this.lastEventAt = Date.now();
                 if (this.activeTools.size === 0) this.livePhase = "model";
                 if (!prewarmDispatched && meta.capabilities?.coding) {

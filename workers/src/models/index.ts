@@ -9,12 +9,12 @@ import { FAUX_PROVIDER } from "./providers/faux";
 import type { ProviderCatalogs, ProviderSpec } from "./types";
 
 export type { ProviderCatalogs, ProviderSpec } from "./types";
-export { ModelAlarm, withAlarmWaitObserver } from "./alarm";
+export { MAX_MODEL_REQUEST_BYTES, ModelAlarm, withAlarmWaitObserver } from "./alarm";
 export { MODEL_CREDENTIALS_SCHEMA, SqlCredentialStore, remoteCredentials, type CredentialLease } from "./credentials";
 export { agentSearchOption, hostedSearchSteps } from "./hosted-search";
 export {
-  clampCompactionContext, compactAndSwitchModel, DEFAULT_SWITCH_COMPACT_TIMEOUT_MS,
-  estimateTextTokens, isModelCallable, modelChange, prepareCompactionRequest,
+  BYTE_COMPACT_KEEP_RECENT_BYTES, BYTE_COMPACT_THRESHOLD_BYTES, clampCompactionContext, compactAndSwitchModel, DEFAULT_SWITCH_COMPACT_TIMEOUT_MS,
+  estimateContextBytes, estimateMessageBytes, estimateTextTokens, isModelCallable, modelChange, planByteCompaction, prepareCompactionRequest,
   selectCompactionModel, selectionFromAgent, shouldSwitchCompact,
   type SwitchCompactHooks, type SwitchCompactOptions, type SwitchCompactRuntime,
 } from "./switch-compact";
