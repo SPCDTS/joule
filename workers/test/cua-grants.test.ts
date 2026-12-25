@@ -175,8 +175,7 @@ describe("Cua pairing, grants, cap_epochs, Android ARC, and legacy trigger clean
     expect(dPut.status).toBe("ok");
 
     const cfg = await reg().mcpConfig("owner");
-    const ownerWho: McpAuthority = { scope: "owner", kind: "message", actor: "10000001", owner: true, generation: 1, replyChannel: "qq" };
-    const privWho: McpAuthority = { scope: chat, kind: "message", actor: "2000000001", owner: false, generation: 1, replyChannel: "qq" };
+    const ownerWho: McpAuthority = { trust: "trusted", scope: "owner", actor: "10000001", generation: 1, replyChannel: "qq" };
     await thread("owner").stats();
     try {
       await runInDurableObject(thread("owner"), async (_i, state) => {
@@ -196,14 +195,11 @@ describe("Cua pairing, grants, cap_epochs, Android ARC, and legacy trigger clean
           mcp.invoke({ name: callName, args: { space, service: "driver", tool, arguments: args }, operationId: opId, snapshot: snap }, async () => ownerWho);
 
         expect((await go("android_get_screen_state", "ok1")).isError).not.toBe(true);
-        expect((await mcp.invoke({ name: callName, args: { space, service: "driver", tool: "android_get_screen_state", arguments: {} }, operationId: "priv-denied" }, async () => privWho)).isError).toBe(true);
-        const schedWho = { ...ownerWho, kind: "schedule" as const };
+        expect((await mcp.invoke({ name: callName, args: { space, service: "driver", tool: "android_get_screen_state", arguments: {} }, operationId: "priv-denied" }, async () => undefined)).isError).toBe(true);
+        const schedWho: McpAuthority = { ...ownerWho, actor: "owner" };
         const schedSnap = await mcp.captureCapabilities(schedWho);
         expect(schedSnap.tools).toContain(callName);
         expect((await mcp.invoke({ name: callName, args: { space, service: "driver", tool: "android_get_screen_state", arguments: {} }, operationId: "sched-ok", snapshot: schedSnap }, async () => schedWho)).isError).not.toBe(true);
-        const nonOwnerSched = { ...schedWho, owner: false };
-        expect((await mcp.captureCapabilities(nonOwnerSched)).tools).toEqual([]);
-        expect((await mcp.invoke({ name: callName, args: { space, service: "driver", tool: "android_get_screen_state", arguments: {} }, operationId: "sched-non-owner" }, async () => nonOwnerSched)).isError).toBe(true);
 
         // Mid-flight device toggle redacts result with outcome_unknown
         const waiting = go("android_get_screen_state", "revoked-in-flight", { hold: true });
@@ -217,11 +213,12 @@ describe("Cua pairing, grants, cap_epochs, Android ARC, and legacy trigger clean
         expect(withheld).not.toContain("private-rc2-body");
 
         // Subagent frozen Cua snapshot denies access once device config rotates
-        const subSnap = await mcp.captureCapabilities({ ...ownerWho, kind: "subagent", subagentId: "11111111-1111-4111-8111-111111111111" });
+        const subWho: McpAuthority = { ...ownerWho, subagentId: "11111111-1111-4111-8111-111111111111" };
+        const subSnap = await mcp.captureCapabilities(subWho);
         const cur2 = (await reg().cuaAndroidGet(space))!;
         const d2 = await reg().cuaAndroidPut({ id: "cap-test", name: "权限机", url: "https://arc-cap.example.test/mcp", auth: "token", token: "tok-cap", enabled: false, expectedRevision: cur2.revision });
         await reg().cuaAndroidPut({ id: "cap-test", name: "权限机", url: "https://arc-cap.example.test/mcp", auth: "token", token: "tok-cap", enabled: true, expectedRevision: (d2 as { device: { revision: string } }).device.revision });
-        expect((await mcp.invoke({ name: callName, args: { space, service: "driver", tool: "android_get_screen_state", arguments: {} }, operationId: "sub-stale-epoch", snapshot: subSnap }, async () => ({ ...ownerWho, kind: "subagent", subagentId: "11111111-1111-4111-8111-111111111111" }))).isError).toBe(true);
+        expect((await mcp.invoke({ name: callName, args: { space, service: "driver", tool: "android_get_screen_state", arguments: {} }, operationId: "sub-stale-epoch", snapshot: subSnap }, async () => subWho)).isError).toBe(true);
         await mcp.close();
       });
     } finally { release.resolve(); }

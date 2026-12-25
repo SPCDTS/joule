@@ -23,7 +23,7 @@ test('外部 Agent 经 /mcp/peer 双向交互与令牌吊销', async () => {
   const created = await admin<{ peer: { id: string; revision: string }; token: string }>('/admin/agent-peers', 'POST', {
     id: peerId,
     name: 'Staging E2E Peer',
-    domain: 'autonomous',
+    trust: 'trusted',
   });
   assert.ok(created.token.startsWith('jp_'));
   let activeToken = created.token;

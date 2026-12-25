@@ -13,11 +13,11 @@
 
 ## 2. 统一身份、分级自治与信息墙
 
-系统定位为单主人单会话个人智能体（`workers/src/identity.ts`）：管理台网页账号 `admin:web` 与可选的 `QQ_OWNER` 统一识别为主人（`isOwnerActor`），全部渠道接入 `ThreadDO("owner")` 并通过 `workers/src/auth/policy.ts` 与动态 `toolPolicy`（`workers/src/auth/tool-policy.ts`，经管理台 `GET/PUT /admin/tool-policy` 配置）在每轮工具钩子判定 `PolicyPrincipal.domain`：
+系统定位为单主人单会话个人智能体（`workers/src/identity.ts`）：管理台网页账号 `admin:web` 与可选的 `QQ_OWNER` 统一识别为主人（`isOwnerActor`），全部渠道接入 `ThreadDO("owner")` 并通过 `workers/src/auth/policy.ts`（判别联合类型 `TurnPrincipal`）与两域动态 `toolPolicy`（`workers/src/auth/tool-policy.ts`，经管理台 `GET/PUT /admin/tool-policy` 配置 `background` 与 `external`）在每轮工具钩子判定信任级与执行边界：
 
-- **主人直连（`owner`）**：覆盖管理台网页与 `QQ_OWNER` 私聊以及由其派生的子任务续跑，拥有完整个人工具、持久目录 `r2://home/`、`MindDO` 读写与管理控制面。
-- **后台自主（`autonomous`）**：覆盖 `ScheduleDO` 定时任务与提案审批唤醒，支持在 `owner` 会话内运行 `MindDO`、`SandboxDO`、子任务与只读工具，并可通过 `sendIM` 向指定 QQ 目标投递（跨目标文本先经过凭据脱敏）或使用 `readIM(action="history"|"message", target="qq:...")`；当管理台 `toolPolicy` 的 `autonomous` 域启用 `mcp_tools` 时，主人创建的自主回合及其派出的子任务可直接执行已授权的 MCP 与设备工具；调用 `workers/src/agency/policy.ts` 定义的 Tier 2 邮件外发或控制面动作时，由 `beforeTool` 自动拦截并生成 `action_proposals` 审批单。
-- **外部通道（`external`）**：覆盖白名单 QQ 群聊（含主人在群聊内的发言）、非主人私聊、Joule 邮箱外部来信与只读事件分诊；其中外部来信与事件分诊维持极简只读；白名单 QQ 会话支持在管理台按需开关子任务、独立隔离沙箱（`SandboxDO("ext:<scope>")` 与 `MediaRepository("ext:<scope>")`）、看图读附件、生图、联网检索及分级检索 `MindDO`（仅返回 `public_self` 与对当前发送者 `shared_with_person` 的条目），并强制封锁主人主工作区、`owner_private` 记忆、跨会话目标及系统控制面。开启 `readIM` 时，群聊触发回合还会将本群自上次触发以来的近期未撤回旁白消息增量冻结进 `<group-context>`，不改写历史前缀也不进入后台记忆抽取。
+- **可信直连（`trust: "trusted", mode: "direct"`）**：覆盖管理台网页与 `QQ_OWNER` 私聊以及由其派生的子任务续跑，拥有完整个人工具、持久目录 `r2://home/`、`MindDO` 读写与管理控制面；主人直连回合可在 `<turn-context>` 的 `<pending-proposals>` 看到待审 `#8位短ID` 提案，并在 IM 中直接批准后同轮执行。
+- **可信后台与己方 Agent（`trust: "trusted", mode: "schedule" | "peer"`）**：覆盖 `ScheduleDO` 定时任务、提案审批唤醒与 `/mcp/peer` 的 `trusted` 接入方，受 `toolPolicy.background` 策略控制；支持在 `owner` 会话内运行 `MindDO`、`SandboxDO`、子任务与只读工具，启用 `mcp_tools` 时可直接执行已授权的 MCP 与设备工具；`schedule` 与 `peer` 均可向主人 QQ 私聊通知，跨会话 `readIM` 仅对非委派 `trusted` 回合开放，向第三方群或好友跨会话发消息仅限 `direct` 与 `schedule`（`peer` 禁止）。调用 `workers/src/agency/policy.ts` 定义的 Tier 2 邮件外发时，由 `beforeTool` 自动拦截并生成带 `#8位短ID` 的 `action_proposals` 审批单。
+- **沙箱隔离（`trust: "sandboxed"`）与只读（`trust: "readonly"`）**：`sandboxed` 覆盖白名单 QQ 群聊（含主人在群聊内的发言，标记 `speakerIsOwner: true`）、非主人私聊与 `/mcp/peer` 的 `sandboxed` 接入方，受 `toolPolicy.external` 控制并隔离在 `SandboxDO("ext:<scope>")` 与 `MediaRepository("ext:<scope>")`，`mind_recall` 仅返回 `public_self` 与对当前发送者 `shared_with_person` 的条目，封锁主人主工作区、`owner_private` 记忆、跨会话目标及系统控制面；`readonly` 覆盖 Joule 邮箱外部来信（`source: "mail"`）与外部事件分诊（`source: "event"`），维持极简只读边界（`mcpAuthority` 直接返回 `undefined`）。开启 `readIM` 时，群聊触发回合还会将本群自上次触发以来的近期未撤回旁白消息增量冻结进 `<group-context>`，不改写历史前缀也不进入后台记忆抽取。
 
 子任务保存派出时的身份与执行域快照，执行敏感能力时仍检查当前授权、实时 `toolPolicy` 与会话代次（`session_generation`）。
 

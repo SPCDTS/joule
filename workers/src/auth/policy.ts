@@ -1,60 +1,107 @@
 import { isPrivilegedThread } from "../agency/policy";
-import { DEFAULT_TOOL_POLICY, isCapabilityEnabled, type ExecutionDomain, type ToolPolicyConfig } from "./tool-policy";
+import { DEFAULT_TOOL_POLICY, isCapabilityEnabled, type PolicyScope, type ToolPolicyConfig } from "./tool-policy";
 
-export type { ExecutionDomain, ToolPolicyConfig } from "./tool-policy";
+export type { PolicyScope, ToolPolicyConfig } from "./tool-policy";
 
-export type PolicyPrincipal = {
-  domain: ExecutionDomain;
-  scope: string;
+export type PrincipalTrust = "trusted" | "sandboxed" | "readonly";
+
+export type TrustedPrincipal = {
+  trust: "trusted";
+  mode: "direct" | "schedule" | "peer";
+  scope: "owner";
   actor: string;
-  owner: boolean;
   admin?: true;
-  delegated?: true;
-  eventTriage?: true;
-  inboundMail?: true;
+  delegated: boolean;
   generation: number;
   replyChannel: "qq" | "web";
   sourceInputId?: string;
-  subagentId?: string;
   sourceChildId?: string;
   turnId?: string;
   inputId?: string;
 };
 
-export const isExternalIsolated = (p: Pick<PolicyPrincipal, "domain" | "inboundMail" | "eventTriage">) =>
-  p.domain === "external" && !p.inboundMail && !p.eventTriage;
+export type SandboxedPrincipal = {
+  trust: "sandboxed";
+  channel: "qq" | "peer";
+  scope: string;
+  externalScope: string;
+  actor: string;
+  speakerIsOwner?: true;
+  delegated: boolean;
+  generation: number;
+  replyChannel: "qq" | "web";
+  sourceInputId?: string;
+  sourceChildId?: string;
+  turnId?: string;
+  inputId?: string;
+};
 
-export const canOrchestrateSubagents = (p: PolicyPrincipal, policy: ToolPolicyConfig = DEFAULT_TOOL_POLICY) =>
-  Boolean(p.sourceInputId) && p.scope === "owner"
-  && (p.domain === "owner" || p.domain === "autonomous" || isExternalIsolated(p))
-  && isCapabilityEnabled(policy, p.domain, "subagent");
+export type ReadonlyPrincipal = {
+  trust: "readonly";
+  source: "mail" | "event";
+  scope: string;
+  actor: string;
+  generation: number;
+  replyChannel: "qq" | "web";
+  turnId?: string;
+  inputId?: string;
+};
 
-export const canUseCoding = (p: Pick<PolicyPrincipal, "domain" | "scope" | "owner" | "inboundMail" | "eventTriage">, policy: ToolPolicyConfig = DEFAULT_TOOL_POLICY) =>
-  isPrivilegedThread(p.scope)
-  && ((p.domain === "owner" && p.owner) || (p.domain === "autonomous" && p.owner) || isExternalIsolated(p))
-  && isCapabilityEnabled(policy, p.domain, "coding");
+export type TurnPrincipal = TrustedPrincipal | SandboxedPrincipal | ReadonlyPrincipal;
 
-export const canUseSkillRuntime = (p: PolicyPrincipal, policy: ToolPolicyConfig = DEFAULT_TOOL_POLICY) =>
-  (p.domain === "owner" || p.domain === "autonomous") && p.owner && isPrivilegedThread(p.scope)
-  && isCapabilityEnabled(policy, p.domain, "skill_bash");
+export const policyScopeOf = (p: TurnPrincipal): PolicyScope | undefined =>
+  p.trust === "trusted" ? (p.mode === "direct" ? undefined : "background") : p.trust === "sandboxed" ? "external" : undefined;
 
-export const canManageControlPlane = (p: PolicyPrincipal) =>
-  p.domain === "owner" && !p.delegated && p.owner && p.scope === "owner";
+export const isTrustedDirect = (p: TurnPrincipal | undefined): p is TrustedPrincipal =>
+  p?.trust === "trusted" && p.mode === "direct";
 
-export const canManageSkillState = (p: PolicyPrincipal) =>
-  p.domain === "owner" && !p.delegated && p.owner && p.scope === "owner";
+export const isTrustedBackground = (p: TurnPrincipal | undefined): p is TrustedPrincipal =>
+  p?.trust === "trusted" && p.mode !== "direct";
 
-export const canDeliverToOwnerDirect = (p: PolicyPrincipal) =>
-  (p.domain === "owner" || p.domain === "autonomous") && p.owner && p.scope === "owner";
+export const canUseCapability = (p: TurnPrincipal, capabilityId: string, policy: ToolPolicyConfig = DEFAULT_TOOL_POLICY) => {
+  if (p.trust === "readonly") return false;
+  const scope = policyScopeOf(p);
+  return scope === undefined ? true : isCapabilityEnabled(policy, scope, capabilityId);
+};
 
-export const canDeliverCrossScope = (p: PolicyPrincipal) =>
-  canDeliverToOwnerDirect(p) && !p.delegated;
+export const canManageControlPlane = (p: TurnPrincipal) =>
+  isTrustedDirect(p) && !p.delegated;
 
-export const canUseSteps = (p: PolicyPrincipal, policy: ToolPolicyConfig = DEFAULT_TOOL_POLICY) =>
-  isPrivilegedThread(p.scope)
-  && ((p.domain === "owner" && p.owner) || (p.domain === "autonomous" && p.owner))
-  && isCapabilityEnabled(policy, p.domain, "update_steps");
+export const canManageSkillState = (p: TurnPrincipal) =>
+  isTrustedDirect(p) && !p.delegated;
 
-export const canUseMedia = (p: PolicyPrincipal, kind: "media_recall" | "media_send", policy: ToolPolicyConfig = DEFAULT_TOOL_POLICY) =>
-  ((p.domain === "owner" && p.owner) || (p.domain === "autonomous" && p.owner) || isExternalIsolated(p))
-  && isCapabilityEnabled(policy, p.domain, kind === "media_send" ? "sendIM" : "readIM");
+export const canUseOwnerSandboxPool = (p: TurnPrincipal): p is TrustedPrincipal & { sourceInputId: string } =>
+  isTrustedDirect(p) && Boolean(p.sourceInputId);
+
+export const canDeliverToOwnerDirect = (p: TurnPrincipal) =>
+  p.trust === "trusted";
+
+export const canDeliverCrossScope = (p: TurnPrincipal) =>
+  p.trust === "trusted" && !p.delegated && (p.mode === "direct" || p.mode === "schedule");
+
+export const canReadCrossScope = (p: TurnPrincipal) =>
+  p.trust === "trusted" && !p.delegated;
+
+export const shouldRedactOutbound = (p: TurnPrincipal | undefined, crossScope: boolean) =>
+  !p || p.trust !== "trusted" || p.mode === "peer" || (p.mode === "schedule" && crossScope);
+
+export const canOrchestrateSubagents = (p: TurnPrincipal, policy: ToolPolicyConfig = DEFAULT_TOOL_POLICY) =>
+  p.trust !== "readonly" && Boolean(p.sourceInputId) && p.scope === "owner" && canUseCapability(p, "subagent", policy);
+
+export const canUseCoding = (p: TurnPrincipal, policy: ToolPolicyConfig = DEFAULT_TOOL_POLICY) =>
+  isPrivilegedThread(p.scope) && p.trust !== "readonly" && canUseCapability(p, "coding", policy);
+
+export const canUseSkillRuntime = (p: TurnPrincipal, policy: ToolPolicyConfig = DEFAULT_TOOL_POLICY) =>
+  isPrivilegedThread(p.scope) && p.trust === "trusted" && canUseCapability(p, "skill_bash", policy);
+
+export const canUseMcp = (p: TurnPrincipal, policy: ToolPolicyConfig = DEFAULT_TOOL_POLICY) =>
+  isPrivilegedThread(p.scope) && p.trust === "trusted" && canUseCapability(p, "mcp_tools", policy);
+
+export const canUseSteps = (p: TurnPrincipal, policy: ToolPolicyConfig = DEFAULT_TOOL_POLICY) =>
+  isPrivilegedThread(p.scope) && p.trust === "trusted" && canUseCapability(p, "update_steps", policy);
+
+export const canUseMedia = (p: TurnPrincipal, kind: "media_recall" | "media_send", policy: ToolPolicyConfig = DEFAULT_TOOL_POLICY) =>
+  p.trust !== "readonly" && canUseCapability(p, kind === "media_send" ? "sendIM" : "readIM", policy);
+
+export const canUseWebSearch = (p: TurnPrincipal, policy: ToolPolicyConfig = DEFAULT_TOOL_POLICY) =>
+  p.trust !== "readonly" && canUseCapability(p, "web_search", policy);

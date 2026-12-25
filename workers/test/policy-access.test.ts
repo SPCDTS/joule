@@ -100,7 +100,7 @@ describe("personal agent policy boundaries & ordinary QQ chat isolation", () => 
     await thread("owner").submit(input(2, "代次撤权", 10000001));
     expect(execSpy).toHaveBeenCalledTimes(1);
     expect(exportSpy).not.toHaveBeenCalled();
-    expect(genSeen.outputs.join("\n")).toContain("本回合无权使用沙箱工具");
+    expect(genSeen.outputs.join("\n")).toContain("principal_denied");
   });
 
   it.each(["private", "group", "owner_in_group"] as const)("denies %s coding when coding capability is disabled in external toolPolicy", async kind => {
@@ -141,14 +141,13 @@ describe("personal agent policy boundaries & ordinary QQ chat isolation", () => 
     await runInDurableObject(owner, async (i, state) => {
       const store = new McpPolicyStore(new DurableObjectSqliteDatabase(state.storage), MCP_CONFIG);
       const srv = { id: "notion", transport: { kind: "http", url: "https://mcp.example" }, enabled: true, credential: { kind: "none" }, tools: { allow: [] }, resourceAllow: [], environments: [{ id: "prod", name: "prod" }], access: { revision: "r1" } } as unknown as Parameters<McpPolicyStore["environments"]>[1];
-      const evtAuth: McpAuthority = { scope: "owner", kind: "event", actor: "10000001", owner: true, generation: 0, replyChannel: "qq" };
-      const grpAuth: McpAuthority = { scope: TEST_GROUP, kind: "message", actor: "10000003", owner: false, generation: 0, replyChannel: "qq" };
-      expect(await store.environments(evtAuth, srv)).toEqual(noEnvironments());
-      expect(await store.environments(grpAuth, srv)).toEqual(noEnvironments());
+      const evtAuth: McpAuthority = { trust: "trusted", scope: "owner", actor: "10000001", generation: 0, replyChannel: "qq" };
+      expect(await store.environments(evtAuth, srv)).toEqual({ kind: "all" });
 
       const policy = (i as unknown as { policy: ThreadPolicy }).policy;
       const row = state.storage.sql.exec<InboundRow>("SELECT * FROM inbound WHERE message_id='evt_gmail_readonly_1'").one();
       expect(await policy.codingPrincipalForInput(row)).toBeUndefined();
+      expect(await policy.mcpAuthority(row)).toBeUndefined();
     });
   });
 
@@ -336,5 +335,31 @@ describe("personal agent policy boundaries & ordinary QQ chat isolation", () => 
 
     await runInDurableObject(env.SUBAGENT.getByName(qqSub.address), (_i, s) => s.storage.deleteAlarm());
     await runInDurableObject(env.SUBAGENT.getByName(webSub.address), (_i, s) => s.storage.deleteAlarm());
+  });
+
+  it("allows trusted peer to read cross-scope IM history and notify owner in QQ while blocking third-party outbound", async () => {
+    const { socket, frames } = await connect(sockets);
+    const ownerDo = thread("owner");
+    const preSeen = scriptedModel([{ name: "", args: {} }]);
+    await ownerDo.submit(input(81, "群历史暗号 GRP-PEER-77", 10000003, 200000001, true));
+    expect(preSeen.requests.length).toBeGreaterThanOrEqual(1);
+
+    await evictDurableObject(ownerDo);
+    const seen = scriptedModel([
+      { name: "readIM", args: { action: "history", target: `qq:${TEST_GROUP}` } },
+      { name: "sendIM", args: { target: "qq:private:10000001", text: "可信 Peer 通知主人", final: false } },
+      { name: "sendIM", args: { target: "qq:group:200000001", text: "越权群发", final: false } },
+      { name: "sendIM", args: { text: "done", final: true } },
+    ]);
+    const ask = ownerDo.peerAsk({ peerId: "trusted-ops", peerName: "Trusted Ops", trust: "trusted", message: "查群消息并通知主人", waitMs: 10_000 });
+    const ownerFrame = await action(frames, 0, "send_private_msg");
+    expect(String(ownerFrame.params.user_id)).toBe("10000001");
+    reply(socket, ownerFrame.echo);
+    const res = await ask;
+    expect(res.ok).toBe(true);
+    expect(seen.outputs[0]).toContain("GRP-PEER-77");
+    expect(seen.outputs[1]).toContain('"status":"sent"');
+    expect(seen.outputs[2]).toContain("web_reply_only");
+    expect(frames.some(f => (f as { action?: string }).action === "send_group_msg")).toBe(false);
   });
 });

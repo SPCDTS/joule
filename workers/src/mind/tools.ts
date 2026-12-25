@@ -299,21 +299,22 @@ export function createMindOwnerTools(
     defineTool({
       name: "proposal_list",
       replay: "safe", callers: ["tools"] as const,
-      description: "列出待审批或历史 Tier 2 动作提案（ActionProposal）。",
+      description: "列出待审批或历史 Tier 2 动作提案（ActionProposal，含 shortId 与完整 id）。",
       parameters: Type.Object({
         status: Type.Optional(Type.Union([Type.Literal("pending"), Type.Literal("approved"), Type.Literal("rejected"), Type.Literal("executed"), Type.Literal("expired")])),
       }, strict),
       execute: async (args, api, ctx) => {
         try {
           await guard(api, ctx);
-          return json(await mind().listProposals(args.status));
+          const rows = await mind().listProposals(args.status);
+          return json(rows.map(p => ({ ...p, shortId: p.id.slice(0, 8) })));
         } catch (e) { return err(e instanceof Error ? e.message : "mind_failed"); }
       },
     }),
     defineTool({
       name: "proposal_decide",
       replay: "unsafe", callers: ["tools"] as const,
-      description: "批准或拒绝一条待处理 ActionProposal（仅限主人交互回合）。",
+      description: "批准或拒绝一条待处理 ActionProposal（仅限主人交互回合，id 支持完整 UUID 或 #8位短ID）。",
       parameters: Type.Object({
         id: Type.String({ minLength: 1, maxLength: 64 }),
         decision: Type.Union([Type.Literal("approved"), Type.Literal("rejected")]),
@@ -325,7 +326,7 @@ export function createMindOwnerTools(
           if (!caller.interactive) throw new Error("proposal_requires_owner_interactive");
           const row = await mind().decideProposal(args.id, args.decision, args.note ? { note: args.note } : undefined, { notifyThread: false });
           if (!row) throw new Error("proposal_not_found_or_settled");
-          return json(row);
+          return json({ ...row, shortId: row.id.slice(0, 8) });
         } catch (e) { return err(e instanceof Error ? e.message : "mind_failed"); }
       },
     }),

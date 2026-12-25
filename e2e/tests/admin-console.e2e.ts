@@ -218,8 +218,8 @@ test('事件源和提案沿水平中线展开与收起，桌面正文避让停�
 });
 
 test('权限与配额落库、沙箱文件编辑/重命名失败保护、LayerFS 模式切换与遥测重置及窄屏无溢出', { session: 'console-admin' }, async ({ app, browser }) => {
-  const beforePolicy = await admin<{ revision: string; value: { owner: string[]; autonomous: string[]; external: string[] } }>('/admin/tool-policy');
-  const hadAutoSubagent = beforePolicy.value.autonomous.includes('subagent');
+  const beforePolicy = await admin<{ revision: string; value: { background: string[]; external: string[] } }>('/admin/tool-policy');
+  const hadBgSubagent = beforePolicy.value.background.includes('subagent');
   const beforeOps = await admin<{ revision: string; value: Record<string, unknown> }>('/admin/ops-settings');
   try {
     await browser.setViewport({ width: 1440, height: 960 });
@@ -227,10 +227,10 @@ test('权限与配额落库、沙箱文件编辑/重命名失败保护、LayerFS
     await waitForModuleReady(browser, 'diag');
     await expect(browser.locator('#pol-q')).toBeVisible();
     await browser.locator('#pol-q').fill('subagent');
-    await browser.locator('[data-pol="auto"][data-pol-id="subagent"]').click();
+    await browser.locator('[data-pol="bg"][data-pol-id="subagent"]').click();
     assert.equal((await clickWait(browser, '#pol-save', 'PUT', '**/admin/tool-policy')).status, 200);
-    const updatedPolicy = await admin<{ value: { autonomous: string[] } }>('/admin/tool-policy');
-    assert.equal(updatedPolicy.value.autonomous.includes('subagent'), !hadAutoSubagent);
+    const updatedPolicy = await admin<{ value: { background: string[] } }>('/admin/tool-policy');
+    assert.equal(updatedPolicy.value.background.includes('subagent'), !hadBgSubagent);
 
     await app.open('/admin/#v=diag/ops');
     await waitForModuleReady(browser, 'diag');
@@ -253,8 +253,8 @@ test('权限与配额落库、沙箱文件编辑/重命名失败保护、LayerFS
     assert.equal(updatedOps.value.sandbox?.inlineCommit, !icWasOn);
     assert.equal(updatedOps.value.sandbox?.scratchInstance, 'basic');
   } finally {
-    const latestPolicy = await admin<{ revision: string; value: { autonomous: string[] } }>('/admin/tool-policy');
-    if (latestPolicy.value.autonomous.includes('subagent') !== hadAutoSubagent) {
+    const latestPolicy = await admin<{ revision: string; value: { background: string[] } }>('/admin/tool-policy');
+    if (latestPolicy.value.background.includes('subagent') !== hadBgSubagent) {
       await admin('/admin/tool-policy', 'PUT', { value: beforePolicy.value, expected: latestPolicy.revision });
     }
     const latestOps = await admin<{ revision: string }>('/admin/ops-settings');

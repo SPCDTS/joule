@@ -8,7 +8,6 @@ import { MESSAGE_SCHEMA, recall, recordMessage, withReplyContext, type RecallOpt
 import { ThreadDeliveryHost, type DeliverySource } from "./delivery";
 import type { Env } from "./env";
 import { ownerQqId } from "./identity";
-import { isExternalIsolated } from "./auth/policy";
 import { DEFAULT_TOOL_POLICY, isCapabilityEnabled, type ToolPolicyConfig } from "./auth/tool-policy";
 import type { EventRunStatus } from "./events/model";
 import { runConsolidate } from "./maintenance/consolidate";
@@ -107,15 +106,15 @@ export class ThreadDO extends DurableObject<Env> {
     mergeWorkspaces: (ids, opts) => this.subagentHost.mergeSubagentWorkspaces(ids, opts),
     reclaimWorkspace: (id, opts) => this.subagentHost.reclaimSubagentWorkspace(id, opts),
   });
-  private readonly deliveryHost = new ThreadDeliveryHost({ env: this.env, ctx: this.ctx, database: this.database, initialize: () => this.initialize(), namespace: () => this.namespace(), sessionGeneration: () => this.sessionGeneration(), resolvePolicyPrincipal: (i, o) => this.policy.resolvePolicyPrincipal(i, o) });
+  private readonly deliveryHost = new ThreadDeliveryHost({ env: this.env, ctx: this.ctx, database: this.database, initialize: () => this.initialize(), namespace: () => this.namespace(), sessionGeneration: () => this.sessionGeneration(), resolvePrincipal: (i, o) => this.policy.resolvePrincipal(i, o) });
   private readonly policy: ThreadPolicy = new ThreadPolicy({ env: this.env, database: this.database, namespace: () => this.namespace(), sessionGeneration: () => this.sessionGeneration(), loadToolPolicy: f => this.loadToolPolicy(f), subagentAccess: (id, c) => this.subagentHost.subagentAccess(id, c), subagentReportSource: i => this.subagentHost.subagentReportSource(i) });
   private readonly subagentHost = new ThreadSubagentRuntime({
     env: this.env, ctx: this.ctx, database: this.database, subagents: this.subagents, skills: this.skills, initialize: () => this.initialize(), namespace: () => this.namespace(), sessionGeneration: () => this.sessionGeneration(), loadToolPolicy: f => this.loadToolPolicy(f),
     serial: w => this.serial(w), armPump: () => this.armPump(), openMcp: async () => (await this.open()).mcp, audit: (k, d) => this.audit(k, d),
-    resolvePolicyPrincipal: (i, o) => this.policy.resolvePolicyPrincipal(i, o), codingPrincipalForInput: i => this.policy.codingPrincipalForInput(i), mcpAuthority: i => this.policy.mcpAuthority(i),
+    resolvePrincipal: (i, o) => this.policy.resolvePrincipal(i, o), codingPrincipalForInput: i => this.policy.codingPrincipalForInput(i), mcpAuthority: i => this.policy.mcpAuthority(i),
   });
   private readonly mcpAdmin = new McpAdmin({ env: this.env, initialize: () => this.initialize(), open: async () => (await this.open()).mcp, publish: async () => {}, audit: (k, d) => this.audit(k, d) });
-  private turnContextDeps(): TurnContextDeps { return { env: this.env, ctx: this.ctx, database: this.database, namespace: () => this.namespace(), sessionGeneration: () => this.sessionGeneration(), resolvePolicyPrincipal: (i, o) => this.policy.resolvePolicyPrincipal(i, o), loadSettings: () => this.loadSettings(), loadToolPolicy: f => this.loadToolPolicy(f), onSearchAllowed: allowed => { this.currentSearchAllowed = allowed; } }; }
+  private turnContextDeps(): TurnContextDeps { return { env: this.env, ctx: this.ctx, database: this.database, namespace: () => this.namespace(), sessionGeneration: () => this.sessionGeneration(), resolvePrincipal: (i, o) => this.policy.resolvePrincipal(i, o), loadSettings: () => this.loadSettings(), loadToolPolicy: f => this.loadToolPolicy(f), onSearchAllowed: allowed => { this.currentSearchAllowed = allowed; } }; }
   private initialize(): Promise<void> {
     return this.initialized ??= this.database.transaction(async tx => {
       await tx.exec(`
@@ -230,7 +229,7 @@ export class ThreadDO extends DurableObject<Env> {
       onWorkspaceUsed: name => this.recordWorkspaceUsed(name),
       onSandboxDeleted: name => this.handleSandboxDeleted(name),
       sessionGeneration: () => this.sessionGeneration(),
-      ownerTurnKind: i => this.ownerTurnKind(i), codingPrincipal: i => this.policy.codingPrincipalForInput(i), policyPrincipal: i => this.policy.resolvePolicyPrincipal(i),
+      codingPrincipal: i => this.policy.codingPrincipalForInput(i), policyPrincipal: i => this.policy.resolvePrincipal(i),
       subagentCaller: (i, sel) => this.subagentHost.subagentCaller(i, sel), scheduleAccess: i => this.scheduleAccess(i), mcpAuthority: i => this.policy.mcpAuthority(i),
       deliver: (i, t, o, opts) => this.deliveryHost.deliver(i, t, o, opts),
       hasPendingSubagentWork: async current => Boolean(
@@ -707,7 +706,7 @@ export class ThreadDO extends DurableObject<Env> {
           : row.status === "queued" || pendingSubagents > 0
             ? "working"
             : "completed";
-    if (status === "completed" && !messages.length && peerMeta.domain !== "external") {
+    if (status === "completed" && !messages.length && peerMeta.trust !== "sandboxed") {
       const hasPi = await this.database.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pi_submissions'");
       if (hasPi) {
         const fallback = await this.database.get<{ answer_id: number | null; at: number | null; body: string | null }>(
@@ -768,12 +767,12 @@ export class ThreadDO extends DurableObject<Env> {
       });
     }
   }
-  async peerAsk(input: { peerId: string; peerName: string; domain: "autonomous" | "external"; message: string; waitMs?: number }) {
+  async peerAsk(input: { peerId: string; peerName: string; trust: "trusted" | "sandboxed"; message: string; waitMs?: number }) {
     if (!this.ctx.id.equals(this.env.THREAD.idFromName("owner"))) throw new Error("owner_thread_required");
     const text = input.message.trim();
     if (!text || text.length > 16_000) throw new Error("invalid_peer_message");
     const turnId = `peer:${crypto.randomUUID()}`;
-    const meta = JSON.stringify({ peerId: input.peerId, peerName: input.peerName, domain: input.domain });
+    const meta = JSON.stringify({ peerId: input.peerId, peerName: input.peerName, trust: input.trust });
     await this.serial(async () => {
       await this.initialize();
       await this.bindNamespace("owner");
@@ -849,7 +848,7 @@ export class ThreadDO extends DurableObject<Env> {
     await run;
   }
   private async schedulePrewarm(turn: PreparedTurnContext): Promise<void> {
-    if (!turn.row || !turn.principal || turn.row.revoked || turn.row.kind === "event" || turn.principal.inboundMail || turn.principal.eventTriage) return;
+    if (!turn.row || !turn.principal || turn.row.revoked || turn.principal.trust === "readonly") return;
     const coding = await this.policy.codingPrincipalForInput(turn.row);
     if (!coding) return;
     const generation = await this.sessionGeneration();
@@ -861,7 +860,7 @@ export class ThreadDO extends DurableObject<Env> {
     const intent = resolvePrewarmIntent({
       text: turn.row.text,
       kind: turn.row.kind,
-      inboundMail: turn.principal.inboundMail,
+      inboundMail: isInboundMail(turn.row),
       recentWorkspace,
       currentGeneration: generation,
       recentWindowMs: prewarmPolicy.recentWindowMs,
@@ -869,7 +868,7 @@ export class ThreadDO extends DurableObject<Env> {
     if (!intent) return;
     const ns = await this.namespace();
     let sandboxName: string | null = null;
-    if (isExternalIsolated(coding)) {
+    if (coding.trust === "sandboxed") {
       if (intent.kind === "resource") return;
       sandboxName = "ext:" + scopeOf(targetOf(turn.row));
     } else if (intent.kind === "resource") {
@@ -993,18 +992,18 @@ export class ThreadDO extends DurableObject<Env> {
     await this.initialize(); const row = await this.database.get<InboundRow>("SELECT * FROM inbound WHERE message_id=? AND kind='event'", key);
     if (!row) return; if (row.status === "queued" && !row.revoked && !this.settling.has(row.message_id)) await this.requestPump(); return this.eventStatus(row);
   }
-  private async ownerTurnKind(i: InboundRow): Promise<TurnKind | undefined> {
-    if (i.revoked || i.session_generation !== await this.sessionGeneration() || isInboundMail(i)) return;
-    return isWebAdmin(i) && this.ctx.id.equals(this.env.THREAD.idFromName("owner")) ? i.kind : !i.turn_id || i.chat_kind !== "private" || !ownerIds(this.env).includes(i.user_id) ? undefined : i.kind;
-  }
   private async scheduleAccess(input: InboundRow | undefined): Promise<ScheduleAccess> {
-    const p = await this.policy.resolvePolicyPrincipal(input); if (!p || p.domain === "external" || p.scope !== "owner") return { kind: "none" };
-    if (p.domain === "autonomous") {
-      if (!isCapabilityEnabled(await this.loadToolPolicy(), "autonomous", "schedule")) return { kind: "none" };
-      const k = parseScheduleInputKey(input!.message_id); return k ? { kind: "control", scheduleId: k.scheduleId, fireKey: k.fireKey } : { kind: "none" };
+    const p = await this.policy.resolvePrincipal(input);
+    if (!p || p.trust !== "trusted" || p.delegated) return { kind: "none" };
+    if (p.mode === "schedule") {
+      if (!isCapabilityEnabled(await this.loadToolPolicy(), "background", "schedule")) return { kind: "none" };
+      const k = parseScheduleInputKey(input!.message_id);
+      return k ? { kind: "control", scheduleId: k.scheduleId, fireKey: k.fireKey } : { kind: "none" };
     }
-    if (!p.owner || p.domain !== "owner" || p.delegated) return { kind: "none" };
-    return { kind: "manage", actor: p.replyChannel === "web" || isWebAdmin(input!) ? "owner" : `qq:${p.actor}` };
+    if (p.mode === "direct") {
+      return { kind: "manage", actor: p.replyChannel === "web" || isWebAdmin(input!) ? "owner" : `qq:${p.actor}` };
+    }
+    return { kind: "none" };
   }
   private async ackExternalInboxRun(row: InboundRow, status: "done" | "failed"): Promise<void> {
     if (status !== "done" || !row.message_id.startsWith("external-inbox:")) return;

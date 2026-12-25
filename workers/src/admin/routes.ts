@@ -262,7 +262,7 @@ const ADMIN_ROUTES: AdminRoute[] = [
   { method: "PUT", path: "/admin/tool-policy", handle: async ({ env, ctx, request }) => {
     const input = await body(request, Type.Object({ value: ToolPolicyConfigSchema, expected: Type.String({ minLength: 1, maxLength: 100 }) }, strict), 65536);
     const res = await env.REGISTRY.getByName("main").putToolPolicy(input.value, input.expected);
-    if (res.ok && !res.current.value.autonomous.includes("coding")) {
+    if (res.ok && !res.current.value.background.includes("coding")) {
       const bg = env.SANDBOX.getByName("owner").cancelPrewarm().catch(() => {});
       if (ctx) ctx.waitUntil(bg);
       else await bg;

@@ -329,7 +329,11 @@ export class SubagentDO extends DurableObject<Env> {
     const meta = await this.meta(); if (!meta) throw new Error("subagent_missing");
     if (usesDynamicCatalog(meta.model.provider)) await this.refreshCatalogs();
     this.toolPolicy = await this.env.REGISTRY.getByName("main").toolPolicy().then(r => r.value, () => DEFAULT_TOOL_POLICY);
-    const domain = meta.domain ?? (meta.identity.as?.owner ? "owner" : "external");
+    const policyScope = meta.trust === "sandboxed" ? "external"
+      : meta.trust === "trusted" ? (meta.mode === "direct" ? undefined : "background")
+        : meta.domain === "external" ? "external"
+          : meta.domain === "autonomous" ? "background"
+            : meta.identity.as?.owner ? undefined : "external";
     const parent = () => this.env.THREAD.getByName(meta.parent);
     const files = () => ({ readBlob: (p: string) => parent().subagentReadBlob(meta.id, p), writeFile: (p: string, c: string | Uint8Array, op?: string) => parent().subagentWriteFile(meta.id, p, c, op), createOutputPrefix: (prefix?: string) => parent().subagentCreateOutputPrefix(meta.id, prefix), readObject: (k: string) => parent().subagentReadObject(meta.id, k), writeObject: (k: string, c: string | Uint8Array) => parent().subagentWriteObject(meta.id, k, c), listObjects: (prefix?: string, limit?: number) => parent().subagentListObjects(meta.id, prefix, limit) });
     let runtimeRef: SharedHarness | undefined, delegated!: ReturnType<typeof installDelegatedCapabilities>;
@@ -337,7 +341,7 @@ export class SubagentDO extends DurableObject<Env> {
     const shared = await openAgentHarness({
       env: this.env, ctx: this.ctx, storage: this.ctx.storage, thread: meta.parent, actor: meta.id, purpose: "subagent",
       models: openModels(this.env, remoteCredentials(() => this.env.REGISTRY.getByName("main")), this.modelAlarm.fetch, () => this.catalogs), selection: meta.model, switchCompacting: () => Boolean(runtimeRef?.switchCompacting),
-      searchEnabled: () => isCapabilityEnabled(this.toolPolicy, domain, "web_search"),
+      searchEnabled: () => policyScope === undefined || isCapabilityEnabled(this.toolPolicy, policyScope, "web_search"),
       getByteCompactKeepTokens: () => runtimeRef?.byteCompactKeepTokens,
       resolveTrace: async (harness, api, callContext) => {
         const live = await api.snapshot(LiveDoc, api.conversationId, callContext), first = live?.run?.inputs[0], last = live?.run?.inputs.at(-1);
@@ -380,7 +384,7 @@ export class SubagentDO extends DurableObject<Env> {
             }),
             hook(ToolTask, {
               beforeTool: async call => {
-                if (call.name === "web_page" && !isCapabilityEnabled(this.toolPolicy, domain, "web_page")) return { block: "tool_policy_denied：当前执行域未启用 web_page。" };
+                if (call.name === "web_page" && policyScope !== undefined && !isCapabilityEnabled(this.toolPolicy, policyScope, "web_page")) return { block: "tool_policy_denied：当前执行域未启用 web_page。" };
                 const now = Date.now(); this.lastEventAt = now; this.activeTools.set(call.id, { name: call.name, startedAt: now }); this.livePhase = "tool";
               },
               afterTool: async call => { const now = Date.now(); this.lastEventAt = now; this.activeTools.delete(call.id); this.livePhase = this.activeTools.size > 0 ? "tool" : "idle"; },

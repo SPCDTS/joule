@@ -616,7 +616,7 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
     expect(remote.state.calls).toBe(1);
 
     const pol = await reg.toolPolicy();
-    const disabled = await reg.putToolPolicy({ ...pol.value, autonomous: pol.value.autonomous.filter(x => x !== "mcp_tools") }, pol.revision);
+    const disabled = await reg.putToolPolicy({ ...pol.value, background: pol.value.background.filter(x => x !== "mcp_tools") }, pol.revision);
     expect(disabled.ok).toBe(true);
     await runInDurableObject(thread("owner"), i => {
       (i as unknown as { toolPolicyCache?: unknown }).toolPolicyCache = undefined;
@@ -949,12 +949,12 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
       const pol = await env.REGISTRY.getByName("main").toolPolicy();
       const attemptUnlock = await env.REGISTRY.getByName("main").putToolPolicy({
         ...pol.value,
-        autonomous: [...pol.value.autonomous, "sandbox_manage"],
+        background: [...pol.value.background, "sandbox_manage"],
         external: [...pol.value.external, "sandbox_manage"],
       }, pol.revision);
       expect(attemptUnlock.ok).toBe(true);
       if (attemptUnlock.ok) {
-        expect(attemptUnlock.current.value.autonomous).not.toContain("sandbox_manage");
+        expect(attemptUnlock.current.value.background).not.toContain("sandbox_manage");
         expect(attemptUnlock.current.value.external).not.toContain("sandbox_manage");
       }
 
@@ -3650,7 +3650,7 @@ describe("子任务批量合并", () => {
     const reg = createRegistry();
     const host = {
       validateSubagentAccess: async () => ({
-        authority: { scope: "owner", kind: "subagent" as const, actor: "10000001", owner: true, generation: 0, replyChannel: "qq" as const, subagentId: "s-ro" },
+        authority: { trust: "trusted" as const, scope: "owner" as const, actor: "10000001", generation: 0, replyChannel: "qq" as const, subagentId: "s-ro" },
         capabilities: { coding: true, readOnly: true, mountPath: "/workspace" },
       }),
       subagentMcp: async () => ({ output: [] }),

@@ -4,9 +4,9 @@
 
 随着 Joule 迁移为单主人个人智能体，跨主线程的 `agent_send` 工具与 `AGENT_COMMUNICATION_EDGES` 配置已被移除：
 
-- **父子任务通信（`SubagentDO`）**：`owner` 主会话、`autonomous` 自主任务及已启用 `subagent` 策略的白名单 QQ 外部回合均可通过既有 `subagent` 接口推进子任务（`spawn`、`message` / `steer`、`cancel`、`list`；`set_model` 仅限 `owner` 交互），外部子任务强制隔离在 `ext:<scope>` 工作区且无 MCP、技能状态与 `owner_private` 记忆。
+- **父子任务通信（`SubagentDO`）**：`trusted` 会话（主人直连、定时任务、可信 Peer）及已启用 `subagent` 策略的白名单 QQ 与 `sandboxed` Peer 外部回合均可通过既有 `subagent` 接口推进子任务（`spawn`、`message` / `steer`、`cancel`、`list`；`set_model` 仅限主人直连交互），外部子任务强制隔离在 `ext:<scope>` 工作区且无 MCP、技能状态、可信 `McpAuthority` 与 `owner_private` 记忆。
 - **外部信息转交（`MindDO`）**：`external` 外部回合仅可按域策略运行隔离能力，不能读写主人记忆图谱、个人设备或跨会话目标；需记录外部观察或提醒主人时，使用 `external_action(action="note")`（写入 `external_unverified` 记忆）与 `external_action(action="relay")`（写入 `external_inbox`，并通过 `deliverAutonomous` 唤醒 `owner` 经统一 `sendIM` 通道通知主人；成功送达后自动标为已读，未送达或失败时保留未读）。
-- **后台自主回合（`autonomous`）**：定时任务与提案审批恢复直接在 `owner` 会话的 `autonomous` 域执行；启用 `toolPolicy.autonomous.mcp_tools` 时，主人自主回合及其派出的子任务可直接执行已授权的 MCP 与设备工具；Tier 2 邮件外发与控制面动作仍由 `beforeTool` 拦截并生成 `ActionProposal` 交主人审批。
+- **后台自主回合（`trust: "trusted", mode: "schedule"`）**：定时任务与提案审批恢复直接在 `owner` 会话的 `background` 策略范围执行；启用 `toolPolicy.background` 的 `mcp_tools` 时，主人定时回合及其派出的子任务可直接执行已授权的 MCP 与设备工具；Tier 2 邮件外发仍由 `beforeTool` 拦截并生成带 `#8位短ID` 的 `ActionProposal` 交主人审批（支持直接在 IM 或管理台批准）。
 
 ## 2. 子任务附件与凭据安全
 
@@ -20,6 +20,6 @@
 
 外部 Agent 可通过无状态远程 MCP 端点 `POST /mcp/peer` 调用 `ask_joule` 与 `poll_joule` 与 `ThreadDO("owner")` 开展多轮交互（令牌由 `RegistryDO` 的 `agent_peers` 表管理，详见 [动态 MCP 接入](MCP-SETUP.md#外部-agent-接入peer-mcp-server)）。
 
-- `autonomous` 委托域复用主人会话上下文，但锁定控制面与技能发布，Tier 2 动作仍须主人审批。
+- `trusted` 信任级复用主人会话上下文并锁定控制面与技能发布，允许跨会话 `readIM` 查阅历史与向主人 QQ 私聊通知，禁止向第三方群或好友跨会话发消息，Tier 2 动作自动挂起并生成 `#8位短ID` 提案待主人审批。
 - `external` 隔离域强制包裹 `<untrusted-external-message>`，限制在独立 `ext:private:peer:<id>` 沙箱与公开记忆视图，并经出站隐私安检。
 - 所有返回正文先执行 `redactInPlace` 脱敏，`jp_` 接入令牌本身亦纳入脱敏规则；`poll_joule` 仅允许查询调用方自身发起的回合。

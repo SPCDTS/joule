@@ -592,7 +592,7 @@ function renderPeersCanvas(m: D7State["mcp"]): string {
           <div class="hw-slot-top">
             <div class="m-row-main" style="gap:6px">
               <span class="hw-sub-pill">${escapeHtml(p.id)}</span>
-              <span class="px-badge ${p.domain === "autonomous" ? "warn" : ""}">${p.domain === "autonomous" ? "同主人" : "外部隔离"}</span>
+              <span class="px-badge ${p.trust === "trusted" ? "warn" : ""}">${p.trust === "trusted" ? "trusted" : "sandboxed"}</span>
             </div>
             <span class="mono muted" style="font-size:10.5px">${escapeHtml(p.tokenPrefix)}…</span>
           </div>
@@ -615,7 +615,7 @@ function renderPeersCanvas(m: D7State["mcp"]): string {
       </div>
       ${specGridHTML([
         ["Peer ID", activePeer.id, undefined],
-        ["执行域", activePeer.domain === "autonomous" ? "autonomous（锁定控制面）" : "external（独立隔离）", activePeer.domain === "autonomous" ? "amber" : undefined],
+        ["信任等级", activePeer.trust === "trusted" ? "trusted（可信己方 Agent）" : "sandboxed（外部隔离 Agent）", activePeer.trust === "trusted" ? "amber" : undefined],
         ["令牌前缀", `${activePeer.tokenPrefix}…`, undefined],
         ["MCP 端点", endpoint, "accent"],
       ])}
@@ -645,9 +645,9 @@ function renderPeersCanvas(m: D7State["mcp"]): string {
               <input class="px-input" id="peer-in-name" placeholder="显示名称，如 Claude Code" maxlength="64" required>
             </div>
             <div style="display:flex;gap:8px;align-items:center">
-              <select class="px-select" id="peer-in-domain" style="flex:1">
-                <option value="autonomous">同主人（autonomous · 禁控制面，Tier 2 需审批）</option>
-                <option value="external">外部隔离（external · 独立沙箱与公开记忆）</option>
+              <select class="px-select" id="peer-in-trust" style="flex:1">
+                <option value="trusted">trusted（可信己方 Agent · 禁控制面，Tier 2 需审批）</option>
+                <option value="sandboxed">sandboxed（外部隔离 Agent · 独立沙箱与公开记忆）</option>
               </select>
               <button type="submit" class="px-btn sm accent">+ 创建令牌</button>
             </div>
@@ -939,9 +939,9 @@ export function renderMcp(el: HTMLElement, state: D7State, ctx: ModCtx): void {
       ev.preventDefault();
       const id = el.querySelector<HTMLInputElement>("#peer-in-id")?.value.trim() ?? "";
       const name = el.querySelector<HTMLInputElement>("#peer-in-name")?.value.trim() ?? "";
-      const domain = el.querySelector<HTMLSelectElement>("#peer-in-domain")?.value === "external" ? "external" : "autonomous";
+      const trust = el.querySelector<HTMLSelectElement>("#peer-in-trust")?.value === "sandboxed" ? "sandboxed" : "trusted";
       if (!id || !name) return;
-      void ctx.sync.createAgentPeer({ id, name, domain });
+      void ctx.sync.createAgentPeer({ id, name, trust });
     });
     el.querySelector("#peer-copy-cfg")?.addEventListener("click", () => {
       if (m.peerRevealed) {

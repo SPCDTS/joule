@@ -115,58 +115,66 @@ function renderHealthTab(state: D7State): string {
 function renderPolicyTab(state: D7State): string {
   const dg = state.diag;
   const pol = dg.policy;
-  const total = dg.policyCatalog.length;
-  const caps = dg.policyCatalog.filter((c) => {
+  const bgCatalog = dg.policyCatalog.filter((c) => !c.bgLocked);
+  const extCatalog = dg.policyCatalog.filter((c) => !c.extLocked);
+  const matchesFilter = (c: (typeof dg.policyCatalog)[number]) => {
     if (pol.category !== "all" && c.category !== pol.category) return false;
     if (pol.query && !`${c.label} ${c.id}`.toLowerCase().includes(pol.query.toLowerCase())) return false;
     return true;
-  });
-  const dirtyIds = new Set(
-    dg.policyCatalog
-      .filter(
-        (c) =>
-          (!c.autoLocked && pol.saved.autonomous.includes(c.id) !== pol.draft.autonomous.includes(c.id)) ||
-          (!c.extLocked && pol.saved.external.includes(c.id) !== pol.draft.external.includes(c.id)),
-      )
-      .map((c) => c.id),
-  );
-  const dirtyCount = dirtyIds.size;
-  const ownerCnt = pol.owner.length || total;
-  const autoCnt = pol.draft.autonomous.length;
-  const extCnt = pol.draft.external.length;
+  };
+  const bgCaps = bgCatalog.filter(matchesFilter);
+  const extCaps = extCatalog.filter(matchesFilter);
+  const dirtyBg = new Set(bgCatalog.filter((c) => pol.saved.background.includes(c.id) !== pol.draft.background.includes(c.id)).map((c) => c.id));
+  const dirtyExt = new Set(extCatalog.filter((c) => pol.saved.external.includes(c.id) !== pol.draft.external.includes(c.id)).map((c) => c.id));
+  const dirtyCount = dirtyBg.size + dirtyExt.size;
+  const bgCnt = bgCatalog.filter((c) => pol.draft.background.includes(c.id)).length;
+  const extCnt = extCatalog.filter((c) => pol.draft.external.includes(c.id)).length;
   const catLabelMap = new Map(dg.policyCategories.map((cat) => [cat.id, cat.label]));
 
-  const maxSlots = Math.max(1, total * 2);
-  const enabledSlots = autoCnt + extCnt;
+  const maxSlots = Math.max(1, bgCatalog.length + extCatalog.length);
+  const enabledSlots = bgCnt + extCnt;
   const enabledPct = Math.round((enabledSlots / maxSlots) * 100);
   const restrictedPct = 100 - enabledPct;
 
-  const mid = Math.ceil(caps.length / 2);
-  const leftCaps = caps.slice(0, mid);
-  const rightCaps = caps.slice(mid);
-
-  const renderPolicyCol = (slice: typeof caps) => `
+  const renderScopeCard = (
+    title: string,
+    hint: string,
+    scope: "bg" | "ext",
+    slice: typeof bgCaps,
+    selected: string[],
+    dirtySet: Set<string>,
+    lockedCount: number,
+  ) => `
     <div class="fs-card diag-pol-col">
-      <div class="policy-head"><span>能力 · ${slice.length}</span><span>主人</span><span>自主</span><span>外部</span></div>
+      <div class="policy-head"><span>${escapeHtml(title)} · ${slice.length}（${escapeHtml(hint)}）</span><span>状态</span></div>
       <div class="diag-pol-rows">
-        ${slice
-          .map((c) => {
-            const onA = !c.autoLocked && pol.draft.autonomous.includes(c.id);
-            const onE = !c.extLocked && pol.draft.external.includes(c.id);
-            const catLabel = catLabelMap.get(c.category) ?? c.category;
-            return `
-          <div class="policy-row ${dirtyIds.has(c.id) ? "is-dirty" : ""}" data-cap-row="${escapeHtml(c.id)}">
+        ${
+          slice.length === 0
+            ? emptyPlateHTML("FILTER", "无匹配能力项", "请调整类别或清空搜索词")
+            : slice
+                .map((c) => {
+                  const on = selected.includes(c.id);
+                  const catLabel = catLabelMap.get(c.category) ?? c.category;
+                  const extraBadge =
+                    scope === "bg" && c.tier2InBackground
+                      ? `<span class="px-badge warn">Tier 2 IM 审批</span>`
+                      : scope === "ext" && c.externalIsolated
+                        ? `<span class="hw-sub-pill">隔离空间</span>`
+                        : "";
+                  return `
+          <div class="policy-row ${dirtySet.has(c.id) ? "is-dirty" : ""}" data-cap-row="${escapeHtml(scope)}:${escapeHtml(c.id)}">
             <div class="diag-pol-cap" title="${escapeHtml(c.id)}${c.description ? ` · ${escapeHtml(c.description)}` : ""}">
               <span class="diag-pol-lbl">${escapeHtml(c.label)}</span>
               <span class="hw-sub-pill diag-cat-chip">${escapeHtml(catLabel)}</span>
+              ${extraBadge}
             </div>
-            <button type="button" class="policy-cell is-on is-locked is-locked-allow" disabled aria-label="主人域锁定放行" title="主人域锁定放行">🔒✓</button>
-            <button type="button" class="policy-cell ${onA ? "is-on" : ""} ${c.autoLocked ? "is-locked" : ""}" ${c.autoLocked ? "disabled" : ""} data-pol="auto" data-pol-id="${escapeHtml(c.id)}" ${c.autoLocked ? 'aria-label="锁定禁用" title="锁定禁用"' : ""}>${c.autoLocked ? "⊘" : onA ? "■" : "·"}</button>
-            <button type="button" class="policy-cell ${onE ? "is-on" : ""} ${c.extLocked ? "is-locked" : ""}" ${c.extLocked ? "disabled" : ""} data-pol="ext" data-pol-id="${escapeHtml(c.id)}" ${c.extLocked ? 'aria-label="锁定禁用" title="锁定禁用"' : ""}>${c.extLocked ? "⊘" : onE ? "■" : "·"}</button>
+            <button type="button" class="policy-cell ${on ? "is-on" : ""}" data-pol="${scope}" data-pol-id="${escapeHtml(c.id)}" aria-label="${escapeHtml(c.label)}">${on ? "■" : "·"}</button>
           </div>`;
-          })
-          .join("")}
+                })
+                .join("")
+        }
       </div>
+      <div class="muted mono" style="font-size:10.5px;padding-top:6px">已硬锁定 ${lockedCount} 项高风险能力</div>
     </div>`;
 
   return `
@@ -174,9 +182,8 @@ function renderPolicyTab(state: D7State): string {
       <div class="fs-hero diag-pol-hero">
         <div class="fs-hero-metrics">
           ${fsHeroMetricHTML("规则放行覆盖", `${enabledSlots}/${maxSlots}`, `启用 ${enabledPct}% · 受限 ${restrictedPct}%`, dirtyCount > 0 ? "amber" : "accent")}
-          ${fsHeroMetricHTML("主人域", `${ownerCnt}/${total}`, "全能力锁定放行")}
-          ${fsHeroMetricHTML("自主域", `${autoCnt}/${total}`, `${Math.round((autoCnt / Math.max(1, total)) * 100)}%`)}
-          ${fsHeroMetricHTML("外部域", `${extCnt}/${total}`, dirtyCount > 0 ? `${dirtyCount} 项待保存` : `${Math.round((extCnt / Math.max(1, total)) * 100)}%`, dirtyCount > 0 ? "amber" : "")}
+          ${fsHeroMetricHTML("后台自主", `${bgCnt}/${bgCatalog.length}`, "定时任务与 trusted Agent")}
+          ${fsHeroMetricHTML("外部通道", `${extCnt}/${extCatalog.length}`, dirtyCount > 0 ? `${dirtyCount} 项待保存` : "QQ 与 sandboxed Agent", dirtyCount > 0 ? "amber" : "")}
         </div>
         <div class="diag-pol-bar-ctrl">
           <div class="diag-cov-track" aria-label="规则覆盖率">
@@ -193,11 +200,8 @@ function renderPolicyTab(state: D7State): string {
         </div>
       </div>
       <div class="fs-split is-equal is-fill diag-pol-board policy-matrix">
-        ${
-          caps.length === 0
-            ? `<div class="diag-pol-empty">${emptyPlateHTML("TOOL_POLICY", "无匹配能力项", "请调整类别或清空搜索词")}</div>`
-            : `${renderPolicyCol(leftCaps)}${rightCaps.length > 0 ? renderPolicyCol(rightCaps) : ""}`
-        }
+        ${renderScopeCard("后台自主能力", "定时任务 / trusted Agent", "bg", bgCaps, pol.draft.background, dirtyBg, dg.policyCatalog.length - bgCatalog.length)}
+        ${renderScopeCard("外部通道能力", "QQ / sandboxed Agent", "ext", extCaps, pol.draft.external, dirtyExt, dg.policyCatalog.length - extCatalog.length)}
       </div>
     </div>`;
 }
@@ -574,23 +578,23 @@ export function renderDiag(el: HTMLElement, state: D7State, ctx: ModCtx): void {
     });
     el.querySelectorAll<HTMLElement>("[data-pol]").forEach((polEl) =>
       polEl.addEventListener("click", () => {
-        const dom = polEl.dataset.pol;
+        const scope = polEl.dataset.pol;
         const id = polEl.dataset.polId;
-        if (!id || (dom !== "auto" && dom !== "ext")) return;
-        const arr = dom === "auto" ? pol.draft.autonomous : pol.draft.external;
+        if (!id || (scope !== "bg" && scope !== "ext")) return;
+        const arr = scope === "bg" ? pol.draft.background : pol.draft.external;
         const next = arr.includes(id) ? arr.filter((x) => x !== id) : [...arr, id];
-        if (dom === "auto") pol.draft.autonomous = next;
+        if (scope === "bg") pol.draft.background = next;
         else pol.draft.external = next;
         ctx.refresh();
       }),
     );
     el.querySelector("#pol-preset-default")?.addEventListener("click", () => {
-      pol.draft.autonomous = dg.policyCatalog.filter((c) => c.defaultAuto).map((c) => c.id);
-      pol.draft.external = dg.policyCatalog.filter((c) => c.defaultExt).map((c) => c.id);
+      pol.draft.background = dg.policyCatalog.filter((c) => !c.bgLocked && c.defaultBg).map((c) => c.id);
+      pol.draft.external = dg.policyCatalog.filter((c) => !c.extLocked && c.defaultExt).map((c) => c.id);
       ctx.refresh();
     });
     el.querySelector("#pol-preset-strict")?.addEventListener("click", () => {
-      pol.draft.autonomous = [];
+      pol.draft.background = [];
       pol.draft.external = [...STRICT_EXTERNAL_CAPS];
       ctx.refresh();
     });

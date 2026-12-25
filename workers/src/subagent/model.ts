@@ -1,5 +1,5 @@
 import type { AssistantMessage } from "@earendil-works/pi-ai";
-import type { ExecutionDomain } from "../auth/tool-policy";
+import type { PrincipalTrust } from "../auth/policy";
 import type { McpCapabilitySnapshot } from "../mcp/policy";
 import type { SkillRuntimeSnapshot } from "../skills";
 import type { ModelSelection } from "../settings";
@@ -235,8 +235,8 @@ export type SubagentCapabilities = {
   skillRuntime?: SkillRuntimeSnapshot;
   coding?: boolean;
 };
-export type SubagentMeta = { parent: string; id: string; task: string; createdAt: number; domain?: ExecutionDomain; identity: SubagentIdentity; model: ModelSelection; lastModelOp?: string; summary?: string; progress?: AgentDescription; activityAt?: number; capabilities?: SubagentCapabilities; status: SubagentStatus; endedAt?: number; reportCount: number; version: number; cancellation?: SubagentCancellation };
-export type SubagentStart = Pick<SubagentMeta, "parent" | "id" | "task" | "summary" | "domain" | "identity" | "model" | "capabilities">;
+export type SubagentMeta = { parent: string; id: string; task: string; createdAt: number; trust?: Exclude<PrincipalTrust, "readonly">; mode?: "direct" | "schedule" | "peer"; domain?: "owner" | "autonomous" | "external"; identity: SubagentIdentity; model: ModelSelection; lastModelOp?: string; summary?: string; progress?: AgentDescription; activityAt?: number; capabilities?: SubagentCapabilities; status: SubagentStatus; endedAt?: number; reportCount: number; version: number; cancellation?: SubagentCancellation };
+export type SubagentStart = Pick<SubagentMeta, "parent" | "id" | "task" | "summary" | "trust" | "mode" | "domain" | "identity" | "model" | "capabilities">;
 export type SubagentReport = { subagentId: string; requestId: string; text: string; identity: SubagentIdentity; outcome: "done" | "failed"; state: SubagentState };
 
 export type SubagentLiveActivity = { phase: "idle" | "model" | "tool"; toolName?: string; toolStartedAt?: number; lastEventAt: number };

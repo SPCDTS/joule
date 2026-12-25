@@ -6,8 +6,8 @@ import type { ExecutionEnv } from "@earendil-works/pi-durable/env";
 import { openDurableObjectSqliteStorage, type DurableObjectSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { Type } from "typebox";
 import { classifyToolAction, requiresProposal } from "../agency/policy";
-import { canDeliverCrossScope, canManageControlPlane, canManageSkillState, canUseMedia, canUseSkillRuntime, canUseSteps, isExternalIsolated, type PolicyPrincipal } from "../auth/policy";
-import { isCapabilityEnabled, isToolAllowedInDomain, type ToolPolicyConfig } from "../auth/tool-policy";
+import { canManageControlPlane, canManageSkillState, canReadCrossScope, canUseCapability, canUseMedia, canUseOwnerSandboxPool, canUseSkillRuntime, canUseSteps, isTrustedBackground, isTrustedDirect, shouldRedactOutbound, type TurnPrincipal } from "../auth/policy";
+import { isToolAllowedInScope, type ToolPolicyConfig } from "../auth/tool-policy";
 import { createAccessExtension } from "../auth/tools";
 import { installCodemode } from "../codemode";
 import { recall, turnInboundMessageIds } from "../context";
@@ -52,7 +52,7 @@ import { createOpsExtension } from "../tools/ops";
 import { clearThreadSteps, createStepsExtension } from "../tools/steps";
 import { createWebPageTool } from "../tools/web-page";
 import { createWorkspaceAdminExtension } from "../tools/workspace-admin";
-import { EXTERNAL_MAIL_TOOLS, externalScopeOf, isInboundMail, isInboundPeer, isWeb, isWebAdmin, parseMailMeta, targetOf, type InboundRow, type ToolProfile } from "./model";
+import { EXTERNAL_MAIL_TOOLS, externalScopeOf, isInboundMail, isWeb, isWebAdmin, parseMailMeta, targetOf, type InboundRow, type ToolProfile } from "./model";
 import type { PreparedTurnContext } from "./turn-context";
 
 const context = BACKGROUND_CONTEXT;
@@ -149,8 +149,8 @@ interface ThreadRuntimeHost {
   schedulePrewarm?(turn: PreparedTurnContext): Promise<void>;
   onWorkspaceUsed?(sandboxName: string): Promise<void>;
   onSandboxDeleted?(sandboxName: string): Promise<void>;
-  policyPrincipal(input: InboundRow | undefined): Promise<PolicyPrincipal | undefined>;
-  sessionGeneration(): Promise<number>; ownerTurnKind(input: InboundRow): Promise<TurnKind | undefined>; codingPrincipal(input: InboundRow | undefined): Promise<PolicyPrincipal | undefined>;
+  policyPrincipal(input: InboundRow | undefined): Promise<TurnPrincipal | undefined>;
+  sessionGeneration(): Promise<number>; codingPrincipal(input: InboundRow | undefined): Promise<TurnPrincipal | undefined>;
   subagentCaller(input: InboundRow | undefined, selection: SubagentCallerSelection): Promise<SubagentCaller | undefined>;
   scheduleAccess(input: InboundRow | undefined): Promise<ScheduleAccess>; mcpAuthority(input: InboundRow | undefined): Promise<McpAuthority | undefined>;
   deliver(input: InboundRow, text: string, outputId: string, options?: { target?: Target; attachments?: AssetRef[] }): Promise<{ status: string; message_id?: string; reason?: string }>;
@@ -164,7 +164,7 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
   const resources = host.env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner");
   const sandboxNameForInput = async (input: InboundRow | undefined, id?: string) => {
     const p = input ? await host.policyPrincipal(input) : undefined;
-    if (p && isExternalIsolated(p)) {
+    if (p?.trust === "sandboxed") {
       if (id) throw new Error("permission_denied");
       return "ext:" + scopeOf(targetOf(input!));
     }
@@ -175,7 +175,7 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
   };
   const mediaScopeForInput = async (input: InboundRow | undefined) => {
     const p = input ? await host.policyPrincipal(input) : undefined;
-    return p && isExternalIsolated(p) ? "ext:" + scopeOf(targetOf(input!)) : ns;
+    return p?.trust === "sandboxed" ? "ext:" + scopeOf(targetOf(input!)) : ns;
   };
   let runtimeRef: Runtime | undefined, mcp!: ThreadMcp, codemode!: ReturnType<typeof installCodemode>;
   const remindedInputs = new Set<string>(), approvedProposals = new Map<string, string>();
@@ -196,23 +196,26 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
         hooks: [hook(ToolTask, {
           beforeTool: async (call, api, c) => {
             const cur = await host.currentInput(getHarness(), api, api.conversationId, c);
-            if (cur?.kind === "event") {
-              if (!EVENT_MODEL_TOOLS.has(call.name)) return { block: "event_turn_readonly：外部事件分诊回合为只读，本轮不可调用该工具。" };
-              if (call.name === "readIM") {
-                const action = (call.arguments as { action?: unknown } | undefined)?.action;
-                if (action !== "history" && action !== "message") {
-                  return { block: "event_turn_readonly：外部事件分诊回合仅可查阅会话上下文，不可提取私有媒体。" };
-                }
-              }
-              return;
-            }
             const [principal, policy] = await Promise.all([host.policyPrincipal(cur), host.loadToolPolicy()]);
-            if (principal?.inboundMail) {
+            if (!principal) {
+              return { block: "principal_denied：当前回合身份未确证，禁止调用工具。" };
+            }
+            if (principal.trust === "readonly") {
+              if (principal.source === "event") {
+                if (!EVENT_MODEL_TOOLS.has(call.name)) return { block: "event_turn_readonly：外部事件分诊回合为只读，本轮不可调用该工具。" };
+                if (call.name === "readIM") {
+                  const action = (call.arguments as { action?: unknown } | undefined)?.action;
+                  if (action !== "history" && action !== "message") {
+                    return { block: "event_turn_readonly：外部事件分诊回合仅可查阅会话上下文，不可提取私有媒体。" };
+                  }
+                }
+                return;
+              }
               if (!EXTERNAL_MAIL_TOOLS.has(call.name)) return { block: "external_turn_denied：外部来信回合禁止调用特权工具。" };
               return;
             }
-            if (principal?.domain === "external") {
-              if (!isToolAllowedInDomain(policy, "external", call.name)) {
+            if (principal.trust === "sandboxed") {
+              if (!isToolAllowedInScope(policy, "external", call.name)) {
                 return { block: "external_turn_denied：当前外部执行域未开启该工具。" };
               }
               if (call.name === "external_action" && (call.arguments as { action?: unknown } | undefined)?.action === "mail_reply") {
@@ -220,13 +223,12 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
               }
               return;
             }
-            if (principal?.domain === "autonomous") {
-              if (!isToolAllowedInDomain(policy, "autonomous", call.name)) {
-                return { block: "autonomous_turn_denied：当前后台自主执行域未开启该工具。" };
+            if (isTrustedBackground(principal)) {
+              if (!isToolAllowedInScope(policy, "background", call.name)) {
+                return { block: "background_turn_denied：当前后台自主能力未开启该工具。" };
               }
               const tierAction = classifyToolAction(call.name);
-              const needsProp = Boolean(tierAction && requiresProposal(tierAction, true));
-              if (needsProp) {
+              if (tierAction && requiresProposal(tierAction, true)) {
                 const approved = await host.env.MIND.getByName("main").findApprovedProposal("owner", call.name, call.arguments ?? {});
                 if (approved) { approvedProposals.set(call.id, approved.id); return; }
                 const prop = await host.env.MIND.getByName("main").createProposal({
@@ -236,7 +238,16 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
                   payload: call.arguments ?? {},
                   sourceThread: "owner",
                 });
-                return { block: `action_proposal_created: 已生成待主人审批的 Tier 2 提案 ID=${prop.id}，请等待主人批准后再继续。` };
+                const shortId = prop.id.slice(0, 8);
+                return { block: `action_proposal_created: 已生成待主人审批的 Tier 2 提案 #${shortId}（ID=${prop.id}），请告知主人在 IM 回复批准 #${shortId} 或在管理台批准后再继续。` };
+              }
+              return;
+            }
+            if (isTrustedDirect(principal)) {
+              const tierAction = classifyToolAction(call.name);
+              if (tierAction && requiresProposal(tierAction, true)) {
+                const approved = await host.env.MIND.getByName("main").findApprovedProposal("owner", call.name, call.arguments ?? {});
+                if (approved) approvedProposals.set(call.id, approved.id);
               }
             }
           },
@@ -254,27 +265,27 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
       const curInput = (api: Pick<ToolExecutionApi, "snapshot" | "conversationId">, c: Context) => host.currentInput(getHarness(), api, api.conversationId, c);
       const workspaceFor = async (id: string | undefined, api: Pick<ToolExecutionApi, "snapshot" | "conversationId">, c: Context) =>
         host.env.SANDBOX.getByName(await sandboxNameForInput(await curInput(api, c), id));
-      const ownerMailTurn = async (api: ToolExecutionApi, c: Context) => {
-        const i = await curInput(api, c);
-        if (!i) return undefined;
-        if (i.kind === "event") return host.ownerTurnKind(i);
-        const p = await host.policyPrincipal(i);
-        if (!p || p.domain === "external") return undefined;
-        if (p.domain === "autonomous" && p.owner) return "message";
-        return host.ownerTurnKind(i);
+      const ownerMailTurn = async (api: ToolExecutionApi, c: Context): Promise<TurnKind | undefined> => {
+        const p = await host.policyPrincipal(await curInput(api, c));
+        if (!p) return undefined;
+        if (p.trust === "readonly") return p.source === "event" ? "event" : undefined;
+        if (p.trust === "sandboxed") return undefined;
+        return p.mode === "direct" && p.delegated ? "subagent" : "message";
       };
       const codingAllowed = async (api: Pick<ToolExecutionApi, "snapshot" | "conversationId">, c: Context) => !!await host.codingPrincipal(await curInput(api, c));
       const ownerTaskAllowed = async (api: Pick<ToolExecutionApi, "snapshot" | "conversationId">, c: Context) => {
         const input = await curInput(api, c), p = ns === "owner" && input ? await host.codingPrincipal(input) : undefined;
-        if (!p?.owner || !p.sourceInputId || p.domain !== "owner") return false;
-        const src = await host.database.get<InboundRow>("SELECT * FROM inbound WHERE message_id=?", p.sourceInputId);
-        return !!src && !src.revoked && await host.ownerTurnKind(src) === "message" && (!src.self_id || src.user_id !== src.self_id) && src.user_id === p.actor && src.reply_channel === p.replyChannel && src.session_generation === p.generation;
+        if (!p || !canUseOwnerSandboxPool(p)) return false;
+        if (!p.delegated) return true;
+        const src = await host.database.get<InboundRow>("SELECT * FROM inbound WHERE message_id=?", p.sourceInputId!);
+        const sp = src ? await host.policyPrincipal(src) : undefined;
+        return !!src && !!sp && isTrustedDirect(sp) && !sp.delegated && sp.actor === p.actor && sp.replyChannel === p.replyChannel && sp.generation === p.generation;
       };
       const ownerMgmtInput = async (api: ToolExecutionApi, c: Context) => { const i = await curInput(api, c), p = i ? await host.policyPrincipal(i) : undefined; return p && canManageControlPlane(p) ? i : undefined; };
       const ownerMayManage = async (api: ToolExecutionApi, c: Context) => !!await ownerMgmtInput(api, c);
       const ownerMindAllowed = async (api: Pick<ToolExecutionApi, "snapshot" | "conversationId">, c: Context) => {
         const p = await host.policyPrincipal(await curInput(api, c));
-        return Boolean(ns === "owner" && p && p.owner && p.domain !== "external");
+        return Boolean(ns === "owner" && p?.trust === "trusted");
       };
       const guardExternalOutbound = async (
         input: InboundRow,
@@ -422,11 +433,14 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
             () => host.env.MIND.getByName("main"),
             async (api, c) => {
               const i = await curInput(api, c), p = i ? await host.policyPrincipal(i) : undefined;
-              if (!i || i.revoked || i.kind !== "message" || p?.domain !== "external" || p.eventTriage) return undefined;
-              const mail = parseMailMeta(i);
-              if (mail) return { thread: ns, channel: "email", senderId: mail.sender, senderLabel: mail.senderLabel, mailbox: mail.mailbox, mailId: mail.mailId, subject: mail.subject };
-              if (i.self_id && i.user_id === i.self_id) return undefined;
-              if (isInboundPeer(i)) return undefined;
+              if (!i || i.revoked || i.kind !== "message" || !p || p.trust === "trusted") return undefined;
+              if (p.trust === "readonly") {
+                if (p.source !== "mail") return undefined;
+                const mail = parseMailMeta(i);
+                if (!mail) return undefined;
+                return { thread: ns, channel: "email", senderId: mail.sender, senderLabel: mail.senderLabel, mailbox: mail.mailbox, mailId: mail.mailId, subject: mail.subject };
+              }
+              if (p.channel === "peer") return undefined;
               return { thread: ns, channel: "qq", senderId: i.user_id, senderLabel: i.nickname || i.user_id };
             },
             draft => host.env.EVENTS.getByName("main").sendMail(draft),
@@ -462,11 +476,10 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
               if (items.length && (!principal || !canUseMedia(principal, "media_send", policy))) throw new Error("external_media_denied");
               const to: Target | undefined = target ? (target.startsWith("qq:group:") ? { kind: "group", groupId: target.slice(9) } : { kind: "private", userId: target.slice(11) }) : undefined;
               const cleaned = cleanOutgoing(rawText);
-              const outText = isInboundPeer(input) || principal?.actor.startsWith("peer:") || principal?.domain === "external" || (principal?.domain === "autonomous" && to && scopeOf(to) !== scopeOf(targetOf(input)))
-                ? redactInPlace(cleaned).text
-                : cleaned;
-              if (principal?.domain === "external" && !principal.eventTriage && outText.trim()) {
-                const check = await guardExternalOutbound(input, isInboundPeer(input) ? "peer" : "qq", input.user_id, input.nickname || input.user_id, outText);
+              const crossScope = Boolean(to && scopeOf(to) !== scopeOf(targetOf(input)));
+              const outText = shouldRedactOutbound(principal, crossScope) ? redactInPlace(cleaned).text : cleaned;
+              if (principal?.trust === "sandboxed" && outText.trim()) {
+                const check = await guardExternalOutbound(input, principal.channel, input.user_id, input.nickname || input.user_id, outText);
                 if (!check.allow) {
                   return {
                     isError: true,
@@ -594,14 +607,13 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
         () => host.env.MIND.getByName("main"),
         async (api, c) => {
           const i = await curInput(api, c), p = i ? await host.policyPrincipal(i) : undefined;
-          return p && p.owner && p.domain !== "external" ? { thread: ns, actor: p.actor, interactive: p.domain === "owner" && !p.delegated } : undefined;
+          return p?.trust === "trusted" ? { thread: ns, actor: p.actor, interactive: p.mode === "direct" && !p.delegated } : undefined;
         },
         async (api, c) => {
           const i = await curInput(api, c), p = i ? await host.policyPrincipal(i) : undefined;
-          if (!p) return undefined;
-          if (!isCapabilityEnabled(await host.loadToolPolicy(), p.domain, "mind_recall")) return undefined;
-          if (p.owner && p.domain !== "external") return { mode: "owner" as const };
-          if (isExternalIsolated(p)) return { mode: "external" as const, channel: "qq" as const, senderId: p.actor };
+          if (!p || !canUseCapability(p, "mind_recall", await host.loadToolPolicy())) return undefined;
+          if (p.trust === "trusted") return { mode: "owner" as const };
+          if (p.trust === "sandboxed") return { mode: "external" as const, channel: "qq" as const, senderId: p.actor };
           return undefined;
         },
         (kind, detail) => host.audit(kind, detail),
@@ -626,11 +638,10 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
         },
         allowed: async (api, c) => {
           const i = await curInput(api, c);
-          if (!i || i.revoked || isInboundMail(i) || i.kind !== "message" || i.session_generation !== await host.sessionGeneration()) return false;
+          if (!i || i.revoked || i.kind !== "message" || i.session_generation !== await host.sessionGeneration()) return false;
           const [p, policy] = await Promise.all([host.policyPrincipal(i), host.loadToolPolicy()]);
-          if (!p || p.eventTriage) return false;
-          if (!isCapabilityEnabled(policy, p.domain, "generate_image")) return false;
-          return (p.domain !== "external" && p.owner) || isExternalIsolated(p);
+          if (!p || p.trust === "readonly") return false;
+          return canUseCapability(p, "generate_image", policy);
         }, record: detail => host.audit("generate_image", detail),
       }));
       const logSandboxError = async (
@@ -750,7 +761,7 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
           const { target, ...query } = options, scope = scopeOf(targetOf(input));
           if (target && target !== scope) {
             const p = await host.policyPrincipal(input);
-            if (!p || !canDeliverCrossScope(p) || input.revoked) throw new Error("context_denied");
+            if (!p || !canReadCrossScope(p) || input.revoked) throw new Error("context_denied");
             return { output: [{ type: "text", text: await recall(host.database, target, query) }] };
           }
           const excludeMessageIds = input.kind === "message" && !isWeb(input) && !isInboundMail(input)
@@ -768,7 +779,7 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
         allowed: async (api, c) => {
           if (await codingAllowed(api, c) || await mcp.canUseCodemode(api, c) || (ns === "owner" && await ownerMayManage(api, c)) || (await host.scheduleAccess(await curInput(api, c))).kind !== "none" || await ownerMindAllowed(api, c)) return true;
           const i = await curInput(api, c), [p, policy] = await Promise.all([i ? host.policyPrincipal(i) : Promise.resolve(undefined), host.loadToolPolicy()]);
-          return Boolean(p && isExternalIsolated(p) && isCapabilityEnabled(policy, "external", "generate_image"));
+          return Boolean(p?.trust === "sandboxed" && canUseCapability(p, "generate_image", policy));
         },
       });
       let confirmedBaselineHeadId: number | undefined;

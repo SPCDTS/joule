@@ -265,13 +265,14 @@ export class MindDO extends DurableObject<Env> {
     this.setProfileRebuildFlag(false);
   }
 
-  private resolveIdByPrefix(table: "memories" | "external_inbox", rawId: string, activeFirstStatus?: string): string | undefined {
+  private resolveIdByPrefix(table: "memories" | "external_inbox" | "action_proposals", rawId: string, activeFirstStatus?: string): string | undefined {
     const cleaned = rawId.trim().replace(/^#/, "").toLowerCase();
     if (!cleaned) return undefined;
     const exact = this.sql.exec<{ id: string }>(`SELECT id FROM ${table} WHERE id=?`, cleaned).toArray()[0];
     if (exact) return exact.id;
     if (/^[0-9a-f-]{6,35}$/.test(cleaned)) {
-      const orderSql = activeFirstStatus ? `ORDER BY CASE status WHEN '${activeFirstStatus}' THEN 0 ELSE 1 END, updated_at DESC` : "ORDER BY updated_at DESC";
+      const timeCol = table === "action_proposals" ? "created_at" : "updated_at";
+      const orderSql = activeFirstStatus ? `ORDER BY CASE status WHEN '${activeFirstStatus}' THEN 0 ELSE 1 END, ${timeCol} DESC` : `ORDER BY ${timeCol} DESC`;
       const matches = this.sql.exec<{ id: string }>(`SELECT id FROM ${table} WHERE id LIKE ? ${orderSql} LIMIT 2`, `${cleaned}%`).toArray();
       if (matches.length === 1) return matches[0]!.id;
     }
@@ -1262,7 +1263,9 @@ export class MindDO extends DurableObject<Env> {
 
   async getProposal(id: string): Promise<ActionProposalRecord | undefined> {
     await this.initialize();
-    const row = this.sql.exec<ProposalRow>("SELECT * FROM action_proposals WHERE id=?", id).toArray()[0];
+    const resolvedId = this.resolveIdByPrefix("action_proposals", id);
+    if (!resolvedId) return undefined;
+    const row = this.sql.exec<ProposalRow>("SELECT * FROM action_proposals WHERE id=?", resolvedId).toArray()[0];
     return row ? toProposal(row) : undefined;
   }
 
@@ -1276,10 +1279,12 @@ export class MindDO extends DurableObject<Env> {
 
   async decideProposal(id: string, decision: "approved" | "rejected", result?: unknown, opts?: { notifyThread?: boolean }): Promise<ActionProposalRecord | undefined> {
     await this.initialize();
+    const resolvedId = this.resolveIdByPrefix("action_proposals", id, "pending");
+    if (!resolvedId) return undefined;
     const now = Date.now(), resultJson = result === undefined ? null : redactInPlace(JSON.stringify(result)).text;
     const row = this.sql.exec<ProposalRow>(
       "UPDATE action_proposals SET status=?,result_json=COALESCE(?,result_json),decided_at=? WHERE id=? AND status='pending' RETURNING *",
-      decision, resultJson, now, id,
+      decision, resultJson, now, resolvedId,
     ).toArray()[0];
     if (row) {
       notifyAdmin(this.env, this.ctx, { topics: ["alert", "health"] });
@@ -1287,7 +1292,7 @@ export class MindDO extends DurableObject<Env> {
         this.ctx.waitUntil(this.env.THREAD.getByName("owner").deliverAutonomous({
           messageId: `proposal-approved:${row.id}`,
           nickname: "提案已批准",
-          text: `[提案已批准] 主人已批准提案 ID=${row.id}（动作：${row.action}，摘要：${row.summary}，已审参数：${row.payload_json.slice(0, 1000)}）。如仍需执行该动作，请按原参数重新调用 ${row.action}。`,
+          text: `[提案已批准] 主人已批准提案 #${row.id.slice(0, 8)}（ID=${row.id}，动作：${row.action}，摘要：${row.summary}，已审参数：${row.payload_json.slice(0, 1000)}）。如仍需执行该动作，请按原参数重新调用 ${row.action}。`,
         }).catch(() => {}));
       }
     }
