@@ -2,13 +2,15 @@ import { abortAllDurableObjects, env, reset, runInDurableObject } from "cloudfla
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
-import { Harness, createRegistry } from "@earendil-works/pi-durable";
+import { Harness, ToolResultEntry, createRegistry, defineExtension, defineTool } from "@earendil-works/pi-durable";
 import { DurableObjectSqliteDatabase, openDurableObjectSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import { CallToolRequestSchema, ListToolsRequestSchema, type JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
+import { Type } from "typebox";
 import { Check } from "typebox/value";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { installCodemode } from "../src/codemode";
 import { ThreadMcp, manageMcp, type McpAuthority } from "../src/mcp";
 import { MCP_CONFIG, connectionDigest, toolNames } from "../src/mcp/config";
 import { McpConnection } from "../src/mcp/transport";
@@ -417,5 +419,76 @@ describe("MCP onboarding, Reverse WS, OAuth, CodeMode, approvals and delegation"
     expect((await callAdmin("/admin/agent-peers/claude-code", "DELETE")).status).toBe(200);
     expect((await callAdmin("/admin/agent-peers/claude-code", "DELETE")).status).toBe(404);
     expect((await callAdmin("/admin/agent-peers/ext-peer", "DELETE")).status).toBe(200);
+  });
+
+  it("strips nested image base64 and warns when codemode scripts omit image()", async () => {
+    const tinyPng = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+    await runInDurableObject(env.THREAD.getByName("codemode-image-guard-fixture"), async (_i, state) => {
+      const reg = createRegistry();
+      reg.install(defineExtension({
+        name: "test.mock-screen",
+        tools: [defineTool({
+          name: "mock_screen",
+          description: "Returns a mock MCP screenshot payload.",
+          parameters: Type.Object({}, { additionalProperties: false }),
+          structuredOutputSchema: mcpCodemodeSchema(),
+          callers: ["tools"],
+          replay: "safe",
+          execute: async () => mcpCodemodeResult({
+            output: [
+              { type: "text", text: "visible-marker" },
+              { type: "image", data: tinyPng, mimeType: "image/png" },
+            ],
+            structuredOutput: { imagePath: "r2://.tmp/cua/test.png" },
+          }),
+        })],
+      }));
+      const codemode = installCodemode(reg, { allowed: async () => true });
+      const faux = fauxProvider({ models: [{ id: "test" }], tokensPerSecond: Infinity });
+      faux.setResponses([
+        fauxAssistantMessage(fauxToolCall("codemode", { code: "return await tools.mock_screen({});" }), { stopReason: "toolUse" }),
+        fauxAssistantMessage("first-done"),
+        fauxAssistantMessage(fauxToolCall("codemode", { code: 'const r = await tools.mock_screen({}); image(r.content.find(b => b.type === "image")); return r;' }), { stopReason: "toolUse" }),
+        fauxAssistantMessage("second-done"),
+      ]);
+      const mods = createModels();
+      mods.setProvider(faux.provider);
+      const harness = await Harness.open(await openDurableObjectSqliteStorage(state.storage, { prefix: "ig_" }), { models: mods, registry: reg }, BACKGROUND_CONTEXT);
+      try {
+        const root = await harness.root(BACKGROUND_CONTEXT, { agent: { model: { provider: faux.provider.id, modelId: "test" } } });
+        harness.resume();
+        await (await root.submit({ type: "input", content: "first" }, BACKGROUND_CONTEXT)).wait(BACKGROUND_CONTEXT);
+        await (await root.submit({ type: "input", content: "second" }, BACKGROUND_CONTEXT)).wait(BACKGROUND_CONTEXT);
+
+        const page = await root.entries({ order: "ascending" }, 50, undefined, BACKGROUND_CONTEXT);
+        const toolResults = page.items.flatMap((entry) => {
+          if (!ToolResultEntry.is(entry)) return [];
+          const msg = entry.model?.[0];
+          return msg?.role === "toolResult" ? [msg] : [];
+        });
+        expect(toolResults).toHaveLength(2);
+
+        const firstContent = toolResults[0]!.content;
+        const firstText = firstContent.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n");
+        expect(firstText).toContain("visible-marker");
+        expect(firstText).toContain("r2://.tmp/cua/test.png");
+        expect(firstText).toContain("image base64 omitted");
+        expect(firstText).toContain("Note: nested tool (mock_screen) returned 1 image");
+        expect(firstText).not.toContain(tinyPng);
+        expect(firstContent.some((part) => part.type === "image")).toBe(false);
+
+        const secondContent = toolResults[1]!.content;
+        const secondText = secondContent.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n");
+        expect(secondText).toContain("visible-marker");
+        expect(secondText).toContain("r2://.tmp/cua/test.png");
+        expect(secondText).toContain("image base64 omitted");
+        expect(secondText).not.toContain(tinyPng);
+        expect(secondText).not.toContain("Note: nested tool");
+        expect(secondContent.some((part) => part.type === "image")).toBe(true);
+      } finally {
+        await harness.close(BACKGROUND_CONTEXT);
+        await codemode.close();
+      }
+    });
   });
 });
