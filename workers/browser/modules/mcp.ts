@@ -468,7 +468,7 @@ function renderCloudflareCanvas(m: D7State["mcp"]): string {
             <div class="m-row-right">
               ${
                 isPending
-                  ? `<button type="button" class="px-btn sm accent" data-cf-act="approve:${escapeHtml(c.id)}">批准</button><button type="button" class="px-btn sm danger" data-cf-act="reject:${escapeHtml(c.id)}">拒绝</button>`
+                  ? `<button type="button" class="px-btn sm accent" data-cf-act="approve" data-cf-id="${escapeHtml(c.id)}">批准</button><button type="button" class="px-btn sm danger" data-cf-act="reject" data-cf-id="${escapeHtml(c.id)}">拒绝</button>`
                   : `<span class="px-badge ${c.status === "rejected" ? "err" : "ok"}">${escapeHtml(c.status)}</span>`
               }
             </div>
@@ -502,8 +502,8 @@ function renderCloudflareCanvas(m: D7State["mcp"]): string {
           ${
             isPending
               ? `<div class="mcp-cf-actions">
-                  <button type="button" class="px-btn danger" data-cf-act="reject:${escapeHtml(activeChg.id)}">拒绝变更</button>
-                  <button type="button" class="px-btn accent" data-cf-act="approve:${escapeHtml(activeChg.id)}">批准执行</button>
+                  <button type="button" class="px-btn danger" data-cf-act="reject" data-cf-id="${escapeHtml(activeChg.id)}">拒绝变更</button>
+                  <button type="button" class="px-btn accent" data-cf-act="approve" data-cf-id="${escapeHtml(activeChg.id)}">批准执行</button>
                 </div>`
               : ""
           }`;
@@ -1003,7 +1003,8 @@ export function renderMcp(el: HTMLElement, state: D7State, ctx: ModCtx): void {
     );
     el.querySelectorAll<HTMLElement>("[data-cf-act]").forEach((ctrl) =>
       ctrl.addEventListener("click", () => {
-        const [dec, id] = ctrl.dataset.cfAct!.split(":");
+        const dec = ctrl.dataset.cfAct;
+        const id = ctrl.dataset.cfId;
         if (id && (dec === "approve" || dec === "reject")) void ctx.sync.cloudflareDecision(id, dec);
       }),
     );

@@ -123,8 +123,8 @@ function renderProposalSpotlight(prop: ProposalItemView | null, filterDesc: stri
       ${
         prop.status === "pending"
           ? `<div class="prop-action-bar">
-              <button type="button" class="px-btn lg danger" data-p-act="reject:${escapeHtml(prop.id)}">拒绝</button>
-              <button type="button" class="px-btn lg accent" data-p-act="approve:${escapeHtml(prop.id)}">批准执行</button>
+              <button type="button" class="px-btn lg danger" data-p-act="reject" data-p-id="${escapeHtml(prop.id)}">拒绝</button>
+              <button type="button" class="px-btn lg accent" data-p-act="approve" data-p-id="${escapeHtml(prop.id)}">批准执行</button>
             </div>`
           : `<div class="prop-decided-note">
               <span class="px-badge ${st.badgeCls}">已裁决 · ${escapeHtml(st.label)}</span>
@@ -178,8 +178,8 @@ function renderInboxReader(entry: ExternalInboxView | null): string {
       ${
         entry.status === "unread"
           ? `<div class="prop-action-bar">
-              <button type="button" class="px-btn lg" data-ex-act="dismiss:${escapeHtml(entry.id)}">忽略</button>
-              <button type="button" class="px-btn lg accent" data-ex-act="ack:${escapeHtml(entry.id)}">标为已读</button>
+              <button type="button" class="px-btn lg" data-ex-act="dismiss" data-ex-id="${escapeHtml(entry.id)}">忽略</button>
+              <button type="button" class="px-btn lg accent" data-ex-act="ack" data-ex-id="${escapeHtml(entry.id)}">标为已读</button>
             </div>`
           : `<div class="prop-decided-note">
               <span class="px-badge ${st.badgeCls}">已处理 · ${escapeHtml(st.label)}</span>
@@ -360,7 +360,8 @@ export function renderProposal(el: HTMLElement, state: D7State, ctx: ModCtx): vo
   );
   el.querySelectorAll<HTMLElement>("[data-p-act]").forEach((actEl) =>
     actEl.addEventListener("click", (ev) => {
-      const [dec, id] = actEl.dataset.pAct!.split(":");
+      const dec = actEl.dataset.pAct;
+      const id = actEl.dataset.pId;
       if (dec === "approve") ctx.burst(ev.currentTarget as Element);
       if (id && (dec === "approve" || dec === "reject")) void ctx.sync.decideProposal(id, dec);
     }),
@@ -387,7 +388,8 @@ export function renderProposal(el: HTMLElement, state: D7State, ctx: ModCtx): vo
   );
   el.querySelectorAll<HTMLElement>("[data-ex-act]").forEach((actEl) =>
     actEl.addEventListener("click", () => {
-      const [dec, id] = actEl.dataset.exAct!.split(":");
+      const dec = actEl.dataset.exAct;
+      const id = actEl.dataset.exId;
       if (id && (dec === "ack" || dec === "dismiss")) void ctx.sync.decideInbox(id, dec);
     }),
   );
