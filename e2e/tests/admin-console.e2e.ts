@@ -1297,15 +1297,17 @@ test('降级态下故障主题色与就绪健康态指示色解耦', { session: 
     const alertStatuses = new Map([[colonAlertId, 'unacked'], [plainAlertId, 'unacked']]);
     const alertCalls: Array<{ id: string; decision: string }> = [];
     let alertFixture = false;
-    await browser.route('**/admin/health', async route => {
-      const res = await route.fetch(), raw: unknown = await res.json();
-      const base = isRecord(raw) ? raw : {}, comps = isRecord(base.components) ? base.components : {};
-      await route.fulfill({ status: 200, json: { ...base, overall: 'degraded', commit, components: { ...comps, worker: 'ready', bridge: 'degraded', model: 'ready', requests: 'ready', r2: 'ready', events: 'ready', schedule: 'ready', sandbox: 'ready', mcp: 'degraded' } } });
-    });
-    await browser.route('**/admin/overview', async route => {
-      const res = await route.fetch(), raw: unknown = await res.json();
-      await route.fulfill({ status: 200, json: { ...(isRecord(raw) ? raw : {}), commit, bridge: { connected: false, selfId: '10001', ignored: 0 } } });
-    });
+    const baseHealth = await admin<Record<string, unknown>>('/admin/health');
+    const baseOverview = await admin<Record<string, unknown>>('/admin/overview');
+    const baseComponents = isRecord(baseHealth.components) ? baseHealth.components : {};
+    await browser.route('**/admin/health', async route => route.fulfill({
+      status: 200,
+      json: { ...baseHealth, overall: 'degraded', commit, components: { ...baseComponents, worker: 'ready', bridge: 'degraded', model: 'ready', requests: 'ready', r2: 'ready', events: 'ready', schedule: 'ready', sandbox: 'ready', mcp: 'degraded' } },
+    }));
+    await browser.route('**/admin/overview', async route => route.fulfill({
+      status: 200,
+      json: { ...baseOverview, commit, bridge: { connected: false, selfId: '10001', ignored: 0 } },
+    }));
     await browser.route(/\/admin\/alerts(?:\/|\?|$)/, async route => {
       const url = new URL(route.request.url);
       if (route.request.method === 'POST') {
