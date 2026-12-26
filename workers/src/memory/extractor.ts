@@ -125,7 +125,7 @@ export async function completeWithin(complete: ExtractComplete, prompt: string, 
   finally { clearTimeout(timer); }
 }
 export const DIRECT_COMPLETE_PLAIN_MAX_TOKENS = 4096;
-export const DIRECT_COMPLETE_REASONING_MAX_TOKENS = 32_768;
+export const DIRECT_COMPLETE_REASONING_MAX_TOKENS = 49_152;
 export function directComplete(
   models: Models,
   provider: string,

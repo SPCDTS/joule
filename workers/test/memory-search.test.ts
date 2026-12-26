@@ -290,10 +290,27 @@ describe("semantic consolidation candidate clustering and strict action validati
     const cSign = plan.clusters.find(c => c.items.some(m => m.id === "m-pos"))!;
     expect(cManual && cLoc && cSign).toBeTruthy();
 
-    // Invalid JSON or extra properties fail TypeBox parsing
     expect(parseSemanticReply("not json")).toBeUndefined();
     expect(parseSemanticReply(JSON.stringify({ actions: [{ clusterId: cManual.clusterId, op: "delete", keepId: "m-manual", dropIds: ["m-ext-dup"] }] }))).toBeUndefined();
     expect(parseSemanticReply(JSON.stringify({ actions: [], extra: 1 }))).toBeUndefined();
+    expect(parseSemanticReply(JSON.stringify({ actions: [{ clusterId: cLoc.clusterId, op: "supersede", keepId: "m-ext-new", dropIds: ["m-ext-old"], mergedText: "非空意外文本" }] }))).toBeUndefined();
+    expect(parseSemanticReply(JSON.stringify({ actions: [{ clusterId: cManual.clusterId, op: "duplicate", keepId: "m-manual", dropIds: ["m-ext-dup"], mergedText: " " }] }))).toBeUndefined();
+    expect(parseSemanticReply(JSON.stringify({ actions: [{ clusterId: cLoc.clusterId, op: "merge", keepId: "m-ext-new", dropIds: ["m-ext-old"], mergedText: "" }] }))).toBeUndefined();
+    expect(parseSemanticReply(JSON.stringify({ actions: [{ clusterId: cLoc.clusterId, op: "merge", keepId: "m-ext-new", dropIds: ["m-ext-old"], mergedText: null }] }))).toBeUndefined();
+    expect(parseSemanticReply(JSON.stringify({ actions: [{ clusterId: cSign.clusterId, op: "coexist", dropIds: ["m-pos"] }] }))).toBeUndefined();
+    expect(parseSemanticReply(JSON.stringify({
+      actions: [
+        { clusterId: cLoc.clusterId, op: "supersede", keepId: "m-ext-new", dropIds: ["m-ext-old"], mergedText: "", reason: null },
+        { clusterId: cManual.clusterId, op: "duplicate", keepId: "m-manual", dropIds: ["m-ext-dup"], mergedText: null, reason: "" },
+        { clusterId: cSign.clusterId, op: "coexist", keepId: null, dropIds: [], mergedText: "", reason: null },
+      ],
+    }))).toEqual({
+      actions: [
+        { clusterId: cLoc.clusterId, op: "supersede", keepId: "m-ext-new", dropIds: ["m-ext-old"] },
+        { clusterId: cManual.clusterId, op: "duplicate", keepId: "m-manual", dropIds: ["m-ext-dup"] },
+        { clusterId: cSign.clusterId, op: "coexist" },
+      ],
+    });
 
     // Server validation enforces explicit protection, timestamp ordering, cluster membership, and coexist
     const reply = parseSemanticReply([
@@ -613,14 +630,17 @@ describe("non-keyword standing projection, speaker-switch turn diffing, and outb
       vi.useRealTimers();
     }
   });
+});
 
-  it("allocates reasoning-safe maxTokens in directComplete without lowering thinking effort", async () => {
+describe("directComplete token budgets and reasoning effort defaults", () => {
+  it("allocates reasoning-safe maxTokens, honors overrides and zero-cap models, and preserves thinking effort", async () => {
     expect(SEMANTIC_MODEL_TIMEOUT_MS).toBe(120_000);
     const seen: Array<{ maxTokens?: number; reasoning?: string }> = [];
     let nextStopReason: "stop" | "length" = "stop";
     const catalog: Record<string, { id: string; provider: string; reasoning: boolean; maxTokens: number }> = {
       "deepseek/deepseek-flash": { id: "deepseek-flash", provider: "deepseek", reasoning: true, maxTokens: 384_000 },
       "test/small-thinker": { id: "small-thinker", provider: "test", reasoning: true, maxTokens: 16_384 },
+      "test/unbounded-thinker": { id: "unbounded-thinker", provider: "test", reasoning: true, maxTokens: 0 },
       "test/plain": { id: "plain", provider: "test", reasoning: false, maxTokens: 65_536 },
     };
     const fakeModels = {
@@ -638,6 +658,7 @@ describe("non-keyword standing projection, speaker-switch turn diffing, and outb
     } as unknown as Models;
 
     const signal = new AbortController().signal;
+    expect(DIRECT_COMPLETE_REASONING_MAX_TOKENS).toBe(49_152);
     const r1 = await directComplete(fakeModels, "deepseek", "deepseek-flash")("consolidate", signal);
     expect(r1.text).toBe('{"actions":[]}');
     expect(seen[0]).toEqual({ maxTokens: DIRECT_COMPLETE_REASONING_MAX_TOKENS, reasoning: "low" });
@@ -645,11 +666,17 @@ describe("non-keyword standing projection, speaker-switch turn diffing, and outb
     await directComplete(fakeModels, "deepseek", "deepseek-flash", "high")("consolidate-high", signal);
     expect(seen[1]).toEqual({ maxTokens: DIRECT_COMPLETE_REASONING_MAX_TOKENS, reasoning: "high" });
 
+    await directComplete(fakeModels, "deepseek", "deepseek-flash", "low", { maxTokens: DIRECT_COMPLETE_PLAIN_MAX_TOKENS })("fast-hook", signal);
+    expect(seen[2]).toEqual({ maxTokens: DIRECT_COMPLETE_PLAIN_MAX_TOKENS, reasoning: "low" });
+
     await directComplete(fakeModels, "test", "small-thinker", "medium")("clamped", signal);
-    expect(seen[2]).toEqual({ maxTokens: 16_384, reasoning: "medium" });
+    expect(seen[3]).toEqual({ maxTokens: 16_384, reasoning: "medium" });
+
+    await directComplete(fakeModels, "test", "unbounded-thinker", "high")("unbounded", signal);
+    expect(seen[4]).toEqual({ maxTokens: DIRECT_COMPLETE_REASONING_MAX_TOKENS, reasoning: "high" });
 
     await directComplete(fakeModels, "test", "plain")("plain", signal);
-    expect(seen[3]).toEqual({ maxTokens: DIRECT_COMPLETE_PLAIN_MAX_TOKENS, reasoning: undefined });
+    expect(seen[5]).toEqual({ maxTokens: DIRECT_COMPLETE_PLAIN_MAX_TOKENS, reasoning: undefined });
 
     nextStopReason = "length";
     await expect(directComplete(fakeModels, "deepseek", "deepseek-flash")("truncated", signal)).rejects.toThrow("memory_model_failed");

@@ -1,4 +1,5 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import type { ThinkingLevel } from "@earendil-works/pi-ai";
 import type { MutableModels } from "@earendil-works/pi-ai/models";
 import { InboxDoc, LiveDoc, type Conversation, type Harness, type Submission } from "@earendil-works/pi-durable";
 import { DurableObjectSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
@@ -1111,7 +1112,7 @@ export class ThreadDO extends DurableObject<Env> {
   }
   async consolidateMind() {
     await this.initialize();
-    return runConsolidate({ db: this.database, kv: this.ctx.storage, mind: this.env.MIND.getByName("main"), complete: this.complete, now: Date.now() }, { force: true });
+    return runConsolidate({ db: this.database, kv: this.ctx.storage, mind: this.env.MIND.getByName("main"), complete: this.consolidateComplete, now: Date.now() }, { force: true });
   }
   async maintain(job: MaintenanceJob): Promise<MaintenanceReport> {
     await this.initialize();
@@ -1128,7 +1129,8 @@ export class ThreadDO extends DurableObject<Env> {
     await this.deliveryHost.syncDeliveries(); if (job.kind === "retention") await this.collectAssets();
     const config = threadOpsSettings((await this.env.REGISTRY.getByName("main").opsSettings()).value, await this.namespace());
     if (job.kind === "consolidate" && !config.consolidate) return { kind: "consolidate", status: "skipped" };
-    return runMaintenanceJob(job.kind, { db: this.database, kv: this.ctx.storage, mind: this.env.MIND.getByName("main"), complete: this.complete, config, now: job.now });
+    const complete = job.kind === "consolidate" ? this.consolidateComplete : this.complete;
+    return runMaintenanceJob(job.kind, { db: this.database, kv: this.ctx.storage, mind: this.env.MIND.getByName("main"), complete, config, now: job.now });
   }
   private async sessionGeneration() { return (await this.database.get<{ generation: number }>("SELECT generation FROM session_state WHERE id=1"))?.generation ?? 0; }
   private async recoverSessionReset(root: Conversation): Promise<void> {
@@ -1216,10 +1218,20 @@ export class ThreadDO extends DurableObject<Env> {
   }
   refreshMcp(...args: Parameters<McpAdmin["refreshMcp"]>) { return this.mcpAdmin.refreshMcp(...args); }
   recordMcpChange(...args: Parameters<McpAdmin["recordMcpChange"]>) { return this.mcpAdmin.recordMcpChange(...args); }
-  private readonly complete: ExtractComplete = async (prompt, signal) => {
-    const s = await this.loadSettings(), envModel = this.env.MEMORY_EXTRACT_MODEL?.trim(), sel = envModel ? { provider: s.model.provider, id: envModel } : s.backgroundModel ?? s.subagentModel ?? s.model;
-    signal.throwIfAborted(); return directComplete(captureModels(this.models(), this.env, this.ctx, { thread: await this.namespace(), actor: "thread", purpose: "background" }), sel.provider, sel.id, sel.reasoningEffort)(prompt, signal);
-  };
+  private completeWith(defaultEffort: ThinkingLevel): ExtractComplete {
+    return async (prompt, signal) => {
+      const s = await this.loadSettings(), envModel = this.env.MEMORY_EXTRACT_MODEL?.trim(), sel = envModel ? { provider: s.model.provider, id: envModel } : s.backgroundModel ?? s.subagentModel ?? s.model;
+      signal.throwIfAborted();
+      return directComplete(
+        captureModels(this.models(), this.env, this.ctx, { thread: await this.namespace(), actor: "thread", purpose: "background" }),
+        sel.provider,
+        sel.id,
+        sel.reasoningEffort ?? defaultEffort,
+      )(prompt, signal);
+    };
+  }
+  private readonly complete: ExtractComplete = this.completeWith("low");
+  private readonly consolidateComplete: ExtractComplete = this.completeWith("high");
   private async loadToolPolicy(fresh = false): Promise<ToolPolicyConfig> {
     let cache = this.toolPolicyCache;
     if (fresh || !cache || Date.now() - cache.at >= TOOL_POLICY_TTL_MS) {
