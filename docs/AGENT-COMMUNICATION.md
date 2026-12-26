@@ -2,18 +2,18 @@
 
 ## 1. 当前架构（单主人线程内委派）
 
-随着 Joule 迁移为单主人个人智能体，跨主线程的 `agent_send` 工具与 `AGENT_COMMUNICATION_EDGES` 配置已被移除：
+随着 Joule 迁移为单主人 Personal Agent，跨主线程的 `agent_send` 工具与 `AGENT_COMMUNICATION_EDGES` 配置已被移除：
 
 - **父子任务通信（`SubagentDO`）**：`trusted` 会话（主人直连、定时任务、可信 Peer）及已启用 `subagent` 策略的白名单 QQ 与 `sandboxed` Peer 外部回合均可通过既有 `subagent` 接口推进子任务（`spawn`、`message` / `steer`、`cancel`、`list`；`set_model` 仅限主人直连交互），外部子任务强制隔离在 `ext:<scope>` 工作区且无 MCP、技能状态、可信 `McpAuthority` 与 `owner_private` 记忆。
-- **外部信息转交（`MindDO`）**：`sandboxed` / `readonly` 外部回合仅可按域策略运行隔离能力，不能读写主人记忆图谱、个人设备或跨会话目标；需记录外部观察或提醒主人时，使用 `external_action(action="note")`（写入 `external_unverified` 记忆）与 `external_action(action="relay")`（写入 `external_inbox`，并通过 `deliverAutonomous` 唤醒 `owner` 经统一 `sendIM` 通道通知主人；成功送达后自动标为已读，未送达或失败时保留未读）。
+- **外部信息转交（`MindDO`）**：外部回合不能读写主人记忆图谱、个人设备或跨会话目标；`readonly` 外部来信与事件回合遵循固定最小白名单（不走动态 `toolPolicy` 开关）。`external_action` 仅向 `sandboxed` QQ（支持 `note` / `relay`）与 `readonly` 邮件（支持 `note` / `relay` / `mail_reply`）开放，不含 `sandboxed` Peer 与 `readonly` 事件回合：`external_action(action="note")` 写入 `external_unverified` 记忆，`external_action(action="relay")` 与 `mail_reply` 写入 `external_inbox`，并通过 `deliverAutonomous` 唤醒 `owner` 经统一 `sendIM` 通道通知主人；成功送达后自动标为已读，未送达或失败时保留未读。
 - **后台自主回合（`trust: "trusted", mode: "schedule"`）**：定时任务与提案审批恢复直接在 `owner` 会话的 `background` 策略范围执行；启用 `toolPolicy.background` 的 `mcp_tools` 时，主人定时回合及其派出的子任务可直接执行已授权的 MCP 与设备工具；Tier 2 邮件外发仍由 `beforeTool` 拦截并生成带 `#8位短ID` 的 `ActionProposal` 交主人审批（支持直接在 IM 或管理台批准）。
 
 ## 2. 子任务附件与凭据安全
 
 子任务汇报或父子传递 `files` 时沿用严格的凭据拦截与有界交付机制：
 
-- 宿主验证来源、当前代次（`generation`）与文件边界（`/scratch/...`、`/out/...` 或 `r2://...`），单次最多 5 个文件、总计不超过 10 MiB。
-- 登录凭据禁止转发：所有输出、报告及附件在完整正文上校验已知凭据文件名与模式，命中后原地脱敏；已撤销或已重置代次的旧任务不再接受跨代重放。
+- 宿主验证来源、当前代次（`generation`）与文件边界（`/scratch/...`、`/workspace/...`、`/out/...` 或 `r2://...`），单次最多 5 个文件、总计不超过 10 MiB。
+- 登录凭据禁止转发：子任务最终报告正文在完整文本上校验凭据模式并原地脱敏（`redactReport`）；`agent_send` 正文与所有转发附件的路径和正文均校验已知凭据文件名与模式，命中即抛出 `agent_credentials_forbidden` 阻断发送。已撤销或已重置代次的旧任务不再接受跨代重放。
 - 线程内子任务里程碑同步：自有子任务达到关键里程碑、遇明显卡点或需向父会话传递文件时，可通过限定父子通道的 `agent_send` 向父会话发送简短阶段进展并刷新宿主看门狗计时（不开放跨主线程通信，也不直接发 QQ）。
 
 ## 3. 外部 Agent 双向 MCP 接入

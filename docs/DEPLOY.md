@@ -45,7 +45,7 @@ npm run check
 
 - 管理台登录使用 `ADMIN_TOKEN`，加密保存 OAuth 凭据使用 `OAUTH_STORE_KEY`。
 - 接入 QQ 时配置 `NAPCAT_TOKEN` 和 `QQ_OWNER`。两项都留空且无连接时，管理台显示「IM 未配置」，QQ 通道不影响整体健康状态。
-- 模型：DeepSeek 使用 `DEEPSEEK_API_KEY`，Gemini 使用 `GEMINI_API_KEY`；ChatGPT 订阅在管理台用一次性本机助手完成 Codex 原生授权。流程与诊断见 [模型与登录](../workers/README.md#模型与-chatgpt-登录)。
+- 模型：DeepSeek 使用 `DEEPSEEK_API_KEY`（`workers/scripts/put-secrets.sh` 从 `.env` 读取 `DEEPSEEK_APIKEY` 上传），Gemini 使用 `GEMINI_API_KEY`；ChatGPT 订阅在管理台用一次性本机助手完成 Codex 原生授权。流程与诊断见 [模型与登录](../workers/README.md#模型与-chatgpt-登录)。
 - Gmail：按需提供 `GMAIL_CLIENT_ID`、`GMAIL_CLIENT_SECRET`、`GMAIL_REFRESH_TOKEN`，推送来源配置在 Wrangler vars。
 - LayerFS 持久化工作区（可选）：如需启用 `storage="layerfs"` 工作区，需先部署绑定相同 R2 桶的 `layerfs-store-worker` 并在 `deployments/<档案>.json` 的 `services` 中绑定 `LAYERFS_STORE`，同时配置相同口令 `LAYERFS_STORE_TOKEN`（与 `layerfs-store-worker` 的 `LAYERFS_AUTH_TOKEN` 一致）及 `LAYERFS_SIGNING_KEY`；单工作区存储上限默认 1 GiB，可通过 `LAYERFS_MAX_BYTES` 调整。版本配套与旧对象升级边界见 [LayerFS 存储服务与升级条件](#layerfs-存储服务与升级条件)。
 - 工作区生命周期与实验对照开关（可选）：可在 `deployments/<档案>.json` 的 `vars` 中配置 `SANDBOX_KEEPALIVE_ENABLED`（设为 `"true"` 或 `"1"` 开启活动延长保温）、`SANDBOX_PREWARM_ENABLED`（设为 `"true"` 或 `"1"` 开启模型推理期定向预启动）、`SANDBOX_INLINE_COMMIT`（设为 `"0"` 或 `"false"` 时切回 `exec` 与独立 `layerfsCommit` 双调用，默认开启单次内联提交）及 `SANDBOX_SCRATCH_INSTANCE`（`lite` 默认，设为 `"basic"` 时 `scratch` 容器于下一次冷启动使用 `basic` 规格以便同规格对照）；以上配置均可通过管理台「诊断 → 配额」动态覆盖，策略口径见 [云端功能与契约](CLOUD-PARITY.md#32-沙箱工作区与持久文件)。
@@ -64,7 +64,7 @@ NapCat 独立运行，在其反向 WebSocket 客户端中配置 `wss://<Worker �
 - **旧存储对象升级边界**：由 `v2.0.0-cf.1`（提交 `dad89e87`）初始化的存储对象在 `"commit"` 表中使用 `author` 列，历史 `change_log` 与 R2 快照中也保存 `"author"` 字段，新版（例如 `SPCDTS/layerfs` 提交 `b948a70e`）则使用 `caller` 列，且两版均声明 `schema_version = 1`。`SPCDTS/layerfs` 不支持对旧存储对象执行原地升级。禁止用新版客户端或未带旧表结构的 `layerfs-store-worker` 直接接入由 `v2.0.0-cf.1` 初始化的旧 `LayerfsStoreDO` 实例。
 - **存量工作区迁移步骤**：从 `v2.0.0-cf.1` 升级至新版客户端与 `layerfs-store-worker` 时，应先一次性导出文件，再切换全新存储实例并重建工作区：
   1. **导出需要保留的文件**：在旧版本环境中，将 `/workspace` 内需要保留的文件通过 `write` 或 `file_copy` 写入 `r2://home/...` 持久存储，或从管理台「沙箱」下载到本地。
-  2. **回收隔离沙箱并重置既有 LayerFS 存储**：先删除非默认临时或隔离 LayerFS 沙箱（在管理台「沙箱」删除隔离池或调用 `sandbox_delete`，`SandboxDO.purge()` 会清理旧 R2 前缀并轮转 `store_epoch`）。对于默认工作区或需要保留工作区 ID 与 `r2://` 持久文件的既有 `layerfs` 沙箱，确认没有运行中子任务或未回收分支与快照后，在管理台「沙箱」点击「重置 LayerFS 存储」并确认（对应 `POST /admin/threads/:thread/workspace/reset-layerfs`）。该操作会卸载并销毁容器、清空旧 `storeKey` 下的 LayerFS 对象与提交历史、保留 `r2://` 持久文件与 `/scratch` 备份，并将 `store_epoch` 加 1 以切换到全新的 `storeKey` 与独立 `LayerfsStoreDO` 实例。如需彻底更换外部存储服务实例，也可同步修改 `deployments/<档案>.json` 中绑定的 `layerfs-store` Worker 服务名或使用独立前缀。
+  2. **回收隔离沙箱并重置既有 LayerFS 存储**：先删除非默认临时或隔离 LayerFS 沙箱（在管理台「沙箱」删除隔离池或调用 `sandbox_delete`，`SandboxDO.purge()` 会清理旧 R2 前缀并轮转 `store_epoch`）。对于默认工作区或需要保留工作区 ID 与 `r2://` 持久文件的既有 `layerfs` 沙箱，确认没有运行中子任务或未回收分支与快照后，在管理台「沙箱」点击「重置 LayerFS 存储」并确认（对应 `POST /admin/threads/:thread/workspace/reset-layerfs`）。该操作会卸载并销毁容器、清空旧 `storeKey` 下的 LayerFS 对象与提交历史、保留 `r2://` 持久文件与 `/scratch` 备份，并将 `store_epoch` 加 1 以切换到全新的 `storeKey` 与独立 `LayerfsStoreDO` 实例。如需彻底更换外部存储服务实例，也可同步修改 `deployments/<档案>.json` 中绑定的 `layerfs-store-worker` Worker 服务名或使用独立前缀。
   3. **升级服务端与沙箱镜像**：部署新版 `layerfs-store-worker` 与配套版本的 LayerFS 沙箱容器镜像。
   4. **初始化新存储实例并导入文件**：升级完成后首次读写 `/workspace` 时会在新 `storeKey` 上按新版 `caller` 表结构初始化全新 `LayerfsStoreDO` 实例。随后通过 `file_copy` 或管理台「沙箱」上传将此前导出的文件写回 `/workspace`。
 - **新建工作区与回滚边界**：在空 R2 前缀和尚未初始化的 `LayerfsStoreDO` 存储对象上，可直接配套部署新版客户端镜像与同提交 `layerfs-store-worker`。一旦新版客户端开始写入新 `storeKey`，不可再将 `layerfs-store-worker` 或客户端降级回 `v2.0.0-cf.1` 继续读写同一存储对象。需要保留独立验证或回退路径时，应创建新的隔离工作区或绑定独立的测试存储服务与测试 R2 桶。
@@ -84,18 +84,19 @@ NapCat 独立运行，在其反向 WebSocket 客户端中配置 `wss://<Worker �
 
 管理台状态与记忆配置直接读取各权威 DO，用量趋势与请求明细从 `RequestsDO` 读取；详见 [架构与运行设计](ARCHITECTURE.md#42-职责分离与遥测写入)。
 
-公开 `/healthz` 只返回 `{ "ok": true }`，不读取 DO，也不代表 QQ 或模型可用。携带 `Authorization: Bearer <ADMIN_TOKEN>` 读取 `/admin/health`，核对提交号、`overall` 和 `components` 中独立的 Worker / Bridge / 模型状态；详情查询成功返回 HTTP 200，依赖异常由各组件状态表达。登录 `/admin/` 检查请求统计、会话、MCP 与工作区，左侧栏底部状态区分别显示 Worker、QQ 和模型状态。部署成功不能代替模型实际可用性验证。真实 QQ 发送、邮件发送与 Workshop 制作动作需要相应授权；常规自动测试使用模拟服务。
+公开 `/healthz` 只返回 `{ "ok": true }`，不读取 DO，也不代表 QQ 或模型可用。携带 `Authorization: Bearer <ADMIN_TOKEN>` 读取 `/admin/health`，核对提交号、`overall` 和 `components` 中独立的 Worker / Bridge / 模型状态；详情查询成功返回 HTTP 200，依赖异常由各组件状态表达。登录 `/admin/` 检查请求统计、会话、MCP 与工作区，点击顶部状态胶囊打开「诊断」核对 Worker、QQ 和模型状态。部署成功不能代替模型实际可用性验证。真实 QQ 发送、邮件发送与 Workshop 制作动作需要相应授权；常规自动测试使用模拟服务。
 
 ## ChatGPT 刷新故障排查
 
 管理台的登录状态来自账号凭据元数据，不会为了读取状态发起 OAuth 请求：
 
 - “凭据有效”：access token 距到期超过 5 分钟，且没有未恢复的刷新故障。
+- “目录待恢复”：账号已通过授权验证并保存，但拉取模型目录暂时失败（保留旧活动账号，切换选中即可重试目录）。
 - “到期待刷新”：已进入 pi-ai 的 5 分钟刷新窗口，下次模型请求会尝试刷新；这不等同于授权失效。
 - “刷新失败”：最近一次刷新失败，但尚无需要重新授权的明确证据。
-- “需要重新授权”：上游返回 `invalid_grant`、`invalid_client`、`unauthorized_client`、`refresh_token_reused`、`refresh_token_expired` 或 `refresh_token_invalidated` 等明确拒绝凭据的 OAuth 错误码（其余如缺少订阅权限归为“刷新失败”）。
+- “需重授权”：上游返回 `invalid_grant`、`invalid_client`、`unauthorized_client`、`refresh_token_reused`、`refresh_token_expired` 或 `refresh_token_invalidated` 等明确拒绝凭据的 OAuth 错误码（其余如缺少订阅权限归为“刷新失败”）。
 
-点击“刷新模型列表”可以验证现有凭据及刷新路径，不会发起模型生成或 QQ 发送。失败后页面更新账号状态，并显示 HTTP 状态、已知 OAuth 错误码、响应类型、请求 ID 和 Cloudflare Ray；凭据保留，以便临时故障后重试。重新授权或刷新成功会清除旧故障。只读取“刷新状态”不会尝试续期。
+点击「刷新」可以验证现有凭据及刷新路径，不会发起模型生成或 QQ 发送。失败时弹出错误码与 HTTP 状态提示，完整脱敏诊断字段（HTTP 状态、已知 OAuth 错误码、响应类型、请求 ID 和 Cloudflare Ray）保存在接口响应 `diagnostic`、`RegistryDO` 账号元数据与 `model_oauth_refresh_failed` 日志中；重新加载模型面板后展示最新账号状态，凭据保留以便临时故障后重试。重新授权或刷新成功会清除旧故障。
 
 模型请求列表保留相同的脱敏诊断；Workers 日志事件名是 model_oauth_refresh_failed。账号状态保存在 Registry 的凭据元数据中，DO 重启后仍可读取；跨会话失败按当时的账号和凭据版本写回，不影响后来切换或更新的账号。错误正文、错误描述、认证头和令牌均不写日志；未知错误码显示为 unrecognized。
 

@@ -15,16 +15,16 @@
 
 11 个模块的具体能力如下：
 
-- **「对话」**（`#v=chat`）：支持查看 `owner` 主会话与只读外部会话，并可切换查看子任务历史（含工作区模式、分支、合并与回收状态徽标）及带单行摘要预览的「归档历史」分页。顶部状态栏实时展示「切换模型压缩中」「压缩中」「回复中」「LIVE」或「轮询」，压缩进行期间禁用重复触发按钮并在「记忆 → 会话」同步状态。消息流按回合分组串联同回合的触发输入、步骤进展卡与回复，Joule 回复靠左展示，用户输入与各类入站事件（外部事件批次、来信、子任务汇报、定时任务、到期承诺、已批提案与跨会话来信）靠右展示，并按来源渲染专属卡片（GitHub 与邮件批次折叠）；附件支持原始字节下载。点击「轨迹 →」在右侧并排展开无遮挡的「执行轨迹」抽屉，点击任意节点直接进入全宽轨迹详情页，并按需拉取 LLM 请求详情（含「样式 | 纯文本」开关、按 `pi-ai` section 分段的 System Prompt、拆分 `<turn-context>` 的上下文快照、模型输出与工具定义）或工具入参与结果（支持 JSON 着色与 Markdown 排版），同时提供「异常」筛选与「↓ OTLP」导出，详见 [架构与运行设计](ARCHITECTURE.md#5-请求追踪执行轨迹与-codemode)。底部多行输入框仅向 `owner` 会话开放，支持 `Enter` 发送与 `Shift + Enter` 换行，并使用稳定 UUID 防重放。清空上下文采用「归档清空」至「确认清空」两段式保护，确认后当前消息流立即切换至新会话代次并展示归档状态与「查看归档历史」入口（产生新消息后顶部保留归档分割条），按 `Esc` 逐层取消清空确认、关闭子任务菜单、收起轨迹大页、关闭抽屉或退出子视图后再返回总览。
+- **「对话」**（`#v=chat`）：支持查看 `owner` 主会话，并可切换查看子任务历史（含工作区模式、分支、合并与回收状态徽标）及带单行摘要预览的「归档历史」分页。顶部状态栏实时展示「切换模型压缩中」「压缩中」「回复中」「LIVE」或「轮询」，压缩进行期间禁用重复触发按钮并在「记忆 → 会话」同步状态。消息流按回合分组串联同回合的触发输入、步骤进展卡与回复，Joule 回复靠左展示，用户输入与各类入站事件（外部事件批次、来信、子任务汇报、定时任务、已批提案、跨会话来信以及历史「到期承诺」归档卡片）靠右展示，并按来源渲染专属卡片（GitHub 与邮件批次折叠）；附件支持原始字节下载。点击「轨迹 →」在右侧并排展开无遮挡的「执行轨迹」抽屉，点击任意节点直接进入全宽轨迹详情页，并按需拉取 LLM 请求详情（含「样式 | 纯文本」开关、按 `pi-ai` section 分段的 System Prompt、拆分 `<turn-context>` 的上下文快照、模型输出与工具定义）或工具入参与结果（支持 JSON 着色与 Markdown 排版），同时提供「异常」筛选与「↓ OTLP」导出，详见 [架构与运行设计](ARCHITECTURE.md#5-请求追踪执行轨迹与-codemode)。底部多行输入框仅向 `owner` 会话开放，支持 `Enter` 发送与 `Shift + Enter` 换行，并使用稳定 UUID 防重放。清空上下文采用「归档清空」至「确认清空」两段式保护，确认后当前消息流立即切换至新会话代次并展示归档状态与「查看归档历史」入口（产生新消息后顶部保留归档分割条），按 `Esc` 逐层取消清空确认、关闭子任务菜单、收起轨迹大页、关闭抽屉或退出子视图后再返回总览。
 - **「模型」**（`#v=model`）：配置默认主对话、子任务委派与后台压缩（`backgroundModel`）三档模型及推理强度（使用 revision CAS 并发保护），已配置的可用轻量 `backgroundModel` 在上下文适配时同时承接对话历史压缩，提供预设组合切换与 `replyGuard` 防漏发开关，并支持 Codex 原生 OAuth 多账号授权、目录刷新与登出。
 - **「用量」**（`#v=usage`）：按 `24H`、`7D`、`30D`、会话、模型、用途、状态与「异常」筛选聚合统计，展示 Token 步进波形图、模型占比分布与请求明细列表。在模型下拉框中选择模型或点击模型占比图例，都会按 `provider/model` 同步筛选统计和明细。请求详情会聚合调用工具标签并显示次数，较长列表默认折叠。支持按需拉取脱敏上下文快照（复用 `pi-ai` section 分段与「样式 | 纯文本」开关）、定位对应对话回合与导出 OTLP JSON。
 - **「IM」**（`#v=im`）：展示 `BridgeDO (IM)` 信号管线（入站触发策略、白名单门禁与 `NapCat / OneBot` 协议适配器状态）、群聊与私聊策略保存、防刷熔断解除，以及出站投递回执流与「核对」操作。
 - **「记忆」**（`#v=memory`）：分「记忆」「大脑」「技能」「会话」四个子标签，涵盖统一长期记忆按 5 领域、可见性与状态的检索筛选、增删改（支持指定归属主体 `subject`、生效/截止有效期与绑定关联联系人）、遗忘恢复与手动整理（自动归档到期条目；编辑或恢复与同范围有效记忆重复时返回 `409`）、`MindDO` 自我认知与主人画像（含投影字数预算提示）和联系人图谱（支持新增、编辑、解绑通道标识、合并档案与删除）、技能 `SKILL.md` 编辑启停与加密登录态清理，以及三级信息墙可见性分布与主会话子任务概览（详见 [记忆系统](MEMORY-SYSTEM.md)）。
 - **「事件源」**（`#v=events`）：分「来源」「Joule 邮箱」「审计」三个子标签，涵盖 Gmail 与 Outlook OAuth 绑定和轮询参数配置（含静默时段与过滤规则）、GitHub App 授权连接与能力刷新和仓库事件配置、Joule 自有邮箱收发与 `.eml` 下载，以及线程审计事件时间轴。
-- **「定时任务」**（`#v=cron`）：支持一次性公历（`at`）、RRULE 周期规则与农历定时规则（`lunar`：`yearly` 每年、`monthly` 每月、`once` 一次性，按 GB/T 33661-2017 北京时间换算，支持「跳过闰月」「含闰月」「仅闰月」策略与实时校验预览），提供暂停、恢复、立即触发、编辑与已完成任务「复用新建」。
+- **「定时任务」**（`#v=cron`）：支持一次性公历（`at`）、RRULE 周期规则与农历定时规则（`lunar`：`yearly` 每年、`monthly` 每月、`once` 一次性，按 GB/T 33661-2017 北京时间换算，支持「跳过闰月」「包含闰月」「仅闰月」策略与实时校验预览），提供暂停、恢复、立即触发、编辑与已完成任务「复用新建」。
 - **「沙箱」**（`#v=sandbox`）：支持 `?sandboxId=` 同步切换 `owner` 主工作区与隔离沙箱池（新建 `/scratch` 或 `layerfs` 池，回收未占用池；存在运行中子任务或未回收子分支/快照的池禁止删除或降级切换模式），可在 `/scratch` 暂存与 `r2:// LayerFS` 持久化模式间切换，展示当前容器规格、生命周期阶段、资源与进程遥测、LayerFS 活跃子分支挂载点与 `/scratch` / `LayerFS` 双模式冷热分段遥测（冷启动比例、首条工具 P50/P95、CLI 步骤拆分、预热命中及额外容器秒数），支持停止容器、清空 `/scratch`、在 LayerFS 模式下执行「GC」存储回收，或对非借用 `layerfs` 工作区执行「重置 LayerFS 存储」（经二次确认后清空提交历史并切换到全新存储对象，保留 `r2://` 持久文件），并提供目录树浏览、文本在线编辑保存、图片或二进制预览、上传、重命名、下载与删除。
 - **「MCP」**（`#v=mcp`）：分「MCP」「设备」「Cloudflare」「外部 Agent」四个子标签，涵盖动态 MCP 服务增删改、凭据配置、工具白名单与 OAuth 登录或登出、Cua 桥接首次启用、配对码签发与桌面或 Android ARC 设备管理（含 ARC OAuth 与连通探测）、Cloudflare 账户 OAuth 授权与资源变更审批，以及 `/mcp/peer` 外部 Agent 令牌管理（展示每个 Peer 的「在线值班」状态与待签收消息数，可搭配仓库内 `skills/joule-peer/` 与 `mcp_tools` 下的 `peer_list` / `peer_send` 完成主动下行投递）。
-- **「提案」**（`#v=proposals`）：分「提案」「收件箱」两个子标签，用于审核并批准或拒绝 Tier 2 高风险 `ActionProposal`，以及确认已读或忽略外部通道转交的收件箱条目；空间总览节点与模块标题徽标同步汇总待审提案数与未读收件箱数。
+- **「提案」**（`#v=proposals`）：分「待审」「收件箱」两个子标签，用于审核并批准或拒绝 Tier 2 高风险 `ActionProposal`，以及确认已读或忽略外部通道转交的收件箱条目；空间总览节点与模块标题徽标同步汇总待审提案数与未读收件箱数。
 - **「诊断」**（`#v=diag`）：分「健康」「权限」「告警」「配额」四个子标签，涵盖系统组件健康探测与结构化诊断日志筛选、「后台自主能力」「外部通道能力」双卡片工具策略 CAS 配置（`GET/PUT /admin/tool-policy` 的 `background` 与 `external`，旧 `autonomous` 键自动兼容迁移，主人直连能力默认全放行且不再单独占列）、系统告警确认与关闭，以及发送限流、数据保留期与沙箱生命周期或实验对照开关（活动保温、定向预启动、单次内联提交与 `scratch` 容器规格）运维设置。
 
 聊天、大脑与管理配置模块直接向对应权威 DO 查询与提交修改；用量、请求与工具轨迹和诊断日志从 `RequestsDO` 集中读取。
@@ -76,8 +76,8 @@
 
 | 模块 | 职责 |
 | --- | --- |
-| `workers/browser/index.html`、`admin.css`、`modules.css`、`modules/*.css` | 空间管理台静态页面壳与样式（`admin.css` 由 esbuild 压缩并内联生成 `ADMIN_PAGE_HTML`，`modules.css` 与 `modules/*.css` 打包为 `/admin/modules.<hash>.css` 放入 `ADMIN_ASSETS` 并受 `style-src 'self'` 放行） |
-| `workers/browser/{main,d7-app,d7-state,d7-sync,d7-modules,d7-pixel,api,ops-format,types}.ts` 与 `workers/browser/modules/*.ts` | 空间画布引擎、全局状态、后台同步控制器、11 个功能模块、响应契约校验与农历/RRULE 格式化（经 `tsconfig.browser.json` 严格检查，由 `workers/scripts/build-admin.mjs` 代码分割打包为 `ADMIN_ASSETS`） |
+| `workers/browser/index.html`、`admin.css`、`modules.css`、`modules/*.css` | 空间管理台静态页面壳与样式（`admin.css` 由 esbuild 压缩并内联生成 `ADMIN_PAGE_HTML`，`modules.css` 与 `modules/*.css` 打包至 `workers/public/admin/modules.<hash>.css`，由 `STATIC_ASSETS` 托管并受 `style-src 'self'` 放行） |
+| `workers/browser/{main,d7-app,d7-state,d7-sync,d7-modules,d7-pixel,api,ops-format,types}.ts` 与 `workers/browser/modules/*.ts` | 空间画布引擎、全局状态、后台同步控制器、11 个功能模块、响应契约校验与农历/RRULE 格式化（经 `tsconfig.browser.json` 严格检查，由 `workers/scripts/build-admin.mjs` 代码分割打包至 `workers/public/`，`workers/src/admin/app.generated.ts` 仅保存 `ADMIN_PAGE_HTML` 与带哈希路径及预加载常量） |
 | `workers/src/admin/routes.ts`、`cua-mail-routes.ts` 及子路由 | 统一 Bearer / `HttpOnly` 会话票据鉴权、参数校验与 DO RPC 转发 |
 | `workers/src/requests/` | `capture.ts`（模型请求、脱敏快照与工具执行追踪采集）、`do.ts`（SQLite 索引、聚合、回合轨迹与保留清理）、`live-hub.ts`（`/admin/live` 实时推送中心）、`types.ts`（数据结构定义） |
 
@@ -113,4 +113,4 @@ Joule 采用单主人单会话架构，所有渠道共享 `owner` 会话的静�
 
 在「事件源 → Joule 邮箱」切换地址即可查看收发历史、点击「写信」或点击「回复」回信。点击一封邮件可读正文、查看附件名称并点击「↓ .eml」下载含附件的完整邮件。单封来信支持到 25 MiB，4 MiB 以内提供正文预览。列表中的「已提交」表示 Cloudflare 已接受投递；「结果待核」可通过 Cloudflare 的发信活动日志核对。
 
-原件保存在现有私有 R2 桶的 `joule/v1/mail/owner/` 下，邮箱列表和邮件索引由 EventsDO 的 SQLite 保存。主人可以在管理台或私聊会话中让 Joule 通过 `mail_read` 与 `codemode`（`mail` 命名空间）查看邮箱、发信或回信。陌生或外部联系人的来信经 `owner` 会话的 `readonly` 外部来信受限模式接收入站，通过 `external_action(action="mail_reply")` 原路回信并附带 `X-Joule-Loop: 1` 与每发件人每小时 5 次回信频控，同时将摘要写入 `external_inbox` 并经 `deliverAutonomous` 唤醒 `owner` 通过统一 `sendIM` 通道主动通知主人（送达后自动标为已读）。
+原件保存在现有私有 R2 桶的 `joule/v1/mail/owner/` 下，邮箱列表和邮件索引由 EventsDO 的 SQLite 保存。主人可以在管理台或私聊会话中让 Joule 通过 `mail_read` 与 `codemode`（`mail` 命名空间）查看邮箱、发信或回信。陌生或外部联系人的来信经 `owner` 会话的 `readonly` 外部来信受限模式接收入站（`EventsDO.receiveMail()` 对入站触发执行每发件人每小时 5 次频控保护），通过 `external_action(action="mail_reply")` 原路回信并附带 `X-Joule-Loop: 1`，同时将摘要写入 `external_inbox` 并经 `deliverAutonomous` 唤醒 `owner` 通过统一 `sendIM` 通道主动通知主人（送达后自动标为已读）。

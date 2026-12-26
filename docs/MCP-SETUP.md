@@ -25,7 +25,7 @@
 - 保存名称、HTTPS 地址、认证方式（OAuth / Token / 无认证 / 反向 WS）及可选 OAuth Scope。
 - Token 选项在左侧选择服务后，展开右侧「凭据配置」填写认证头名称和值；`Authorization` 可直接填 Token，页面补上 `Bearer`。服务要求其他认证头时填写对应名称和完整值。API 支持多个认证头。
 - OAuth 选项点击「OAuth」或「OAuth 登录」跳转授权，授权完成后可点击「刷新目录」或「登出 OAuth」；点击「探测」拉取工具目录后点击对应工具的「允许」与「只读」，再启用开关。
-- 重新保存已有连接会清除旧凭据、工具选择和检测结果。只换 Token 时在右侧「凭据配置」点击「保存凭据」。
+- 重新保存已有连接（清空旧凭据、工具选择和检测结果）仅适用于 API 与 `mcp_manage`（携带当前 `expectedRevision` 调用 `put`）；管理台「+ 添加 MCP Server」表单固定按新建提交，只换 Token 或反向 WS 凭据时在右侧「凭据配置」点击「保存凭据」。
 - 停用保留配置及凭据；移除删除配置和该服务的 OAuth 登录数据。MCP 服务遵循单主人模型，仅向 `trust: "trusted"` 回合开放（后台 `schedule` / `peer` 需启用 `toolPolicy.background` 的 `mcp_tools`，`sandboxed` 与 `readonly` 永久锁定）；更换连接或凭据会清除已发现的工具目录，需在「MCP → MCP」点击「探测」并重新启用。
 
 Token 不通过聊天或模型工具参数接收，不回显。凭据使用现有 `OAUTH_STORE_KEY` 加密保存在 Registry；不要更换这把密钥。变更审计复用 owner 会话的 `mcp_management` 事件，只包含服务 ID、操作和来源，不含凭据。
@@ -39,6 +39,9 @@ Token 不通过聊天或模型工具参数接收，不回显。凭据使用现�
 | `GET /admin/mcp/servers` | 读取配置、凭据是否存在和最近检测的工具摘要，不返回凭据值 |
 | `POST /admin/mcp/manage` | 传入 `action` 和对应参数，执行与 agent 相同的管理流程 |
 | `PUT /admin/mcp/servers/:id/credentials` | 传入 `expectedRevision` 和 `headers`，加密保存认证头 |
+| `POST /admin/mcp/:server/login-link` | 生成 OAuth 一次性授权登录链接 |
+| `POST /admin/mcp/:server/logout` | 登出指定服务的 OAuth 授权 |
+| `POST /admin/mcp/:server/refresh` | 刷新 OAuth 服务工具目录 |
 
 服务存储复用 `RegistryDO`。默认服务目录为空，由管理台或主人会话通过 `codemode` 的 `tools.mcp_manage` 完成接入；全局 MCP 限额定义位于 `workers/src/mcp/config.ts`（`DEFAULT_MCP_LIMITS`）。升级已有实例保留 Registry 中的 Notion OAuth 凭据、Workshop Token 凭据及工具策略。此后以 Registry 数据为准；部署、DO 重启和静态配置变更不会覆盖运行时修改，也不会重新添加已移除的服务。
 
@@ -56,7 +59,7 @@ Windows runner 的固定 `env_*` 工具遵循单主人权限模型：仅向 `tru
 
 ## 不开放入站端口的节点：反向 WebSocket
 
-在管理台选择「反向 WebSocket」，或通过 `put` 提交 `server: {"id":"phone","transport":"reverse-websocket"}`。不用提供公网 MCP 地址，也不创建 Cloudflare Tunnel。在管理台为此实例设置独立的 `Authorization` Bearer 凭据（由密码管理器生成至少 32 个随机 URL-safe 字符）；绝不要使用管理员 Token 或在聊天中传递凭据。
+在管理台选择「反向 WS」，或通过 `put` 提交 `server: {"id":"phone","transport":"reverse-websocket"}`。不用提供公网 MCP 地址，也不创建 Cloudflare Tunnel。在管理台为此实例设置独立的 `Authorization` Bearer 凭据（由密码管理器生成至少 32 个随机 URL-safe 字符）；绝不要使用管理员 Token 或在聊天中传递凭据。
 
 节点使用支持自定义请求头的 WebSocket 客户端，主动连接 `wss://<Joule 主机>/mcp/reverse/phone`，握手携带 `Authorization: Bearer <专用凭据>`。HTTP 101 表示注册成功；401 表示未获授权。只接受请求头，不支持 URL 参数或普通浏览器页面的原生 WebSocket 构造器。连接后执行原有的 `probe → activate` 并选择允许工具；节点不能自行启用工具或授予会话权限。
 
@@ -67,7 +70,7 @@ Windows runner 的固定 `env_*` 工具遵循单主人权限模型：仅向 `tru
 - 更换注册凭据会停用服务、清空已发现目录并隔离旧连接；用新凭据重连后重新探测及启用。普通 HTTPS 和 OAuth 服务沿用各自配置。
 - 注册节点可发送文本帧 `ping`，平台自动回复 `pong`。管理台显示的在线状态仅代表注册连接。
 
-可参考 `workers/test/mcp-reverse.test.ts` 中用标准 SDK Server 处理会话的可运行例子。
+可参考 `workers/test/mcp.test.ts` 中用标准 SDK Server 处理会话的可运行例子（`startReverseNode` 与反向 WS 集成测试）。
 
 ## 外部 Agent 接入（Peer MCP Server）
 

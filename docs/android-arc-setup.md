@@ -27,10 +27,10 @@
 
 ## 三、模型调用方式与权限隔离
 
-- 模型无论连入多少台桌面或手机，**始终只看到同一套 `cua` 方法**，按 `space` 参数区分目标设备：
-  - `cua.list_spaces()`：返回已连接桌面设备与已登记 Android 手机清单；
-  - `cua.list_tools({ space: "android:phone-1", service: "driver" })`：查询该手机开放给当前会话的 Driver 工具；
-  - `cua.call_tool({ space: "android:phone-1", service: "driver", tool: "...", arguments: { ... } })`：按 `space` 路由到对应手机执行。
+- 模型无论连入多少台桌面或手机，**始终只看到同一套 `cua` 原始工具名**，在 `codemode` 中以 `await tools.mcp_cua_<tool>_<12位哈希>(...)` 调用，按 `space` 参数区分目标设备：
+  - `list_spaces()`：返回已连接桌面设备与已登记 Android 手机清单；
+  - `list_tools({ space: "android:phone-1", service: "driver" })`：查询该手机开放给当前会话的 Driver 工具；
+  - `call_tool({ space: "android:phone-1", service: "driver", tool: "...", arguments: { ... } })`：按 `space` 路由到对应手机执行。
 - **权限规则**：
   - **可信授权回合（`trust: "trusted"`，后台需在 `toolPolicy.background` 启用 `mcp_tools`）**：已启用的设备免管理台在线逐次点击，可直接执行读屏（`screen`）、常规交互（`interaction`）与敏感操作（`sensitive`）；删除或改写文件、读写剪贴板等高敏操作由助手向主人确认；高危扩展意图与 Shell 默认拦截。
   - **外部隔离与只读回合（`sandboxed` / `readonly`）**：永久锁定，不开放任何 Cua 设备发现或调用能力。

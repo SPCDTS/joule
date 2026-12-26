@@ -78,7 +78,7 @@ Cloudflare 使用官方命令行；`cloudflared tunnel login` 需要一次浏览
 .\scripts\workshop-local.ps1 -Action Stop
 ```
 
-计划任务（本机沿用 `cs-agent-workshop`，新建时名为 `joule-workshop`）在当前用户登录后隐藏运行，使用交互会话和普通权限。不要安装成 SYSTEM 服务，Steam / CS2 需要用户桌面。电脑关机、睡眠或用户未登录时，本地能力不可用。
+计划任务（`scripts/workshop-local.ps1` 固定使用任务名 `joule-workshop`，不自动回退到旧名）在当前用户登录后隐藏运行，使用交互会话和普通权限。不要安装成 SYSTEM 服务，Steam / CS2 需要用户桌面。电脑关机、睡眠或用户未登录时，本地能力不可用。
 
 连接脚本先启动官方 MCP，取得实际监听地址后，再用该端口生成 Tunnel 的回源地址与 HTTP Host 头，随后启动 cloudflared。任一进程退出时，脚本收回另一端，等 5 秒重新建立连接，业务任务不会重放。更新连接脚本后再次执行 `Install` 即可替换本机已安装版本。停止连接不等于取消 Dispatcher 中的制作任务；维护前仍按 Workshop 既有流程确认任务状态。可直接运行 `node scripts/workshop-local.mjs <主工作区路径>` 进行诊断。
 

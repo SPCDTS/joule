@@ -1,6 +1,6 @@
 # Joule 仓库协作指南
 
-Joule 是运行在 Cloudflare Workers 与 Durable Objects 上的单主人个人智能体控制面；本文件提供所有 Agent 共享的仓库边界、命令与硬红线，详细流程与测试原理解析见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+Joule 是运行在 Cloudflare Workers 与 Durable Objects 上的单主人 Personal Agent；本文件提供所有 Agent 共享的仓库边界、命令与硬红线，详细流程与测试原理解析见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 ## 仓库地图（顶层边界）
 
@@ -37,10 +37,11 @@ Joule 是运行在 Cloudflare Workers 与 Durable Objects 上的单主人个人�
   - 架构、入口路由与 DO 职责：`docs/ARCHITECTURE.md`、`README.md`
   - 资源预算、沙箱、Skill 状态、MCP 与子任务委派：`docs/CLOUD-PARITY.md`、`docs/MCP-SETUP.md`
   - 管理台分区、按钮文案、HTTP 接口与保留口径：`docs/ADMIN-CONSOLE.md`、`workers/README.md`
-  - 记忆、Agent 通信、附件诊断、GitHub、部署与密钥：`docs/MEMORY-SYSTEM.md`、`docs/AGENT-COMMUNICATION.md`、`docs/ATTACHMENT-DIAGNOSTICS.md`、`docs/GITHUB-EVENTS.md`、`docs/DEPLOY.md`
+  - 记忆、技能早报、Agent 通信、附件诊断、GitHub、部署与密钥：`docs/MEMORY-SYSTEM.md`、`docs/NEWS-SKILL.md`、`docs/AGENT-COMMUNICATION.md`、`skills/joule-peer/SKILL.md`、`docs/ATTACHMENT-DIAGNOSTICS.md`、`docs/GITHUB-EVENTS.md`、`docs/DEPLOY.md`
+  - 评测、CI 与协作流程：`docs/EVAL.md`、`CONTRIBUTING.md`
   - 设备与外部环境（Cua / Android ARC / WSB / Workshop）：`docs/DEVICE-MCP.md`、`deploy/cua/README.md`、`docs/android-arc-setup.md`、`docs/WINDOWS-MCP.md`、`docs/WORKSHOP-LOCAL.md`
   - 架构图同步：改动 `site/index.html` 的物理部署或事件循环图时，同步检查 `docs/assets/{deployment,event-loop}-{light,dark}.svg` 与 `README.md`（保持深/浅双色与 `<picture>` 浅色兜底）。
-- **文档术语与表达一致**：中文说明采用中文正文；编辑已有文本前检查编码、BOM 和换行并原样保留。产品正文统一称 `Joule`（仅真实文件系统路径、systemd 单元与既有 Worker 名保留 `cs-agent`）；管理界面统一称 `管理台`（不用 `管理页` 或 `管理面板`），界面路径与按钮统一用 `「...」`；禁用营销套话、未定义内部缩写（如 `Harness`）、破折号连接句子与多层嵌套括号长句，保持一句一事，并核对跨文件相对路径与 `#anchor` 有效。
+- **文档术语与表达一致**：中文说明采用中文正文；编辑已有文本前检查编码、BOM 和换行并原样保留。产品正文统一称 `Joule`（仅真实文件系统路径、systemd 单元与既有 Worker 名保留 `cs-agent`），产品定位统一称 `Personal Agent`（不用 `个人智能体控制面` 或 `个人智能体`，仅在管理或权限边界语境保留 `控制面`）；管理界面统一称 `管理台`（不用 `管理页` 或 `管理面板`），界面路径与按钮统一用 `「...」`；禁用营销套话、未定义内部缩写（如 `Harness`）、破折号连接句子与多层嵌套括号长句，保持一句一事，并核对跨文件相对路径与 `#anchor` 有效。
 
 ## 开发、提交与 PR 流程
 
