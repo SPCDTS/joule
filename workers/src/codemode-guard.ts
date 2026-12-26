@@ -22,15 +22,34 @@ export type NestedImageTracker = {
   tools: Set<string>;
 };
 
-const BASE64_MIN_LENGTH = 64;
+const BASE64_MIN_LENGTH = 44;
 const MAX_TRAVERSAL_DEPTH = 32;
-const DATA_IMAGE_URI_EXACT = /^data:image\/([a-zA-Z0-9.+-]+);base64,([A-Za-z0-9+/=\s]+)$/;
-const DATA_IMAGE_URI_GLOBAL = /data:image\/([a-zA-Z0-9.+-]+);base64,([A-Za-z0-9+/=]{64,})/g;
-const INLINE_IMAGE_OBJECT_GLOBAL = /\{[^{}]*"type"\s*:\s*"image"[^{}]*\}/g;
+const BASE64_PAYLOAD_EXACT = /^[A-Za-z0-9+/]+={0,2}$/;
+const DATA_IMAGE_URI_EXACT = /^data:image\/([a-zA-Z0-9.+-]+);base64,([A-Za-z0-9+/=\s]+)$/i;
+const DATA_IMAGE_URI_GLOBAL =
+  /data:image\/([a-zA-Z0-9.+-]+);base64,([A-Za-z0-9+/=]+(?:\r?\n[A-Za-z0-9+/=]{40,})*(?:\r?\n[A-Za-z0-9+/]+={1,2})?)/gi;
+const DATA_IMAGE_PREFIX = /data:image\//i;
+const FLAT_OBJECT_GLOBAL = /\{[^{}]*\}/g;
 
 function estimateBase64Bytes(data: string): number {
   const cleaned = data.replace(/\s+/g, "").replace(/=+$/, "");
   return Math.floor((cleaned.length * 3) / 4);
+}
+
+function isBase64Payload(raw: string): boolean {
+  const cleaned = raw.replace(/\s+/g, "");
+  return (
+    cleaned.length >= BASE64_MIN_LENGTH &&
+    cleaned.length % 4 !== 1 &&
+    BASE64_PAYLOAD_EXACT.test(cleaned) &&
+    (!cleaned.includes("=") || cleaned.length % 4 === 0)
+  );
+}
+
+function isDataImageUri(value: unknown): value is string {
+  if (typeof value !== "string") return false;
+  const match = DATA_IMAGE_URI_EXACT.exec(value);
+  return match !== null && isBase64Payload(match[2]!);
 }
 
 function isImageBlock(value: unknown): value is { type: "image"; data: string; mimeType?: string } {
@@ -39,13 +58,9 @@ function isImageBlock(value: unknown): value is { type: "image"; data: string; m
   return (
     record.type === "image" &&
     typeof record.data === "string" &&
-    record.data.length > 0 &&
-    (record.mimeType === undefined || typeof record.mimeType === "string")
+    (record.mimeType === undefined || typeof record.mimeType === "string") &&
+    (isDataImageUri(record.data) || isBase64Payload(record.data))
   );
-}
-
-function isDataImageUri(value: unknown): value is string {
-  return typeof value === "string" && value.length >= BASE64_MIN_LENGTH && DATA_IMAGE_URI_EXACT.test(value);
 }
 
 function omittedImageBlock(block: { data: string; mimeType?: string }) {
@@ -64,23 +79,40 @@ function omittedDataUriText(payload: string): string {
   return `[image base64 omitted (~${estimateBase64Bytes(payload)} bytes); call image(block) to view]`;
 }
 
-export function countImageBlocks(value: unknown, depth = 0, seen = new WeakSet<object>()): number {
-  if (depth > MAX_TRAVERSAL_DEPTH) return 0;
-  if (isImageBlock(value) || isDataImageUri(value)) return 1;
-  if (typeof value !== "object" || value === null) return 0;
-  if (seen.has(value)) return 0;
-  seen.add(value);
+function countNode(
+  value: unknown,
+  depth: number,
+  active: WeakSet<object>,
+  memo: WeakMap<object, number>,
+): { count: number; cyclic: boolean } {
+  if (depth > MAX_TRAVERSAL_DEPTH) return { count: 0, cyclic: true };
+  if (isImageBlock(value) || isDataImageUri(value)) return { count: 1, cyclic: false };
+  if (typeof value !== "object" || value === null) return { count: 0, cyclic: false };
+  if (active.has(value)) return { count: 0, cyclic: true };
+  const cached = memo.get(value);
+  if (cached !== undefined) return { count: cached, cyclic: false };
+  active.add(value);
   let total = 0;
+  let cyclic = false;
   const items = Array.isArray(value) ? value : Object.values(value);
-  for (const item of items) total += countImageBlocks(item, depth + 1, seen);
-  seen.delete(value);
-  return total;
+  for (const item of items) {
+    const child = countNode(item, depth + 1, active, memo);
+    total += child.count;
+    if (child.cyclic) cyclic = true;
+  }
+  active.delete(value);
+  if (!cyclic) memo.set(value, total);
+  return { count: total, cyclic };
+}
+
+export function countImageBlocks(value: unknown): number {
+  return countNode(value, 0, new WeakSet(), new WeakMap()).count;
 }
 
 export function scrubImageText(input: string): { text: string; omitted: number } {
   if (input.length < BASE64_MIN_LENGTH) return { text: input, omitted: 0 };
   const trimmed = input.trimStart();
-  if ((trimmed.startsWith("{") || trimmed.startsWith("[")) && (input.includes('"image"') || input.includes("data:image/"))) {
+  if ((trimmed.startsWith("{") || trimmed.startsWith("[")) && (input.includes('"image"') || DATA_IMAGE_PREFIX.test(input))) {
     try {
       const parsed: unknown = JSON.parse(input);
       const scrubbed = scrubImageValue(parsed);
@@ -90,7 +122,8 @@ export function scrubImageText(input: string): { text: string; omitted: number }
   let omitted = 0;
   let next = input;
   if (next.includes('"image"') && next.includes('"data"')) {
-    next = next.replace(INLINE_IMAGE_OBJECT_GLOBAL, (match) => {
+    next = next.replace(FLAT_OBJECT_GLOBAL, (match) => {
+      if (!match.includes('"image"') || !match.includes('"data"')) return match;
       try {
         const parsed: unknown = JSON.parse(match);
         if (isImageBlock(parsed)) {
@@ -101,8 +134,9 @@ export function scrubImageText(input: string): { text: string; omitted: number }
       return match;
     });
   }
-  if (next.includes("data:image/")) {
-    next = next.replace(DATA_IMAGE_URI_GLOBAL, (_match, _subtype: string, payload: string) => {
+  if (DATA_IMAGE_PREFIX.test(next)) {
+    next = next.replace(DATA_IMAGE_URI_GLOBAL, (match, _subtype: string, payload: string) => {
+      if (!isBase64Payload(payload)) return match;
       omitted++;
       return omittedDataUriText(payload);
     });
@@ -110,42 +144,55 @@ export function scrubImageText(input: string): { text: string; omitted: number }
   return { text: next, omitted };
 }
 
-export function scrubImageValue(
+function scrubNode(
   value: unknown,
-  depth = 0,
-  seen = new WeakSet<object>(),
-): { value: unknown; omitted: number } {
-  if (depth > MAX_TRAVERSAL_DEPTH) return { value, omitted: 0 };
-  if (isImageBlock(value)) return { value: omittedImageBlock(value), omitted: 1 };
+  depth: number,
+  active: WeakSet<object>,
+  memo: WeakMap<object, { value: unknown; omitted: number }>,
+): { value: unknown; omitted: number; cyclic: boolean } {
+  if (depth > MAX_TRAVERSAL_DEPTH) return { value, omitted: 0, cyclic: true };
+  if (isImageBlock(value)) return { value: omittedImageBlock(value), omitted: 1, cyclic: false };
   if (isDataImageUri(value)) {
     const comma = value.indexOf(",");
-    return { value: omittedDataUriText(comma === -1 ? value : value.slice(comma + 1)), omitted: 1 };
+    return { value: omittedDataUriText(comma === -1 ? value : value.slice(comma + 1)), omitted: 1, cyclic: false };
   }
   if (typeof value === "string") {
     const scrubbed = scrubImageText(value);
-    return { value: scrubbed.text, omitted: scrubbed.omitted };
+    return { value: scrubbed.text, omitted: scrubbed.omitted, cyclic: false };
   }
-  if (typeof value !== "object" || value === null) return { value, omitted: 0 };
-  if (seen.has(value)) return { value, omitted: 0 };
-  seen.add(value);
+  if (typeof value !== "object" || value === null) return { value, omitted: 0, cyclic: false };
+  if (active.has(value)) return { value, omitted: 0, cyclic: true };
+  const cached = memo.get(value);
+  if (cached !== undefined) return { ...cached, cyclic: false };
+  active.add(value);
   let omitted = 0;
+  let cyclic = false;
+  let next: unknown;
   if (Array.isArray(value)) {
-    const next = value.map((item) => {
-      const scrubbed = scrubImageValue(item, depth + 1, seen);
+    next = value.map((item) => {
+      const scrubbed = scrubNode(item, depth + 1, active, memo);
       omitted += scrubbed.omitted;
+      if (scrubbed.cyclic) cyclic = true;
       return scrubbed.value;
     });
-    seen.delete(value);
-    return { value: next, omitted };
+  } else {
+    const obj: Record<string, unknown> = {};
+    for (const [key, item] of Object.entries(value)) {
+      const scrubbed = scrubNode(item, depth + 1, active, memo);
+      omitted += scrubbed.omitted;
+      if (scrubbed.cyclic) cyclic = true;
+      obj[key] = scrubbed.value;
+    }
+    next = obj;
   }
-  const next: Record<string, unknown> = {};
-  for (const [key, item] of Object.entries(value)) {
-    const scrubbed = scrubImageValue(item, depth + 1, seen);
-    omitted += scrubbed.omitted;
-    next[key] = scrubbed.value;
-  }
-  seen.delete(value);
-  return { value: next, omitted };
+  active.delete(value);
+  if (!cyclic) memo.set(value, { value: next, omitted });
+  return { value: next, omitted, cyclic };
+}
+
+export function scrubImageValue(value: unknown): { value: unknown; omitted: number } {
+  const result = scrubNode(value, 0, new WeakSet(), new WeakMap());
+  return { value: result.value, omitted: result.omitted };
 }
 
 export function transformCodemodeResult(result: CodemodeResult, tracker: NestedImageTracker): CodemodeResult {
@@ -165,7 +212,12 @@ export function transformCodemodeResult(result: CodemodeResult, tracker: NestedI
     const value = result.value === undefined ? undefined : scrubImageValue(result.value).value;
     return { ...result, value, output };
   }
-  return { ...result, output };
+  const error = {
+    ...result.error,
+    message: scrubImageText(result.error.message).text,
+    ...(result.error.stack !== undefined ? { stack: scrubImageText(result.error.stack).text } : {}),
+  };
+  return { ...result, error, output };
 }
 
 export function wrapCodemodeApi(api: ToolExecutionApi, tracker: NestedImageTracker): ToolExecutionApi {
