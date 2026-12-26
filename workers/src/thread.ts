@@ -3,6 +3,7 @@ import type { MutableModels } from "@earendil-works/pi-ai/models";
 import { InboxDoc, LiveDoc, type Conversation, type Harness, type Submission } from "@earendil-works/pi-durable";
 import { DurableObjectSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { DurableObject } from "cloudflare:workers";
+import { CODEMODE_RANK_SCHEMA, parseCodemodeWeightsJson, settleCodemodeRank, type CodemodeWeights } from "./codemode-rank";
 import { assertNoCredentials, type AgentMessage } from "./communication/service";
 import { MESSAGE_SCHEMA, recall, recordMessage, withReplyContext, type RecallOptions } from "./context";
 import { ThreadDeliveryHost, type DeliverySource } from "./delivery";
@@ -87,6 +88,10 @@ export class ThreadDO extends DurableObject<Env> {
   private initialized?: Promise<void>; private modelsCache?: MutableModels; private catalogs: ProviderCatalogs = {};
   private settingsCache?: { at: number; load: Promise<Settings> };
   private toolPolicyCache?: { at: number; load: Promise<ToolPolicyConfig> };
+  private codemodeWeightsCache: CodemodeWeights = {};
+  private codemodeWeightsLoaded = false;
+  private codemodeWeightsEpoch = 0;
+  private codemodeWeightsLoad?: Promise<CodemodeWeights>;
   private currentSearchAllowed = true;
   private runtime?: Promise<Runtime>; private admissions: Promise<void> = Promise.resolve();
   private readonly waiters = new Map<string, (admission: Admission | undefined) => void>(); private readonly settling = new Map<string, Admission>(); private readonly alarmCommands: (() => Promise<void>)[] = [];
@@ -98,6 +103,7 @@ export class ThreadDO extends DurableObject<Env> {
   private readonly skills = new SkillCatalog(() => this.env.REGISTRY.getByName("main"));
   private readonly subagents = new ParentSubagents({
     db: this.database, env: this.env, ctx: this.ctx, thread: () => this.namespace(), wake: i => this.queueInput(i), wakeBy: at => this.wakeBy(at), audit: (k, d) => this.audit(k, d),
+    codemodeWeights: async () => (await this.namespace()) === "owner" ? this.loadCodemodeWeights() : {},
     communicate: (to, text, seed, id, childModel, childSteer) => this.subagentHost.sendAgentMessage({ to, text, ...(childModel ? { childModel } : {}), ...(childSteer ? { childSteer: true as const } : {}) }, seed, undefined, id),
     cancelWorkspace: (id, confirmTimeoutMs) => this.subagentHost.cancelSubagentOperations(id, confirmTimeoutMs),
     cleanupWorkspaceOnFailedSpawn: (id, caps, init) => this.subagentHost.cleanupWorkspaceOnFailedSpawn(id, caps, init),
@@ -112,6 +118,7 @@ export class ThreadDO extends DurableObject<Env> {
     env: this.env, ctx: this.ctx, database: this.database, subagents: this.subagents, skills: this.skills, initialize: () => this.initialize(), namespace: () => this.namespace(), sessionGeneration: () => this.sessionGeneration(), loadToolPolicy: f => this.loadToolPolicy(f),
     serial: w => this.serial(w), armPump: () => this.armPump(), openMcp: async () => (await this.open()).mcp, audit: (k, d) => this.audit(k, d),
     resolvePrincipal: (i, o) => this.policy.resolvePrincipal(i, o), codingPrincipalForInput: i => this.policy.codingPrincipalForInput(i), mcpAuthority: i => this.policy.mcpAuthority(i),
+    codemodeWeights: async () => (await this.namespace()) === "owner" ? this.loadCodemodeWeights() : {},
   });
   private readonly mcpAdmin = new McpAdmin({ env: this.env, initialize: () => this.initialize(), open: async () => (await this.open()).mcp, publish: async () => {}, audit: (k, d) => this.audit(k, d) });
   private turnContextDeps(): TurnContextDeps { return { env: this.env, ctx: this.ctx, database: this.database, namespace: () => this.namespace(), sessionGeneration: () => this.sessionGeneration(), resolvePrincipal: (i, o) => this.policy.resolvePrincipal(i, o), loadSettings: () => this.loadSettings(), loadToolPolicy: f => this.loadToolPolicy(f), onSearchAllowed: allowed => { this.currentSearchAllowed = allowed; } }; }
@@ -120,7 +127,7 @@ export class ThreadDO extends DurableObject<Env> {
       await tx.exec(`
         CREATE TABLE IF NOT EXISTS inbound (message_id TEXT PRIMARY KEY, user_id TEXT NOT NULL, text TEXT NOT NULL, received_at INTEGER NOT NULL, status TEXT NOT NULL CHECK (status IN ('queued', 'done', 'failed')));
         CREATE TABLE IF NOT EXISTS outbox (id INTEGER PRIMARY KEY, message_id TEXT NOT NULL, text TEXT NOT NULL, sent_at INTEGER NOT NULL);
-        ${MESSAGE_SCHEMA} ${EXTRACT_SCHEMA} ${MCP_CATALOG_SCHEMA} ${MCP_POLICY_SCHEMA} ${SUBAGENT_SCHEMA}
+        ${MESSAGE_SCHEMA} ${EXTRACT_SCHEMA} ${MCP_CATALOG_SCHEMA} ${MCP_POLICY_SCHEMA} ${SUBAGENT_SCHEMA} ${CODEMODE_RANK_SCHEMA}
         CREATE TABLE IF NOT EXISTS session_state (id INTEGER PRIMARY KEY CHECK(id=1), generation INTEGER NOT NULL); INSERT OR IGNORE INTO session_state VALUES (1,0);
         CREATE TABLE IF NOT EXISTS session_resets (request_id TEXT PRIMARY KEY, generation INTEGER NOT NULL, label TEXT NOT NULL, at INTEGER NOT NULL, status TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS outgoing_intents(id TEXT PRIMARY KEY,input_id TEXT NOT NULL,target_json TEXT NOT NULL,text TEXT NOT NULL,assets_json TEXT NOT NULL,state TEXT NOT NULL,created_at INTEGER NOT NULL);
@@ -219,10 +226,30 @@ export class ThreadDO extends DurableObject<Env> {
     return (await (firstId ? await harness.submission(firstId, callContext) : undefined)?.status(callContext))?.requestId;
   }
   private models(): MutableModels { return this.modelsCache ??= openModels(this.env, remoteCredentials(() => this.env.REGISTRY.getByName("main")), this.modelAlarm.fetch, () => this.catalogs); }
+  private async loadCodemodeWeights(): Promise<CodemodeWeights> {
+    if (this.codemodeWeightsLoaded) return this.codemodeWeightsCache;
+    if (this.codemodeWeightsLoad) return this.codemodeWeightsLoad;
+    const epoch = this.codemodeWeightsEpoch;
+    const load = (async () => {
+      await this.initialize();
+      const row = await this.database.get<{ weights_json: string }>("SELECT weights_json FROM codemode_rank_snapshot WHERE id = 1");
+      if (this.codemodeWeightsEpoch === epoch && !this.codemodeWeightsLoaded) {
+        this.codemodeWeightsCache = parseCodemodeWeightsJson(row?.weights_json);
+        this.codemodeWeightsLoaded = true;
+      }
+      return this.codemodeWeightsCache;
+    })().finally(() => {
+      if (this.codemodeWeightsLoad === load) this.codemodeWeightsLoad = undefined;
+    });
+    this.codemodeWeightsLoad = load;
+    return load;
+  }
   private async openRuntime(): Promise<Runtime> {
     await this.initialize();
+    if ((await this.namespace()) === "owner") await this.loadCodemodeWeights();
     return openThreadRuntime({
       env: this.env, ctx: this.ctx, database: this.database, skills: this.skills, subagents: this.subagents, namespace: () => this.namespace(), models: () => this.models(), modelFetch: this.modelAlarm.fetch, loadSettings: f => this.loadSettings(f), loadToolPolicy: f => this.loadToolPolicy(f), searchAllowed: () => this.currentSearchAllowed,
+      codemodeWeights: () => this.loadCodemodeWeights(),
       currentInput: (h, r, id, c) => this.currentInput(h, r, id, c), currentRunInputId: (h, r, id, c) => this.currentRunInputId(h, r, id, c),
       prepareTurnContexts: (h, r, id, c, msgs) => prepareTurnContexts(this.turnContextDeps(), h, r, id, c, msgs), injectTurnContexts: (id, msgs) => injectTurnContexts(this.database, id, msgs, this.env),
       schedulePrewarm: t => this.schedulePrewarm(t),
@@ -1086,7 +1113,18 @@ export class ThreadDO extends DurableObject<Env> {
     return runConsolidate({ db: this.database, kv: this.ctx.storage, mind: this.env.MIND.getByName("main"), complete: this.complete, now: Date.now() }, { force: true });
   }
   async maintain(job: MaintenanceJob): Promise<MaintenanceReport> {
-    await this.initialize(); await this.deliveryHost.syncDeliveries(); if (job.kind === "retention") await this.collectAssets();
+    await this.initialize();
+    if (job.kind === "codemode_rank") {
+      if ((await this.namespace()) !== "owner") {
+        return { kind: "codemode_rank", ranked: 0, settledAt: job.now };
+      }
+      const settled = await settleCodemodeRank(this.database, job.now);
+      this.codemodeWeightsEpoch++;
+      this.codemodeWeightsCache = settled.weights;
+      this.codemodeWeightsLoaded = true;
+      return settled.report;
+    }
+    await this.deliveryHost.syncDeliveries(); if (job.kind === "retention") await this.collectAssets();
     const config = threadOpsSettings((await this.env.REGISTRY.getByName("main").opsSettings()).value, await this.namespace());
     if (job.kind === "consolidate" && !config.consolidate) return { kind: "consolidate", status: "skipped" };
     return runMaintenanceJob(job.kind, { db: this.database, kv: this.ctx.storage, mind: this.env.MIND.getByName("main"), complete: this.complete, config, now: job.now });

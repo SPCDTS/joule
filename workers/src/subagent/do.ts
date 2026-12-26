@@ -7,6 +7,15 @@ import { agentSendTool, fingerprint, importFiles, redactReport, sendAgent, verif
 import { SUBAGENT_READ_IM_DESCRIPTION, SUBAGENT_READ_IM_PARAMETERS } from "../context";
 import type { Env } from "../env";
 import { DEFAULT_TOOL_POLICY, isCapabilityEnabled, type ToolPolicyConfig } from "../auth/tool-policy";
+import {
+  CODEMODE_MAX_TRACKED_TOOLS,
+  CODEMODE_RANK_INLINE_BUDGET,
+  parseCodemodeWeightsJson,
+  recordSubagentCodemodeUsage,
+  sanitizeCodemodeWeights,
+  type CodemodeUsageDelta,
+  type CodemodeWeights,
+} from "../codemode-rank";
 import { createSubagentCapabilityHost, installDelegatedCapabilities } from "../mcp/delegated";
 import { Type } from "typebox";
 import { formatBeijingTime } from "../memory/types";
@@ -24,7 +33,7 @@ import { openAgentHarness, readAnswerText, type SharedHarness } from "../thread/
 import { querySubagentConversation } from "../thread/views";
 import { createWebPageTool } from "../tools/web-page";
 import { objectFileTools } from "../tools/object-files";
-import { RETENTION_MS, responseDescription, shortSummary, SUBAGENT_PROGRESS_RULE, subagentName, summarizeSubagentCancellation, type SubagentCancellation, type SubagentLiveActivity, type SubagentMeta, type SubagentReport, type SubagentStart, type SubagentState } from "./model";
+import { isOwnerTrustedSubagent, RETENTION_MS, responseDescription, shortSummary, SUBAGENT_PROGRESS_RULE, subagentName, summarizeSubagentCancellation, type SubagentCancellation, type SubagentLiveActivity, type SubagentMeta, type SubagentReport, type SubagentStart, type SubagentState } from "./model";
 
 const context = BACKGROUND_CONTEXT, HEARTBEAT_MS = 60_000;
 const SUBAGENT_RULE = "你是主 agent 派出的子 agent，负责独立把任务完整推进到验收标准：\n" +
@@ -34,7 +43,7 @@ const SUBAGENT_RULE = "你是主 agent 派出的子 agent，负责独立把任�
   "- 结果交付：将最终结果完整写在最终回答里（宿主会自动交回父会话）；结束前整理需保留的产物路径与引用。\n" +
   "- 权限边界：不能联系用户、写记忆或安排定时；readIM（仅 history/message）与 mind_recall 只读派出你的会话；获授权时可通过 Code Mode 使用分配的沙箱工作区与 MCP 工具。";
 type InboxStatus = "queued" | "running" | "answered" | "reported" | "cancelled";
-type InboxRow = { request_id: string; text: string; received_at: number; status: InboxStatus; answer: string | null; outcome: "done" | "failed" | null; answered_at?: number; when_busy?: "followUp" | "steer" | null };
+type InboxRow = { request_id: string; text: string; received_at: number; status: InboxStatus; answer: string | null; outcome: "done" | "failed" | null; answered_at?: number; when_busy?: "followUp" | "steer" | null; codemode_usage_json?: string | null };
 const state = (meta: SubagentMeta): SubagentState => ({ status: meta.status, version: meta.version });
 const parentFollowupText = (m: AgentMessage, paths: string[]) => [m.text, paths.length ? "已保存到私有对象（可用 read 或 file_copy 读取）：\n" + paths.join("\n") : ""].filter(Boolean).join("\n");
 const subagentInputContent = (row: InboxRow) => appendTurnContext(row.text, [{ key: "time", value: `现在是北京时间 ${formatBeijingTime(row.received_at)}。` }]);
@@ -65,11 +74,15 @@ export class SubagentDO extends DurableObject<Env> {
     return this.initialized ??= this.database.exec(`
       CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS inbox (request_id TEXT PRIMARY KEY, text TEXT NOT NULL, received_at INTEGER NOT NULL, status TEXT NOT NULL CHECK (status IN ('queued', 'running', 'answered', 'reported', 'cancelled')), answer TEXT, outcome TEXT CHECK (outcome IN ('done', 'failed')));
+      CREATE TABLE IF NOT EXISTS codemode_usage_buffer (tool_key TEXT PRIMARY KEY, calls INTEGER NOT NULL DEFAULT 0, last_used_at INTEGER NOT NULL DEFAULT 0);
     `).then(async () => {
       const cols = await this.database.all<{ name: string }>("PRAGMA table_info(inbox)");
-      for (const [name, def] of [["agent_hash", "TEXT"], ["agent_files", "TEXT"], ["answered_at", "INTEGER"], ["when_busy", "TEXT"]] as const) if (!cols.some(c => c.name === name)) await this.database.exec(`ALTER TABLE inbox ADD COLUMN ${name} ${def}`);
+      for (const [name, def] of [["agent_hash", "TEXT"], ["agent_files", "TEXT"], ["answered_at", "INTEGER"], ["when_busy", "TEXT"], ["codemode_usage_json", "TEXT"]] as const) if (!cols.some(c => c.name === name)) await this.database.exec(`ALTER TABLE inbox ADD COLUMN ${name} ${def}`);
       await dropLegacyProjections(this.database);
     });
+  }
+  private async recordCodemodeUsage(toolName: string, now: number): Promise<void> {
+    await recordSubagentCodemodeUsage(this.database, toolName, now);
   }
   async subagentConversation(cursor?: string) { await this.initialize(); return querySubagentConversation(this.database, cursor); }
   private async meta(): Promise<SubagentMeta | undefined> {
@@ -100,21 +113,25 @@ export class SubagentDO extends DurableObject<Env> {
   async start(init: SubagentStart): Promise<SubagentState> {
     if (!this.ctx.id.equals(this.env.SUBAGENT.idFromName(subagentName(init.parent, init.id)))) throw new Error("subagent name mismatch");
     await this.initialize();
+    const { codemodeWeights, ...metaInit } = init;
     let createdNew = false;
     const created = await this.database.transaction(async tx => {
       const existing = await tx.get<{ value: string }>("SELECT value FROM meta WHERE key='subagent'");
       if (existing) return JSON.parse(existing.value) as SubagentMeta;
       createdNew = true;
-      const now = Date.now(), created: SubagentMeta = { ...init, summary: shortSummary(init.summary || init.task), createdAt: now, activityAt: now, status: "running", reportCount: 0, version: 1 };
+      const now = Date.now(), created: SubagentMeta = { ...metaInit, summary: shortSummary(metaInit.summary || metaInit.task), createdAt: now, activityAt: now, status: "running", reportCount: 0, version: 1 };
       await tx.run("INSERT INTO meta (key, value) VALUES ('subagent', ?)", JSON.stringify(created));
-      await tx.run("INSERT INTO inbox (request_id, text, received_at, status) VALUES ('task', ?, ?, 'queued')", init.task, now);
+      if (isOwnerTrustedSubagent(created) && codemodeWeights !== undefined) {
+        await tx.run("INSERT OR IGNORE INTO meta (key, value) VALUES ('codemode_weights', ?)", JSON.stringify(sanitizeCodemodeWeights(codemodeWeights)));
+      }
+      await tx.run("INSERT INTO inbox (request_id, text, received_at, status) VALUES ('task', ?, ?, 'queued')", metaInit.task, now);
       await wakeAlarmBy(this.ctx.storage, now);
       return created;
     });
     if (createdNew) notifyAdmin(this.env, this.ctx, { topics: ["chat", "subagents"], thread: created.parent, actor: created.id });
     return state(created);
   }
-  private async message(requestId: string, text: string, nextModel?: ModelSelection, comm?: { hash: string; files: string[] }, steer = false): Promise<{ result: "accepted" | "duplicate" | "ended"; state: SubagentState }> {
+  private async message(requestId: string, text: string, nextModel?: ModelSelection, comm?: { hash: string; files: string[] }, steer = false, codemodeWeights?: Record<string, number>): Promise<{ result: "accepted" | "duplicate" | "ended"; state: SubagentState }> {
     if (nextModel && steer) throw new Error("agent_invalid_message");
     await this.initialize();
     if (nextModel && this.runtime && usesDynamicCatalog(nextModel.provider)) await this.refreshCatalogs();
@@ -123,6 +140,15 @@ export class SubagentDO extends DurableObject<Env> {
       if (meta.status === "cancelled") { result = "ended"; return false; }
       const prev = await tx.get<{ text: string; agent_hash: string | null; when_busy: string | null }>("SELECT text,agent_hash,when_busy FROM inbox WHERE request_id=?", requestId);
       if (prev) { if (prev.text !== text || (prev.agent_hash ?? undefined) !== comm?.hash || (prev.when_busy ?? "followUp") !== whenBusy) throw new Error("agent_message_conflict"); return false; }
+      if (isOwnerTrustedSubagent(meta) && codemodeWeights !== undefined && !this.runtime) {
+        const hasEntries = Boolean(
+          await tx.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pi_entries'") &&
+          await tx.get("SELECT 1 FROM pi_entries LIMIT 1"),
+        );
+        if (!hasEntries) {
+          await tx.run("INSERT OR IGNORE INTO meta (key, value) VALUES ('codemode_weights', ?)", JSON.stringify(sanitizeCodemodeWeights(codemodeWeights)));
+        }
+      }
       await tx.run("INSERT INTO inbox (request_id, text, received_at, status, when_busy) VALUES (?, ?, ?, 'queued', ?)", requestId, text, Date.now(), whenBusy);
       if (comm) await tx.run("UPDATE inbox SET agent_hash=?,agent_files=? WHERE request_id=?", comm.hash, JSON.stringify(comm.files), requestId);
       result = "accepted"; if (nextModel) meta.model = nextModel;
@@ -138,7 +164,7 @@ export class SubagentDO extends DurableObject<Env> {
   private async receiveAgent(message: AgentMessage): Promise<AgentReceipt> {
     const meta = await this.meta();
     if (!meta || meta.status === "cancelled") throw new Error("agent_session_ended");
-    if (message.report || (message.childModel || message.childSteer) && message.from !== meta.parent || message.childModel && message.childSteer) throw new Error("agent_invalid_message");
+    if (message.report || (message.childModel || message.childSteer || message.codemodeWeights) && message.from !== meta.parent || message.childModel && message.childSteer) throw new Error("agent_invalid_message");
     await verifyMessage(this.env, subagentName(meta.parent, meta.id), message, meta.createdAt);
     const parent = this.env.THREAD.getByName(meta.parent), prev = await this.database.get<{ agent_hash: string | null; agent_files: string | null }>("SELECT agent_hash,agent_files FROM inbox WHERE request_id=?", message.id);
     if (prev) {
@@ -149,14 +175,14 @@ export class SubagentDO extends DurableObject<Env> {
     if (message.from !== meta.parent) throw new Error("agent_session_denied");
     const paths = await importFiles(this.env, message, (path, bytes) => parent.subagentImportFile(meta.id, path, bytes));
     const body = parentFollowupText(message, paths);
-    const result = await this.message(message.id, body, message.childModel, { hash: fingerprint(message), files: paths }, Boolean(message.childSteer));
+    const result = await this.message(message.id, body, message.childModel, { hash: fingerprint(message), files: paths }, Boolean(message.childSteer), message.codemodeWeights);
     if (result.result === "ended") throw new Error("agent_session_ended");
     await parent.agentChildWake(meta.id);
     return { messageId: message.id, status: result.result, files: paths };
   }
   private async sendAgentMessage(args: AgentSend, seed: string, report?: SubagentReport): Promise<AgentReceipt> {
     if (args.childModel) throw new Error("agent_model_denied");
-    if (args.childSteer) throw new Error("agent_invalid_message");
+    if (args.childSteer || args.codemodeWeights) throw new Error("agent_invalid_message");
     const meta = await this.meta(); if (!meta || meta.status === "cancelled") throw new Error("agent_session_ended");
     return sendAgent({ env: this.env, agentSessionId: subagentName(meta.parent, meta.id), generation: meta.createdAt, readFile: path => this.env.THREAD.getByName(meta.parent).subagentReadBlob(meta.id, path) }, args, seed, report);
   }
@@ -295,7 +321,20 @@ export class SubagentDO extends DurableObject<Env> {
     const outcome = answer === undefined ? "failed" : "done", text = answer === undefined ? `子 agent 没能给出回答（${settled.status === "unanswered" ? settled.reason : settled.status}）` : answer || "（没有文字回答）", answeredAt = Date.now();
     await this.update(async (meta, tx) => {
       if (meta.status === "cancelled") return false;
-      await tx.run("UPDATE inbox SET status='answered',answer=?,outcome=?,answered_at=? WHERE request_id=? AND status='running'", text, outcome, answeredAt, row.request_id);
+      let usageJson: string | null = null;
+      if (isOwnerTrustedSubagent(meta)) {
+        const buffered = await tx.all<{ tool_key: string; calls: number; last_used_at: number }>(
+          "SELECT tool_key, calls, last_used_at FROM codemode_usage_buffer WHERE calls > 0 ORDER BY calls DESC, last_used_at DESC, tool_key ASC LIMIT ?",
+          CODEMODE_MAX_TRACKED_TOOLS,
+        );
+        if (buffered.length > 0) {
+          usageJson = JSON.stringify(
+            buffered.map((b) => ({ toolKey: b.tool_key, calls: b.calls, lastUsedAt: b.last_used_at })),
+          );
+          await tx.run("DELETE FROM codemode_usage_buffer");
+        }
+      }
+      await tx.run("UPDATE inbox SET status='answered',answer=?,outcome=?,answered_at=?,codemode_usage_json=COALESCE(codemode_usage_json,?) WHERE request_id=? AND status='running'", text, outcome, answeredAt, usageJson, row.request_id);
       for (const id of absorbed) await tx.run("UPDATE inbox SET status='reported',answer=?,outcome=?,answered_at=? WHERE request_id=? AND status IN ('queued','running')", text, outcome, answeredAt, id);
       if (await tx.get("SELECT 1 FROM inbox WHERE status IN ('queued','running') LIMIT 1")) return false;
       meta.status = outcome; if (outcome === "failed" || meta.progress?.kind !== "result") delete meta.progress; meta.endedAt = answeredAt; return true;
@@ -311,7 +350,14 @@ export class SubagentDO extends DurableObject<Env> {
       const cur = await this.database.get<InboxRow>("SELECT * FROM inbox WHERE request_id=?", row.request_id);
       if (!cur) throw new Error("agent_message_expired");
       if (cur.status === "reported" || cur.status === "cancelled") return;
-      await this.sendAgentMessage({ to: meta.parent, text: "子 agent 自动汇报（正文随报告交回）" }, "report:" + row.request_id, { subagentId: meta.id, requestId: row.request_id, text, identity: meta.identity, outcome, state: state(meta) });
+      let codemodeUsage: CodemodeUsageDelta[] | undefined;
+      if (isOwnerTrustedSubagent(meta) && cur.codemode_usage_json) {
+        try {
+          const parsed: unknown = JSON.parse(cur.codemode_usage_json);
+          if (Array.isArray(parsed) && parsed.length > 0) codemodeUsage = parsed as CodemodeUsageDelta[];
+        } catch {}
+      }
+      await this.sendAgentMessage({ to: meta.parent, text: "子 agent 自动汇报（正文随报告交回）" }, "report:" + row.request_id, { subagentId: meta.id, requestId: row.request_id, text, identity: meta.identity, outcome, state: state(meta), ...(codemodeUsage ? { codemodeUsage } : {}) });
     } catch (error) {
       if (!(error instanceof Error) || !["agent_session_denied", "agent_session_revoked", "agent_session_ended", "agent_message_expired"].includes(error.message)) throw error;
       await this.update(async (_m, tx) => { await tx.run("UPDATE inbox SET status='cancelled' WHERE request_id=? AND status='answered'", row.request_id); return false; });
@@ -335,6 +381,10 @@ export class SubagentDO extends DurableObject<Env> {
           : meta.domain === "external" ? "external"
             : meta.domain === "autonomous" ? "background"
               : undefined;
+    const rankEligible = isOwnerTrustedSubagent(meta);
+    const frozenWeights: CodemodeWeights = rankEligible
+      ? parseCodemodeWeightsJson((await this.database.get<{ value: string }>("SELECT value FROM meta WHERE key='codemode_weights'"))?.value)
+      : {};
     const parent = () => this.env.THREAD.getByName(meta.parent);
     const files = () => ({ readBlob: (p: string) => parent().subagentReadBlob(meta.id, p), writeFile: (p: string, c: string | Uint8Array, op?: string) => parent().subagentWriteFile(meta.id, p, c, op), createOutputPrefix: (prefix?: string) => parent().subagentCreateOutputPrefix(meta.id, prefix), readObject: (k: string) => parent().subagentReadObject(meta.id, k), writeObject: (k: string, c: string | Uint8Array) => parent().subagentWriteObject(meta.id, k, c), listObjects: (prefix?: string, limit?: number) => parent().subagentListObjects(meta.id, prefix, limit) });
     let runtimeRef: SharedHarness | undefined, delegated!: ReturnType<typeof installDelegatedCapabilities>;
@@ -406,7 +456,19 @@ export class SubagentDO extends DurableObject<Env> {
           ].map(tool => ({ ...tool, callers: ["model"] as const })),
         }));
         if (meta.capabilities?.coding) registry.install(objectFileTools(async (_api, _c, sandboxId) => { if (sandboxId !== undefined) throw new Error("permission_denied"); if (!(await parent().validateSubagentAccess(meta.id))?.capabilities.coding) throw new Error("permission_denied"); return files(); }, undefined, { allowWrite: () => !meta.capabilities?.readOnly }));
-        delegated = installDelegatedCapabilities(registry, createSubagentCapabilityHost(parent), meta.id, meta.capabilities ?? {});
+        delegated = installDelegatedCapabilities(
+          registry,
+          createSubagentCapabilityHost(parent),
+          meta.id,
+          meta.capabilities ?? {},
+          rankEligible
+            ? {
+                inlineBudget: CODEMODE_RANK_INLINE_BUDGET,
+                getWeights: () => frozenWeights,
+                onToolExecuted: (toolName, now) => this.recordCodemodeUsage(toolName, now),
+              }
+            : undefined,
+        );
       },
       executionEnv: async target => { const a = await parent().validateSubagentAccess(meta.id); if (a?.capabilities.coding) return workspaceExecutionEnv({ id: "cloudflare:" + this.env.SANDBOX.idFromName(a.sandboxName ?? a.sandbox?.name ?? subagentName(meta.parent, meta.id)), cwd: target.cwd ?? a.capabilities.mountPath ?? workspaceRootFor(a.sandbox?.storage ?? "scratch"), readOnly: Boolean(a.capabilities.readOnly), files: async () => files() }); },
     });

@@ -1,7 +1,9 @@
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import type { Context } from "@earendil-works/chord/context";
+import { codemodeSection as upstreamCodemodeSection, offeredToolsLine, type DiscoveryCatalog } from "@earendil-works/pi-codemode/discovery";
 import type { CodemodeResult, CodemodeRun, CodemodeRunOptions, CodemodeSandboxBase } from "@earendil-works/pi-codemode/portable";
-import type { ToolExecutionApi } from "@earendil-works/pi-durable";
+import { defineExtension, defineTool, type Extension, type ToolExecutionApi, type ToolRegistration } from "@earendil-works/pi-durable";
+import { Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   countImageBlocks,
@@ -12,6 +14,29 @@ import {
   wrapCodemodeSandbox,
   type NestedImageTracker,
 } from "../src/codemode-guard";
+import {
+  CODEMODE_MAX_KEY_CHARS,
+  CODEMODE_MAX_TRACKED_TOOLS,
+  CODEMODE_RANK_INLINE_BUDGET,
+  codemodeToolBlockCost,
+  computeCodemodeRankSettlement,
+  declarationOfTool,
+  declaredNamespacesOf,
+  dynamicMcpNamespacesOf,
+  normalizeCodemodeToolKey,
+  parseCodemodeWeightsJson,
+  recordCodemodeToolUsage,
+  recordCodemodeToolUsageBatch,
+  recordSubagentCodemodeUsage,
+  renderRankedCodemodeForAgent,
+  sanitizeCodemodeWeights,
+  selectRankedCodemodeTools,
+  settleCodemodeRank,
+  type CodemodeRankDbTx,
+  type CodemodeUsageRow,
+} from "../src/codemode-rank";
+import { fingerprint, type AgentMessage } from "../src/communication/service";
+import { isOwnerTrustedSubagent } from "../src/subagent/model";
 import { ANDROID_CAPABILITIES, androidCapability, arcServerConfig, arcServerId, arcSpaceFromServerId, CUA_ANDROID_BASE_TOOLS, normalizeAndroidSpace, virtualCuaServer } from "../src/cua/android";
 import { DEFAULT_MCP_LIMITS, MCP_CONFIG, parseMcpConfig, toolNames } from "../src/mcp/config";
 import { compileMcpSchema, convertMcpResult, cuaMcpInstructions, makeCatalog } from "../src/mcp/schema";
@@ -472,5 +497,522 @@ describe("joule-peer CLI helpers", () => {
       .toEqual({ ok: true, status: "completed" });
     expect(parseMcpToolResponse({ result: { isError: true, content: [{ type: "text", text: JSON.stringify({ error: "not_found" }) }] } }))
       .toEqual({ ok: false, error: "not_found" });
+  });
+});
+
+describe("codemode nightly ranking", () => {
+  function makeTool(name: string, padChars: number, structured = false): ToolRegistration {
+    return defineTool({
+      name,
+      description: `Tool ${name}: ${"x".repeat(padChars)}`,
+      parameters: Type.Object({
+        target: Type.String({ description: "p".repeat(Math.max(8, Math.floor(padChars / 2))) }),
+        limit: Type.Optional(Type.Number()),
+      }, { additionalProperties: false }),
+      ...(structured ? { structuredOutputSchema: Type.Object({ ok: Type.Boolean() }) } : {}),
+      callers: ["tools"],
+      replay: "safe",
+      execute: async () => ({ output: [] }),
+    });
+  }
+
+  function sumRenderedToolBlockCosts(rendered: string | undefined): number {
+    if (!rendered) return 0;
+    const blocks = rendered.match(/### `[^`]+`(?:\s+\(`[^`]+`\))?\n[\s\S]*?```ts\n[\s\S]*?\n```/g) ?? [];
+    return blocks.reduce((sum, block) => sum + Math.ceil(block.length / 4), 0);
+  }
+
+  function inlinedToolNames(rendered: string | undefined): string[] {
+    if (!rendered) return [];
+    return [...rendered.matchAll(/^### `([^`]+)`/gm)].map((m) => m[1]!);
+  }
+
+  it("normalizes dynamic MCP 12-hex digest suffixes while keeping all other tool names verbatim", () => {
+    expect(normalizeCodemodeToolKey("mcp_cua_list_tools_0c65854e870f")).toBe("mcp_cua_list_tools");
+    expect(normalizeCodemodeToolKey("mcp_notion_notion_search_a1b2c3d4e5f6")).toBe("mcp_notion_notion_search");
+    expect(normalizeCodemodeToolKey("mcp_tickets_ticket_lookup_001122334455")).toBe("mcp_tickets_ticket_lookup");
+    expect(normalizeCodemodeToolKey("mcp_manage")).toBe("mcp_manage");
+    expect(normalizeCodemodeToolKey("mcp_refresh_tools")).toBe("mcp_refresh_tools");
+    expect(normalizeCodemodeToolKey("mcp_resources_read")).toBe("mcp_resources_read");
+    expect(normalizeCodemodeToolKey("mcp_0c65854e870f")).toBe("mcp_0c65854e870f");
+    expect(normalizeCodemodeToolKey("mcp_cua_list_tools_0C65854E870F")).toBe("mcp_cua_list_tools_0C65854E870F");
+    expect(normalizeCodemodeToolKey("mcp_cua_list_tools_0c65854e870")).toBe("mcp_cua_list_tools_0c65854e870");
+    expect(normalizeCodemodeToolKey("read_0c65854e870f")).toBe("read_0c65854e870f");
+    expect(normalizeCodemodeToolKey("read")).toBe("read");
+    expect(normalizeCodemodeToolKey("mind_remember")).toBe("mind_remember");
+  });
+
+  it("resists 1-day 20-call spikes against 7-day steady hot tools, preserves digest-rotated MCP heat, and prunes below 0.05", async () => {
+    const usage = new Map<string, CodemodeUsageRow>();
+    let snapshot: { weights_json: string; settled_at: number } | undefined;
+
+    const tx: CodemodeRankDbTx = {
+      all: async <T extends object>(sql: string) => {
+        if (sql.includes("codemode_rank_snapshot")) {
+          return (snapshot ? [{ ...snapshot }] : []) as unknown as T[];
+        }
+        return [...usage.values()].map((r) => ({ ...r })) as unknown as T[];
+      },
+      run: async (sql: string, ...params: unknown[]) => {
+        if (sql.includes("INSERT INTO codemode_tool_usage")) {
+          const [key, calls, lastUsed, updated] = params as [string, number, number, number];
+          const cur = usage.get(key);
+          if (cur) {
+            cur.pending_calls += calls;
+            cur.last_used_at = Math.max(cur.last_used_at, lastUsed);
+            cur.updated_at = Math.max(cur.updated_at, updated);
+          } else {
+            usage.set(key, { tool_key: key, score: 0, pending_calls: calls, last_used_at: lastUsed, updated_at: updated });
+          }
+        } else if (sql.includes("DELETE FROM codemode_tool_usage") && sql.includes("OFFSET")) {
+          const cap = Number(params[0]);
+          if (usage.size > cap) {
+            const sorted = [...usage.values()].sort(
+              (a, b) =>
+                b.score - a.score ||
+                b.pending_calls - a.pending_calls ||
+                b.last_used_at - a.last_used_at ||
+                (a.tool_key < b.tool_key ? -1 : a.tool_key > b.tool_key ? 1 : 0),
+            );
+            for (const item of sorted.slice(cap)) usage.delete(item.tool_key);
+          }
+        } else if (sql.startsWith("DELETE FROM codemode_tool_usage")) {
+          usage.delete(String(params[0]));
+        } else if (sql.startsWith("UPDATE codemode_tool_usage")) {
+          const [score, updatedAt, key] = params as [number, number, string];
+          const cur = usage.get(key);
+          if (cur) {
+            cur.score = score;
+            cur.pending_calls = 0;
+            cur.updated_at = updatedAt;
+          }
+        } else if (sql.includes("INSERT INTO codemode_rank_snapshot")) {
+          const [weightsJson, settledAt] = params as [string, number];
+          snapshot = { weights_json: weightsJson, settled_at: settledAt };
+        }
+      },
+    };
+    const db = { transaction: <T>(fn: (executor: CodemodeRankDbTx) => Promise<T>) => fn(tx) };
+
+    const steadyHot = ["read", "write", "edit", "bash", "r2_list", "file_copy", "mind_remember", "schedule"];
+    const baseNow = 1_760_000_000_000;
+    usage.set("stale_tool", { tool_key: "stale_tool", score: 0.05, pending_calls: 0, last_used_at: 1, updated_at: 1 });
+
+    for (let day = 1; day <= 7; day++) {
+      const dayNow = baseNow + day * 86_400_000;
+      const cuaTool = day < 5 ? "mcp_cua_list_tools_0c65854e870f" : "mcp_cua_list_tools_998877665544";
+      for (const tool of [...steadyHot, cuaTool]) {
+        for (let c = 0; c < 4; c++) {
+          await recordCodemodeToolUsage(tx, tool, dayNow + c);
+        }
+      }
+      if (day === 7) {
+        for (let c = 0; c < 20; c++) {
+          await recordCodemodeToolUsage(tx, "ops_logs", dayNow + 100 + c);
+        }
+      }
+      const settled = await settleCodemodeRank(db, dayNow);
+      if (day === 1) {
+        expect(usage.has("stale_tool")).toBe(false);
+      }
+      if (day === 7) {
+        expect(settled.report).toEqual({
+          kind: "codemode_rank",
+          ranked: steadyHot.length + 2,
+          settledAt: dayNow,
+        });
+      }
+    }
+
+    expect(snapshot).toBeDefined();
+    const weights = parseCodemodeWeightsJson(snapshot!.weights_json);
+    expect(Object.keys(weights)).toEqual([...Object.keys(weights)].sort());
+    expect(weights.read).toBe(18.1179);
+    expect(weights.mcp_cua_list_tools).toBe(18.1179);
+    expect(weights.ops_logs).toBe(6);
+    expect(weights.read!).toBeGreaterThan(weights.ops_logs! * 3);
+    expect(usage.get("read")?.pending_calls).toBe(0);
+    expect(usage.get("ops_logs")?.pending_calls).toBe(0);
+
+    const day7Now = snapshot!.settled_at;
+    await recordCodemodeToolUsage(tx, "read", day7Now + 1000);
+    const sameUtcDay = await settleCodemodeRank(db, day7Now + 60_000);
+    expect(sameUtcDay.report.settledAt).toBe(day7Now);
+    expect(sameUtcDay.weights.read).toBe(18.1179);
+    expect(usage.get("read")?.pending_calls).toBe(1);
+
+    const rollback = await settleCodemodeRank(db, day7Now - 86_400_000);
+    expect(rollback.report.settledAt).toBe(day7Now);
+    expect(rollback.weights.read).toBe(18.1179);
+    expect(usage.get("read")?.pending_calls).toBe(1);
+
+    const badNow = await settleCodemodeRank(db, Number.NaN);
+    expect(badNow.report.settledAt).toBe(day7Now);
+    expect(badNow.weights.read).toBe(18.1179);
+
+    const directPlan = computeCodemodeRankSettlement([
+      { tool_key: "z_keep", score: 0, pending_calls: 1 },
+      { tool_key: "a_keep", score: 0.0588, pending_calls: 0 },
+      { tool_key: "drop_me", score: 0.058, pending_calls: 0 },
+      { tool_key: "nan_both", score: Number.NaN, pending_calls: Number.NaN },
+      { tool_key: "nan_score_pos_calls", score: Number.NaN, pending_calls: 2.9 },
+      { tool_key: "neg_score_pos_calls", score: -10, pending_calls: 3 },
+      { tool_key: "inf_calls", score: 0, pending_calls: Number.POSITIVE_INFINITY },
+      { tool_key: "   ", score: 5, pending_calls: 5 },
+      { tool_key: "k".repeat(CODEMODE_MAX_KEY_CHARS + 1), score: 5, pending_calls: 5 },
+    ], baseNow);
+    expect(directPlan.deletes).toContain("drop_me");
+    expect(directPlan.deletes).toContain("nan_both");
+    expect(directPlan.deletes).toContain("inf_calls");
+    expect(directPlan.weights.nan_score_pos_calls).toBe(2);
+    expect(directPlan.weights.neg_score_pos_calls).toBe(3);
+    expect(Object.keys(directPlan.weights)).toEqual(["a_keep", "nan_score_pos_calls", "neg_score_pos_calls", "z_keep"]);
+    expect(directPlan.weights.a_keep).toBe(0.05);
+
+    const overflowRows = Array.from({ length: CODEMODE_MAX_TRACKED_TOOLS + 10 }, (_, idx) => ({
+      tool_key: `tool_${String(idx).padStart(3, "0")}`,
+      score: idx + 1,
+      pending_calls: 0,
+    }));
+    const cappedPlan = computeCodemodeRankSettlement(overflowRows, baseNow);
+    expect(cappedPlan.updates).toHaveLength(CODEMODE_MAX_TRACKED_TOOLS);
+    expect(cappedPlan.deletes).toHaveLength(10);
+    expect(cappedPlan.weights.tool_000).toBeUndefined();
+    expect(cappedPlan.weights[`tool_${CODEMODE_MAX_TRACKED_TOOLS + 9}`]).toBe(
+      Math.round((CODEMODE_MAX_TRACKED_TOOLS + 10) * 0.85 * 10000) / 10000,
+    );
+  });
+
+  it("matches upstream cold-start round-robin byte-for-byte, respects inlineBudget <= 3000, and promotes hot tools + new MCP namespaces", () => {
+    const offeredTool = defineTool({
+      name: "sendIM",
+      description: "Send IM reply",
+      parameters: Type.Object({ text: Type.String() }),
+      structuredOutputSchema: Type.Object({ status: Type.String() }),
+      callers: ["model"],
+      replay: "unsafe",
+      execute: async () => ({ output: [], structuredOutput: { status: "sent" } }),
+    });
+
+    const ungroupedTools = [
+      makeTool("read", 380),
+      makeTool("write", 420),
+      makeTool("edit", 520),
+      makeTool("bash", 460, true),
+      makeTool("r2_list", 390),
+      makeTool("file_copy", 410),
+    ];
+
+    const extensions: Extension[] = [
+      defineExtension({ name: "cs.top", tools: [offeredTool, ...ungroupedTools] }),
+      defineExtension({ name: "cs.mcp.management", namespace: { name: "mcp", description: "Manage MCP servers" }, tools: [makeTool("mcp_manage", 1300)] }),
+      defineExtension({ name: "cs.model", namespace: { name: "model", description: "Manage models" }, tools: [makeTool("model_manage", 900)] }),
+      defineExtension({ name: "cs.workspace-admin", namespace: { name: "workspace-skills", description: "Publish skills" }, tools: [makeTool("skill_publish", 820), makeTool("skill_inspect", 760)] }),
+      defineExtension({ name: "cs.cloudflare", namespace: { name: "cloudflare", description: "Cloudflare inventory" }, tools: [makeTool("cloudflare_inventory", 720), makeTool("cloudflare_propose", 780)] }),
+      defineExtension({ name: "cs.peer", namespace: { name: "peer", description: "Agent peers" }, tools: [makeTool("peer_list", 350), makeTool("peer_send", 450)] }),
+      defineExtension({ name: "cs.access", namespace: { name: "access", description: "QQ chats" }, tools: [makeTool("qq_chats", 260)] }),
+      defineExtension({ name: "cs.mind", namespace: { name: "mind", description: "Mind memory" }, tools: [makeTool("mind_remember", 440), makeTool("mind_profile", 520), makeTool("mind_people", 500)] }),
+      defineExtension({ name: "cs.schedule", namespace: { name: "schedule", description: "Schedules" }, tools: [makeTool("schedule", 460), makeTool("schedule_control", 380)] }),
+      defineExtension({ name: "cs.ops", namespace: { name: "runtime-ops", description: "Runtime ops" }, tools: [makeTool("ops_logs", 520), makeTool("ops_requests", 540), makeTool("ops_usage", 480), makeTool("ops_health", 280)] }),
+      defineExtension({
+        name: "cs.mcp.server.cua",
+        namespace: { name: "cua", description: "" },
+        tools: [
+          makeTool("mcp_cua_list_spaces_998877665544", 310, true),
+          makeTool("mcp_cua_list_tools_998877665544", 360, true),
+          makeTool("mcp_cua_call_tool_998877665544", 430, true),
+        ],
+      }),
+      defineExtension({
+        name: "cs.mcp.server.atlas_docs",
+        namespace: { name: "atlas_docs", description: "" },
+        tools: Array.from({ length: 8 }, (_, idx) => makeTool(`mcp_atlas_docs_op_${idx}_112233445566`, 420 + idx * 40, true)),
+      }),
+    ];
+
+    const callable = extensions.flatMap((ext) => ext.tools ?? []);
+    const agent = { tools: [offeredTool], callable, extensions };
+    const nonOffered = callable.filter((t) => t.name !== "sendIM");
+    const nsByTool = new Map<string, string>();
+    for (const ext of extensions) {
+      for (const t of ext.tools ?? []) {
+        const ns = t.namespace ?? ext.namespace;
+        if (ns) nsByTool.set(t.name, ns.name);
+      }
+    }
+    const rawCatalog: DiscoveryCatalog = {
+      tools: nonOffered.map((t) => ({ ...declarationOfTool(t), namespace: nsByTool.get(t.name) })),
+      namespaces: declaredNamespacesOf(extensions),
+    };
+    const totalCatalogCost = rawCatalog.tools.reduce((sum, t) => sum + codemodeToolBlockCost(t), 0);
+    expect(totalCatalogCost).toBeGreaterThan(8000);
+
+    const upstreamExpected = [
+      offeredToolsLine([declarationOfTool(offeredTool)]),
+      upstreamCodemodeSection(rawCatalog, CODEMODE_RANK_INLINE_BUDGET),
+    ].filter(Boolean).join("\n");
+    const coldRendered = renderRankedCodemodeForAgent(agent, CODEMODE_RANK_INLINE_BUDGET, {});
+    expect(coldRendered).toBe(upstreamExpected);
+    expect(sumRenderedToolBlockCosts(coldRendered)).toBeLessThanOrEqual(CODEMODE_RANK_INLINE_BUDGET);
+
+    const coldNames = inlinedToolNames(coldRendered);
+    expect(coldNames).not.toContain("edit");
+
+    const hotWeights: Record<string, number> = {
+      bash: 18.1179,
+      edit: 18.1179,
+      file_copy: 18.1179,
+      mcp_cua_call_tool: 18.1179,
+      mcp_cua_list_spaces: 18.1179,
+      mcp_cua_list_tools: 18.1179,
+      mind_remember: 18.1179,
+      r2_list: 18.1179,
+      read: 18.1179,
+      schedule: 18.1179,
+      write: 18.1179,
+      ops_logs: 6,
+    };
+
+    const rankedRendered = renderRankedCodemodeForAgent(agent, CODEMODE_RANK_INLINE_BUDGET, hotWeights);
+    expect(sumRenderedToolBlockCosts(rankedRendered)).toBeLessThanOrEqual(CODEMODE_RANK_INLINE_BUDGET);
+    const rankedNames = inlinedToolNames(rankedRendered);
+    for (const mustHave of [
+      "read",
+      "write",
+      "edit",
+      "bash",
+      "r2_list",
+      "file_copy",
+      "mind_remember",
+      "schedule",
+      "mcp_cua_list_spaces_998877665544",
+      "mcp_cua_list_tools_998877665544",
+      "mcp_cua_call_tool_998877665544",
+    ]) {
+      expect(rankedNames).toContain(mustHave);
+    }
+    expect(rankedNames).not.toContain("mcp_manage");
+    for (const ns of declaredNamespacesOf(extensions)) {
+      expect(rankedRendered).toContain(`- ${ns.name}`);
+    }
+
+    const withNewMcpExtensions: Extension[] = [
+      ...extensions,
+      defineExtension({
+        name: "cs.mcp.server.tickets",
+        namespace: { name: "tickets", description: "" },
+        tools: [
+          makeTool("mcp_tickets_ticket_lookup_abcdef012345", 40, true),
+          makeTool("mcp_tickets_ticket_heavy_abcdef012345", 650, true),
+        ],
+      }),
+      defineExtension({
+        name: "cs.mcp.server.oversized",
+        namespace: { name: "oversized", description: "" },
+        tools: [makeTool("mcp_oversized_huge_abcdef012345", 900, true)],
+      }),
+    ];
+    const agentWithNewMcp = {
+      tools: [offeredTool],
+      callable: withNewMcpExtensions.flatMap((ext) => ext.tools ?? []),
+      extensions: withNewMcpExtensions,
+    };
+    const newMcpRendered = renderRankedCodemodeForAgent(agentWithNewMcp, CODEMODE_RANK_INLINE_BUDGET, hotWeights);
+    expect(sumRenderedToolBlockCosts(newMcpRendered)).toBeLessThanOrEqual(CODEMODE_RANK_INLINE_BUDGET);
+    const newMcpNames = inlinedToolNames(newMcpRendered);
+    expect(newMcpNames).toContain("mcp_tickets_ticket_lookup_abcdef012345");
+    expect(newMcpNames).not.toContain("mcp_tickets_ticket_heavy_abcdef012345");
+    expect(newMcpNames).not.toContain("mcp_oversized_huge_abcdef012345");
+
+    const manyNewMcps: Extension[] = [
+      ...extensions,
+      ...["m1", "m2", "m3", "m4"].map((id) =>
+        defineExtension({
+          name: `cs.mcp.server.${id}`,
+          namespace: { name: id, description: "" },
+          tools: [makeTool(`mcp_${id}_ping_abcdef012345`, 280, true)],
+        }),
+      ),
+    ];
+    const manyMcpCatalog: DiscoveryCatalog = {
+      tools: manyNewMcps
+        .flatMap((ext) => (ext.tools ?? []).map((t) => ({ ...declarationOfTool(t), namespace: ext.namespace?.name })))
+        .filter((t) => t.name !== "sendIM"),
+      namespaces: declaredNamespacesOf(manyNewMcps),
+    };
+    const preCapCheck = selectRankedCodemodeTools(
+      manyMcpCatalog,
+      1800,
+      hotWeights,
+      new Set(["cua", "atlas_docs", "m1", "m2", "m3", "m4"]),
+    );
+    expect(preCapCheck.totalCost).toBeLessThanOrEqual(1800);
+    const selectedNewCount = ["m1", "m2", "m3", "m4"].filter((id) =>
+      preCapCheck.selected.has(`mcp_${id}_ping_abcdef012345`),
+    ).length;
+    expect(selectedNewCount).toBe(2);
+    expect(preCapCheck.selected.has("mcp_m1_ping_abcdef012345")).toBe(true);
+    expect(preCapCheck.selected.has("mcp_m2_ping_abcdef012345")).toBe(true);
+    expect(preCapCheck.selected.has("mcp_m3_ping_abcdef012345")).toBe(false);
+    expect(preCapCheck.selected.has("mcp_m4_ping_abcdef012345")).toBe(false);
+
+    for (const budget of [0, 120, 450, 1500, 3000]) {
+      const res = renderRankedCodemodeForAgent(agentWithNewMcp, budget, hotWeights);
+      expect(sumRenderedToolBlockCosts(res)).toBeLessThanOrEqual(budget);
+    }
+  });
+
+  it("invokes onToolExecuted hook via wrapCodemodeApi only on non-error results, passes api/context, and swallows recording failures", async () => {
+    const executed: Array<{ name: string; now: number; hasApi: boolean; hasCtx: boolean }> = [];
+    const rawApi = {
+      now: () => 123_456,
+      executeTool: vi.fn(async (name: string) =>
+        name === "fail_tool"
+          ? { isError: true, output: [{ type: "text" as const, text: "denied" }] }
+          : { output: [{ type: "text" as const, text: "ok" }] },
+      ),
+    } as unknown as ToolExecutionApi;
+    const callCtx = {} as Context;
+    const tracker: NestedImageTracker = { count: 0, tools: new Set() };
+    const wrapped = wrapCodemodeApi(rawApi, tracker, async (name, now, apiArg, ctxArg) => {
+      executed.push({ name, now, hasApi: apiArg === rawApi, hasCtx: ctxArg === callCtx });
+      if (name === "throw_hook") throw new Error("sqlite_busy");
+    });
+
+    await wrapped.executeTool("mcp_cua_list_tools_0c65854e870f", {}, callCtx);
+    await wrapped.executeTool("fail_tool", {}, callCtx);
+    await expect(wrapped.executeTool("throw_hook", {}, callCtx)).resolves.toMatchObject({
+      output: [{ type: "text", text: "ok" }],
+    });
+    expect(executed).toEqual([
+      { name: "mcp_cua_list_tools_0c65854e870f", now: 123_456, hasApi: true, hasCtx: true },
+      { name: "throw_hook", now: 123_456, hasApi: true, hasCtx: true },
+    ]);
+  });
+
+  it("gates SubagentDO ranking strictly to owner non-sandboxed subagents, detects delegated MCP namespaces, and merges usage batches", async () => {
+    expect(isOwnerTrustedSubagent({
+      parent: "owner",
+      trust: "trusted",
+      identity: { turn: "message", as: { userId: "owner", nickname: "主人", owner: true } },
+    })).toBe(true);
+    expect(isOwnerTrustedSubagent({
+      parent: "owner",
+      domain: "autonomous",
+      identity: { turn: "subagent", as: { userId: "owner", nickname: "定时", owner: true } },
+    })).toBe(true);
+    expect(isOwnerTrustedSubagent({
+      parent: "owner",
+      trust: "sandboxed",
+      identity: { turn: "message", as: { userId: "10000001", nickname: "主人群聊", owner: true } },
+    })).toBe(false);
+    expect(isOwnerTrustedSubagent({
+      parent: "owner",
+      trust: "trusted",
+      identity: { turn: "message", as: { userId: "10000003", nickname: "访客", owner: false } },
+    })).toBe(false);
+    expect(isOwnerTrustedSubagent({
+      parent: "owner",
+      domain: "external",
+      identity: { turn: "message", as: { userId: "10000003", nickname: "访客", owner: true } },
+    })).toBe(false);
+    expect(isOwnerTrustedSubagent({
+      parent: "group:200000001",
+      trust: "trusted",
+      identity: { turn: "message", as: { userId: "10000001", nickname: "主人", owner: true } },
+    })).toBe(false);
+
+    const subagentExtensions: Extension[] = [
+      defineExtension({ name: "cs.subagent.mcp" }),
+      defineExtension({ name: "cs.subagent.mcp.resources", tools: [makeTool("mcp_resources_list", 40, true)] }),
+      defineExtension({
+        name: "cs.subagent.mcp.tickets",
+        namespace: { name: "tickets", description: "" },
+        tools: [makeTool("mcp_tickets_ticket_lookup_abcdef012345", 40, true)],
+      }),
+    ];
+    expect([...dynamicMcpNamespacesOf(subagentExtensions)]).toEqual(["tickets"]);
+
+    expect(sanitizeCodemodeWeights({
+      "mcp_cua_call_tool_0c65854e870f": 12.5,
+      read: 8,
+      zero: 0,
+      neg: -3,
+      nan: Number.NaN,
+    })).toEqual({
+      mcp_cua_call_tool: 12.5,
+      read: 8,
+    });
+
+    expect(parseCodemodeWeightsJson(JSON.stringify({
+      "mcp_cua_call_tool_0c65854e870f": 9.5,
+      "mcp_cua_call_tool_998877665544": 12.5,
+      read: 8,
+    }))).toEqual({
+      mcp_cua_call_tool: 12.5,
+      read: 8,
+    });
+
+    const baseMessage: AgentMessage = {
+      id: "agent:" + "a".repeat(64),
+      from: "owner",
+      to: "sub:owner:11111111-1111-4111-8111-111111111111",
+      text: "follow-up",
+      files: [],
+      targetGeneration: 100,
+    };
+    expect(fingerprint({ ...baseMessage, codemodeWeights: { read: 6 } })).toBe(fingerprint(baseMessage));
+    expect(fingerprint({ ...baseMessage, codemodeWeights: { read: 18.1179, bash: 4 } })).toBe(fingerprint(baseMessage));
+    expect(fingerprint({ ...baseMessage, text: "different" })).not.toBe(fingerprint(baseMessage));
+
+    const rows = new Map<string, { calls: number; lastUsedAt: number; updatedAt: number }>();
+    const db = {
+      run: async (sql: string, ...params: unknown[]) => {
+        if (!sql.includes("INSERT INTO codemode_tool_usage")) return;
+        const [key, calls, lastUsed, updated] = params as [string, number, number, number];
+        const cur = rows.get(key);
+        if (cur) {
+          cur.calls += calls;
+          cur.lastUsedAt = Math.max(cur.lastUsedAt, lastUsed);
+          cur.updatedAt = Math.max(cur.updatedAt, updated);
+        } else {
+          rows.set(key, { calls, lastUsedAt: lastUsed, updatedAt: updated });
+        }
+      },
+    };
+    await recordCodemodeToolUsageBatch(db, [
+      { toolKey: "mcp_cua_call_tool_0c65854e870f", calls: 3, lastUsedAt: 100 },
+      { toolKey: "mcp_cua_call_tool_998877665544", calls: 2, lastUsedAt: 250 },
+      { toolKey: "r2_list", calls: 4, lastUsedAt: 180 },
+      { toolKey: "", calls: 5, lastUsedAt: 100 },
+      { toolKey: "bad_zero", calls: 0, lastUsedAt: 100 },
+      { toolKey: "bad_neg", calls: -2, lastUsedAt: 100 },
+    ], 500);
+    await recordCodemodeToolUsageBatch(db, [{ toolKey: "ignored_nan_now", calls: 2, lastUsedAt: 100 }], Number.NaN);
+    expect(rows.get("mcp_cua_call_tool")).toEqual({ calls: 5, lastUsedAt: 250, updatedAt: 500 });
+    expect(rows.get("r2_list")).toEqual({ calls: 4, lastUsedAt: 180, updatedAt: 500 });
+    expect(rows.has("bad_zero")).toBe(false);
+    expect(rows.has("bad_neg")).toBe(false);
+    expect(rows.has("ignored_nan_now")).toBe(false);
+
+    const subBuf = new Map<string, { calls: number; lastUsedAt: number }>();
+    const subDb = {
+      run: async (sql: string, ...params: unknown[]) => {
+        if (!sql.includes("INSERT INTO codemode_usage_buffer")) return;
+        const [key, lastUsed] = params as [string, number];
+        const cur = subBuf.get(key);
+        if (cur) {
+          cur.calls += 1;
+          cur.lastUsedAt = Math.max(cur.lastUsedAt, lastUsed);
+        } else {
+          subBuf.set(key, { calls: 1, lastUsedAt: lastUsed });
+        }
+      },
+    };
+    await recordSubagentCodemodeUsage(subDb, "mcp_cua_list_tools_0c65854e870f", 900);
+    await recordSubagentCodemodeUsage(subDb, "pi.codemode.internal", 900);
+    await recordSubagentCodemodeUsage(subDb, "x".repeat(CODEMODE_MAX_KEY_CHARS + 1), 900);
+    await recordSubagentCodemodeUsage(subDb, "read", Number.NaN);
+    expect([...subBuf.entries()]).toEqual([["mcp_cua_list_tools", { calls: 1, lastUsedAt: 900 }]]);
   });
 });

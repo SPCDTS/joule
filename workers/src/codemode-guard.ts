@@ -13,6 +13,11 @@ import {
   createCodemodeTool,
   type CodemodeToolInput,
 } from "@earendil-works/pi-durable/codemode";
+import {
+  CODEMODE_RANK_INLINE_BUDGET,
+  createRankedCodemodeSection,
+  type CodemodeWeights,
+} from "./codemode-rank";
 
 export const CODEMODE_IMAGE_DESCRIPTION_NOTE =
   "Never return or text() raw tool results containing image blocks (their base64 payload will be stripped); extract text or structured fields and call image(block) explicitly to view any image.";
@@ -220,12 +225,37 @@ export function transformCodemodeResult(result: CodemodeResult, tracker: NestedI
   return { ...result, error, output };
 }
 
-export function wrapCodemodeApi(api: ToolExecutionApi, tracker: NestedImageTracker): ToolExecutionApi {
+export type CodemodeToolExecutedHook = (
+  toolName: string,
+  now: number,
+  api: ToolExecutionApi,
+  context: Context,
+) => void | Promise<void>;
+
+export type GuardedCodemodeOptions = {
+  allowed(api: ToolExecutionApi, context: Context): Promise<boolean>;
+  inlineBudget?: number;
+  getWeights?: () => CodemodeWeights | Promise<CodemodeWeights>;
+  onToolExecuted?: CodemodeToolExecutedHook;
+};
+
+export function wrapCodemodeApi(
+  api: ToolExecutionApi,
+  tracker: NestedImageTracker,
+  onToolExecuted?: CodemodeToolExecutedHook,
+): ToolExecutionApi {
   return new Proxy(api, {
     get(target, prop) {
       if (prop === "executeTool") {
         return (async (name: string, toolArgs: JsonObject, callContext: Context, opts?: unknown) => {
           const res = await target.executeTool(name, toolArgs, callContext, opts as never);
+          const isError = Boolean(res && typeof res === "object" && "isError" in res && res.isError);
+          if (onToolExecuted && !isError) {
+            const now = typeof target.now === "function" ? target.now() : Date.now();
+            try {
+              await onToolExecuted(name, now, target, callContext);
+            } catch {}
+          }
           if (res && typeof res === "object" && "structuredOutput" in res) {
             const found = countImageBlocks(res.structuredOutput);
             if (found > 0) {
@@ -268,13 +298,16 @@ export function wrapCodemodeSandbox(
 
 export function createGuardedCodemodeExtension(
   sandbox: CodemodeSandboxBase,
-  options: { allowed(api: ToolExecutionApi, context: Context): Promise<boolean>; inlineBudget?: number },
+  options: GuardedCodemodeOptions,
 ) {
-  const inlineBudget = options.inlineBudget ?? 3000;
+  const inlineBudget = options.inlineBudget ?? CODEMODE_RANK_INLINE_BUDGET;
   const base = createCodemodeExtension({ sandbox, models: false, inlineBudget });
   return defineExtension({
     ...base,
     name: "cs.codemode",
+    sections: options.getWeights
+      ? [createRankedCodemodeSection(inlineBudget, options.getWeights)]
+      : base.sections,
     tools: (base.tools ?? []).map((t) =>
       t.name !== CODEMODE_TOOL_NAME
         ? {
@@ -297,7 +330,11 @@ export function createGuardedCodemodeExtension(
                 models: false,
                 inlineBudget,
               });
-              return guarded.execute(args as CodemodeToolInput, wrapCodemodeApi(api, tracker), c);
+              return guarded.execute(
+                args as CodemodeToolInput,
+                wrapCodemodeApi(api, tracker, options.onToolExecuted),
+                c,
+              );
             },
           },
     ),

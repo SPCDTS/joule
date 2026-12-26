@@ -5,6 +5,7 @@ import { defineTool, type ToolExecutionApi } from "@earendil-works/pi-durable";
 import type { DurableObjectSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import type { AgentReceipt } from "../communication/service";
 import type { PrincipalTrust } from "../auth/policy";
+import { sanitizeCodemodeWeights, type CodemodeWeights } from "../codemode-rank";
 import type { Env } from "../env";
 import { McpToolSelectionSchema, type McpToolSelection } from "../mcp/policy";
 import { LAYERFS_BRANCH_NAME_RE, LAYERFS_COMMIT_REF_RE } from "../sandbox/layerfs-identity";
@@ -179,6 +180,7 @@ type Host = {
   mergeWorkspace?(id: string, opts: { targetBranch?: string; expectedTargetCommit?: string; message?: string }): Promise<SubagentReply>;
   mergeWorkspaces?(ids: string[], opts: MergeOptions): Promise<BatchMergeReply>;
   reclaimWorkspace?(id: string, opts: { force?: boolean }): Promise<ReclaimReply>;
+  codemodeWeights?(): Promise<CodemodeWeights>;
 };
 
 const STATUS_TEXT: Record<ParentSubagentStatus, string> = { running: "运行中", done: "已完成", failed: "失败", cancelled: "已取消", timeout: "已超时" };
@@ -460,7 +462,18 @@ export class ParentSubagents {
     }
     let started: SubagentState;
     try {
-      started = await this.child(thread, id).start({ parent: thread, id, task: row.task, summary: row.summary ?? shortSummary(row.task), ...(origin.trust ? { trust: origin.trust } : {}), ...(origin.mode ? { mode: origin.mode } : {}), ...(origin.domain ? { domain: origin.domain } : {}), identity: JSON.parse(row.identity_json) as SubagentIdentity, model, capabilities: (JSON.parse(row.origin_json) as SubagentOrigin).capabilities });
+      const spawnIdentity = JSON.parse(row.identity_json) as SubagentIdentity;
+      const spawnOrigin = JSON.parse(row.origin_json) as SubagentOrigin;
+      const inheritWeights =
+        thread === "owner" &&
+        spawnIdentity.as?.owner === true &&
+        spawnOrigin.trust !== "sandboxed" &&
+        spawnOrigin.domain !== "external";
+      const codemodeWeights =
+        inheritWeights && this.host.codemodeWeights
+          ? sanitizeCodemodeWeights(await this.host.codemodeWeights())
+          : undefined;
+      started = await this.child(thread, id).start({ parent: thread, id, task: row.task, summary: row.summary ?? shortSummary(row.task), ...(origin.trust ? { trust: origin.trust } : {}), ...(origin.mode ? { mode: origin.mode } : {}), ...(origin.domain ? { domain: origin.domain } : {}), identity: spawnIdentity, model, capabilities: spawnOrigin.capabilities, ...(codemodeWeights ? { codemodeWeights } : {}) });
     } catch (error) {
       logDiag(this.host.env, this.host.ctx, { event: "subagent_start_failed", thread, actor: id, error });
       let nextOrigin = origin;

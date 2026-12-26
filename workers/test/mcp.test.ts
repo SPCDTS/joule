@@ -1,4 +1,4 @@
-import { abortAllDurableObjects, env, reset, runInDurableObject } from "cloudflare:test";
+import { abortAllDurableObjects, env, evictDurableObject, reset, runInDurableObject } from "cloudflare:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
@@ -20,9 +20,10 @@ import { MCP_CATALOG_SCHEMA, compileMcpSchema, convertMcpResult, makeCatalog, mc
 import { CuaGrants } from "../src/cua/grants";
 import { buildPairingPayload, issuePairingTicket } from "../src/cua/pairing";
 import { createCuaPairingExtension } from "../src/tools/cua-pairing";
+import { subagentName } from "../src/subagent/model";
 import { MediaRepository } from "../src/media/repository";
 import worker from "../src/index";
-import { ACCESS, adminEnv, callback, ensureNotionServer, fakeRemote, input, login, sampleTools, scriptedModel, threadWithBindings, twoModels } from "./helpers";
+import { ACCESS, adminEnv, callback, child, ensureNotionServer, fakeRemote, idOf, input, login, reports, sampleTools, scriptedModel, spawn, threadWithBindings, twoModels } from "./helpers";
 
 const sockets: WebSocket[] = [];
 afterEach(async () => {
@@ -640,5 +641,452 @@ describe("MCP onboarding, Reverse WS, OAuth, CodeMode, approvals and delegation"
     expect((await callAdmin("/admin/agent-peers/antigravity", "DELETE")).status).toBe(200);
     expect((await callAdmin("/admin/agent-peers/other-trusted", "DELETE")).status).toBe(200);
     expect((await callAdmin("/admin/agent-peers/ext-watch", "DELETE")).status).toBe(200);
+  });
+
+  it("records daytime codemode usage without <codemode> prompt churn and promotes hot tools on nightly maintain", async () => {
+    fakeRemote();
+    await ensureNotionServer();
+    await login();
+    const owner = env.THREAD.getByName("owner");
+    const webInput = (id: string, text: string) => ({
+      messageId: id,
+      selfId: "",
+      userId: "owner",
+      nickname: "主人",
+      target: { kind: "private" as const, userId: "owner" },
+      text,
+      routeText: text,
+      time: Math.floor(Date.now() / 1000),
+      mentionedSelf: false,
+      replyToId: null,
+      imageCount: 0,
+      kind: "message" as const,
+      replyChannel: "web" as const,
+    });
+
+    const seen = twoModels([
+      {
+        tool: "codemode",
+        args: {
+          code: `
+            await tools.mcp_refresh_tools({});
+            const searchName = ALL_TOOLS.find(t => t.name.startsWith("mcp_notion_notion_search_")).name;
+            await tools[searchName]({ query: "day1" });
+            await tools.write({ path: "r2://home/rank-note.txt", content: "v1" });
+            await tools.edit({ path: "r2://home/rank-note.txt", edits: [{ oldText: "v1", newText: "v2" }] });
+            return await tools.r2_list({ prefix: "home/" });
+          `,
+        },
+      },
+      { tool: "sendIM", args: { text: "turn1-ok", final: true } },
+      {
+        tool: "codemode",
+        args: {
+          code: `
+            const searchName = ALL_TOOLS.find(t => t.name.startsWith("mcp_notion_notion_search_")).name;
+            await tools[searchName]({ query: "day1-b" });
+            await tools.edit({ path: "r2://home/rank-note.txt", edits: [{ oldText: "v2", newText: "v3" }] });
+            return await tools.r2_list({ prefix: "home/" });
+          `,
+        },
+      },
+      { tool: "sendIM", args: { text: "turn2-ok", final: true } },
+      { tool: "sendIM", args: { text: "turn3-ok", final: true } },
+      { tool: "sendIM", args: { text: "turn4-after-settle", final: true } },
+      { tool: "sendIM", args: { text: "turn5-after-evict", final: true } },
+    ], []);
+
+    expect(await owner.submit(webInput("web-cm-1", "第一轮日间工具调用"))).toEqual({ status: "done" });
+    expect(await owner.submit(webInput("web-cm-2", "第二轮日间工具调用"))).toEqual({ status: "done" });
+
+    const daytimeInspection = await runInDurableObject(owner, async (_inst, state) => {
+      const usageRows = state.storage.sql
+        .exec<{ tool_key: string; score: number; pending_calls: number }>(
+          "SELECT tool_key, score, pending_calls FROM codemode_tool_usage ORDER BY tool_key",
+        )
+        .toArray();
+      const snapshots = state.storage.sql
+        .exec<{ id: number; weights_json: string; settled_at: number }>(
+          "SELECT id, weights_json, settled_at FROM codemode_rank_snapshot",
+        )
+        .toArray();
+      const codemodeRevisions = state.storage.sql
+        .exec<{ cm: string | null }>(
+          "SELECT json_extract(record, '$.model[0].sections.codemode') AS cm FROM pi_entries WHERE json_extract(record, '$.kind') = 'pi.system'",
+        )
+        .toArray()
+        .map((r) => r.cm)
+        .filter((cm): cm is string => typeof cm === "string");
+      return { usageRows, snapshots, codemodeRevisions };
+    });
+
+    expect(daytimeInspection.snapshots).toEqual([]);
+    const byKey = new Map(daytimeInspection.usageRows.map((r) => [r.tool_key, r]));
+    expect(byKey.get("r2_list")).toMatchObject({ score: 0, pending_calls: 2 });
+    expect(byKey.get("edit")).toMatchObject({ score: 0, pending_calls: 2 });
+    expect(byKey.get("write")).toMatchObject({ score: 0, pending_calls: 1 });
+    expect(byKey.get("mcp_notion_notion_search")).toMatchObject({ score: 0, pending_calls: 2 });
+
+    expect(seen.seen.parent).toHaveLength(4);
+    expect(daytimeInspection.codemodeRevisions).toHaveLength(2);
+    const afterRefreshCodemode = daytimeInspection.codemodeRevisions[1]!;
+    expect(afterRefreshCodemode).not.toContain("### `edit`");
+    expect(seen.seen.parent[1]?.sections.codemode).toBe(afterRefreshCodemode);
+    expect(seen.seen.parent[2]?.sections.codemode).toBe(afterRefreshCodemode);
+    expect(seen.seen.parent[3]?.sections.codemode).toBe(afterRefreshCodemode);
+
+    expect(await owner.submit(webInput("web-cm-3", "第三轮日间无目录变更调用"))).toEqual({ status: "done" });
+    expect(seen.seen.parent).toHaveLength(5);
+    expect(seen.seen.parent[4]?.sections.codemode).toBe(afterRefreshCodemode);
+    const afterTurn3Daytime = await runInDurableObject(owner, async (_inst, state) =>
+      state.storage.sql
+        .exec<{ cm: string | null }>(
+          "SELECT json_extract(record, '$.model[0].sections.codemode') AS cm FROM pi_entries WHERE json_extract(record, '$.kind') = 'pi.system'",
+        )
+        .toArray()
+        .map((r) => r.cm)
+        .filter((cm): cm is string => typeof cm === "string"),
+    );
+    expect(afterTurn3Daytime).toHaveLength(2);
+
+    const settledAt = 1_760_500_000_000;
+    const report = await owner.maintain({ kind: "codemode_rank", now: settledAt });
+    expect(report).toEqual({
+      kind: "codemode_rank",
+      ranked: daytimeInspection.usageRows.length,
+      settledAt,
+    });
+
+    expect(await owner.submit(webInput("web-cm-4", "次日早上新回合"))).toEqual({ status: "done" });
+    expect(seen.seen.parent).toHaveLength(6);
+
+    const settledInspection = await runInDurableObject(owner, async (_inst, state) => {
+      const usageRows = state.storage.sql
+        .exec<{ tool_key: string; score: number; pending_calls: number }>(
+          "SELECT tool_key, score, pending_calls FROM codemode_tool_usage ORDER BY tool_key",
+        )
+        .toArray();
+      const snapshot = state.storage.sql
+        .exec<{ id: number; weights_json: string; settled_at: number }>(
+          "SELECT id, weights_json, settled_at FROM codemode_rank_snapshot WHERE id = 1",
+        )
+        .toArray()[0];
+      const codemodeRevisions = state.storage.sql
+        .exec<{ cm: string | null }>(
+          "SELECT json_extract(record, '$.model[0].sections.codemode') AS cm FROM pi_entries WHERE json_extract(record, '$.kind') = 'pi.system'",
+        )
+        .toArray()
+        .map((r) => r.cm)
+        .filter((cm): cm is string => typeof cm === "string");
+      return { usageRows, snapshot, codemodeRevisions };
+    });
+
+    expect(settledInspection.snapshot?.settled_at).toBe(settledAt);
+    const weights = JSON.parse(settledInspection.snapshot!.weights_json) as Record<string, number>;
+    expect(weights.edit).toBe(2);
+    expect(weights.r2_list).toBe(2);
+    expect(weights.mcp_notion_notion_search).toBe(2);
+    expect(settledInspection.usageRows.every((r) => r.pending_calls === 0 && r.score > 0)).toBe(true);
+
+    expect(settledInspection.codemodeRevisions).toHaveLength(3);
+    const promotedSection = settledInspection.codemodeRevisions[2]!;
+    expect(seen.seen.parent[5]?.sections.codemode).toBe(promotedSection);
+    expect(promotedSection).toContain("### `edit`");
+    expect(promotedSection).toContain("### `r2_list`");
+    expect(promotedSection).toContain("### `write`");
+    expect(promotedSection).toContain("### `mcp_notion_notion_search_");
+    const blocks = promotedSection.match(/### `[^`]+`(?:\s+\(`[^`]+`\))?\n[\s\S]*?```ts\n[\s\S]*?\n```/g) ?? [];
+    const totalTokens = blocks.reduce((sum, b) => sum + Math.ceil(b.length / 4), 0);
+    expect(totalTokens).toBeLessThanOrEqual(3000);
+
+    await evictDurableObject(owner);
+    expect(await owner.submit(webInput("web-cm-5", "DO 重建后复核快照恢复"))).toEqual({ status: "done" });
+    expect(seen.seen.parent).toHaveLength(7);
+    expect(seen.seen.parent[6]?.sections.codemode).toBe(promotedSection);
+  });
+
+  it("propagates settled weights to owner non-sandboxed SubagentDOs with zero churn, rolls up child usage, and isolates sandboxed subagents", async () => {
+    const remote = fakeRemote();
+    await ensureNotionServer();
+    await login();
+    remote.state.tools = Array.from({ length: 10 }, (_, idx) => ({
+      name: `op-${String(idx).padStart(2, "0")}`,
+      description: `Notion delegated op ${idx} ${"x".repeat(620 + idx * 20)}`,
+      inputSchema: {
+        type: "object",
+        properties: { query: { type: "string", description: "q".repeat(300) } },
+        required: ["query"],
+        additionalProperties: false,
+      },
+    }));
+    const allNames = remote.state.tools.map((t) => t.name);
+    let nRec = await registry().mcpServerGet("notion");
+    await manageMcp(env, { action: "probe", id: "notion", expectedRevision: nRec.revision });
+    nRec = await registry().mcpServerGet("notion");
+    await registry().mcpServerActivate("notion", nRec.revision, { allow: allNames, readOnly: allNames });
+
+    const seen = twoModels(
+      [
+        spawn("子任务第一阶段执行", { summary: "子任务权重继承核验" }),
+        { text: "已派出" },
+        (outs) => ({ tool: "subagent", args: { action: "message", id: idOf(outs[0]), text: "继续第二阶段" } }),
+        { text: "已追问" },
+        { text: "主会话汇总完成" },
+        spawn("外部隔离子任务", { summary: "外部隔离子任务核验" }),
+        { text: "外部已派出" },
+        { text: "外部已收到汇报" },
+        {
+          tool: "codemode",
+          args: {
+            code: `
+              await tools.r2_list({});
+              await tools.write({ path: "r2://ext-direct.txt", content: "isolated" });
+              return "ext-direct-ok";
+            `,
+          },
+        },
+        { text: "外部直接调用完成" },
+        {
+          tool: "codemode",
+          args: {
+            code: `
+              await tools.read({ path: "r2://missing-nonexistent-file.txt" }).catch(() => "failed");
+              return "owner-err-skipped";
+            `,
+          },
+        },
+        { text: "失败调用不计入完成" },
+        { text: "幂等追问汇报完成" },
+      ],
+      [
+        {
+          tool: "codemode",
+          args: {
+            code: `
+              const target = ALL_TOOLS.find(t => t.name.startsWith("mcp_notion_op_09_")).name;
+              await tools[target]({ query: "sub-1" });
+              await tools[target]({ query: "sub-2" });
+              await tools.r2_list({ prefix: "home/" });
+              return "phase1-ok";
+            `,
+          },
+        },
+        { text: "子任务阶段一完成" },
+        {
+          tool: "codemode",
+          args: {
+            code: `
+              await tools.r2_list({ prefix: "home/" });
+              return "phase2-ok";
+            `,
+          },
+        },
+        { text: "子任务阶段二完成" },
+        {
+          tool: "codemode",
+          args: {
+            code: `
+              await tools.r2_list({});
+              await tools.r2_list({});
+              await tools.r2_list({});
+              return "ext-ok";
+            `,
+          },
+        },
+        { text: "外部子任务完成" },
+        { text: "幂等重试回复" },
+      ],
+    );
+
+    const owner = env.THREAD.getByName("owner");
+    await owner.refreshMcp();
+
+    const settledAt = 1_760_600_000_000;
+    await runInDurableObject(owner, async (_inst, state) => {
+      state.storage.sql.exec(
+        "INSERT INTO codemode_tool_usage (tool_key, score, pending_calls, last_used_at, updated_at) VALUES ('mcp_notion_op_09', 0, 6, ?, ?), ('r2_list', 0, 6, ?, ?)",
+        settledAt - 1000,
+        settledAt - 1000,
+        settledAt - 1000,
+        settledAt - 1000,
+      );
+    });
+    expect(await owner.maintain({ kind: "codemode_rank", now: settledAt })).toEqual({
+      kind: "codemode_rank",
+      ranked: 2,
+      settledAt,
+    });
+
+    expect(await owner.submit(input(901, "派出可信子任务", 10000001))).toEqual({ status: "done" });
+    await reports("owner", 2);
+    const ownerChildId = idOf(seen.outputs.parent[0]);
+    expect(ownerChildId).toMatch(/^[0-9a-f-]{36}$/);
+    await expect.poll(
+      async () =>
+        await runInDurableObject(owner, (_i, s) =>
+          s.storage.sql
+            .exec<{ n: number }>("SELECT COUNT(*) AS n FROM inbound WHERE kind='subagent' AND status='done'")
+            .one().n,
+        ),
+      { timeout: 8_000 },
+    ).toBe(2);
+
+    const ownerChildInspection = await runInDurableObject(child("owner", ownerChildId), async (_inst, state) => {
+      const weightsRow = state.storage.sql
+        .exec<{ value: string }>("SELECT value FROM meta WHERE key = 'codemode_weights'")
+        .toArray()[0];
+      const bufferRows = state.storage.sql
+        .exec<{ tool_key: string; calls: number }>("SELECT tool_key, calls FROM codemode_usage_buffer")
+        .toArray();
+      const codemodeRevisions = state.storage.sql
+        .exec<{ cm: string | null }>(
+          "SELECT json_extract(record, '$.model[0].sections.codemode') AS cm FROM pi_entries WHERE json_extract(record, '$.kind') = 'pi.system'",
+        )
+        .toArray()
+        .map((r) => r.cm)
+        .filter((cm): cm is string => typeof cm === "string");
+      return { weightsRow, bufferRows, codemodeRevisions };
+    });
+
+    expect(JSON.parse(ownerChildInspection.weightsRow!.value)).toEqual({
+      mcp_notion_op_09: 6,
+      r2_list: 6,
+    });
+    expect(ownerChildInspection.bufferRows).toEqual([]);
+    expect(ownerChildInspection.codemodeRevisions).toHaveLength(1);
+    const childCodemode = ownerChildInspection.codemodeRevisions[0]!;
+    expect(childCodemode).toContain("### `mcp_notion_op_09_");
+    expect(childCodemode).toContain("### `r2_list`");
+    const childBlocks = childCodemode.match(/### `[^`]+`(?:\s+\(`[^`]+`\))?\n[\s\S]*?```ts\n[\s\S]*?\n```/g) ?? [];
+    const childTokens = childBlocks.reduce((sum, b) => sum + Math.ceil(b.length / 4), 0);
+    expect(childTokens).toBeLessThanOrEqual(3000);
+
+    const ownerAfterTrustedChild = await runInDurableObject(owner, async (_inst, state) =>
+      state.storage.sql
+        .exec<{ tool_key: string; score: number; pending_calls: number }>(
+          "SELECT tool_key, score, pending_calls FROM codemode_tool_usage ORDER BY tool_key",
+        )
+        .toArray(),
+    );
+    expect(ownerAfterTrustedChild).toEqual([
+      { tool_key: "mcp_notion_op_09", score: 6, pending_calls: 2 },
+      { tool_key: "r2_list", score: 6, pending_calls: 2 },
+    ]);
+
+    const curPolicy = await registry().toolPolicy();
+    const extEnabled = await registry().putToolPolicy(
+      {
+        ...curPolicy.value,
+        external: [...new Set([...curPolicy.value.external, "subagent", "coding"])],
+      },
+      curPolicy.revision,
+    );
+    try {
+      expect(await owner.submit(input(905, "群内派隔离子任务", 10000003, 200000001, true))).toEqual({ status: "done" });
+      await reports("owner", 3);
+      const extChildId = idOf(seen.outputs.parent.at(-1));
+      expect(extChildId).toMatch(/^[0-9a-f-]{36}$/);
+      expect(extChildId).not.toBe(ownerChildId);
+      await expect.poll(
+        async () =>
+          await runInDurableObject(owner, (_i, s) =>
+            s.storage.sql
+              .exec<{ n: number }>("SELECT COUNT(*) AS n FROM inbound WHERE kind='subagent' AND status='done'")
+              .one().n,
+          ),
+        { timeout: 8_000 },
+      ).toBe(3);
+
+      const extChildInspection = await runInDurableObject(child("owner", extChildId), async (_inst, state) => {
+        const weightsRows = state.storage.sql
+          .exec<{ value: string }>("SELECT value FROM meta WHERE key = 'codemode_weights'")
+          .toArray();
+        const bufferRows = state.storage.sql
+          .exec<{ tool_key: string; calls: number }>("SELECT tool_key, calls FROM codemode_usage_buffer")
+          .toArray();
+        return { weightsRows, bufferRows };
+      });
+      expect(extChildInspection.weightsRows).toEqual([]);
+      expect(extChildInspection.bufferRows).toEqual([]);
+
+      await runInDurableObject(owner, async (inst) => {
+        const subHost = (inst as unknown as { subagentHost: { subagentReport(r: unknown): Promise<string> } }).subagentHost;
+        await subHost.subagentReport({
+          subagentId: extChildId,
+          requestId: "forged-rollup",
+          text: "forged",
+          identity: { turn: "message", as: { userId: "10000003", nickname: "访客", owner: false } },
+          outcome: "done",
+          state: { status: "done", version: 99 },
+          codemodeUsage: [{ toolKey: "r2_list", calls: 50, lastUsedAt: Date.now() }],
+        });
+      });
+
+      const ownerAfterExtChild = await runInDurableObject(owner, async (_inst, state) =>
+        state.storage.sql
+          .exec<{ tool_key: string; score: number; pending_calls: number }>(
+            "SELECT tool_key, score, pending_calls FROM codemode_tool_usage ORDER BY tool_key",
+          )
+          .toArray(),
+      );
+      expect(ownerAfterExtChild).toEqual([
+        { tool_key: "mcp_notion_op_09", score: 6, pending_calls: 2 },
+        { tool_key: "r2_list", score: 6, pending_calls: 2 },
+      ]);
+
+      expect(await owner.submit(input(906, "群内直接调用 codemode", 10000003, 200000001, true))).toEqual({ status: "done" });
+      expect(await owner.submit(input(907, "主人调用失败工具不污染计数", 10000001))).toEqual({ status: "done" });
+
+      const ownerAfterExtDirectAndErr = await runInDurableObject(owner, async (_inst, state) =>
+        state.storage.sql
+          .exec<{ tool_key: string; score: number; pending_calls: number }>(
+            "SELECT tool_key, score, pending_calls FROM codemode_tool_usage ORDER BY tool_key",
+          )
+          .toArray(),
+      );
+      expect(ownerAfterExtDirectAndErr).toEqual([
+        { tool_key: "mcp_notion_op_09", score: 6, pending_calls: 2 },
+        { tool_key: "r2_list", score: 6, pending_calls: 2 },
+      ]);
+
+      const ownerCallerIdentity = { turn: "message" as const, as: { userId: "10000001", nickname: "主人", owner: true } };
+      const toChild = subagentName("owner", ownerChildId);
+      const firstSend = await runInDurableObject(owner, async (inst) => {
+        const subHost = (inst as unknown as {
+          subagentHost: { sendAgentMessage(a: unknown, seed: string, i: undefined, c: unknown): Promise<{ messageId: string; status: string }> };
+        }).subagentHost;
+        return subHost.sendAgentMessage({ to: toChild, text: "跨结算幂等重试检查" }, "retry-across-settle", undefined, ownerCallerIdentity);
+      });
+      expect(firstSend.status).toBe("accepted");
+
+      const nextDaySettledAt = settledAt + 86_400_000;
+      const nextDayReport = await owner.maintain({ kind: "codemode_rank", now: nextDaySettledAt });
+      expect(nextDayReport).toEqual({ kind: "codemode_rank", ranked: 2, settledAt: nextDaySettledAt });
+
+      const retryAfterWeightChange = await runInDurableObject(owner, async (inst) => {
+        const subHost = (inst as unknown as {
+          subagentHost: { sendAgentMessage(a: unknown, seed: string, i: undefined, c: unknown): Promise<{ messageId: string; status: string }> };
+        }).subagentHost;
+        return subHost.sendAgentMessage({ to: toChild, text: "跨结算幂等重试检查" }, "retry-across-settle", undefined, ownerCallerIdentity);
+      });
+      expect(retryAfterWeightChange).toMatchObject({ messageId: firstSend.messageId, status: "duplicate" });
+
+      const childGen = await child("owner", ownerChildId).agentGeneration();
+      const retryWithoutWeights = await child("owner", ownerChildId).agentReceive({
+        id: firstSend.messageId,
+        from: "owner",
+        to: toChild,
+        text: "跨结算幂等重试检查",
+        files: [],
+        targetGeneration: childGen,
+      });
+      expect(retryWithoutWeights).toMatchObject({ messageId: firstSend.messageId, status: "duplicate" });
+
+      await reports("owner", 4);
+    } finally {
+      if (extEnabled.ok) {
+        await registry().putToolPolicy(curPolicy.defaults, extEnabled.current.revision);
+      }
+    }
   });
 });

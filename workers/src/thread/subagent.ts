@@ -1,6 +1,7 @@
 import type { DurableObjectSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { canOrchestrateSubagents, canUseCapability, canUseCoding, canUseMcp, canUseSkillRuntime, isTrustedDirect, type TurnPrincipal } from "../auth/policy";
 import { type ToolPolicyConfig } from "../auth/tool-policy";
+import { recordCodemodeToolUsageBatch, sanitizeCodemodeWeights, type CodemodeWeights } from "../codemode-rank";
 import { childAddress, fingerprint, importFiles, incomingText, sendAgent, verifyMessage, type AgentMessage, type AgentReceipt, type AgentSend } from "../communication/service";
 import { recall, turnInboundMessageIds, type RecallOptions } from "../context";
 import type { Env } from "../env";
@@ -31,6 +32,7 @@ export interface ThreadSubagentDeps {
   serial<T>(work: () => Promise<T>): Promise<T>; armPump(): Promise<void>; openMcp(): Promise<ThreadMcp>; audit(kind: string, detail: object): Promise<unknown>;
   resolvePrincipal(input: InboundRow | undefined, opts?: { readOnly?: boolean }): Promise<TurnPrincipal | undefined>;
   codingPrincipalForInput(input: InboundRow | undefined): Promise<TurnPrincipal | undefined>; mcpAuthority(input: InboundRow | undefined): Promise<McpAuthority | undefined>;
+  codemodeWeights?(): Promise<CodemodeWeights>;
 }
 const errOut = (text: string) => ({ isError: true as const, output: [{ type: "text" as const, text }] });
 type MergeAudit = Pick<BatchMergeItem, "id" | "from" | "into" | "status" | "commit" | "remountStatus" | "remountError">;
@@ -1322,7 +1324,20 @@ export class ThreadSubagentRuntime {
     ].filter(Boolean).join("；");
     return { text: `已回收子 agent ${id} 工作区${suffix ? `（${suffix}）` : ""}。`, status: "reclaimed", audit };
   }
-  async subagentReport(report: SubagentReport): Promise<"accepted" | "duplicate" | "ignored"> { return await this.verifiedChild(report.subagentId, true) ? this.deps.subagents.report(report) : "ignored"; }
+  async subagentReport(report: SubagentReport): Promise<"accepted" | "duplicate" | "ignored"> {
+    const verified = await this.verifiedChild(report.subagentId, true);
+    if (!verified) return "ignored";
+    const result = await this.deps.subagents.report(report);
+    if (
+      result === "accepted" &&
+      verified.scope === "owner" &&
+      verified.principal.trust === "trusted" &&
+      report.codemodeUsage?.length
+    ) {
+      await recordCodemodeToolUsageBatch(this.deps.database, report.codemodeUsage, Date.now()).catch(() => {});
+    }
+    return result;
+  }
   async agentChildAllowed(id: string): Promise<boolean> { return Boolean(await this.verifiedChild(id, true)); }
   async agentChildWake(id: string) { if (!await this.agentChildAllowed(id)) throw new Error("agent_session_revoked"); await this.deps.subagents.refresh(id); }
   async agentGeneration() { await this.deps.initialize(); return this.deps.sessionGeneration(); }
@@ -1347,21 +1362,31 @@ export class ThreadSubagentRuntime {
   }
   async sendAgentMessage(args: AgentSend, seed: string, input?: InboundRow, caller?: SubagentIdentity): Promise<AgentReceipt> {
     await this.deps.initialize(); const generation = await this.deps.sessionGeneration();
+    const ns = await this.deps.namespace();
     if (input && (input.revoked || input.session_generation !== generation)) throw new Error("agent_session_revoked");
     if (input && (input.kind === "schedule" || input.kind === "event")) throw new Error("agent_turn_denied");
-    if (args.childModel && (caller?.turn !== "message" || !caller.as?.owner || childAddress(args.to)?.parent !== await this.deps.namespace())) throw new Error("agent_model_denied");
-    if (args.childSteer && (!caller || args.childModel || childAddress(args.to)?.parent !== await this.deps.namespace())) throw new Error("agent_invalid_message");
+    if (args.childModel && (caller?.turn !== "message" || !caller.as?.owner || childAddress(args.to)?.parent !== ns)) throw new Error("agent_model_denied");
+    if (args.childSteer && (!caller || args.childModel || childAddress(args.to)?.parent !== ns)) throw new Error("agent_invalid_message");
     await this.narrowAgentRecipient(args, input, caller);
+    const recipientChild = childAddress(args.to);
+    let childWeights: Record<string, number> | undefined;
+    if (ns === "owner" && recipientChild?.parent === "owner" && this.deps.codemodeWeights) {
+      const childAccess = await this.subagentAccess(recipientChild.id, true);
+      if (childAccess?.principal.trust === "trusted" && childAccess.principal.scope === "owner") {
+        childWeights = sanitizeCodemodeWeights(await this.deps.codemodeWeights());
+      }
+    }
+    const outboundArgs: AgentSend = childWeights ? { ...args, codemodeWeights: childWeights } : args;
     const receipt = await sendAgent({
-      env: this.deps.env, agentSessionId: await this.deps.namespace(), generation,
+      env: this.deps.env, agentSessionId: ns, generation,
       readFile: async path => {
         const coding = input && await this.deps.codingPrincipalForInput(input);
         if (!coding) throw new Error("agent_file_access_denied");
-        const sandbox = this.deps.env.SANDBOX.getByName(coding.trust === "sandboxed" ? "ext:" + coding.externalScope : await this.deps.namespace());
+        const sandbox = this.deps.env.SANDBOX.getByName(coding.trust === "sandboxed" ? "ext:" + coding.externalScope : ns);
         if (path.startsWith("r2://")) { const n = "r2://" + fileKey(path); return { bytes: await sandbox.readObject(n), mime: "application/octet-stream", name: n.split("/").at(-1) ?? "file" }; }
         return sandbox.readBlob(normalizeToolPath(path));
       },
-    }, args, seed);
+    }, outboundArgs, seed);
     await this.deps.audit("agent_send", { to: args.to, messageId: receipt.messageId, status: receipt.status, files: receipt.files.length }); return receipt;
   }
   async agentReceive(message: AgentMessage): Promise<AgentReceipt> {
