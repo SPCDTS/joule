@@ -100,7 +100,8 @@ function renderServersCanvas(m: D7State["mcp"]): string {
       );
     }
     const needOAuth = activeSrv.auth === "oauth" && !activeSrv.credentialSet;
-    const isTokenAuth = activeSrv.auth === "token" && activeSrv.transport !== "reverse-websocket";
+    const isManagedAuth = activeSrv.auth === "managed";
+    const isReverseWs = activeSrv.transport === "reverse-websocket";
     const allowCount = activeSrv.tools.filter((t) => t.allow).length;
     const roCount = activeSrv.tools.filter((t) => t.readOnly).length;
     const rules = activeSrv.resourceAllow
@@ -144,14 +145,14 @@ function renderServersCanvas(m: D7State["mcp"]): string {
         ["配置修订", activeSrv.revision.slice(0, 12) || "—", undefined],
       ])}
       ${
-        isTokenAuth
+        isManagedAuth
           ? `<details class="fs-drawer" ${!activeSrv.credentialSet ? "open" : ""}>
               <summary>凭据配置 · ${activeSrv.credentialSet ? "已写入" : "未设置"}</summary>
               <div class="fs-drawer-body">
                 <form id="mcp-secret-form" class="mcp-form-stack" data-mcp-secret-srv="${escapeHtml(activeSrv.id)}">
                   <div class="mcp-secret-row">
-                    <input class="px-input" id="mcp-secret-hdr" value="Authorization" placeholder="Header">
-                    <input class="px-input" id="mcp-secret-val" type="password" placeholder="Bearer token 或密钥…">
+                    <input class="px-input" id="mcp-secret-hdr" value="Authorization" placeholder="Header"${isReverseWs ? " readonly" : ""}>
+                    <input class="px-input" id="mcp-secret-val" type="password" placeholder="${isReverseWs ? "输入 32~256 位 Bearer 令牌…" : "Bearer token 或密钥…"}">
                     <button type="submit" class="px-btn sm accent">保存凭据</button>
                   </div>
                 </form>
@@ -420,7 +421,7 @@ function renderCuaCanvas(m: D7State["mcp"]): string {
               </div>
               <form id="cua-arc-form" class="mcp-arc-grid">
                 <input class="px-input" id="arc-in-id" value="${escapeHtml(editingArc ? editingArc.id : "")}" placeholder="空间 ID (如 pixel-9)…" ${editingArc ? "readonly" : ""} required>
-                <input class="px-input" id="arc-in-name" value="${escapeHtml(editingArc ? editingArc.name : "")}" placeholder="设备别名 (Pixel 9)…" required>
+                <input class="px-input" id="arc-in-name" value="${escapeHtml(editingArc ? editingArc.name : "")}" placeholder="设备别名 (可选，如 Pixel 9)…">
                 <input class="px-input mcp-arc-wide" id="arc-in-url" value="${escapeHtml(editingArc?.url ?? "")}" placeholder="https://arc.example.test/mcp" required>
                 <select class="px-select" id="arc-in-auth">
                   <option value="token" ${editingArc?.auth !== "oauth" ? "selected" : ""}>Bearer Token</option>
