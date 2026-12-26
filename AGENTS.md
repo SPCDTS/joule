@@ -12,7 +12,7 @@ Joule 是运行在 Cloudflare Workers 与 Durable Objects 上的单主人 Person
 | `e2e/` | Playwright 浏览器与渠道验收套件（独立 `package-lock.json`） |
 | `deploy/cua/` | Cua 控制机（VPS）systemd、Caddyfile 与自动发布脚本 |
 | `skills/` | 可独立挂载到外部编码 Agent 的配套 Skill 与零依赖脚本（如 `skills/joule-peer/`） |
-| `scripts/` | 仓库级工具与门禁（`run-check.mjs`、`ci-scope.mjs`、`check-test-hygiene.mjs`、`check-import-cycles.mjs`、`wt.ps1`、`workshop-local.*`） |
+| `scripts/` | 仓库级工具与门禁（`run-check.mjs`、`ci-scope.mjs`、`check-test-hygiene.mjs`、`check-import-cycles.mjs`、`wt.ps1`） |
 | `docs/` | 架构、契约、接入与运维文档（含 `docs/assets/` 深/浅双色架构图） |
 
 - **禁止手改的生成物**：`workers/src/admin/app.generated.ts`、`workers/public/`、`workers/wrangler.deploy.json`、`workers/sandbox/layerfs-prebuilt/`。
@@ -27,7 +27,7 @@ Joule 是运行在 Cloudflare Workers 与 Durable Objects 上的单主人 Person
 ## 硬红线与架构不变量
 
 - **DO 与运行安全**：不修改 `workers/wrangler.jsonc` 已上线的 DO 迁移历史；主/子 agent 的 `alarm()` 首行必须同步派发已准备好的模型请求；后台异步 RPC 须挂 `ctx.waitUntil()`；凭据与 PII 脱敏须先检测再截断。
-- **线上资产与设备边界**：`workers/sandbox/Dockerfile` 与 `workers/sandbox/Dockerfile.layerfs` 属于线上编码沙箱镜像必须保留；`scripts/workshop-local.*` 仍用于连接外部 CS2 Workshop。退役设备接入时保留持久 VM 的工作区和项目盘；WSB 是独立的临时环境，其 session 关闭后销毁。
+- **线上资产与设备边界**：`workers/sandbox/Dockerfile` 与 `workers/sandbox/Dockerfile.layerfs` 属于线上编码沙箱镜像必须保留。退役设备接入时保留持久 VM 的工作区和项目盘；WSB 是独立的临时环境，其 session 关闭后销毁。
 - **代码禁止写注释**：源码与测试文件一律禁止新增注释（包括行内注释、块注释与 JSDoc），通过清晰命名、类型定义与结构自解释；仅允许脚本首行 shebang 或编译器/检查器必需指令（如 `@ts-expect-error`、`// ci-timeout-exempt:`），不强制顺手清理未改动代码的历史注释。
 - **测试分池与清理**：纯逻辑单测须登记到 `workers/test/projects.mjs` 的 `NODE_TESTS`；`workers` 池测试文件数上限为 `36`，禁止新建过程命名测试文件（如 `*-fix`、`*-review`、`*-pr<数字>`），同域测试追加到现有文件。自定义 `afterEach` 须依次关闭连接、调用 `reset()`、按需 `abortAllDurableObjects()`、最后 `vi.restoreAllMocks()`（原理见 [CONTRIBUTING.md](CONTRIBUTING.md#do-后台任务与跨用例竞态规避)）。容量与超时边界用批量预置或可注入小超时，测试针对真实行为并保持精简。
 
@@ -35,11 +35,10 @@ Joule 是运行在 Cloudflare Workers 与 Durable Objects 上的单主人 Person
 
 - **代码与文档同 PR 同步**：凡修改对外契约、默认限额、环境变量或密钥、HTTP 路由、工具名与参数、权限或审批默认策略、管理台导航与按钮文案、设备接入或 CI/构建流程，必须在同一 PR 中同步更新对应文档，不得留待后续补写：
   - 架构、入口路由与 DO 职责：`docs/ARCHITECTURE.md`、`README.md`
-  - 资源预算、沙箱、Skill 状态、MCP 与子任务委派：`docs/CLOUD-PARITY.md`、`docs/MCP-SETUP.md`
-  - 管理台分区、按钮文案、HTTP 接口与保留口径：`docs/ADMIN-CONSOLE.md`、`workers/README.md`
-  - 记忆、技能早报、Agent 通信、附件诊断、GitHub、部署与密钥：`docs/MEMORY-SYSTEM.md`、`docs/NEWS-SKILL.md`、`docs/AGENT-COMMUNICATION.md`、`skills/joule-peer/SKILL.md`、`docs/ATTACHMENT-DIAGNOSTICS.md`、`docs/GITHUB-EVENTS.md`、`docs/DEPLOY.md`
-  - 评测、CI 与协作流程：`docs/EVAL.md`、`CONTRIBUTING.md`
-  - 设备与外部环境（Cua / Android ARC / WSB / Workshop）：`docs/DEVICE-MCP.md`、`deploy/cua/README.md`、`docs/android-arc-setup.md`、`docs/WINDOWS-MCP.md`、`docs/WORKSHOP-LOCAL.md`
+  - 资源预算、媒体诊断、沙箱、Skill、生图/联网与子任务委派：`docs/CLOUD-PARITY.md`、`docs/MCP-SETUP.md`
+  - 管理台分区、按钮文案、HTTP 接口与保留口径：`docs/ADMIN-CONSOLE.md`
+  - 记忆、GitHub、部署、Codex 登录、评测与包内说明：`docs/MEMORY-SYSTEM.md`、`docs/GITHUB-EVENTS.md`、`docs/DEPLOY.md`、`docs/EVAL.md`、`workers/README.md`、`CONTRIBUTING.md`
+  - 设备与外部环境（Cua / Android ARC / WSB / Peer）：`docs/DEVICE-MCP.md`、`deploy/cua/README.md`、`docs/WINDOWS-MCP.md`、`skills/joule-peer/SKILL.md`
   - 架构图同步：改动 `site/index.html` 的物理部署或事件循环图时，同步检查 `docs/assets/{deployment,event-loop}-{light,dark}.svg` 与 `README.md`（保持深/浅双色与 `<picture>` 浅色兜底）。
 - **文档术语与表达一致**：中文说明采用中文正文；编辑已有文本前检查编码、BOM 和换行并原样保留。产品正文统一称 `Joule`（仅真实文件系统路径、systemd 单元与既有 Worker 名保留 `cs-agent`），产品定位统一称 `Personal Agent`（不用 `个人智能体控制面` 或 `个人智能体`，仅在管理或权限边界语境保留 `控制面`）；管理界面统一称 `管理台`（不用 `管理页` 或 `管理面板`），界面路径与按钮统一用 `「...」`；禁用营销套话、未定义内部缩写（如 `Harness`）、破折号连接句子与多层嵌套括号长句，保持一句一事，并核对跨文件相对路径与 `#anchor` 有效。
 
