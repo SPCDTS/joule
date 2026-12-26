@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { test } from '@e2e-dev/web';
+import { test, type Browser } from '@e2e-dev/web';
 import { expect, secrets } from 'e2e';
 import { inSandbox } from '../staging-smoke.mjs';
-import { admin, authorization, controlVal, request, requireModel, setField, waitForDeploymentReady } from '../support.ts';
+import { admin, authorization, controlVal, request, requireModel, setField, waitForDeploymentReady, waitForModuleReady } from '../support.ts';
 import { commit, origin } from '../target.mjs';
 
 test.beforeAll(async () => {
@@ -35,6 +35,66 @@ test.setup('登录已部署的管理台', { sessions: ['joule-admin'] }, async (
   await session.save('joule-admin');
 });
 
+async function openChatAndSend(browser: Browser, text: string) {
+  await Promise.all([
+    browser.waitForResponse({ method: 'GET', url: '**/admin/threads/owner/chat*' }),
+    browser.locator('button[data-view="chat"]').click(),
+  ]);
+  await waitForModuleReady(browser, 'chat');
+  await browser.locator('#chat-input').fill(text);
+  const [sent] = await Promise.all([
+    browser.waitForResponse({ method: 'POST', url: '**/admin/threads/owner/chat' }),
+    browser.locator('#chat-send').click(),
+  ]);
+  assert.equal(sent.status, 202, '网页发送消息请求 HTTP ' + sent.status);
+}
+
+async function describeWebTurnFailure(marker: string): Promise<string> {
+  try {
+    const chat = await admin<{
+      active?: number;
+      queued?: number;
+      compacting?: boolean;
+      switchCompacting?: boolean;
+      messages?: Array<{
+        id?: string;
+        role?: string;
+        source?: string;
+        status?: string | null;
+        turnId?: string | null;
+        text?: string;
+        assets?: Array<{ name?: string; bytes?: number }>;
+      }>;
+    }>('/admin/threads/owner/chat?limit=20');
+    const messages = Array.isArray(chat.messages) ? chat.messages : [];
+    const userMsg = messages.find(m => m.role === 'user' && typeof m.text === 'string' && m.text.includes(marker));
+    const turnId = userMsg?.turnId ?? null;
+    const replies = turnId
+      ? messages.filter(m => m.role === 'assistant' && m.turnId === turnId)
+      : messages.filter(m => m.role === 'assistant').slice(-2);
+    const replySummary = replies.map(m => {
+      const assets = Array.isArray(m.assets) ? m.assets.map(a => `${a.name ?? '?'}(${a.bytes ?? 0}B)`).join(',') : '';
+      const preview = String(m.text ?? '').replace(/\s+/g, ' ').slice(0, 120);
+      return `[${m.source ?? '?'} assets=${assets || 'none'} text=${JSON.stringify(preview)}]`;
+    }).join(' ');
+    let traceSummary = '';
+    if (turnId) {
+      try {
+        const trace = await admin<{ observations?: Array<{ kind?: string; label?: string; status?: string }> }>(
+          '/admin/threads/owner/trace?turn=' + encodeURIComponent(turnId),
+        );
+        const obs = Array.isArray(trace.observations) ? trace.observations : [];
+        traceSummary = ' trace=' + obs.slice(0, 12).map(o => `${o.kind ?? '?'}:${o.label ?? '?'}=${o.status ?? '?'}`).join(',');
+      } catch (traceErr) {
+        traceSummary = ' traceErr=' + (traceErr instanceof Error ? traceErr.message : String(traceErr));
+      }
+    }
+    return `backend(active=${chat.active ?? '?'} queued=${chat.queued ?? '?'} compacting=${Boolean(chat.compacting)} switchCompacting=${Boolean(chat.switchCompacting)} userFound=${Boolean(userMsg)} userStatus=${userMsg?.status ?? 'none'} turnId=${turnId ?? 'none'} replies=${replySummary || 'none'}${traceSummary})`;
+  } catch (err) {
+    return 'backendDiagError=' + (err instanceof Error ? err.message : String(err));
+  }
+}
+
 test.describe('管理员操作', () => {
   test.beforeEach(async ({ app, browser }) => {
     await app.open('/admin/');
@@ -57,12 +117,15 @@ test.describe('管理员操作', () => {
   test('网页发消息，查看同一回合的回复、执行轨迹和持久化历史', { session: 'joule-admin' }, async ({ browser }) => {
     await requireModel();
     const marker = 'joule-e2e-' + randomUUID();
-    await browser.locator('button[data-view="chat"]').click();
-    await browser.locator('#chat-input').fill('请在当前网页回复以下校验码，保留完整字符：' + marker);
-    await browser.locator('#chat-send').click();
+    await openChatAndSend(browser, '请在当前网页回复以下校验码，保留完整字符：' + marker);
     const turn = '.chat-turn:has(.chat-message.user .chat-body:has-text("' + marker + '"))';
     const reply = browser.locator(turn + ' .chat-message.assistant[data-source="web"] .chat-body:has-text("' + marker + '")');
-    await expect(reply).toBeVisible({ timeout: 75_000 });
+    try {
+      await expect(reply).toBeVisible({ timeout: 75_000 });
+    } catch (error) {
+      const diag = await describeWebTurnFailure(marker);
+      throw new Error(`${error instanceof Error ? error.message : String(error)} | ${diag}`, { cause: error });
+    }
     await browser.locator(turn + ' .chat-turn-link').click();
     await expect(browser.locator('#trace-tree .execution-node').first()).toBeVisible();
     await browser.reload();
@@ -75,14 +138,18 @@ test.describe('管理员操作', () => {
     await inSandbox(admin, 'scratch', async (id: string) => {
       const marker = 'joule-file-' + randomUUID();
       const name = marker + '.txt';
-      await browser.locator('button[data-view="chat"]').click();
-      await browser.locator('#chat-input').fill(
+      await openChatAndSend(
+        browser,
         '请在指定的 Scratch 沙箱执行。bash 和 sendIM 的 attachments 均须指定 sandboxId="' + id + '"。用 bash 在 /out 写入文件 ' + name + '，文件内容只有 ' + marker
         + '，没有换行。请用 sendIM({ attachments: [{ path, sandboxId: "' + id + '" }], final: true }) 将导出的文件发到当前网页对话。',
       );
-      await browser.locator('#chat-send').click();
       const attachment = browser.locator('.chat-message[data-source="web"] button[aria-label="下载 ' + name + '"]');
-      await expect(attachment).toBeVisible({ timeout: 145_000 });
+      try {
+        await expect(attachment).toBeVisible({ timeout: 145_000 });
+      } catch (error) {
+        const diag = await describeWebTurnFailure(marker);
+        throw new Error(`${error instanceof Error ? error.message : String(error)} | ${diag}`, { cause: error });
+      }
       const file = await browser.waitForDownload(() => attachment.click());
       assert.equal(file.suggestedFilename, name);
       assert.deepEqual(await readFile(file.absolutePath), Buffer.from(marker));

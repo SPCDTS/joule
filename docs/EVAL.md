@@ -78,4 +78,4 @@ npm run e2e:local
 
 本地运行器创建一次性口令、本地存储、宿主机 `sandbox/runtime.mjs` 桥接服务与本地 OneBot WebSocket 通道，使用可编程 `faux` 测试模型按序驱动完整会话、工具、沙箱导出和子任务执行；同时可通过 `JOULE_E2E_READONLY=1 node workers/scripts/e2e-local.mjs` 在本机自检生产只读套件与写保护守卫。线上 `staging` 套件在已部署的 `joule-staging` Worker 上使用真实模型与真实 Cloudflare Containers / LayerFS 存储服务：发布后每隔 3 秒核对部署提交号、组件状态与登录 Cookie，连续就绪 30 秒后开始验收（总等待上限 90 秒）。生产 `prod` 套件仅执行只读探针与只读页面加载，绝不向生产会话、记忆库或外部通道写入合成数据。
 
-PR 的 `ci` 工作流将本地浏览器套件与只读守卫自检纳入合并必需的 `workers check`；「staging e2e」工作流运行完整的合成评测，并在主干发布或手动实验分支验证时部署并验收测试环境。本地、线上测试环境与生产发布后的浏览器报告及 JUnit 结果分别保存在 `local-e2e`、`staging-e2e` 和 `prod-verify-e2e` 制品中，合成评测报告独立保存为 `agent-evals`，均保留七天。部署及手动复验见[线上测试环境](DEPLOY.md#线上测试环境)。
+PR 的 `ci` 工作流将本地浏览器套件与只读守卫自检纳入合并必需的 `workers check`；「staging e2e」工作流运行完整的合成评测，并在主干发布或手动实验分支验证时部署并验收测试环境。本地、线上测试环境与生产发布后的浏览器报告及 JUnit 结果分别保存在 `local-e2e`、`staging-e2e` 和 `prod-verify-e2e` 制品中（测试环境失败时还会额外归档 `staging-e2e-failure-evidence` 现场轨迹、页面快照与截图），合成评测报告独立保存为 `agent-evals`，均保留七天。部署及手动复验见[线上测试环境](DEPLOY.md#线上测试环境)。
