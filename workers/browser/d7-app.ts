@@ -3229,7 +3229,11 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
   function positionChatBubble(): void {
     const bubble = bubbleHost.querySelector<HTMLElement>(".chat-bubble");
     if (!bubble) return;
-    const jRect = getJouleScreenRect();
+    let jRect = getJouleScreenRect();
+    if (viewW <= 820 && !diveFocusId && diveClock <= 0.001) {
+      const liveRect = jouleWrap.getBoundingClientRect();
+      if (liveRect.width > 0) jRect = liveRect;
+    }
     if (!jRect.width) return;
     const bw = bubble.offsetWidth || 300;
     const bh = bubble.offsetHeight || 56;

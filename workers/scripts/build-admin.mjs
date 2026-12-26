@@ -182,7 +182,7 @@ const landingHtml = landingTemplate
   .replaceAll("__JOULE_PNG__", joulePngPath)
   .replaceAll("__JOULE_COMMIT__", commit);
 
-const adminHtmlEtag = shortHash(pageHtml);
+const adminHtmlEtag = shortHash(pageHtml + "\n" + adminAuthPreloadPaths.join(","));
 const adminAssetPaths = Object.keys(adminAssets);
 const publicDir = join(rootDir, "public");
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";

@@ -1793,8 +1793,85 @@ describe("admin d7-sync and api session state machine", () => {
       vi.advanceTimersByTime(5_100);
       await h1.sync.probeHealth();
       expect(healthHits).toBe(4);
+
+      vi.advanceTimersByTime(15_100);
+      const slowHealth = Promise.withResolvers<Response>();
+      let gateNextHealth = true;
+      let failLogsOnce = true;
+      globalThis.fetch = async (input, init) => {
+        const path = String(input);
+        const key = `${init?.method ?? "GET"} ${path}`;
+        if (key === "GET /admin/health" && gateNextHealth) {
+          gateNextHealth = false;
+          healthHits += 1;
+          return slowHealth.promise;
+        }
+        if (key.startsWith("GET /admin/logs") && failLogsOnce) {
+          failLogsOnce = false;
+          return new Response(JSON.stringify({ error: "unavailable" }), { status: 503, headers: { "Content-Type": "application/json" } });
+        }
+        const custom = responder(key);
+        if (custom) return custom;
+        if (key === "DELETE /admin/session") return Response.json({ ok: true });
+        throw new Error("unexpected " + key);
+      };
+      h1.setOpenModule("diag");
+      const staleLoad = h1.sync.loadModuleData("diag");
+      await flushAsync();
+      expect(healthHits).toBe(5);
+      await h1.sync.probeHealth();
+      expect(healthHits).toBe(6);
+      expect(h1.state.qqHealth).toBe("ready");
+      slowHealth.resolve(Response.json({
+        overall: "degraded",
+        sampledAt: 1,
+        commit: "a".repeat(40),
+        components: { ...readyComponents, bridge: "degraded" },
+        alerts: null,
+        requests: null,
+        r2: null,
+      }));
+      await staleLoad;
+      expect(h1.state.qqHealth).toBe("ready");
+      await h1.sync.loadModuleData("diag");
+      expect(healthHits).toBe(6);
+      expect(h1.state.qqHealth).toBe("ready");
     } finally {
       await h1.sync.performLogout();
+    }
+  });
+
+  it("skills 分页在 GET /admin/skills 早期失败或登出中止时不会由并发 skill-runtime 触发未处理拒绝", async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => { unhandled.push(reason); };
+    const proc = (globalThis as unknown as {
+      process?: {
+        on(ev: string, fn: (r: unknown) => void): void;
+        off(ev: string, fn: (r: unknown) => void): void;
+      };
+    }).process;
+    proc?.on("unhandledRejection", onUnhandled);
+    try {
+      const skillsGate = Promise.withResolvers<Response>();
+      const runtimeGate = Promise.withResolvers<Response>();
+      const { state, sync } = setupHarness("memory", (key) => {
+        if (key === "GET /admin/skills") return skillsGate.promise;
+        if (key === "GET /admin/skill-runtime") return runtimeGate.promise;
+        if (key.startsWith("GET /admin/mind/memories")) return Response.json({ items: [], page: 1, total: 0, limit: 10 });
+        if (key === "GET /admin/mind/overview") return Response.json({ self: { persona: "Joule", updatedAt: 1 }, owner: { summary: "主人", updatedAt: 1 }, counts: { people: 0, memories: 0, inboxUnread: 0, proposalsPending: 0, conversations: 0 } });
+        if (key === "GET /admin/mind/people") return Response.json({ people: [] });
+        return undefined;
+      });
+      state.memory.subtab = "skills";
+      const loadTask = sync.loadModuleData("memory");
+      await flushAsync();
+      skillsGate.resolve(new Response(JSON.stringify({ error: "unauthorized" }), { status: 401, headers: { "Content-Type": "application/json" } }));
+      runtimeGate.resolve(new Response(JSON.stringify({ error: "unauthorized" }), { status: 401, headers: { "Content-Type": "application/json" } }));
+      await loadTask.catch(() => {});
+      await flushAsync();
+      expect(unhandled).toEqual([]);
+    } finally {
+      proc?.off("unhandledRejection", onUnhandled);
     }
   });
 });

@@ -409,6 +409,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
   ]);
   const shortReadCache = new Map<string, { value: unknown; at: number }>();
   const shortReadInFlight = new Map<string, Promise<unknown>>();
+  const shortReadPathGen = new Map<string, number>();
   let shortReadGen = 0;
   const topicFreshAt = new Map<string, number>();
   const dirtyTopics = new Set<string>();
@@ -428,13 +429,15 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
   const channelRequests = new Map<string, { path: string; controller: AbortController; promise: Promise<unknown> }>();
 
   const invalidateShortReads = (paths?: readonly string[]) => {
-    shortReadGen += 1;
     if (!paths) {
+      shortReadGen += 1;
+      shortReadPathGen.clear();
       shortReadCache.clear();
       shortReadInFlight.clear();
       return;
     }
     for (const p of paths) {
+      shortReadPathGen.set(p, (shortReadPathGen.get(p) ?? 0) + 1);
       shortReadCache.delete(p);
       shortReadInFlight.delete(p);
     }
@@ -481,8 +484,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       return rawReadApi(guard, method, path, body, isCurrent, signal);
     }
     if (forceFresh) {
-      shortReadCache.delete(path);
-      shortReadInFlight.delete(path);
+      invalidateShortReads([path]);
     } else {
       const hit = shortReadCache.get(path);
       if (hit && Date.now() - hit.at < SHORT_READ_TTL_MS && guard(hit.value)) {
@@ -498,11 +500,29 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     }
     const myEpoch = epoch;
     const myGen = shortReadGen;
-    const req = rawReadApi(guard, "GET", path).then(
+    const myPathGen = shortReadPathGen.get(path) ?? 0;
+    const req = rawReadApi(
+      guard,
+      "GET",
+      path,
+      undefined,
+      undefined,
+      forceFresh ? AbortSignal.any([myEpoch]) : undefined,
+    ).then(
       (val) => {
         if (shortReadInFlight.get(path) === req) shortReadInFlight.delete(path);
-        if (myEpoch === epoch && !myEpoch.aborted && myGen === shortReadGen) {
+        if (
+          myEpoch === epoch &&
+          !myEpoch.aborted &&
+          myGen === shortReadGen &&
+          (shortReadPathGen.get(path) ?? 0) === myPathGen
+        ) {
           shortReadCache.set(path, { value: val, at: Date.now() });
+          return val;
+        }
+        const newer = shortReadCache.get(path);
+        if (myEpoch === epoch && !myEpoch.aborted && newer && Date.now() - newer.at < SHORT_READ_TTL_MS && guard(newer.value)) {
+          return newer.value;
         }
         return val;
       },
@@ -1287,12 +1307,12 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
   const chatParts = (key = state.chat.activeThread || "owner") => [loadChatMessages(key), loadSubagents(key)];
   const loadChat = async (key: string) => {
     const myEpoch = epoch;
-    await Promise.all(
-      chatParts(key).map(async (part) => {
-        await part;
+    await Promise.all([
+      loadChatMessages(key),
+      loadSubagents(key).then(() => {
         if (myEpoch === epoch && !myEpoch.aborted) cb.renderOpenModule("chat");
       }),
-    );
+    ]);
   };
   const loadMemoryThreads = () => loadParts("memory", [loadChatMessages("owner", true), loadSubagents("owner")]).catch(notifyError);
 
@@ -1939,6 +1959,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       const srPromise = wantFull
         ? readApi(G.skillRuntime, "GET", "/admin/skill-runtime").catch(fallback({ skills: [] }))
         : null;
+      if (srPromise) void srPromise.catch(() => {});
       const skillsRes = await readApi(G.skills, "GET", "/admin/skills");
       myEpoch.throwIfAborted();
       const prevMap = new Map(state.memory.skills.map((s) => [s.name, s]));
@@ -4070,14 +4091,13 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     },
 
     async uploadWorkspaceFile(key: string, body: Blob | string, contentType = "application/octet-stream") {
+      invalidateShortReads();
       try {
-        invalidateShortReads();
         const res = await adminFetch(wsPath("/file", state.sandbox.activeId, { key }), {
           method: "PUT",
           headers: { "Content-Type": contentType },
           body,
         });
-        invalidateShortReads();
         if (!res.ok) throw new Error(`上传写入失败 (${res.status})`);
         state.sandbox.selectedKey = key;
         state.sandbox.editing = false;
@@ -4091,6 +4111,8 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       } catch (err) {
         notifyError(err);
         return false;
+      } finally {
+        invalidateShortReads();
       }
     },
 
