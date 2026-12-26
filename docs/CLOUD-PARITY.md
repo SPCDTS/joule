@@ -130,7 +130,7 @@ BridgeDO 是 QQ 唯一发送事实源，RegistryDO 保存授权、技能 CAS 与
 ### 3.4 最终答复、联网搜索、网页抓取与订阅生图
 
 - **最终答复与并行终止（`sendIM`）**：`final` 为必填布尔参数；进度消息或发完仍需继续调工具时传 `final: false`，完成或已派出异步子任务时传 `final: true`。仅网页写入成功或普通 QQ 回合投递回执为 `sent` 时请求结束本轮（网页回合显式指定 `target` 发往 QQ 时不终止）；同批并行调用 `sendIM(final: true)` 与 `update_steps` 或 `subagent` 的 `spawn` / `message` / `cancel` / `set_model` 且全部无错、回执均为 `sent` 时由 `afterTools` 结束本轮，混入只读工具、任一失败或非 `sent` 回执仍继续推理。
-- **服务端联网搜索与 `web_page`**：主/子 agent 使用当前模型供应商的服务端搜索（GPT `web_search`、Gemini `googleSearch`、DeepSeek Pro `web_search`、Flash `deepseek_web_search` 且自动开启 `low` 思考；后台提取与压缩不启用搜索）。`web_page` 支持解析 HTML、纯文本、JSON、RSS、Atom 与 XML（出站 `Accept: text/html, text/plain, application/json;q=0.9`），XML 保留原始链接与时间字段，`truncated=true` 表示未读完整；HTTP 失败保留状态码与 `retryAfterSeconds`，工具不立即循环重试。
+- **服务端联网搜索与 `web_page`**：主/子 agent 使用当前模型供应商的服务端搜索（GPT `web_search`、Gemini `googleSearch`、DeepSeek Pro `web_search`、Flash `deepseek_web_search`（未指定推理强度或设为 `none` 时自动开启 `low` 思考）；后台提取与压缩不启用搜索）。`web_page` 支持解析 HTML、纯文本、JSON、RSS、Atom 与 XML（出站 `Accept: text/html, text/plain, application/json;q=0.9`），XML 保留原始链接与时间字段，`truncated=true` 表示未读完整；HTTP 失败保留状态码与 `retryAfterSeconds`，工具不立即循环重试。
 - **订阅生图（`tools.generate_image`）**：通过 `codemode`（`media` 命名空间）直连 Codex 的 `/images/generations` 与 `/images/edits`（协议模型 `gpt-image-2`），复用当前 Codex 账号凭据与 Registry 串行租约（未授权时明确提示登录，不改用 API Key 付费）。支持 PNG / JPEG / WebP、画幅、质量与透明背景，生成图与参考图均沿用 10 MiB 上限，产物保存至 `r2://.tmp/...`（对话不重复存 Base64）。生图标记为不可自动重放，不向事件回合与子 agent 开放。
 
 ## 4. MCP 与子 agent 能力委派
