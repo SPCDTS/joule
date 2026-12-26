@@ -124,10 +124,20 @@ export async function completeWithin(complete: ExtractComplete, prompt: string, 
   try { return await Promise.race([run, new Promise<never>((_, rej) => { timer = setTimeout(() => { rej(new ExtractTimeout()); abort.abort(); }, timeoutMs); })]); }
   finally { clearTimeout(timer); }
 }
-export function directComplete(models: Models, provider: string, id: string, reasoningEffort?: ThinkingLevel): ExtractComplete {
+export const DIRECT_COMPLETE_PLAIN_MAX_TOKENS = 4096;
+export const DIRECT_COMPLETE_REASONING_MAX_TOKENS = 32_768;
+export function directComplete(
+  models: Models,
+  provider: string,
+  id: string,
+  reasoningEffort?: ThinkingLevel,
+  options?: { maxTokens?: number },
+): ExtractComplete {
   return async (prompt, signal) => {
     const model = models.getModel(provider, id); if (!model) throw new Error("memory_model_unavailable");
-    const res = await retryAssistantCall(() => models.streamSimple(model, { messages: [{ role: "user", content: prompt, timestamp: Date.now() }] }, { signal, maxTokens: 4096, transport: "sse", ...(model.reasoning ? { reasoning: reasoningEffort ?? "low" } : {}) }).result(), { enabled: true, maxRetries: 2, baseDelayMs: 1000, maxAgentDelayMs: 4000 }, signal);
+    const targetMax = options?.maxTokens ?? (model.reasoning ? DIRECT_COMPLETE_REASONING_MAX_TOKENS : DIRECT_COMPLETE_PLAIN_MAX_TOKENS);
+    const maxTokens = model.maxTokens > 0 ? Math.min(targetMax, model.maxTokens) : targetMax;
+    const res = await retryAssistantCall(() => models.streamSimple(model, { messages: [{ role: "user", content: prompt, timestamp: Date.now() }] }, { signal, maxTokens, transport: "sse", ...(model.reasoning ? { reasoning: reasoningEffort ?? "low" } : {}) }).result(), { enabled: true, maxRetries: 2, baseDelayMs: 1000, maxAgentDelayMs: 4000 }, signal);
     if (["error", "aborted", "toolUse", "length"].includes(res.stopReason)) throw new Error("memory_model_failed");
     return { text: res.content.filter(b => b.type === "text").map(b => b.text).join(""), usage: res.usage };
   };

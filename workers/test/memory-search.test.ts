@@ -1,8 +1,10 @@
+import type { Models } from "@earendil-works/pi-ai";
 import { describe, expect, it, vi } from "vitest";
+import { DIRECT_COMPLETE_PLAIN_MAX_TOKENS, DIRECT_COMPLETE_REASONING_MAX_TOKENS, directComplete } from "../src/memory/extractor";
 import { normalizeMemoryKey } from "../src/mind/canonical";
 import { buildOutboundPrivacyPrompt, checkExternalOutboundPrivacy, findVerbatimPrivateLeak, splitDraftChunks } from "../src/mind/privacy-guard";
 import { buildProjection, renderSystemOwner, renderSystemSelf, SYSTEM_OWNER_SCOPE_HEADER } from "../src/mind/projection";
-import { buildSemanticConsolidationPlan, parseSemanticReply, validateSemanticActions } from "../src/mind/semantic";
+import { SEMANTIC_MODEL_TIMEOUT_MS, buildSemanticConsolidationPlan, parseSemanticReply, validateSemanticActions } from "../src/mind/semantic";
 import { DEFAULT_SELF_PERSONA, MIND_SELF_PERSONA_MAX, type MindMemoryRecord } from "../src/mind/types";
 import { containsSecret } from "../src/shared/redact";
 import { formatValidityDate, formatValidityWindow, parseValidityTimeMs } from "../src/memory/types";
@@ -610,5 +612,46 @@ describe("non-keyword standing projection, speaker-switch turn diffing, and outb
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("allocates reasoning-safe maxTokens in directComplete without lowering thinking effort", async () => {
+    expect(SEMANTIC_MODEL_TIMEOUT_MS).toBe(120_000);
+    const seen: Array<{ maxTokens?: number; reasoning?: string }> = [];
+    let nextStopReason: "stop" | "length" = "stop";
+    const catalog: Record<string, { id: string; provider: string; reasoning: boolean; maxTokens: number }> = {
+      "deepseek/deepseek-flash": { id: "deepseek-flash", provider: "deepseek", reasoning: true, maxTokens: 384_000 },
+      "test/small-thinker": { id: "small-thinker", provider: "test", reasoning: true, maxTokens: 16_384 },
+      "test/plain": { id: "plain", provider: "test", reasoning: false, maxTokens: 65_536 },
+    };
+    const fakeModels = {
+      getModel: (provider: string, id: string) => catalog[`${provider}/${id}`],
+      streamSimple: (_model: unknown, _ctx: unknown, opts: { maxTokens?: number; reasoning?: string }) => {
+        seen.push({ maxTokens: opts.maxTokens, reasoning: opts.reasoning });
+        return {
+          result: async () => ({
+            stopReason: nextStopReason,
+            content: [{ type: "thinking", thinking: "x".repeat(5000) }, { type: "text", text: '{"actions":[]}' }],
+            usage: { input: 5000, output: 5200, cacheRead: 0, cacheWrite: 0, totalTokens: 10200 },
+          }),
+        };
+      },
+    } as unknown as Models;
+
+    const signal = new AbortController().signal;
+    const r1 = await directComplete(fakeModels, "deepseek", "deepseek-flash")("consolidate", signal);
+    expect(r1.text).toBe('{"actions":[]}');
+    expect(seen[0]).toEqual({ maxTokens: DIRECT_COMPLETE_REASONING_MAX_TOKENS, reasoning: "low" });
+
+    await directComplete(fakeModels, "deepseek", "deepseek-flash", "high")("consolidate-high", signal);
+    expect(seen[1]).toEqual({ maxTokens: DIRECT_COMPLETE_REASONING_MAX_TOKENS, reasoning: "high" });
+
+    await directComplete(fakeModels, "test", "small-thinker", "medium")("clamped", signal);
+    expect(seen[2]).toEqual({ maxTokens: 16_384, reasoning: "medium" });
+
+    await directComplete(fakeModels, "test", "plain")("plain", signal);
+    expect(seen[3]).toEqual({ maxTokens: DIRECT_COMPLETE_PLAIN_MAX_TOKENS, reasoning: undefined });
+
+    nextStopReason = "length";
+    await expect(directComplete(fakeModels, "deepseek", "deepseek-flash")("truncated", signal)).rejects.toThrow("memory_model_failed");
   });
 });
