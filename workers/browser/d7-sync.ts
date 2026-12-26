@@ -2,12 +2,12 @@ import { requestModelKey } from "../src/shared/model-key";
 import {
   adminDownload,
   adminFetch,
-  api,
+  api as rawApi,
   ApiError,
   isCommit,
   loginSession,
   logoutSession,
-  readApi,
+  readApi as rawReadApi,
   readToken,
   resetSessionRequests,
   restoreSession,
@@ -400,16 +400,120 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
 
   const MODULE_FRESH_TTL_MS = 15_000;
   const ACTIVE_CHAT_POLL_MS = 10_000;
+  const SHORT_READ_TTL_MS = 5_000;
+  const SHORT_READ_PATHS = new Set([
+    "/admin/overview",
+    "/admin/health",
+    "/admin/settings",
+    "/admin/ops-settings",
+  ]);
+  const shortReadCache = new Map<string, { value: unknown; at: number }>();
+  const shortReadInFlight = new Map<string, Promise<unknown>>();
+  let shortReadGen = 0;
   const topicFreshAt = new Map<string, number>();
   const dirtyTopics = new Set<string>();
   const topicGeneration = new Map<string, number>();
   const inFlightModuleLoad = new Map<string, Promise<void>>();
   const inFlightOptimisticIds = new Set<string>();
+  const chatThreadGen = new Map<string, number>();
+  const chatSubagentGen = new Map<string, number>();
+  let skillsListLoaded = false;
+  let skillsRuntimeLoaded = false;
+  let inFlightSkillsLoad: Promise<void> | null = null;
+  let inFlightSkillsHydrate: Promise<void> | null = null;
   const MAX_TRACE_SPAN_DETAILS = 32;
   const traceSpanDetailOrder: string[] = [];
   let activeTraceDetailSpanId: string | null = null;
   let activeTraceDetailEntry: TraceSpanDetailEntry | null = null;
   const channelRequests = new Map<string, { path: string; controller: AbortController; promise: Promise<unknown> }>();
+
+  const invalidateShortReads = (paths?: readonly string[]) => {
+    shortReadGen += 1;
+    if (!paths) {
+      shortReadCache.clear();
+      shortReadInFlight.clear();
+      return;
+    }
+    for (const p of paths) {
+      shortReadCache.delete(p);
+      shortReadInFlight.delete(p);
+    }
+  };
+
+  const isMutationCall = (method: string, path: string) =>
+    method !== "GET" && path !== "/admin/live/ticket";
+
+  const api = async (
+    method: string,
+    path: string,
+    body?: unknown,
+    isCurrent?: () => boolean,
+    signal?: AbortSignal,
+  ): Promise<unknown> => {
+    const mutating = isMutationCall(method, path);
+    if (mutating) invalidateShortReads();
+    try {
+      return await rawApi(method, path, body, isCurrent, signal);
+    } finally {
+      if (mutating) invalidateShortReads();
+    }
+  };
+
+  const readApi = async <T>(
+    guard: Guard<T>,
+    method: string,
+    path: string,
+    body?: unknown,
+    isCurrent?: () => boolean,
+    signal?: AbortSignal,
+    forceFresh = false,
+  ): Promise<T> => {
+    if (method !== "GET") {
+      const mutating = isMutationCall(method, path);
+      if (mutating) invalidateShortReads();
+      try {
+        return await rawReadApi(guard, method, path, body, isCurrent, signal);
+      } finally {
+        if (mutating) invalidateShortReads();
+      }
+    }
+    if (!SHORT_READ_PATHS.has(path) || body !== undefined || isCurrent !== undefined || signal !== undefined) {
+      return rawReadApi(guard, method, path, body, isCurrent, signal);
+    }
+    if (forceFresh) {
+      shortReadCache.delete(path);
+      shortReadInFlight.delete(path);
+    } else {
+      const hit = shortReadCache.get(path);
+      if (hit && Date.now() - hit.at < SHORT_READ_TTL_MS && guard(hit.value)) {
+        epoch.throwIfAborted();
+        return hit.value;
+      }
+      const pending = shortReadInFlight.get(path);
+      if (pending) {
+        const val = await (pending as Promise<T>);
+        epoch.throwIfAborted();
+        return val;
+      }
+    }
+    const myEpoch = epoch;
+    const myGen = shortReadGen;
+    const req = rawReadApi(guard, "GET", path).then(
+      (val) => {
+        if (shortReadInFlight.get(path) === req) shortReadInFlight.delete(path);
+        if (myEpoch === epoch && !myEpoch.aborted && myGen === shortReadGen) {
+          shortReadCache.set(path, { value: val, at: Date.now() });
+        }
+        return val;
+      },
+      (err) => {
+        if (shortReadInFlight.get(path) === req) shortReadInFlight.delete(path);
+        throw err;
+      },
+    );
+    shortReadInFlight.set(path, req);
+    return req;
+  };
 
   const isCancelled = (err: unknown): boolean =>
     (err instanceof ApiError && err.status === 401) ||
@@ -423,6 +527,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
 
   const markTopicDirty = (id: string) => {
     dirtyTopics.add(id);
+    if (id === "memory") skillsRuntimeLoaded = false;
     topicGeneration.set(id, (topicGeneration.get(id) ?? 0) + 1);
   };
 
@@ -539,10 +644,11 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       void (async () => {
         try {
           const openId = cb.getOpenModule?.();
+          invalidateShortReads();
           if (openId) markTopicDirty(openId);
           await Promise.allSettled([
-            openId !== "diag" && loadHealth(),
-            openId !== "qq" && loadOverview(),
+            openId !== "diag" && loadHealth(true),
+            openId !== "qq" && loadOverview(true),
             openId && loadModuleData(openId),
           ]);
         } catch {}
@@ -558,7 +664,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     const myEpoch = epoch;
     healthPollTimer = setInterval(() => {
       if (!wsWanted || !state.authenticated || myEpoch !== epoch || !isPageVisible()) return;
-      void loadHealth().catch(() => {});
+      void loadHealth(true).catch(() => {});
     }, 60_000);
   };
 
@@ -569,8 +675,9 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       return;
     }
     if (!wsWanted || !state.authenticated) return;
+    invalidateShortReads();
     startHealthPoll();
-    void loadHealth().catch(() => {});
+    void loadHealth(true).catch(() => {});
     if (!ws || (ws.readyState !== WebSocket.OPEN && ws.readyState !== WebSocket.CONNECTING)) {
       void connectLiveSocket();
       scheduleFallbackPoll();
@@ -640,6 +747,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     }
     if (!isRec(msg) || msg.type !== "invalidate" || !Array.isArray(msg.topics)) return;
     const topics = msg.topics.filter((t): t is string => typeof t === "string");
+    if (topics.length) invalidateShortReads();
     for (const topic of topics) {
       if (topic === "chat" || topic === "subagents") {
         markTopicDirty("chat");
@@ -704,6 +812,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         }
         const hadGap = wsHadGap;
         wsHadGap = false;
+        if (hadGap) invalidateShortReads();
         wsBackoff = 1200;
         fallbackBackoff = 2500;
         clearFallbackTimer();
@@ -800,9 +909,9 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     cb.syncHudAndTopology();
   };
 
-  const loadHealth = async () => {
+  const loadHealth = async (forceFresh = false) => {
     const myEpoch = epoch;
-    const h = await readApi(G.health, "GET", "/admin/health");
+    const h = await readApi(G.health, "GET", "/admin/health", undefined, undefined, undefined, forceFresh);
     myEpoch.throwIfAborted();
     applyCommit(h.commit);
     const items: DiagComponentItem[] = COMP_META.map(({ key, name }) => {
@@ -842,9 +951,9 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     if (open === "diag" || open === "usage" || open === "qq") cb.renderOpenModule(open);
   };
 
-  const loadOverview = async () => {
+  const loadOverview = async (forceFresh = false) => {
     const myEpoch = epoch;
-    const o = await readApi(G.overview, "GET", "/admin/overview");
+    const o = await readApi(G.overview, "GET", "/admin/overview", undefined, undefined, undefined, forceFresh);
     myEpoch.throwIfAborted();
     applyCommit(o.commit);
     const qqUnconf = !o.bridge.connected && !o.configured.NAPCAT_TOKEN && !o.configured.QQ_OWNER;
@@ -884,8 +993,8 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     }
   };
 
-  const loadSettings = async () => {
-    const s = await readApi(G.settings, "GET", "/admin/settings");
+  const loadSettings = async (forceFresh = false) => {
+    const s = await readApi(G.settings, "GET", "/admin/settings", undefined, undefined, undefined, forceFresh);
     settingsRaw = {
       model: s.value.model,
       ...(s.value.subagentModel ? { subagentModel: s.value.subagentModel } : {}),
@@ -1016,14 +1125,67 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     } catch {}
   };
 
+  const hydrateChatProgress = async (
+    tKey: string,
+    turnIds: string[],
+    msgGen: number,
+    myEpoch: AbortSignal,
+  ) => {
+    const tp = new URLSearchParams();
+    for (const tid of turnIds.slice(-8)) tp.append("turn", tid);
+    try {
+      const prog = await readChannel(
+        "chatProgress",
+        G.progress,
+        `/admin/threads/${encodeURIComponent(tKey)}/progress?${tp.toString()}`,
+      );
+      if (myEpoch !== epoch || myEpoch.aborted || chatThreadGen.get(tKey) !== msgGen) return;
+      const progressMap = new Map<string, ChatStepItem[]>();
+      for (const item of prog) {
+        if (item.turnId && Array.isArray(item.steps)) {
+          progressMap.set(
+            item.turnId,
+            item.steps.map((st) => ({
+              title: st.title,
+              status: st.status,
+            })),
+          );
+        }
+      }
+      const currentMessages = state.chat.messagesByThread[tKey];
+      if (!currentMessages) return;
+      let changed = false;
+      for (const message of currentMessages) {
+        if (message.turnId && message.role === "assistant") {
+          const nextSteps = progressMap.get(message.turnId);
+          if (JSON.stringify(message.steps ?? null) !== JSON.stringify(nextSteps ?? null)) {
+            message.steps = nextSteps;
+            changed = true;
+          }
+        }
+      }
+      if (changed) {
+        state.chat.revision += 1;
+        cb.renderOpenModule("chat");
+      }
+    } catch (err) {
+      if (isCancelled(err)) return;
+    }
+  };
+
   const loadChatMessages = async (tKey: string, statusOnly = false) => {
     const myEpoch = epoch;
-    if (!statusOnly && !state.chat.loadedThreads[tKey]) {
-      state.chat.loadingThread = tKey;
+    const msgGen = statusOnly ? (chatThreadGen.get(tKey) ?? 0) : (chatThreadGen.get(tKey) ?? 0) + 1;
+    if (!statusOnly) {
+      chatThreadGen.set(tKey, msgGen);
+      if (!state.chat.loadedThreads[tKey]) {
+        state.chat.loadingThread = tKey;
+      }
     }
     try {
       const view = await readChannel("chatThread", G.chatView, `/admin/threads/${encodeURIComponent(tKey)}/chat?limit=40`);
       myEpoch.throwIfAborted();
+      if (!statusOnly && chatThreadGen.get(tKey) !== msgGen) return;
       if (tKey === state.chat.activeThread) {
         state.chat.turnRunning = view.active > 0 || (tKey === "owner" && inFlightOptimisticIds.size > 0);
         state.chat.switchCompacting = Boolean(view.switchCompacting);
@@ -1037,27 +1199,35 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       if (state.chat.loadingThread === tKey) {
         state.chat.loadingThread = null;
       }
-      const mapped = view.messages.map((m): ChatMessageItem => ({
-        id: m.id,
-        source: m.source,
-        role: m.role,
-        name: m.name || (m.source === "qq" ? "IM" : m.source === "mail" ? "Mail" : undefined),
-        at: fmtShortClock(m.at),
-        atMs: m.at,
-        turnId: m.turnId,
-        status: m.status,
-        text: m.text,
-        ...(m.assets.length
-          ? {
-              assets: m.assets.map((a) => ({
-                scope: a.scope,
-                id: a.id,
-                name: a.name,
-                bytes: a.bytes,
-              })),
-            }
-          : {}),
-      }));
+      const prevStepsById = new Map<string, ChatStepItem[]>();
+      for (const old of state.chat.messagesByThread[tKey] ?? []) {
+        if (old.steps?.length) prevStepsById.set(old.id, old.steps);
+      }
+      const mapped = view.messages.map((m): ChatMessageItem => {
+        const prevSteps = m.role === "assistant" && m.turnId ? prevStepsById.get(m.id) : undefined;
+        return {
+          id: m.id,
+          source: m.source,
+          role: m.role,
+          name: m.name || (m.source === "qq" ? "IM" : m.source === "mail" ? "Mail" : undefined),
+          at: fmtShortClock(m.at),
+          atMs: m.at,
+          turnId: m.turnId,
+          status: m.status,
+          text: m.text,
+          ...(prevSteps ? { steps: prevSteps } : {}),
+          ...(m.assets.length
+            ? {
+                assets: m.assets.map((a) => ({
+                  scope: a.scope,
+                  id: a.id,
+                  name: a.name,
+                  bytes: a.bytes,
+                })),
+              }
+            : {}),
+        };
+      });
       const pendingOptimistic = (state.chat.messagesByThread[tKey] ?? []).filter(
         (m) => Boolean(m.optimistic) && inFlightOptimisticIds.has(m.id),
       );
@@ -1072,31 +1242,15 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
           }
         : null;
       state.chat.revision += 1;
+      cb.renderOpenModule("chat");
       const turnIds = [...new Set(view.messages.map((m) => m.turnId).filter((x): x is string => Boolean(x)))];
       if (turnIds.length) {
-        const progressMap = new Map<string, ChatStepItem[]>();
-        cb.renderOpenModule("chat");
-        const tp = new URLSearchParams();
-        for (const tid of turnIds.slice(-8)) tp.append("turn", tid);
-        const prog = await readChannel("chatProgress", G.progress, `/admin/threads/${encodeURIComponent(tKey)}/progress?${tp.toString()}`).catch(fallback([]));
-        myEpoch.throwIfAborted();
-        for (const item of prog) {
-          if (item.turnId && Array.isArray(item.steps)) {
-            progressMap.set(
-              item.turnId,
-              item.steps.map((st) => ({
-                title: st.title,
-                status: st.status,
-              })),
-            );
-          }
-        }
-        for (const message of messages) {
-          if (message.turnId && message.role === "assistant") message.steps = progressMap.get(message.turnId);
-        }
+        void hydrateChatProgress(tKey, turnIds, msgGen, myEpoch);
+      } else if (tKey === state.chat.activeThread) {
+        abortChannel("chatProgress");
       }
     } catch (err) {
-      if (myEpoch === epoch && !statusOnly && !isCancelled(err)) {
+      if (myEpoch === epoch && !statusOnly && chatThreadGen.get(tKey) === msgGen && !isCancelled(err)) {
         if (state.chat.loadingThread === tKey) {
           state.chat.loadingThread = null;
         }
@@ -1110,7 +1264,12 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
   };
 
   const loadSubagents = async (tKey: string) => {
+    const myEpoch = epoch;
+    const subGen = (chatSubagentGen.get(tKey) ?? 0) + 1;
+    chatSubagentGen.set(tKey, subGen);
     const subs = await readChannel("chatSubagents", G.subagents, `/admin/threads/${encodeURIComponent(tKey)}/subagents`).catch(fallback([]));
+    myEpoch.throwIfAborted();
+    if (chatSubagentGen.get(tKey) !== subGen) return;
     const targetThread = state.chat.threads.find((t) => t.key === tKey);
     if (targetThread) {
       targetThread.subagents = subs.map((s) => ({
@@ -1126,7 +1285,15 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
   };
 
   const chatParts = (key = state.chat.activeThread || "owner") => [loadChatMessages(key), loadSubagents(key)];
-  const loadChat = (key: string) => Promise.all(chatParts(key));
+  const loadChat = async (key: string) => {
+    const myEpoch = epoch;
+    await Promise.all(
+      chatParts(key).map(async (part) => {
+        await part;
+        if (myEpoch === epoch && !myEpoch.aborted) cb.renderOpenModule("chat");
+      }),
+    );
+  };
   const loadMemoryThreads = () => loadParts("memory", [loadChatMessages("owner", true), loadSubagents("owner")]).catch(notifyError);
 
   const loadTurnTrace = async (turnId: string, threadKey = state.chat.activeThread || "owner") => {
@@ -1722,13 +1889,18 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     });
   };
 
-  const loadSkills = async () => {
-    const myEpoch = epoch;
-    const [skillsRes, srRes] = await Promise.all([
-      readApi(G.skills, "GET", "/admin/skills"),
-      readApi(G.skillRuntime, "GET", "/admin/skill-runtime").catch(fallback({ skills: [] })),
-    ]);
-    myEpoch.throwIfAborted();
+  const pickTargetSkill = () =>
+    state.memory.editingSkillName === "__new__"
+      ? undefined
+      : state.memory.skills.find((s) => s.name === state.memory.editingSkillName) || state.memory.skills[0];
+
+  const needsSkillsSubtabHydration = () => {
+    if (!skillsListLoaded || !skillsRuntimeLoaded) return true;
+    const target = pickTargetSkill();
+    return Boolean(target && !target.loadedDetail);
+  };
+
+  const applySkillRuntime = (srRes: import("./types").SkillRuntimeOverview) => {
     const runtimeMap = new Map<string, { fileCount: number; totalBytes: number; files: { path: string; bytes: number }[] }>();
     for (const item of srRes.skills) {
       if (!("error" in item.state)) {
@@ -1739,34 +1911,168 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         });
       }
     }
+    for (const sk of state.memory.skills) {
+      const rt = runtimeMap.get(sk.name);
+      sk.runtimeKeys = rt?.fileCount ?? 0;
+      sk.runtimeBytes = rt ? fmtBytes(rt.totalBytes) : "0 B";
+      sk.runtimeFiles = rt?.files ?? [];
+    }
+    skillsRuntimeLoaded = true;
+  };
 
-    const existingMd = new Map(state.memory.skills.map((s) => [s.name, { md: s.md, loaded: s.loadedDetail }]));
-    state.memory.skills = skillsRes.skills.map((s): SkillItemView => {
-      const cached = existingMd.get(s.name);
-      const rt = runtimeMap.get(s.name);
-      return {
-        name: s.name,
-        desc: s.description || "",
-        files: Array.isArray(s.files) ? s.files.length : 1,
-        enabled: s.enabled,
-        runtimeKeys: rt?.fileCount ?? 0,
-        runtimeBytes: rt ? fmtBytes(rt.totalBytes) : "0 B",
-        runtimeFiles: rt?.files ?? [],
-        md: cached?.md ?? `---\nname: ${s.name}\ndescription: ${s.description || s.name}\n---\n`,
-        loadedDetail: Boolean(cached?.loaded),
-      };
-    });
-    const firstSkill =
-      state.memory.skills.find((s) => s.name === state.memory.editingSkillName) || state.memory.skills[0];
-    if (firstSkill && !firstSkill.loadedDetail) {
-      cb.renderOpenModule("memory");
-      const sk = await readChannel("skillDetail", G.skill, `/admin/skills/${encodeURIComponent(firstSkill.name)}`).catch(fallback(null));
-      if (sk) {
-        firstSkill.md = sk.body;
-        firstSkill.loadedDetail = true;
-      }
+  const hydrateSelectedSkillDetail = async (myEpoch: AbortSignal) => {
+    const firstSkill = pickTargetSkill();
+    if (!firstSkill || firstSkill.loadedDetail) return;
+    const sk = await readChannel("skillDetail", G.skill, `/admin/skills/${encodeURIComponent(firstSkill.name)}`).catch(fallback(null));
+    myEpoch.throwIfAborted();
+    if (sk) {
+      const current = state.memory.skills.find((s) => s.name === firstSkill.name) ?? firstSkill;
+      current.md = sk.body;
+      current.loadedDetail = true;
     }
   };
+
+  const loadSkills = (forceFull = false): Promise<void> => {
+    const myEpoch = epoch;
+    const task = (async () => {
+      const wantFull = forceFull || state.memory.subtab === "skills";
+      const srPromise = wantFull
+        ? readApi(G.skillRuntime, "GET", "/admin/skill-runtime").catch(fallback({ skills: [] }))
+        : null;
+      const skillsRes = await readApi(G.skills, "GET", "/admin/skills");
+      myEpoch.throwIfAborted();
+      const prevMap = new Map(state.memory.skills.map((s) => [s.name, s]));
+      state.memory.skills = skillsRes.skills.map((s): SkillItemView => {
+        const prev = prevMap.get(s.name);
+        return {
+          name: s.name,
+          desc: s.description || "",
+          files: Array.isArray(s.files) ? s.files.length : 1,
+          enabled: s.enabled,
+          runtimeKeys: prev?.runtimeKeys ?? 0,
+          runtimeBytes: prev?.runtimeBytes ?? "0 B",
+          runtimeFiles: prev?.runtimeFiles ?? [],
+          md: prev?.md ?? `---\nname: ${s.name}\ndescription: ${s.description || s.name}\n---\n`,
+          loadedDetail: Boolean(prev?.loadedDetail),
+        };
+      });
+      skillsListLoaded = true;
+      if (!wantFull && state.memory.subtab !== "skills") return;
+      cb.renderOpenModule("memory");
+      const runtimeTask = (
+        srPromise ?? readApi(G.skillRuntime, "GET", "/admin/skill-runtime").catch(fallback({ skills: [] }))
+      ).then((srRes) => {
+        myEpoch.throwIfAborted();
+        applySkillRuntime(srRes);
+        cb.renderOpenModule("memory");
+      });
+      await Promise.all([runtimeTask, hydrateSelectedSkillDetail(myEpoch)]);
+    })().finally(() => {
+      if (inFlightSkillsLoad === task) inFlightSkillsLoad = null;
+    });
+    inFlightSkillsLoad = task;
+    return task;
+  };
+
+  const hydrateSkillsSubtab = (): Promise<void> => {
+    if (inFlightSkillsHydrate) return inFlightSkillsHydrate;
+    if (!readToken()) return Promise.resolve();
+    const myEpoch = epoch;
+    const task = (async () => {
+      if (inFlightSkillsLoad) {
+        await inFlightSkillsLoad.catch((err) => {
+          if (isCancelled(err)) throw err;
+        });
+        myEpoch.throwIfAborted();
+      }
+      if (!skillsListLoaded) {
+        await loadSkills(true);
+        myEpoch.throwIfAborted();
+        cb.renderOpenModule("memory");
+        cb.syncHudAndTopology();
+        return;
+      }
+      const tasks: Promise<void>[] = [];
+      if (!skillsRuntimeLoaded) {
+        tasks.push(
+          readApi(G.skillRuntime, "GET", "/admin/skill-runtime")
+            .catch(fallback({ skills: [] }))
+            .then((srRes) => {
+              myEpoch.throwIfAborted();
+              applySkillRuntime(srRes);
+              cb.renderOpenModule("memory");
+            }),
+        );
+      }
+      const target = pickTargetSkill();
+      if (target && !target.loadedDetail) {
+        tasks.push(
+          hydrateSelectedSkillDetail(myEpoch).then(() => {
+            myEpoch.throwIfAborted();
+            cb.renderOpenModule("memory");
+          }),
+        );
+      }
+      if (tasks.length) {
+        await Promise.all(tasks);
+        myEpoch.throwIfAborted();
+        cb.renderOpenModule("memory");
+        cb.syncHudAndTopology();
+      }
+    })().finally(() => {
+      if (inFlightSkillsHydrate === task) inFlightSkillsHydrate = null;
+    });
+    inFlightSkillsHydrate = task;
+    return task;
+  };
+
+  const installMemorySubtabHook = () => {
+    const mem = state.memory;
+    let currentSubtab = mem.subtab;
+    Object.defineProperty(mem, "subtab", {
+      enumerable: true,
+      configurable: true,
+      get() {
+        return currentSubtab;
+      },
+      set(next: D7State["memory"]["subtab"]) {
+        const prev = currentSubtab;
+        currentSubtab = next;
+        if (next === "skills" && prev !== "skills") {
+          queueMicrotask(() => {
+            if (
+              state.memory !== mem ||
+              state.memory.subtab !== "skills" ||
+              !readToken() ||
+              !needsSkillsSubtabHydration()
+            ) {
+              return;
+            }
+            if (!inFlightSkillsLoad) {
+              if (cb.getOpenModule?.() === "memory" || skillsListLoaded || inFlightModuleLoad.has("memory")) {
+                void hydrateSkillsSubtab().catch(notifyError);
+              }
+              return;
+            }
+            void inFlightSkillsLoad
+              .catch(() => {})
+              .then(() => {
+                if (
+                  state.memory === mem &&
+                  state.memory.subtab === "skills" &&
+                  readToken() &&
+                  needsSkillsSubtabHydration()
+                ) {
+                  return hydrateSkillsSubtab();
+                }
+              })
+              .catch(notifyError);
+          });
+        }
+      },
+    });
+  };
+  installMemorySubtabHook();
 
   const memoryParts = () => [loadMemoryList(), loadMind(), loadPeople(), loadSkills()];
   const loadMemory = () => Promise.all(memoryParts());
@@ -2331,8 +2637,8 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     };
   };
 
-  const loadOpsSettings = async () => {
-    const snap = await readApi(G.ops, "GET", "/admin/ops-settings");
+  const loadOpsSettings = async (forceFresh = false) => {
+    const snap = await readApi(G.ops, "GET", "/admin/ops-settings", undefined, undefined, undefined, forceFresh);
     const v = snap.value;
     const ka = v.sandbox?.keepalive;
     const pw = v.sandbox?.prewarm;
@@ -2482,17 +2788,30 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       const pending = inFlightModuleLoad.get(id);
       if (pending) {
         await pending;
-        if (!dirtyTopics.has(id) || !readToken()) return;
+        if (!dirtyTopics.has(id) || !readToken()) {
+          if (id === "memory" && readToken() && state.memory.subtab === "skills" && needsSkillsSubtabHydration()) {
+            await hydrateSkillsSubtab();
+          }
+          return;
+        }
         continue;
       }
       const freshAt = topicFreshAt.get(id) ?? 0;
-      if (!dirtyTopics.has(id) && freshAt > 0 && Date.now() - freshAt < MODULE_FRESH_TTL_MS) return;
+      if (!dirtyTopics.has(id) && freshAt > 0 && Date.now() - freshAt < MODULE_FRESH_TTL_MS) {
+        if (id === "memory" && state.memory.subtab === "skills" && needsSkillsSubtabHydration()) {
+          await hydrateSkillsSubtab();
+        }
+        return;
+      }
       const myEpoch = epoch;
       const task = (async () => {
         while (myEpoch === epoch && readToken()) {
           const gen = topicGeneration.get(id) ?? 0;
           try {
             await loadParts(id, load());
+            if (id === "memory" && myEpoch === epoch && state.memory.subtab === "skills" && needsSkillsSubtabHydration()) {
+              await hydrateSkillsSubtab();
+            }
           } catch (err) {
             notifyError(err);
             if (myEpoch !== epoch || (topicGeneration.get(id) ?? 0) === gen) break;
@@ -2515,11 +2834,18 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
   const resetSession = () => {
     epoch = resetSessionRequests();
     abortAllChannels();
+    invalidateShortReads();
     topicFreshAt.clear();
     dirtyTopics.clear();
     topicGeneration.clear();
     inFlightModuleLoad.clear();
     inFlightOptimisticIds.clear();
+    chatThreadGen.clear();
+    chatSubagentGen.clear();
+    skillsListLoaded = false;
+    skillsRuntimeLoaded = false;
+    inFlightSkillsLoad = null;
+    inFlightSkillsHydrate = null;
     traceSpanDetailOrder.length = 0;
     activeTraceDetailSpanId = null;
     activeTraceDetailEntry = null;
@@ -2533,6 +2859,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     opsRaw = null;
     mailIdempotency = null;
     Object.assign(state, createInitialState(), { authenticated: false, devSimAvailable: state.devSimAvailable });
+    installMemorySubtabHook();
     stopLive();
     return epoch;
   };
@@ -2759,7 +3086,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         setTimeout(() => {
           if (myEpoch !== epoch) return;
           markTopicDirty("usage");
-          void loadOverview().catch(notifyError);
+          void loadOverview(true).catch(notifyError);
           if (cb.getOpenModule?.() === "chat") {
             markTopicDirty("chat");
             void loadModuleData("chat").catch(notifyError);
@@ -2814,7 +3141,9 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
           requestId: crypto.randomUUID(),
           label: `手动归档 ${fmtClock(Date.now())}`,
         });
+        chatThreadGen.set(tKey, (chatThreadGen.get(tKey) ?? 0) + 1);
         abortChannel("chatThread");
+        abortChannel("chatProgress");
         delete state.chat.historyByThread[tKey];
         if (tKey === (state.chat.activeThread || "owner")) {
           state.chat.viewingSubagentId = null;
@@ -3317,7 +3646,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       try {
         await api("PUT", `/admin/skills/${encodeURIComponent(name)}`, { markdown });
         state.memory.editingSkillName = name;
-        await loadSkills();
+        await loadSkills(true);
         const saved = state.memory.skills.find((s) => s.name === name);
         if (saved) {
           saved.md = markdown;
@@ -3333,7 +3662,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     async toggleSkill(name: string, enable: boolean) {
       try {
         await api("POST", `/admin/skills/${encodeURIComponent(name)}/${enable ? "enable" : "disable"}`);
-        await loadSkills();
+        await loadSkills(true);
         cb.flashCore();
         cb.renderOpenModule("memory");
       } catch (err) {
@@ -3346,7 +3675,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         await api("DELETE", `/admin/skills/${encodeURIComponent(name)}`);
         state.memory.armedDeleteSkill = null;
         if (state.memory.editingSkillName === name) state.memory.editingSkillName = null;
-        await loadSkills();
+        await loadSkills(true);
         cb.renderOpenModule("memory");
         cb.showToast(`已删除 ${name}`);
       } catch (err) {
@@ -3357,7 +3686,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     async clearSkillRuntime(name: string) {
       try {
         await api("POST", `/admin/skill-runtime/${encodeURIComponent(name)}/state/clear`);
-        await loadSkills();
+        await loadSkills(true);
         cb.renderOpenModule("memory");
         cb.showToast(`已清空 ${name} 状态`);
       } catch (err) {
@@ -3742,11 +4071,13 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
 
     async uploadWorkspaceFile(key: string, body: Blob | string, contentType = "application/octet-stream") {
       try {
+        invalidateShortReads();
         const res = await adminFetch(wsPath("/file", state.sandbox.activeId, { key }), {
           method: "PUT",
           headers: { "Content-Type": contentType },
           body,
         });
+        invalidateShortReads();
         if (!res.ok) throw new Error(`上传写入失败 (${res.status})`);
         state.sandbox.selectedKey = key;
         state.sandbox.editing = false;
@@ -4195,7 +4526,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     },
 
     async probeHealth() {
-      await loadParts("diag", [loadHealth()]).catch(notifyError);
+      await loadParts("diag", [loadHealth(true)]).catch(notifyError);
     },
 
     async loadLogs() {

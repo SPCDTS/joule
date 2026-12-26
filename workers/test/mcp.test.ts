@@ -103,6 +103,25 @@ describe("MCP onboarding, Reverse WS, OAuth, CodeMode, approvals and delegation"
     expect(badTool.status).toBe(400);
     expect(await badTool.json()).toMatchObject({ error: "tools_rejected", rejectedTools: [{ name: "unsupported", reason: "unknown_keyword" }] });
 
+    const adminServersRes = await worker.fetch(new Request("https://test/admin/mcp/servers", {
+      headers: { Authorization: "Bearer synthetic-admin" },
+    }), adminEnv());
+    expect(adminServersRes.status).toBe(200);
+    const adminServersJson = await adminServersRes.json() as {
+      servers: Array<{ server: { id: string }; discovered: Array<Record<string, unknown>> | null }>;
+    };
+    const projHttpView = adminServersJson.servers.find(s => s.server.id === "proj");
+    expect(projHttpView?.discovered).toEqual([{ name: "lookup" }, { name: "unsupported" }]);
+    for (const srv of adminServersJson.servers) {
+      for (const tool of srv.discovered ?? []) {
+        expect(Object.keys(tool)).toEqual(["name"]);
+        expect(tool.inputSchema).toBeUndefined();
+        expect(tool.description).toBeUndefined();
+      }
+    }
+    const internalProj = (await registry().mcpServersList()).find(s => s.server.id === "proj");
+    expect(internalProj?.discovered?.[0]?.inputSchema).toBeDefined();
+
     await runInDurableObject(registry(), (_i, s) => { s.storage.sql.exec("UPDATE mcp_oauth_tokens SET expires_at=? WHERE server_id=?", Date.now() - 1, "proj"); });
     expect(await registry().accessToken("proj")).toBe(`${ACCESS}-refreshed`);
     expect(remote.state.refreshes).toBe(1);

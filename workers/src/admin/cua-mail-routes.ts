@@ -47,8 +47,11 @@ async function cfOp(work: () => Promise<unknown>) {
 export const CUA_MAIL_ROUTES: AdminRoute[] = [
   { method: "GET", path: "/admin/mcp/servers", handle: async ({ env }) => {
     const records = await env.REGISTRY.getByName("main").mcpServersList();
-    return json({ servers: await Promise.all(records.map(async r => r.server.transport.kind !== "reverse-websocket" || !r.credentialSet ? r
-      : { ...r, online: await env.BRIDGE.getByName("mcp-reverse:" + connectionDigest(r.server)).reverseOnline().catch(() => undefined) })) });
+    return json({ servers: await Promise.all(records.map(async r => {
+      const slimmed = { ...r, discovered: r.discovered ? r.discovered.map(t => ({ name: t.name })) : null };
+      return r.server.transport.kind !== "reverse-websocket" || !r.credentialSet ? slimmed
+        : { ...slimmed, online: await env.BRIDGE.getByName("mcp-reverse:" + connectionDigest(r.server)).reverseOnline().catch(() => undefined) };
+    })) });
   } },
   { method: "POST", path: "/admin/mcp/manage", handle: ({ env, request }) => mcpSetup(async () => {
     const input = await readAdminBody(request, McpManageInput), result = await manageMcp(env, input);
