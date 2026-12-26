@@ -495,7 +495,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     expect(await resDo.get("owner", labeled.id)).toBeNull();
   });
 
-  it("supports optional layerfs workspace mode without 48h expiry, scoped GC/purge, and storage switching", async () => {
+  it("supports layerfs workspace mode without 48h expiry and scoped GC/purge", async () => {
     const unconfCreate = await adminFetch("POST", "/admin/threads/owner/workspace/resources", { label: "lfs-fail" });
     expect(unconfCreate.status).toBe(400);
     expect(await unconfCreate.json()).toEqual({ error: "layerfs_unconfigured" });
@@ -993,7 +993,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
       let rejectMonitor: (error: unknown) => void = () => {};
       const fakeContainer = {
         running: false,
-        images: { sandbox: {} },
+        images: { sandbox_layerfs: "basic" },
         start() { fakeContainer.running = true; },
         setInactivityTimeout: async () => {},
         monitor: () => new Promise<void>((_res, rej) => { rejectMonitor = rej; }),

@@ -76,7 +76,7 @@ QQ、网页、定时任务和事件输入先持久化入队，在同一事务里
 
 ## 6. 外部服务与构建边界
 
-- **外部连接**：模型和 Gmail 由 Worker 直接请求；MCP 支持远程 HTTPS 与节点主动注册的反向 WebSocket；NapCat 独立运行。原生 coding 工具使用 Cloudflare 容器（`workers/sandbox/Dockerfile`），其他远程环境通过标准 MCP 接入。个人电脑、持久 VM 与 Android 设备见 [设备与 Android ARC 接入](DEVICE-MCP.md)，临时 WSB 使用 [宿主机 MCP](WINDOWS-MCP.md)。
+- **外部连接**：模型和 Gmail 由 Worker 直接请求；MCP 支持远程 HTTPS 与节点主动注册的反向 WebSocket；NapCat 独立运行。原生 coding 工具使用 Cloudflare 容器（`workers/sandbox/Dockerfile.layerfs`），其他远程环境通过标准 MCP 接入。个人电脑、持久 VM 与 Android 设备见 [设备与 Android ARC 接入](DEVICE-MCP.md)，临时 WSB 使用 [宿主机 MCP](WINDOWS-MCP.md)。
 - **管理台构建**：浏览器逻辑位于 `workers/browser/`（通过 `tsconfig.browser.json` 严格检查，接口响应经运行时类型守卫校验），静态页面模板与内联基础样式位于 `workers/browser/index.html`、`admin.css`，模块化样式位于 `modules.css` 与 `modules/*.css`，Landing 页位于 `site/index.html`、`site/landing.ts`、`site/landing.css` 与 `site/joule.png`。`node workers/scripts/build-admin.mjs` 使用 esbuild 代码分割将静态资源输出至 `workers/public/`（由 `STATIC_ASSETS` 托管），并生成 `workers/src/admin/app.generated.ts`（导出 `ADMIN_PAGE_HTML`、`ADMIN_ENTRY_PATH`、`ADMIN_MODULES_CSS_PATH`、`ADMIN_PRELOAD_PATHS`、`ADMIN_ASSET_PATHS`、`ADMIN_HTML_ETAG`、`JOULE_PNG_PATH`、`LANDING_JS_PATH` 及 Cua `device/join.{sh,ps1}`），生成物不提交 Git。
 - **迁移历史**：`workers/wrangler.jsonc` 的 DO migrations 属于线上 schema 历史，即使旧类已删除也必须完整保留。
 

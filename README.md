@@ -149,7 +149,7 @@ Joule 面向单人自托管部署，是一个以独立个体运行的 Personal A
 | `workers/src/` | Cloudflare Worker 入口、Durable Objects、模型传输层、记忆系统、GitHub/邮件事件与管理台后端路由 |
 | `workers/browser/` | 管理台前端 TypeScript 源码（独立严格 DOM 类型检查，通过 esbuild 代码分割构建） |
 | `site/` | 公开 Landing Page 源码（`index.html`、`landing.ts`、`landing.css`、`joule.png`），由 `build-admin.mjs` 与管理台一并打包至 `workers/public/` |
-| `workers/sandbox/` | Cloudflare 按需编码沙箱容器镜像（`Dockerfile` 与 `Dockerfile.layerfs`）及由 `container.exec` 调用的运行时脚本（`runtime.mjs` / `workspace.mjs`） |
+| `workers/sandbox/` | Cloudflare 按需编码沙箱容器镜像（`Dockerfile.layerfs`）及由 `container.exec` 调用的运行时脚本（`runtime.mjs` / `workspace.mjs`） |
 | `workers/test/` | 运行在 `workerd` 中的业务与权限测试，以及独立 Node 测试（管理台 UI、部署配置、采集器、沙箱脚本、登录助手、技能导入等） |
 | `workers/scripts/` | 管理台构建与 Chrome UI 校验、部署配置合并、Cloudflare OAuth 客户端登记、Secret 上传、技能导入与早报采集脚本 |
 | `workers/deployments/` | 部署档案目录（`example.json` 模板与生产环境配置） |

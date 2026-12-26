@@ -1340,14 +1340,14 @@ export class SandboxDO extends DurableObject<Env> {
     const container = this.container(), booting = !container.running, bootStarted = booting ? Date.now() : 0, scope = this.alertScope();
     const idleMs = idleTimeoutMsOverride ?? this.nextIdleTimeoutMs ?? SandboxDO.IDLE_MS;
     if (booting) {
+      const image = container.images.sandbox_layerfs;
+      if (!image) throw new Error("sandbox_unavailable");
       this.storeCredsExpiresAt = null;
       this.daemonCredsExpiresAt = null;
       const instance = "basic" as const;
       this.bootedInstance = instance;
       this.ready = false; const generation = ++this.runtimeGeneration; this.lastActivityAt = bootStarted;
       for (const sub of this.subMounts.values()) sub.workspace.clearHydrated();
-      const images = container.images as Record<string, Container["images"]["sandbox"]>;
-      const image = images.sandbox_layerfs ?? container.images.sandbox;
       const bootedAt = Date.now();
       const preservePrewarm = this.workspace.isPrewarmInFlight();
       container.start({ image, enableInternet: true, instance });

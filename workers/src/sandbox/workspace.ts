@@ -956,7 +956,7 @@ export class WorkspaceManager {
         let inlineCommitMs = 0;
         const isReadOnly = Boolean(this.deps.readOnly?.());
         const commitMsg = `op:${input.operationId.slice(0, 64)}`;
-        const useInlineCommit = !isReadOnly && input.operation.kind === "exec" && mode === "layerfs"
+        const useInlineCommit = !isReadOnly && input.operation.kind === "exec"
           && (this.deps.inlineCommitEnabled ? await this.deps.inlineCommitEnabled() : true);
         const execCommit = useInlineCommit
           ? { layerfsCommitMessage: commitMsg, onLayerfsCommit: (commit: InlineLayerfsCommit) => { inlineCommit = commit; } }
