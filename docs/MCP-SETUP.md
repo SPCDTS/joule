@@ -43,11 +43,11 @@ Token 不通过聊天或模型工具参数接收，不回显。凭据使用现�
 | `POST /admin/mcp/:server/logout` | 登出指定服务的 OAuth 授权 |
 | `POST /admin/mcp/:server/refresh` | 刷新 OAuth 服务工具目录 |
 
-服务存储复用 `RegistryDO`。默认服务目录为空，由管理台或主人会话通过 `codemode` 的 `tools.mcp_manage` 完成接入；全局 MCP 限额定义位于 `workers/src/mcp/config.ts`（`DEFAULT_MCP_LIMITS`）。升级已有实例保留 Registry 中的 Notion OAuth 凭据、Workshop Token 凭据及工具策略。此后以 Registry 数据为准；部署、DO 重启和静态配置变更不会覆盖运行时修改，也不会重新添加已移除的服务。
+服务存储复用 `RegistryDO`。默认服务目录为空，由管理台或主人会话通过 `codemode` 的 `tools.mcp_manage` 完成接入；全局 MCP 限额定义位于 `workers/src/mcp/config.ts`（`DEFAULT_MCP_LIMITS`）。升级已有实例保留 Registry 中已保存的 OAuth / Token 凭据及工具策略。此后以 Registry 数据为准；部署、DO 重启和静态配置变更不会覆盖运行时修改，也不会重新添加已移除的服务。
 
 接纳新输入时同步配置；agent 启用服务后立即刷新目录。调用前核对当前配置，停用、删除或更换服务后，旧会话及已派发子任务不能继续使用旧连接执行新的调用。已经发出的远端操作无法通过停用撤回。无需新增 DO 类型、容器、Cloudflare API 权限或定时任务。
 
-本地 stdio 服务仍需本机程序与 HTTPS 桥接。此接入机制不会自动安装本机软件，也不会修改 CS2 Workshop 项目。
+本地 stdio 服务仍需本机程序与 HTTPS 桥接。此接入机制不会自动安装本机软件。
 
 ## 个人设备与 Windows Sandbox
 

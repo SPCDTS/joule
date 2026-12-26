@@ -114,7 +114,7 @@ Joule 面向单人自托管部署，是一个以独立个体运行的 Personal A
 - **外部 Agent 双向接入（Peer MCP Server）**：外部编码 Agent 可通过无状态 `POST /mcp/peer` 调用 `ask_joule` / `poll_joule` 与 Joule 多轮交互，并借助同一把 `jp_` 令牌连接 `GET /peer/watch`（`BridgeDO("peer-watch:<id>")` 休眠 WebSocket）实时接收或通过 `/peer/inbox` 拉取签收主动下行消息；配套零依赖 Skill 与 CLI 位于 `skills/joule-peer/`。
 - **多模型推理、联网搜索与生图**：支持 DeepSeek、Google Gemini 与 ChatGPT 订阅账号。ChatGPT 凭据由 `RegistryDO` 串行租约续期。主线程与子任务均支持对应供应商的服务端联网搜索（`web_search`、`deepseek_web_search`、`googleSearch`）与网页抓取，并通过 Codex 接口调用 `gpt-image-2` 生成或编辑图片，产物存入会话私有 R2。
 - **Cloudflare 云端编码容器与持久存储**：`SandboxDO` 支持默认 `scratch`（`lite` 容器，空闲 3 分钟停止，`/scratch` 48 小时 TTL 的 `DirectoryBackup` 压缩备份，非缓存上限 32 MiB / 5,000 文件）与可选 `layerfs`（`basic` 容器，`/workspace` 永久持久化，由 `LayerfsQuotaDO` 执行原子配额记账与对账）两种存储模式。`r2://home/` 作为 Joule 跨回合持久存储保存长期笔记、草稿与项目交付物；`/out` 产物在命令退出后自动导出至 7 天 `r2://.tmp/...`，支持为子任务分配独立工作区或共享分支/快照挂载。
-- **个人设备与持久 VM（Cua / Android ARC）**：通过自托管 Cua 反向 MCP 将个人电脑、持久 VM 与 Android 手机接入主人工作线程，开放目录查询（`list_spaces` / `list_tools`）、Shell（`space_bash`）、Linux/macOS 后台任务（`space_job`）、写文件（`space_write`）以及桌面或手机操作（`call_tool`）。详见 [设备接入说明](docs/DEVICE-MCP.md) 与 [Android ARC 配置](docs/android-arc-setup.md)。
+- **个人设备与持久 VM（Cua / Android ARC）**：通过自托管 Cua 反向 MCP 将个人电脑、持久 VM 与 Android 手机接入主人工作线程，开放目录查询（`list_spaces` / `list_tools`）、Shell（`space_bash`）、Linux/macOS 后台任务（`space_job`）、写文件（`space_write`）以及桌面或手机操作（`call_tool`）。详见 [设备与 Android ARC 接入](docs/DEVICE-MCP.md)。
 - **Windows Sandbox（WSB）**：由 Windows 宿主机 `runner/` 创建与回收临时环境实例，支持单 session 连续执行、幂等收据查询与到期自动清理。
 
 ### 安全编排、记忆与可观测性
@@ -161,10 +161,10 @@ Joule 面向单人自托管部署，是一个以独立个体运行的 Personal A
 | `e2e/` | Playwright 浏览器与渠道端到端验收套件（独立 `package-lock.json`） |
 | `skills/` | 可独立挂载到外部编码 Agent 的配套 Skill 与零依赖脚本（如 `skills/joule-peer/`） |
 | `deploy/` | Cua 控制机（VPS）systemd 单元、Caddyfile 模板与 CI 自动发布脚本 |
-| `scripts/` | Git worktree 协作脚本（`wt.ps1`）、CI 变更范围检查及本机 CS2 Workshop 接入脚本 |
+| `scripts/` | Git worktree 协作脚本（`wt.ps1`）、测试卫生与循环依赖检查、CI 变更范围与发布窗口脚本 |
 | `docs/` | 架构设计、运行契约、安全边界与运维部署文档 |
 
-> **说明**：旧版常驻 Node 主服务、旧观测面板、本机 Gmail 侧车与 Docker Compose 部署均已移除。NapCat 作为独立 QQ 协议端运行；CS2 Workshop 本体属于独立项目，本仓库仅保留连接它的本机 MCP 与 Tunnel 脚本。本机私有目录（`.env`、`secrets/`、`data/`、`workspace/`、`napcat/`）由 Git 忽略，不纳入代码提交。
+> **说明**：旧版常驻 Node 主服务、旧观测面板、本机 Gmail 侧车与 Docker Compose 部署均已移除。NapCat 作为独立 QQ 协议端运行。本机私有目录（`.env`、`secrets/`、`data/`、`workspace/`、`napcat/`）由 Git 忽略，不纳入代码提交。
 
 </details>
 
@@ -226,7 +226,7 @@ npm run check
 3. **接入模型与设备**：
    - **NapCat**：配置反向 WebSocket 指向 `wss://<Worker 域名>/onebot`，携带相同 `NAPCAT_TOKEN`。
    - **模型账号**：DeepSeek 通过 `DEEPSEEK_API_KEY`（`.env` 中为 `DEEPSEEK_APIKEY`）配置，Gemini 通过 `GEMINI_API_KEY` 配置。个人 ChatGPT 订阅可在 `/admin/` 管理台下载一次性本机配对助手完成 Codex OAuth 登录。
-   - **个人设备、Android 与远程沙箱**：桌面设备与持久 VM 按自托管 Cua 接入，Android 手机通过原版 ARC 接入，临时 WSB 单独登记宿主机服务。详见 [个人设备与持久 VM](docs/DEVICE-MCP.md)、[Android ARC 配置](docs/android-arc-setup.md) 与 [Windows Sandbox](docs/WINDOWS-MCP.md)。
+   - **个人设备、Android 与远程沙箱**：桌面设备与持久 VM 按自托管 Cua 接入，Android 手机通过原版 ARC 接入，临时 WSB 单独登记宿主机服务。详见 [设备与 Android ARC 接入](docs/DEVICE-MCP.md) 与 [Windows Sandbox](docs/WINDOWS-MCP.md)。
 4. **上线核对**：公开 `/healthz` 仅检查 Worker 进程存活。部署后请携带 `Authorization: Bearer <ADMIN_TOKEN>` 请求 `/admin/health`，或登录 `/admin/` 点击顶部状态胶囊打开「诊断」核对 Worker、Bridge 与模型组件的实际状态。
 
 ---
@@ -236,12 +236,11 @@ npm run check
 | 主题 | 文档 | 说明 |
 | --- | --- | --- |
 | 架构与契约 | [架构与运行设计](docs/ARCHITECTURE.md) | 入口路由、身份租约、DO 职责、`ModelAlarm` 与遥测写入 |
-| 功能与限额 | [云端功能与契约](docs/CLOUD-PARITY.md) | 资源预算、发送账本、`SandboxDO` 生命周期、Skill 状态沙箱与 MCP 权限 |
+| 功能与限额 | [云端功能与契约](docs/CLOUD-PARITY.md) | 资源预算、媒体诊断、沙箱、Skill 状态与发布、联网/生图与子任务委派 |
 | 管理与观测 | [管理台指南](docs/ADMIN-CONSOLE.md) | `/admin/` 分区说明、提案与大脑管理、上下文监控与 OTLP 导出 |
-| 记忆与通信 | [记忆系统](docs/MEMORY-SYSTEM.md) · [Agent 通信](docs/AGENT-COMMUNICATION.md) | 分级记忆、信息墙投影、线程内子任务委派、任务租约与防重放信封 |
-| 部署与接入 | [部署与验证](docs/DEPLOY.md) · [Workers 指南](workers/README.md) | 档案配置、OAuth 与邮箱绑定、Tail Consumer、CI 范围与发布核对 |
-| 工具与设备 | [动态 MCP](docs/MCP-SETUP.md) · [Cua 设备](docs/DEVICE-MCP.md) · [VPS 模板](deploy/cua/README.md) · [Android ARC](docs/android-arc-setup.md) · [Windows Sandbox](docs/WINDOWS-MCP.md) | 远程 HTTPS/反向 WS MCP、桌面配对与执行路由、手机接入及 WSB 宿主机配置 |
-| 事件与扩展 | [GitHub 事件](docs/GITHUB-EVENTS.md) · [本地 Workshop](docs/WORKSHOP-LOCAL.md) · [QQ 附件诊断](docs/ATTACHMENT-DIAGNOSTICS.md) · [技能与早报](docs/NEWS-SKILL.md) · [评测说明](docs/EVAL.md) | Webhook 安全边界、CS2 Tunnel、结构化阶段日志、技能发布与本地 Eval |
+| 记忆与事件 | [记忆系统](docs/MEMORY-SYSTEM.md) · [GitHub 事件](docs/GITHUB-EVENTS.md) · [评测说明](docs/EVAL.md) | 分级记忆、信息墙投影、Webhook 安全边界与本地/浏览器评测 |
+| 部署与目录 | [部署与验证](docs/DEPLOY.md) · [Workers 目录](workers/README.md) | 档案配置、OAuth 与邮箱绑定、Codex 登录、Tail Consumer 与发布核对 |
+| 工具与设备 | [动态 MCP](docs/MCP-SETUP.md) · [Cua 与 Android ARC](docs/DEVICE-MCP.md) · [VPS 模板](deploy/cua/README.md) · [Windows Sandbox](docs/WINDOWS-MCP.md) · [Peer Skill](skills/joule-peer/SKILL.md) | 远程 HTTPS/反向 WS/`/mcp/peer`、桌面配对、手机 ARC 接入与 WSB 宿主机配置 |
 | 协作与安全 | [贡献指南](CONTRIBUTING.md) · [安全说明](SECURITY.md) | PR 检查流程、测试池卫生约束与安全漏洞报告渠道 |
 
 ## 许可说明

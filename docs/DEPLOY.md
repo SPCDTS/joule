@@ -45,11 +45,11 @@ npm run check
 
 - 管理台登录使用 `ADMIN_TOKEN`，加密保存 OAuth 凭据使用 `OAUTH_STORE_KEY`。
 - 接入 QQ 时配置 `NAPCAT_TOKEN` 和 `QQ_OWNER`。两项都留空且无连接时，管理台显示「IM 未配置」，QQ 通道不影响整体健康状态。
-- 模型：DeepSeek 使用 `DEEPSEEK_API_KEY`（`workers/scripts/put-secrets.sh` 从 `.env` 读取 `DEEPSEEK_APIKEY` 上传），Gemini 使用 `GEMINI_API_KEY`；ChatGPT 订阅在管理台用一次性本机助手完成 Codex 原生授权。流程与诊断见 [模型与登录](../workers/README.md#模型与-chatgpt-登录)。
+- 模型：DeepSeek 使用 `DEEPSEEK_API_KEY`（`workers/scripts/put-secrets.sh` 从 `.env` 读取 `DEEPSEEK_APIKEY` 上传），Gemini 使用 `GEMINI_API_KEY`；ChatGPT 订阅在管理台用一次性本机助手完成 Codex 原生授权。流程与诊断见 [模型与 ChatGPT 登录](#模型与-chatgpt-登录)。
 - Gmail：按需提供 `GMAIL_CLIENT_ID`、`GMAIL_CLIENT_SECRET`、`GMAIL_REFRESH_TOKEN`，推送来源配置在 Wrangler vars。
 - LayerFS 持久化工作区（可选）：如需启用 `storage="layerfs"` 工作区，需先部署绑定相同 R2 桶的 `layerfs-store-worker` 并在 `deployments/<档案>.json` 的 `services` 中绑定 `LAYERFS_STORE`，同时配置相同口令 `LAYERFS_STORE_TOKEN`（与 `layerfs-store-worker` 的 `LAYERFS_AUTH_TOKEN` 一致）及 `LAYERFS_SIGNING_KEY`；单工作区存储上限默认 1 GiB，可通过 `LAYERFS_MAX_BYTES` 调整。版本配套与旧对象升级边界见 [LayerFS 存储服务与升级条件](#layerfs-存储服务与升级条件)。
 - 工作区生命周期与实验对照开关（可选）：可在 `deployments/<档案>.json` 的 `vars` 中配置 `SANDBOX_KEEPALIVE_ENABLED`（设为 `"true"` 或 `"1"` 开启活动延长保温）、`SANDBOX_PREWARM_ENABLED`（设为 `"true"` 或 `"1"` 开启模型推理期定向预启动）、`SANDBOX_INLINE_COMMIT`（设为 `"0"` 或 `"false"` 时切回 `exec` 与独立 `layerfsCommit` 双调用，默认开启单次内联提交）及 `SANDBOX_SCRATCH_INSTANCE`（`lite` 默认，设为 `"basic"` 时 `scratch` 容器于下一次冷启动使用 `basic` 规格以便同规格对照）；以上配置均可通过管理台「诊断 → 配额」动态覆盖，策略口径见 [云端功能与契约](CLOUD-PARITY.md#32-沙箱工作区与持久文件)。
-- MCP：默认服务目录为空，全局限额位于 `workers/src/mcp/config.ts`（`DEFAULT_MCP_LIMITS`）。已有 Registry 中保存的服务与凭据不会被新部署覆盖；新实例通过主人会话或管理台接入，Token 加密保存在 Registry，无需逐个上传 Cloudflare Secret。见 [动态 MCP 接入](MCP-SETUP.md)；Workshop 本机连接见 [本机说明](WORKSHOP-LOCAL.md)。
+- MCP：默认服务目录为空，全局限额位于 `workers/src/mcp/config.ts`（`DEFAULT_MCP_LIMITS`）。已有 Registry 中保存的服务与凭据不会被新部署覆盖；新实例通过主人会话或管理台接入，Token 加密保存在 Registry，无需逐个上传 Cloudflare Secret。见 [动态 MCP 接入](MCP-SETUP.md)。
 
 批量上传脚本会校验两项 QQ 配置。接入 QQ 时，在仓库根目录准备好 `.env` 和私有 `secrets/` 目录，使用 Bash、Node.js 和已登录的 Wrangler 执行 `bash workers/scripts/put-secrets.sh deployments/my.local.json`。脚本仅在本机密钥文件缺失时生成管理员口令和 OAuth 加密密钥，并通过标准输入上传。
 
@@ -84,7 +84,18 @@ NapCat 独立运行，在其反向 WebSocket 客户端中配置 `wss://<Worker �
 
 管理台状态与记忆配置直接读取各权威 DO，用量趋势与请求明细从 `RequestsDO` 读取；详见 [架构与运行设计](ARCHITECTURE.md#42-职责分离与遥测写入)。
 
-公开 `/healthz` 只返回 `{ "ok": true }`，不读取 DO，也不代表 QQ 或模型可用。携带 `Authorization: Bearer <ADMIN_TOKEN>` 读取 `/admin/health`，核对提交号、`overall` 和 `components` 中独立的 Worker / Bridge / 模型状态；详情查询成功返回 HTTP 200，依赖异常由各组件状态表达。登录 `/admin/` 检查请求统计、会话、MCP 与工作区，点击顶部状态胶囊打开「诊断」核对 Worker、QQ 和模型状态。部署成功不能代替模型实际可用性验证。真实 QQ 发送、邮件发送与 Workshop 制作动作需要相应授权；常规自动测试使用模拟服务。
+公开 `/healthz` 只返回 `{ "ok": true }`，不读取 DO，也不代表 QQ 或模型可用。携带 `Authorization: Bearer <ADMIN_TOKEN>` 读取 `/admin/health`，核对提交号、`overall` 和 `components` 中独立的 Worker / Bridge / 模型状态；详情查询成功返回 HTTP 200，依赖异常由各组件状态表达。登录 `/admin/` 检查请求统计、会话、MCP 与工作区，点击顶部状态胶囊打开「诊断」核对 Worker、QQ 和模型状态。部署成功不能代替模型实际可用性验证。真实 QQ 发送与邮件发送需要相应授权；常规自动测试使用模拟服务。
+
+## 模型与 ChatGPT 登录
+
+模型选择保存在 Registry，后续回合读取当前配置。DeepSeek 使用 `DEEPSEEK_API_KEY`，Gemini 使用 `GEMINI_API_KEY`。ChatGPT 订阅使用 Codex 原生 OAuth（provider id `openai-codex`），推理走 `chatgpt.com/backend-api/codex/responses` 并复用 pi-ai 的 Codex SSE 适配：
+
+1. 在管理台「模型」中添加账号或选择已有账号，开始授权。
+2. 下载本机助手，用 Node.js 24+ 执行页面给出的命令并输入一次性配对码（10 分钟有效，单次使用）。
+3. 助手监听 `127.0.0.1:1455`（固定回调 `http://localhost:1455/auth/callback`），完成交换后经 HTTPS 提交凭据并退出；该端口须空闲。
+4. 回到管理台刷新状态和模型目录。首次真实推理成功前，不能仅凭“已登录”判定推理恢复。
+
+账号注册与稳定 host id 保存在 Registry，凭据使用 `OAUTH_STORE_KEY` 加密；本机助手不保存令牌文件，页面不会收到访问令牌。Thread 经 Registry 租锁串行续期，切换账号不会把旧请求的续期结果写给新账号。新登录验证通过后若目录暂时失败，会显示「目录待恢复」并保留旧活动账号，直接点击新账号即可重试目录。请独立登录 Joule，不复制正在使用的 Codex CLI 或桌面端凭据。实现位于 `workers/src/models/` 与 `workers/src/admin/routes.ts`（`GET /admin/model/oauth/codex/helper.mjs`）；Codex 客户端协议版本固定在 `workers/codex-protocol/package.json`（Dependabot 每周检查更新）。
 
 ## ChatGPT 刷新故障排查
 
@@ -147,7 +158,7 @@ Joule 工作流只构建沙箱客户端。升级测试环境时，先从[构建�
 
 账户须已启用 R2、Containers，并托管测试域名所在的 zone。部署入口为 `node workers/scripts/deploy-staging.mjs`，使用仓库中的测试档案，构建并发布沙箱镜像。该入口下发管理口令，有测试模型密钥时一并设置。
 
-线上验收使用测试环境当前选用的模型，会消耗该账号的额度。使用 ChatGPT 订阅时，先为测试 Worker 单独配置 `OAUTH_STORE_KEY`，再从测试管理台按[模型与 ChatGPT 登录](../workers/README.md#模型与-chatgpt-登录)完成授权并选择模型。部署脚本不生成此密钥。已有实例请保留原值，否则已保存的凭据将无法解密。模型不可用时，对话与容器交付用例会失败，其余用例照常验证。
+线上验收使用测试环境当前选用的模型，会消耗该账号的额度。使用 ChatGPT 订阅时，先为测试 Worker 单独配置 `OAUTH_STORE_KEY`，再从测试管理台按[模型与 ChatGPT 登录](#模型与-chatgpt-登录)完成授权并选择模型。部署脚本不生成此密钥。已有实例请保留原值，否则已保存的凭据将无法解密。模型不可用时，对话与容器交付用例会失败，其余用例照常验证。
 
 测试环境默认不接入 QQ。`NAPCAT_TOKEN` 和 `QQ_OWNER` 均为空且无连接时，健康报告中的 `components.bridge` 为 `unconfigured`。邮箱、设备和 GitHub App 的真实账户接入另行配置。恢复旧版本时，可在专用分支用常规回退提交重新发布，再核对浏览器报告。若在测试环境验证新版 LayerFS 镜像与存储服务，须遵循 [LayerFS 存储服务与升级条件](#layerfs-存储服务与升级条件) 中的新建对象隔离与回滚边界。
 

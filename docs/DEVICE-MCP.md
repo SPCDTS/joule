@@ -51,7 +51,44 @@ Cua 桌面设备与 Android ARC 设备仅服务 `trust: "trusted"` 回合（后�
 | --- | --- |
 | 切换前盘点 | 暂停新增旧配对，结束或迁移旧任务。私下记录每项旧服务的设备名、UUID、MCP 地址、实际使用方、Tunnel ID、DNS 记录及专用凭据的归属。检查手工改名或改址的服务、定时任务和自定义技能。旧版已有同名 `cua` 服务时，先用其他 ID 重新配置它。保存需保留的收据；若要求原样回退，先取得可恢复的旧 Registry 备份。 |
 | 合并前撤销 | 保持旧 Worker 与连接器运行，在旧管理台逐台点「撤销接入」。该操作禁用对应 MCP 并把 Tunnel 入口改为返回 404。复查 Cloudflare 上该 Tunnel 的 ingress，并在连接器在线时请求原 MCP 路径确认 404。写配置失败时点「重试关闭入口」。已离线或已先升级的设备，按盘点清单在 Cloudflare 核实并关闭对应路由。归属未明或未关闭的入口记为待办，先暂停切换。 |
-| 停用旧组件 | 在设备上以原登录账户运行 `node cs-agent-device.cjs remove-service`，自定义状态目录加原 `--state-dir`。停止手工启动的进程，按实际安装情况停用 `CsAgentDesktopMcp`、`CsAgentHypervShellV1`、`CsAgentHypervDesktopV1` 计划任务。逐项删除旧设备专用 DNS、Tunnel，撤销专用凭据并记录结果。逐一核对仍服务于 CS2 Workshop、WSB 或账户管理的共享配置，保留持久 VM 磁盘和 WSB 任务账本。 |
+| 停用旧组件 | 在设备上以原登录账户运行 `node cs-agent-device.cjs remove-service`，自定义状态目录加原 `--state-dir`。停止手工启动的进程，按实际安装情况停用 `CsAgentDesktopMcp`、`CsAgentHypervShellV1`、`CsAgentHypervDesktopV1` 计划任务。逐项删除旧设备专用 DNS、Tunnel，撤销专用凭据并记录结果。逐一核对仍服务于 WSB 或账户管理的共享配置，保留持久 VM 磁盘和 WSB 任务账本。 |
 | 切换与复核 | 确认旧入口均已核销、控制机就绪后再合并。部署完成后为反向目录桥重新登记保留 ID `cua`，重新接入设备，按完整 Space ID 启用所需工具。验证上节的主人工作线程行为并复查旧 MCP 及其路由、第三方 MCP、WSB 和 QQ。记录未完成项目及负责人。 |
 
 切换前撤销过的设备需要重新登记才能恢复接入。单独回退 Worker 无法还原已删除的配对表、已撤销的凭据或已删除的 Cloudflare 资源。
+
+## Android 设备接入（原版 ARC）
+
+无需在手机安装 Termux 或第二套桥接 App，也无需在 VPS 开启额外端口。每台手机只需安装原版 [ARC (`android-remote-control-mcp`)](https://github.com/danielealbano/android-remote-control-mcp)，由 Worker 按 `space`（`android:<设备ID>`）直接路由聚合到现有 `cua` 目录工具中。
+
+### 手机与隧道准备
+
+1. 在 Android 手机安装原版 ARC，打开系统**无障碍服务（Accessibility Service）**与截屏等所需权限。
+2. 为每台手机暴露一个固定 HTTPS 地址，推荐使用自有 Cloudflare Tunnel：
+   - **自有 Cloudflare Tunnel（推荐）**：在 ARC 隧道设置选择 **Cloudflare Named Tunnel**（指向你域名下的固定子域名，例如 `https://phone-1.example.com/mcp`）。
+   - **或 ARC 内置 E2E Tunnel**：打开内置 `android-remote-control-mcp-tunneld`，获取固定子域名 `https://<name>.d.arc-tunnel.io/mcp`。
+3. 在 ARC 的 **Settings → Access** 中选择认证方式：
+   - **Bearer Token（原版 ARC 推荐）**：开启 `Bearer Token`，复制页面展示的静态 Token；
+   - **OAuth 2.1（CIMD）**：Joule 支持以 CIMD 作为客户端发起 OAuth 2.1 授权，但原版 ARC 对 OAuth 启用了官方托管客户端域名白名单（如 `claude.ai`、`chatgpt.com`、`kimi.com`、`vscode.dev` 及回环地址），自建域名接入原版 ARC 时会报 `Invalid client_id or redirect_uri.`，因此请选 **Bearer Token**。
+
+### 在管理台登记多台设备
+
+1. 登录 Joule 管理台，进入 **「MCP → 设备」**，展开右侧 **「Android ARC 接入与设备工具」** 抽屉。即使未接入桌面 VPS Cua 桥，Android 设备也可独立添加与使用。
+2. 填写：
+   - **空间 ID**：如 `pixel-9` 或 `phone-1`（系统自动规范为 `android:phone-1`）；第二台填 `phone-2` 等；
+   - **设备别名**（可选）：如「小米 15」；
+   - **MCP 地址**：填写 `https://<你的域名>/mcp`；
+   - **认证方式**：原版 ARC 请选择 `Bearer Token`（在 ARC Token 输入框粘贴静态 Token）；兼容自定义 CIMD 域名的 OAuth 服务端可选 `OAuth`（并可按需填写可选 `OAuth Scope`）。
+3. 点击 **「接入 ARC 设备」**：
+   - 若使用 `OAuth`：保存后点击设备焦点区的 **「OAuth 授权」**（已就绪设备显示「重连 OAuth」），在授权页同意后刷新页面核对状态。
+   - 点击设备焦点区的 **「测速」**，确认能正常拉取目录并显示受管工具数（读屏 / 交互 / 敏感）。
+
+### 模型调用方式与权限隔离
+
+- 模型无论连入多少台桌面或手机，**始终只看到同一套 `cua` 原始工具名**，在 `codemode` 中以 `await tools.mcp_cua_<tool>_<12位哈希>(...)` 调用，按 `space` 参数区分目标设备：
+  - `list_spaces()`：返回已连接桌面设备与已登记 Android 手机清单；
+  - `list_tools({ space: "android:phone-1", service: "driver" })`：查询该手机开放给当前会话的 Driver 工具；
+  - `call_tool({ space: "android:phone-1", service: "driver", tool: "...", arguments: { ... } })`：按 `space` 路由到对应手机执行。
+- **权限规则**：
+  - **可信授权回合（`trust: "trusted"`，后台需在 `toolPolicy.background` 启用 `mcp_tools`）**：已启用的设备免管理台在线逐次点击，可直接执行读屏（`screen`）、常规交互（`interaction`）与敏感操作（`sensitive`）；删除或改写文件、读写剪贴板等高敏操作由助手向主人确认；高危扩展意图与 Shell 默认拦截。
+  - **外部隔离与只读回合（`sandboxed` / `readonly`）**：永久锁定，不开放任何 Cua 设备发现或调用能力。
+  - 修改设备 URL 或凭据时会自动失效旧凭据及进行中的子 agent 快照，需重新启用或重新测试连接。

@@ -1,6 +1,6 @@
 # 云端功能、契约与资源预算
 
-项目统一运行在 Cloudflare Workers；CS2 Workshop 通过鉴权 Tunnel 接入本机（见 [本机接入说明](WORKSHOP-LOCAL.md)）。主、子 agent 随当前模型使用 DeepSeek、Google Gemini 或 OpenAI 的服务端搜索；订阅生图使用已授权的 Codex 账号（见 [Workers 开发与管理](../workers/README.md#联网与外部工具)）。管理台界面与接口见 [管理台](ADMIN-CONSOLE.md)。
+项目统一运行在 Cloudflare Workers；主、子 agent 随当前模型使用 DeepSeek、Google Gemini 或 OpenAI 的服务端搜索，订阅生图使用已授权的 Codex 账号（见 [最终答复、联网搜索、网页抓取与订阅生图](#34-最终答复联网搜索网页抓取与订阅生图)）。管理台界面与接口见 [管理台](ADMIN-CONSOLE.md)。
 
 ## 1. 资源预算与默认限制
 
@@ -58,6 +58,12 @@ BridgeDO 是 QQ 唯一发送事实源，RegistryDO 保存授权、技能 CAS 与
 - `readIM(action="media")` 默认将图片、文件、语音与视频保存为私有 R2 对象 `r2://.tmp/<时间戳>/attachments/<内容哈希>/<文件名>` 并返回 `path`（可直接交给 `read`、`generate_image` 或 `sendIM`）。可写会话传入 `saveTo`（`/scratch/...`、`/workspace/...` 或相对路径）时会同时复制到当前容器工作台。一条消息有多个附件时用 `kind` 或 `ordinal` 选择文件。
 - `readIM(action="history"|"message")` 查询会话历史消息或单条消息全文及其引用原文（非委派的 `trusted` 回合，含主人直连、定时任务与可信 Peer，可传 `target="qq:group:ID"` 或 `"qq:private:ID"`）。当外部域启用 `readIM` 时，群聊被 `@` 或引用触发的新回合会自动在 `<group-context>` 冻结注入本群自上次触发以来最近 2 小时内最多 12 条未撤回旁白消息（先脱敏后截断，总长上限 1,400 字），更早记录与单条完整原文仍由 `readIM(action="history"|"message")` 按需查询。
 - `createMediaExtension` 注册 `readIM`，由宿主 `lookupHostMedia` 校验当前 scope 与目标，每次最多解析 5 个附件；`sendIM` 由线程运行时统一注册，支持纯文本与最多 10 个附件混合发送（Web 合并为单条输出，QQ 自动将正文与图片合并发送、文件逐个独立上传）。同一 QQ 会话的 `sendIM` 正文或图片消息末尾会自动附加会话状态行（`⏳ 状态：运行中` / `⏳ 状态：后台运行中` / `✓ 状态：已结束`），Web 回复与跨通道推送不附加。
+
+#### QQ 附件诊断与阶段日志
+
+- **阶段与关联**：附件工具在 `start` / `success` 阶段向控制台输出结构化 `media_stage` 日志，生产环境的 `failure` 阶段经 `logDiag` 重定向为 `event="media_stage_failed"`（写入 `ops_logs`）。每次调用生成随机 `traceId`（失败结果返回同一编号），用于关联 `media_recall` / `media_send` 审计。拉取阶段涵盖 `authorize/repository/recall/lookup/metadata`、`get_msg`（仅限本会话已持有消息且本地媒体记录为空时回退查 OneBot）、`resolve_url`（文件与视频用 `get_file`，图片用 `get_image`，语音用 `get_record`）、`download`、`asset_get`、`object_write`（默认写入 `r2://.tmp/...`）、`workspace_write`（传入 `saveTo` 时）与 `audit`（审计失败不影响业务成功，也不覆盖原业务错误）；出站 `sendIM` 仅记录 `export` 阶段与 `media_send` 审计。
+- **有界性与隐私**：工具最多选择 5 个附件（`ordinal` 范围 1～100），耗时限制在 `0..86400000` 毫秒。错误码采用显式白名单（OneBot 区分 `onebot_failed` / `onebot_timeout` / `onebot_disconnected`，仅保留有界整数 `retcode`；HTTP 仅记录 `100..599` 状态码）。日志与审计绝不记录 token、URL、文件名、文件内容或消息正文；`message_id` 仅保留 ≤20 位有符号数字（其余记为 `redacted`），`scope` 仅接受 `owner` 或数字 QQ 会话。普通文件只有本机路径时返回 `napcat_file_content_missing`（在 NapCat 开启 `enableLocalFile2Url` 可解决）。
+- **排障方式**：在管理台「诊断 → 健康」筛选 `event=media_stage_failed`；因 UI 日志列表不展示 `detail` 字段，按 `traceId` 关联请查询 `GET /admin/logs?event=media_stage_failed`、`ops_logs` 工具或 Worker 日志（生产失败事件含 `code`、`status`、`thread` 及 `detail.{traceId, stage, ms, retcode?}`，受 60 秒 5 次限流）。同一编号出现 `object_write success`（或 `workspace_write success`）、`audit failure` 表示资产已成功落盘，勿因审计失败重试导入。
 
 ### 3.2 沙箱工作区与持久文件
 
@@ -119,6 +125,13 @@ BridgeDO 是 QQ 唯一发送事实源，RegistryDO 保存授权、技能 CAS 与
 - **状态隔离与产物出口**：`/opt/skill-state`（同时暴露为 `SKILL_STATE_DIR`、`HOME=/opt/skill-state/home`、`XDG_CONFIG_HOME=/opt/skill-state/.config`、`XDG_DATA_HOME=/opt/skill-state/.local/share`）保存 CLI/SDK/脚本落盘的登录态；`/opt/skill-out`（`SKILL_OUT_DIR`）作为单次运行产物出口，运行结束后校验无软链接并按最多 5 个文件、总计 8 MiB 写入调用方 `r2://.tmp/...` 后清空。
 - **自动加密写回与并发保护**：同一个 Skill 的所有操作（含 `skill_bash`、查看、导入与清空）经串行队列执行（在途总上限 4 个，超限返回 `skill_busy`），避免并发刷新一次性 `refresh_token`。进程正常退出即对 `/opt/skill-state` 做快照，使用 `TokenVault`（`AES-GCM` + AAD 绑定）串行加密写入 R2（保留最近 3 个历史版本并自动清理被淘汰版本不再引用的孤儿密文 blob）；超时或容器异常直接回滚并销毁容器，不提交半截状态。`skill_bash` 在超时、信号终止或非零退出时返回 `isError: true`，同时保留 `structuredOutput` 与结果 JSON 中的 `ok`、`timedOut`、`rolledBack`、`stateRevision` 及失败说明，确保轨迹失败统计与管理台「异常」筛选准确反映失败和回滚。删除 Skill 时同步清理加密登录态。
 - **单主人运行边界**：仅非委派的主人直连交互回合（`canManageSkillState`）可调用 `skill_state_import`（从 `/scratch/...`、`/workspace/...` 或 `r2://...` 拷贝）、`skill_state_list` 与 `skill_state_clear`；`trusted` 直连回合与启用 `skill_bash` 的 `trusted` 后台回合（及授权子任务）可调用 `skill_list` 与 `skill_bash`。`sandboxed` 外部回合可按策略调用只读 `read_skill`，但由 `beforeTool` 硬锁定加密技能容器与登录态管理。`read_skill` 在技能不存在或已停用、附件路径非法或附件缺失时返回 `isError: true` 并保留具体原因，确保执行轨迹失败计数与管理台「异常」筛选准确标识异常。
+- **双版本 CAS 发布与续轮权限**：修改技能目录后先调用 `skill_inspect({ path })` 获取结构化 `packageHash` 与 `expectedRevision`，再调用 `skill_publish({ path, packageHash, expectedRevision })` 原子发布（冲突时须重新检查，附件转换为普通对象以跨 DO RPC 保留特殊文件名）。主人私聊或管理台发起的任务在子任务汇报触发的父会话续轮中仍可检查、发布技能（每次重核原始用户输入、授权、身份、回复入口与会话代次；子 agent 本身无发布工具）。发布失败返回可识别错误码，未知错误带 `errorId` 并在 Worker 日志记录 `workspace_skill_failed`（不含技能正文或附件）。
+
+### 3.4 最终答复、联网搜索、网页抓取与订阅生图
+
+- **最终答复与并行终止（`sendIM`）**：`final` 为必填布尔参数；进度消息或发完仍需继续调工具时传 `final: false`，完成或已派出异步子任务时传 `final: true`。仅网页写入成功或普通 QQ 回合投递回执为 `sent` 时请求结束本轮（网页回合显式指定 `target` 发往 QQ 时不终止）；同批并行调用 `sendIM(final: true)` 与 `update_steps` 或 `subagent` 的 `spawn` / `message` / `cancel` / `set_model` 且全部无错、回执均为 `sent` 时由 `afterTools` 结束本轮，混入只读工具、任一失败或非 `sent` 回执仍继续推理。
+- **服务端联网搜索与 `web_page`**：主/子 agent 使用当前模型供应商的服务端搜索（GPT `web_search`、Gemini `googleSearch`、DeepSeek Pro `web_search`、Flash `deepseek_web_search` 且自动开启 `low` 思考；后台提取与压缩不启用搜索）。`web_page` 支持解析 HTML、纯文本、JSON、RSS、Atom 与 XML（出站 `Accept: text/html, text/plain, application/json;q=0.9`），XML 保留原始链接与时间字段，`truncated=true` 表示未读完整；HTTP 失败保留状态码与 `retryAfterSeconds`，工具不立即循环重试。
+- **订阅生图（`tools.generate_image`）**：通过 `codemode`（`media` 命名空间）直连 Codex 的 `/images/generations` 与 `/images/edits`（协议模型 `gpt-image-2`），复用当前 Codex 账号凭据与 Registry 串行租约（未授权时明确提示登录，不改用 API Key 付费）。支持 PNG / JPEG / WebP、画幅、质量与透明背景，生成图与参考图均沿用 10 MiB 上限，产物保存至 `r2://.tmp/...`（对话不重复存 Base64）。生图标记为不可自动重放，不向事件回合与子 agent 开放。
 
 ## 4. MCP 与子 agent 能力委派
 
@@ -129,6 +142,8 @@ BridgeDO 是 QQ 唯一发送事实源，RegistryDO 保存授权、技能 CAS 与
 - 宿主在 `tools/call` 的 `params._meta["joule/caller"]` 注入不可伪造的调用 scope（以及 Windows MCP 的授权环境范围 `environments`），模型工具参数不能覆盖。
 - 自托管 Cua 通过 `list_spaces` 和 `list_tools`（`service=driver`）展示设备目录及其 Driver 工具契约（仅限主人工作线程与授权子任务）。`call_tool` 返回的合法截图写入调用方私有 R2（`r2://.tmp/...`）并附带 `structuredContent.imagePath` / `imagePaths`，可用于 `sendIM.attachments`、`generate_image.images` 或 `read`。
 - Cloudflare 编码沙箱和独立 Windows Sandbox MCP 依据各自的执行权限运行任务。`/scratch` 归档与 `r2://` 持久对象属于会话的 Cloudflare 编码沙箱。取消、超时或停止子任务时，宿主同步撤销子任务权限、阻断后续调度与排队工作区操作，并按 `operationId` 向所属 `SandboxDO` 与容器助手（`abortExec`）发送进程组终止与未提交变更清理；正在提交或已提交的操作保留持久化一致性而不回滚。调用返回与 `RequestsDO` 工具轨迹明确区分取消后续调度、已请求中止、已确认终止及结果未知（未收到执行端确认时提示仍可能有副作用）。停止子任务后仍需对已经提交的 WSB 命令显式取消并等待确认。
+- **线程内通信与凭据边界**：跨主线程 `agent_send` 与 `AGENT_COMMUNICATION_EDGES` 已移除，`agent_send` 仅限同线程父子任务阶段汇报与文件传递（校验 `generation` 与路径边界 `/scratch/...`、`/workspace/...`、`/out/...`、`r2://...`，单次最多 5 个文件、总计 ≤ 10 MiB）。子任务最终报告正文经 `redactReport` 原地脱敏；`agent_send` 正文与所有转发附件路径和正文命中凭据模式时直接抛出 `agent_credentials_forbidden` 阻断发送。
+- **外部信息转交与 Peer MCP**：`readonly` 邮件/事件回合遵循固定最小白名单（不走动态 `toolPolicy`）；`external_action` 仅向 `sandboxed` QQ（`note` / `relay`）与 `readonly` 邮件（`note` / `relay` / `mail_reply`）开放，不含 `sandboxed` Peer 与 `readonly` 事件回合。`relay` 与 `mail_reply` 写入 `external_inbox` 后经 `deliverAutonomous` 唤醒 `owner` 统一通知（送达后自动标为已读）。外部 Agent 双向接入 `/mcp/peer`、`/peer/watch` 与离线信箱详见 [动态 MCP 接入](MCP-SETUP.md#外部-agent-接入peer-mcp-server) 与 `skills/joule-peer/`。
 
 ### 4.2 资源、图片与统一返回契约
 
