@@ -3,7 +3,7 @@ import type { MutableModels } from "@earendil-works/pi-ai/models";
 import { InboxDoc, LiveDoc, type Conversation, type Harness, type Submission } from "@earendil-works/pi-durable";
 import { DurableObjectSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { DurableObject } from "cloudflare:workers";
-import { CODEMODE_RANK_SCHEMA, parseCodemodeWeightsJson, settleCodemodeRank, type CodemodeWeights } from "./codemode-rank";
+import { CODEMODE_RANK_SCHEMA, migrateCodemodeRankSchema, parseCodemodeWeightsJson, settleCodemodeRank, type CodemodeWeights } from "./codemode-rank";
 import { assertNoCredentials, type AgentMessage } from "./communication/service";
 import { MESSAGE_SCHEMA, recall, recordMessage, withReplyContext, type RecallOptions } from "./context";
 import { ThreadDeliveryHost, type DeliverySource } from "./delivery";
@@ -132,6 +132,7 @@ export class ThreadDO extends DurableObject<Env> {
         CREATE TABLE IF NOT EXISTS session_resets (request_id TEXT PRIMARY KEY, generation INTEGER NOT NULL, label TEXT NOT NULL, at INTEGER NOT NULL, status TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS outgoing_intents(id TEXT PRIMARY KEY,input_id TEXT NOT NULL,target_json TEXT NOT NULL,text TEXT NOT NULL,assets_json TEXT NOT NULL,state TEXT NOT NULL,created_at INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS web_outputs (id TEXT PRIMARY KEY, input_id TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL);`);
+      await migrateCodemodeRankSchema(tx);
       const cols = (t: string) => tx.all<{ name: string }>(`PRAGMA table_info(${t})`).then(r => new Set(r.map(c => c.name))), inCols = await cols("inbound");
       for (const [name, def] of Object.entries({
         chat_kind: "TEXT NOT NULL DEFAULT 'private'", chat_id: "TEXT NOT NULL DEFAULT ''", nickname: "TEXT NOT NULL DEFAULT ''", self_id: "TEXT NOT NULL DEFAULT ''",

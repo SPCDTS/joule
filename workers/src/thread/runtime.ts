@@ -803,8 +803,14 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
               onToolExecuted: async (toolName, now, toolApi, callContext) => {
                 const cur = await curInput(toolApi, callContext);
                 const principal = cur ? await host.policyPrincipal(cur) : undefined;
-                if (principal?.trust !== "trusted") return;
-                await recordCodemodeToolUsage(host.database, toolName, now);
+                if (principal?.trust === "trusted") {
+                  await recordCodemodeToolUsage(host.database, toolName, now, "trusted");
+                  return;
+                }
+                if (principal?.trust === "sandboxed") {
+                  if (!isToolAllowedInScope(await host.loadToolPolicy(), "external", toolName)) return;
+                  await recordCodemodeToolUsage(host.database, toolName, now, "external");
+                }
               },
             }
           : {}),

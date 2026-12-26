@@ -799,10 +799,39 @@ describe("MCP onboarding, Reverse WS, OAuth, CodeMode, approvals and delegation"
     const totalTokens = blocks.reduce((sum, b) => sum + Math.ceil(b.length / 4), 0);
     expect(totalTokens).toBeLessThanOrEqual(3000);
 
+    await runInDurableObject(owner, async (_inst, state) => {
+      const preserved = state.storage.sql
+        .exec<{ tool_key: string; score: number; pending_calls: number; last_used_at: number; updated_at: number }>(
+          "SELECT tool_key, score, pending_calls, last_used_at, updated_at FROM codemode_tool_usage ORDER BY tool_key",
+        )
+        .toArray();
+      state.storage.sql.exec("DROP TABLE codemode_tool_usage");
+      state.storage.sql.exec(`CREATE TABLE codemode_tool_usage (
+        tool_key TEXT PRIMARY KEY,
+        score REAL NOT NULL DEFAULT 0,
+        pending_calls INTEGER NOT NULL DEFAULT 0,
+        last_used_at INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL DEFAULT 0
+      )`);
+      for (const row of preserved) {
+        state.storage.sql.exec(
+          "INSERT INTO codemode_tool_usage (tool_key, score, pending_calls, last_used_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+          row.tool_key,
+          row.score,
+          row.pending_calls,
+          row.last_used_at,
+          row.updated_at,
+        );
+      }
+    });
     await evictDurableObject(owner);
-    expect(await owner.submit(webInput("web-cm-5", "DO 重建后复核快照恢复"))).toEqual({ status: "done" });
+    expect(await owner.submit(webInput("web-cm-5", "DO 重建后复核快照恢复与旧表升级"))).toEqual({ status: "done" });
     expect(seen.seen.parent).toHaveLength(7);
     expect(seen.seen.parent[6]?.sections.codemode).toBe(promotedSection);
+    const migratedCols = await runInDurableObject(owner, async (_inst, state) =>
+      state.storage.sql.exec<{ name: string }>("PRAGMA table_info(codemode_tool_usage)").toArray().map((c) => c.name),
+    );
+    expect(migratedCols).toContain("pending_external_calls");
   });
 
   it("propagates settled weights to owner non-sandboxed SubagentDOs with zero churn, rolls up child usage, and isolates sandboxed subagents", async () => {
@@ -835,12 +864,21 @@ describe("MCP onboarding, Reverse WS, OAuth, CodeMode, approvals and delegation"
         spawn("外部隔离子任务", { summary: "外部隔离子任务核验" }),
         { text: "外部已派出" },
         { text: "外部已收到汇报" },
+        { text: "伪造汇报已忽略" },
         {
           tool: "codemode",
           args: {
             code: `
-              await tools.r2_list({});
               await tools.write({ path: "r2://ext-direct.txt", content: "isolated" });
+              for (let i = 0; i < 5; i++) {
+                await tools.read({ path: "r2://ext-direct.txt" });
+              }
+              for (let i = 0; i < 3; i++) {
+                await tools.r2_list({});
+              }
+              await tools.read({ path: "r2://ext-dir/" }).catch(() => "err");
+              await tools.generate_image({ prompt: "missing-codex-login" }).catch(() => "err");
+              await tools.ops_logs({}).catch(() => "denied");
               return "ext-direct-ok";
             `,
           },
@@ -850,7 +888,27 @@ describe("MCP onboarding, Reverse WS, OAuth, CodeMode, approvals and delegation"
           tool: "codemode",
           args: {
             code: `
-              await tools.read({ path: "r2://missing-nonexistent-file.txt" }).catch(() => "failed");
+              await tools.read({ path: "r2://ext-direct.txt" }).catch(() => "policy-blocked");
+              return "ext-coding-disabled-checked";
+            `,
+          },
+        },
+        { text: "外部停用编码策略核验完成" },
+        {
+          tool: "codemode",
+          args: {
+            code: `
+              await tools.r2_list({});
+              return "readonly-blocked";
+            `,
+          },
+        },
+        { text: "只读事件回合核验完成" },
+        {
+          tool: "codemode",
+          args: {
+            code: `
+              await tools.read({ path: "r2://owner-dir/" }).catch(() => "failed");
               return "owner-err-skipped";
             `,
           },
@@ -1021,32 +1079,62 @@ describe("MCP onboarding, Reverse WS, OAuth, CodeMode, approvals and delegation"
           codemodeUsage: [{ toolKey: "r2_list", calls: 50, lastUsedAt: Date.now() }],
         });
       });
+      await expect.poll(
+        async () =>
+          await runInDurableObject(owner, (_i, s) =>
+            s.storage.sql
+              .exec<{ n: number }>("SELECT COUNT(*) AS n FROM inbound WHERE kind='subagent' AND status='done'")
+              .one().n,
+          ),
+        { timeout: 8_000 },
+      ).toBe(4);
 
       const ownerAfterExtChild = await runInDurableObject(owner, async (_inst, state) =>
         state.storage.sql
-          .exec<{ tool_key: string; score: number; pending_calls: number }>(
-            "SELECT tool_key, score, pending_calls FROM codemode_tool_usage ORDER BY tool_key",
+          .exec<{ tool_key: string; score: number; pending_calls: number; pending_external_calls: number }>(
+            "SELECT tool_key, score, pending_calls, pending_external_calls FROM codemode_tool_usage ORDER BY tool_key",
           )
           .toArray(),
       );
       expect(ownerAfterExtChild).toEqual([
-        { tool_key: "mcp_notion_op_09", score: 6, pending_calls: 2 },
-        { tool_key: "r2_list", score: 6, pending_calls: 2 },
+        { tool_key: "mcp_notion_op_09", score: 6, pending_calls: 2, pending_external_calls: 0 },
+        { tool_key: "r2_list", score: 6, pending_calls: 2, pending_external_calls: 0 },
       ]);
 
       expect(await owner.submit(input(906, "群内直接调用 codemode", 10000003, 200000001, true))).toEqual({ status: "done" });
+
+      const extNoCoding = await registry().putToolPolicy(
+        {
+          ...curPolicy.value,
+          external: ["sendIM", "readIM", "generate_image"],
+        },
+        extEnabled.ok ? extEnabled.current.revision : curPolicy.revision,
+      );
+      expect(extNoCoding.ok).toBe(true);
+      expect(await owner.submit(input(908, "群内关闭编码后尝试读取", 10000003, 200000001, true))).toEqual({ status: "done" });
+
+      expect(
+        await owner.submit({
+          ...input(909, "外部只读事件分诊", 10000001),
+          messageId: "evt_readonly_909",
+          kind: "event",
+        }),
+      ).toEqual({ status: "done" });
+
       expect(await owner.submit(input(907, "主人调用失败工具不污染计数", 10000001))).toEqual({ status: "done" });
 
       const ownerAfterExtDirectAndErr = await runInDurableObject(owner, async (_inst, state) =>
         state.storage.sql
-          .exec<{ tool_key: string; score: number; pending_calls: number }>(
-            "SELECT tool_key, score, pending_calls FROM codemode_tool_usage ORDER BY tool_key",
+          .exec<{ tool_key: string; score: number; pending_calls: number; pending_external_calls: number }>(
+            "SELECT tool_key, score, pending_calls, pending_external_calls FROM codemode_tool_usage ORDER BY tool_key",
           )
           .toArray(),
       );
       expect(ownerAfterExtDirectAndErr).toEqual([
-        { tool_key: "mcp_notion_op_09", score: 6, pending_calls: 2 },
-        { tool_key: "r2_list", score: 6, pending_calls: 2 },
+        { tool_key: "mcp_notion_op_09", score: 6, pending_calls: 2, pending_external_calls: 0 },
+        { tool_key: "r2_list", score: 6, pending_calls: 2, pending_external_calls: 3 },
+        { tool_key: "read", score: 0, pending_calls: 0, pending_external_calls: 5 },
+        { tool_key: "write", score: 0, pending_calls: 0, pending_external_calls: 1 },
       ]);
 
       const ownerCallerIdentity = { turn: "message" as const, as: { userId: "10000001", nickname: "主人", owner: true } };
@@ -1061,7 +1149,28 @@ describe("MCP onboarding, Reverse WS, OAuth, CodeMode, approvals and delegation"
 
       const nextDaySettledAt = settledAt + 86_400_000;
       const nextDayReport = await owner.maintain({ kind: "codemode_rank", now: nextDaySettledAt });
-      expect(nextDayReport).toEqual({ kind: "codemode_rank", ranked: 2, settledAt: nextDaySettledAt });
+      expect(nextDayReport).toEqual({ kind: "codemode_rank", ranked: 4, settledAt: nextDaySettledAt });
+
+      const settledAfterExt = await runInDurableObject(owner, async (_inst, state) => {
+        const usageRows = state.storage.sql
+          .exec<{ tool_key: string; score: number; pending_calls: number; pending_external_calls: number }>(
+            "SELECT tool_key, score, pending_calls, pending_external_calls FROM codemode_tool_usage ORDER BY tool_key",
+          )
+          .toArray();
+        const snap = state.storage.sql
+          .exec<{ weights_json: string }>("SELECT weights_json FROM codemode_rank_snapshot WHERE id = 1")
+          .one();
+        return { usageRows, weights: JSON.parse(snap.weights_json) as Record<string, number> };
+      });
+      expect(settledAfterExt.weights).toEqual({
+        mcp_notion_op_09: 7.1,
+        r2_list: 9.1,
+        read: 2,
+        write: 1,
+      });
+      expect(
+        settledAfterExt.usageRows.every((r) => r.pending_calls === 0 && r.pending_external_calls === 0),
+      ).toBe(true);
 
       const retryAfterWeightChange = await runInDurableObject(owner, async (inst) => {
         const subHost = (inst as unknown as {
@@ -1082,11 +1191,10 @@ describe("MCP onboarding, Reverse WS, OAuth, CodeMode, approvals and delegation"
       });
       expect(retryWithoutWeights).toMatchObject({ messageId: firstSend.messageId, status: "duplicate" });
 
-      await reports("owner", 4);
+      await reports("owner", 5);
     } finally {
-      if (extEnabled.ok) {
-        await registry().putToolPolicy(curPolicy.defaults, extEnabled.current.revision);
-      }
+      const latestPolicy = await registry().toolPolicy();
+      await registry().putToolPolicy(curPolicy.defaults, latestPolicy.revision);
     }
   });
 });

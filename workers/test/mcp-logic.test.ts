@@ -14,15 +14,20 @@ import {
   wrapCodemodeSandbox,
   type NestedImageTracker,
 } from "../src/codemode-guard";
+import { NodeSqliteDatabase } from "@earendil-works/chord/sqlite/node";
 import {
+  CODEMODE_DAILY_CALL_CAP,
+  CODEMODE_EXTERNAL_DAILY_CALL_CAP,
   CODEMODE_MAX_KEY_CHARS,
   CODEMODE_MAX_TRACKED_TOOLS,
   CODEMODE_RANK_INLINE_BUDGET,
+  CODEMODE_RANK_SCHEMA,
   codemodeToolBlockCost,
   computeCodemodeRankSettlement,
   declarationOfTool,
   declaredNamespacesOf,
   dynamicMcpNamespacesOf,
+  migrateCodemodeRankSchema,
   normalizeCodemodeToolKey,
   parseCodemodeWeightsJson,
   recordCodemodeToolUsage,
@@ -48,6 +53,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { buildMcpToolCall, formatReplyMessage, httpUrl, loadConfig, parseArgs, parseMcpToolResponse, wsWatchUrl } from "../../skills/joule-peer/joule-peer.mjs";
 import seedFixture from "./fixtures/mcp.json";
@@ -555,14 +561,22 @@ describe("codemode nightly ranking", () => {
       },
       run: async (sql: string, ...params: unknown[]) => {
         if (sql.includes("INSERT INTO codemode_tool_usage")) {
-          const [key, calls, lastUsed, updated] = params as [string, number, number, number];
+          const [key, pendingCalls, pendingExternalCalls, lastUsed, updated] = params as [string, number, number, number, number];
           const cur = usage.get(key);
           if (cur) {
-            cur.pending_calls += calls;
+            cur.pending_calls += pendingCalls;
+            cur.pending_external_calls += pendingExternalCalls;
             cur.last_used_at = Math.max(cur.last_used_at, lastUsed);
             cur.updated_at = Math.max(cur.updated_at, updated);
           } else {
-            usage.set(key, { tool_key: key, score: 0, pending_calls: calls, last_used_at: lastUsed, updated_at: updated });
+            usage.set(key, {
+              tool_key: key,
+              score: 0,
+              pending_calls: pendingCalls,
+              pending_external_calls: pendingExternalCalls,
+              last_used_at: lastUsed,
+              updated_at: updated,
+            });
           }
         } else if (sql.includes("DELETE FROM codemode_tool_usage") && sql.includes("OFFSET")) {
           const cap = Number(params[0]);
@@ -570,6 +584,7 @@ describe("codemode nightly ranking", () => {
             const sorted = [...usage.values()].sort(
               (a, b) =>
                 b.score - a.score ||
+                b.pending_calls + b.pending_external_calls - (a.pending_calls + a.pending_external_calls) ||
                 b.pending_calls - a.pending_calls ||
                 b.last_used_at - a.last_used_at ||
                 (a.tool_key < b.tool_key ? -1 : a.tool_key > b.tool_key ? 1 : 0),
@@ -584,6 +599,7 @@ describe("codemode nightly ranking", () => {
           if (cur) {
             cur.score = score;
             cur.pending_calls = 0;
+            cur.pending_external_calls = 0;
             cur.updated_at = updatedAt;
           }
         } else if (sql.includes("INSERT INTO codemode_rank_snapshot")) {
@@ -596,7 +612,7 @@ describe("codemode nightly ranking", () => {
 
     const steadyHot = ["read", "write", "edit", "bash", "r2_list", "file_copy", "mind_remember", "schedule"];
     const baseNow = 1_760_000_000_000;
-    usage.set("stale_tool", { tool_key: "stale_tool", score: 0.05, pending_calls: 0, last_used_at: 1, updated_at: 1 });
+    usage.set("stale_tool", { tool_key: "stale_tool", score: 0.05, pending_calls: 0, pending_external_calls: 0, last_used_at: 1, updated_at: 1 });
 
     for (let day = 1; day <= 7; day++) {
       const dayNow = baseNow + day * 86_400_000;
@@ -965,18 +981,24 @@ describe("codemode nightly ranking", () => {
     expect(fingerprint({ ...baseMessage, codemodeWeights: { read: 18.1179, bash: 4 } })).toBe(fingerprint(baseMessage));
     expect(fingerprint({ ...baseMessage, text: "different" })).not.toBe(fingerprint(baseMessage));
 
-    const rows = new Map<string, { calls: number; lastUsedAt: number; updatedAt: number }>();
+    const rows = new Map<string, { calls: number; externalCalls: number; lastUsedAt: number; updatedAt: number }>();
     const db = {
       run: async (sql: string, ...params: unknown[]) => {
         if (!sql.includes("INSERT INTO codemode_tool_usage")) return;
-        const [key, calls, lastUsed, updated] = params as [string, number, number, number];
+        const [key, pendingCalls, pendingExternalCalls, lastUsed, updated] = params as [string, number, number, number, number];
         const cur = rows.get(key);
         if (cur) {
-          cur.calls += calls;
+          cur.calls += pendingCalls;
+          cur.externalCalls += pendingExternalCalls;
           cur.lastUsedAt = Math.max(cur.lastUsedAt, lastUsed);
           cur.updatedAt = Math.max(cur.updatedAt, updated);
         } else {
-          rows.set(key, { calls, lastUsedAt: lastUsed, updatedAt: updated });
+          rows.set(key, {
+            calls: pendingCalls,
+            externalCalls: pendingExternalCalls,
+            lastUsedAt: lastUsed,
+            updatedAt: updated,
+          });
         }
       },
     };
@@ -989,8 +1011,8 @@ describe("codemode nightly ranking", () => {
       { toolKey: "bad_neg", calls: -2, lastUsedAt: 100 },
     ], 500);
     await recordCodemodeToolUsageBatch(db, [{ toolKey: "ignored_nan_now", calls: 2, lastUsedAt: 100 }], Number.NaN);
-    expect(rows.get("mcp_cua_call_tool")).toEqual({ calls: 5, lastUsedAt: 250, updatedAt: 500 });
-    expect(rows.get("r2_list")).toEqual({ calls: 4, lastUsedAt: 180, updatedAt: 500 });
+    expect(rows.get("mcp_cua_call_tool")).toEqual({ calls: 5, externalCalls: 0, lastUsedAt: 250, updatedAt: 500 });
+    expect(rows.get("r2_list")).toEqual({ calls: 4, externalCalls: 0, lastUsedAt: 180, updatedAt: 500 });
     expect(rows.has("bad_zero")).toBe(false);
     expect(rows.has("bad_neg")).toBe(false);
     expect(rows.has("ignored_nan_now")).toBe(false);
@@ -1014,5 +1036,152 @@ describe("codemode nightly ranking", () => {
     await recordSubagentCodemodeUsage(subDb, "x".repeat(CODEMODE_MAX_KEY_CHARS + 1), 900);
     await recordSubagentCodemodeUsage(subDb, "read", Number.NaN);
     expect([...subBuf.entries()]).toEqual([["mcp_cua_list_tools", { calls: 1, lastUsedAt: 900 }]]);
+  });
+
+  it("caps external sandboxed usage at +2/day (13.3333 ceiling < 40), caps combined trusted+external at 6, sanitizes NaN/negative, and migrates 5-column SQLite tables", async () => {
+    expect(CODEMODE_DAILY_CALL_CAP).toBe(6);
+    expect(CODEMODE_EXTERNAL_DAILY_CALL_CAP).toBe(2);
+
+    const day1Plan = computeCodemodeRankSettlement([
+      { tool_key: "ext_spike", score: 0, pending_calls: 0, pending_external_calls: 50 },
+      { tool_key: "combined_over", score: 0, pending_calls: 5, pending_external_calls: 5 },
+      { tool_key: "combined_partial", score: 0, pending_calls: 3, pending_external_calls: 5 },
+      { tool_key: "ext_nan_dropped", score: 0, pending_calls: 0, pending_external_calls: Number.NaN },
+      { tool_key: "ext_neg_dropped", score: 0, pending_calls: 0, pending_external_calls: -7 },
+      { tool_key: "ext_inf_dropped", score: 0, pending_calls: 0, pending_external_calls: Number.POSITIVE_INFINITY },
+      { tool_key: "trusted_ok_ext_nan", score: 0, pending_calls: 2, pending_external_calls: Number.NaN },
+      { tool_key: "trusted_neg_ext_frac", score: 0, pending_calls: -4, pending_external_calls: 1.9 },
+    ], 1_760_000_000_000);
+
+    expect(day1Plan.weights.ext_spike).toBe(2);
+    expect(day1Plan.weights.combined_over).toBe(6);
+    expect(day1Plan.weights.combined_partial).toBe(5);
+    expect(day1Plan.weights.trusted_ok_ext_nan).toBe(2);
+    expect(day1Plan.weights.trusted_neg_ext_frac).toBe(1);
+    expect(day1Plan.deletes).toContain("ext_nan_dropped");
+    expect(day1Plan.deletes).toContain("ext_neg_dropped");
+    expect(day1Plan.deletes).toContain("ext_inf_dropped");
+
+    const theoreticalExtCeiling =
+      Math.round((CODEMODE_EXTERNAL_DAILY_CALL_CAP / (1 - 0.85)) * 10000) / 10000;
+    const theoreticalOwnerCeiling =
+      Math.round((CODEMODE_DAILY_CALL_CAP / (1 - 0.85)) * 10000) / 10000;
+    expect(theoreticalExtCeiling).toBe(13.3333);
+    expect(theoreticalOwnerCeiling).toBe(40);
+
+    let extSteady = 0;
+    let ownerSteady = 0;
+    for (let day = 1; day <= 120; day++) {
+      const settled = computeCodemodeRankSettlement([
+        { tool_key: "ext_daily", score: extSteady, pending_calls: 0, pending_external_calls: 50 },
+        { tool_key: "owner_daily", score: ownerSteady, pending_calls: 50, pending_external_calls: 0 },
+      ], 1_760_000_000_000 + day * 86_400_000);
+      extSteady = settled.weights.ext_daily!;
+      ownerSteady = settled.weights.owner_daily!;
+    }
+    expect(extSteady).toBeLessThanOrEqual(13.3333);
+    expect(extSteady).toBeCloseTo(13.3333, 3);
+    expect(ownerSteady).toBeLessThanOrEqual(40);
+    expect(ownerSteady).toBeCloseTo(40, 3);
+    expect(extSteady).toBeLessThan(ownerSteady);
+
+    const atCeiling = computeCodemodeRankSettlement([
+      { tool_key: "ext_ceiling", score: 13.3333, pending_calls: 0, pending_external_calls: 50 },
+      { tool_key: "owner_ceiling", score: 40, pending_calls: 50, pending_external_calls: 0 },
+    ], 1_760_000_000_000);
+    expect(atCeiling.weights.ext_ceiling).toBe(13.3333);
+    expect(atCeiling.weights.owner_ceiling).toBe(40);
+
+    const rawSqlite = new DatabaseSync(":memory:");
+    const sqliteDb = new NodeSqliteDatabase(rawSqlite);
+    try {
+      await sqliteDb.exec(`
+        CREATE TABLE codemode_tool_usage (
+          tool_key TEXT PRIMARY KEY,
+          score REAL NOT NULL DEFAULT 0,
+          pending_calls INTEGER NOT NULL DEFAULT 0,
+          last_used_at INTEGER NOT NULL DEFAULT 0,
+          updated_at INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE codemode_rank_snapshot (
+          id INTEGER PRIMARY KEY CHECK (id = 1),
+          weights_json TEXT NOT NULL,
+          settled_at INTEGER NOT NULL
+        );
+        INSERT INTO codemode_tool_usage (tool_key, score, pending_calls, last_used_at, updated_at)
+        VALUES ('legacy_owner_tool', 10, 4, 100, 100);
+      `);
+
+      await sqliteDb.exec(CODEMODE_RANK_SCHEMA);
+      await migrateCodemodeRankSchema(sqliteDb);
+      await migrateCodemodeRankSchema(sqliteDb);
+
+      const cols = await sqliteDb.all<{ name: string }>("PRAGMA table_info(codemode_tool_usage)");
+      expect(cols.map((c) => c.name)).toContain("pending_external_calls");
+
+      const legacyRow = await sqliteDb.get<CodemodeUsageRow>(
+        "SELECT tool_key, score, pending_calls, pending_external_calls, last_used_at, updated_at FROM codemode_tool_usage WHERE tool_key = 'legacy_owner_tool'",
+      );
+      expect(legacyRow).toEqual({
+        tool_key: "legacy_owner_tool",
+        score: 10,
+        pending_calls: 4,
+        pending_external_calls: 0,
+        last_used_at: 100,
+        updated_at: 100,
+      });
+
+      const dayNow = 1_761_000_000_000;
+      for (let i = 0; i < 50; i++) {
+        await recordCodemodeToolUsage(sqliteDb, "generate_image", dayNow + i, "external");
+      }
+      await recordCodemodeToolUsageBatch(sqliteDb, [{ toolKey: "legacy_owner_tool", calls: 5, lastUsedAt: dayNow + 60 }], dayNow + 60, "external");
+      await recordCodemodeToolUsage(sqliteDb, "z_tie_trusted", dayNow + 200);
+      await recordCodemodeToolUsage(sqliteDb, "a_tie_external", dayNow + 200, "external");
+
+      for (let idx = 0; idx < CODEMODE_MAX_TRACKED_TOOLS - 3; idx++) {
+        await recordCodemodeToolUsageBatch(
+          sqliteDb,
+          [{ toolKey: `filler_${String(idx).padStart(3, "0")}`, calls: 2, lastUsedAt: dayNow + 300 }],
+          dayNow + 300,
+          "external",
+        );
+      }
+
+      const trackedKeys = new Set(
+        (await sqliteDb.all<{ tool_key: string }>("SELECT tool_key FROM codemode_tool_usage")).map((r) => r.tool_key),
+      );
+      expect(trackedKeys.size).toBe(CODEMODE_MAX_TRACKED_TOOLS);
+      expect(trackedKeys.has("z_tie_trusted")).toBe(true);
+      expect(trackedKeys.has("a_tie_external")).toBe(false);
+
+      const settled = await settleCodemodeRank(sqliteDb, dayNow + 86_400_000);
+      expect(settled.weights.generate_image).toBe(2);
+      expect(settled.weights.legacy_owner_tool).toBe(14.5);
+
+      const afterSettle = await sqliteDb.all<CodemodeUsageRow>(
+        "SELECT tool_key, score, pending_calls, pending_external_calls, last_used_at, updated_at FROM codemode_tool_usage WHERE tool_key IN ('generate_image', 'legacy_owner_tool') ORDER BY tool_key",
+      );
+      expect(afterSettle).toEqual([
+        {
+          tool_key: "generate_image",
+          score: 2,
+          pending_calls: 0,
+          pending_external_calls: 0,
+          last_used_at: dayNow + 49,
+          updated_at: dayNow + 86_400_000,
+        },
+        {
+          tool_key: "legacy_owner_tool",
+          score: 14.5,
+          pending_calls: 0,
+          pending_external_calls: 0,
+          last_used_at: dayNow + 60,
+          updated_at: dayNow + 86_400_000,
+        },
+      ]);
+    } finally {
+      await sqliteDb.close();
+    }
   });
 });

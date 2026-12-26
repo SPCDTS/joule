@@ -19,6 +19,7 @@ import { namespacesOf } from "@earendil-works/pi-durable/codemode";
 
 export const CODEMODE_RANK_DECAY = 0.85;
 export const CODEMODE_DAILY_CALL_CAP = 6;
+export const CODEMODE_EXTERNAL_DAILY_CALL_CAP = 2;
 export const CODEMODE_MIN_SCORE = 0.05;
 export const CODEMODE_RANK_INLINE_BUDGET = 3000;
 export const CODEMODE_NEW_MCP_TOOL_CAP = 200;
@@ -30,6 +31,7 @@ export const CODEMODE_RANK_SCHEMA = `CREATE TABLE IF NOT EXISTS codemode_tool_us
   tool_key TEXT PRIMARY KEY,
   score REAL NOT NULL DEFAULT 0,
   pending_calls INTEGER NOT NULL DEFAULT 0,
+  pending_external_calls INTEGER NOT NULL DEFAULT 0,
   last_used_at INTEGER NOT NULL DEFAULT 0,
   updated_at INTEGER NOT NULL DEFAULT 0
 );
@@ -39,12 +41,15 @@ CREATE TABLE IF NOT EXISTS codemode_rank_snapshot (
   settled_at INTEGER NOT NULL
 );`;
 
+export type CodemodeUsageTrust = "trusted" | "external";
+
 export type CodemodeWeights = Readonly<Record<string, number>>;
 
 export type CodemodeUsageRow = {
   tool_key: string;
   score: number;
   pending_calls: number;
+  pending_external_calls: number;
   last_used_at: number;
   updated_at: number;
 };
@@ -114,12 +119,25 @@ export function sanitizeCodemodeWeights(weights: CodemodeWeights | undefined | n
   return out;
 }
 
+export async function migrateCodemodeRankSchema(
+  tx: Pick<SqliteExecutor, "all" | "exec">,
+): Promise<void> {
+  const columns = await tx.all<{ name: string }>("PRAGMA table_info(codemode_tool_usage)");
+  if (columns.length > 0 && !columns.some((column) => column.name === "pending_external_calls")) {
+    await tx.exec(
+      "ALTER TABLE codemode_tool_usage ADD COLUMN pending_external_calls INTEGER NOT NULL DEFAULT 0",
+    );
+  }
+}
+
 export async function recordCodemodeToolUsageBatch(
   db: Pick<CodemodeRankDbTx, "run">,
   entries: readonly CodemodeUsageDelta[],
   now: number,
+  trust: CodemodeUsageTrust = "trusted",
 ): Promise<void> {
   if (typeof now !== "number" || !Number.isFinite(now) || now < 0) return;
+  if (trust !== "trusted" && trust !== "external") return;
   const safeNow = Math.trunc(now);
   const merged = new Map<string, { calls: number; lastUsedAt: number }>();
   for (const entry of entries) {
@@ -143,16 +161,19 @@ export async function recordCodemodeToolUsageBatch(
     }
   }
   if (merged.size === 0) return;
+  const isExternal = trust === "external";
   for (const [toolKey, item] of merged) {
     await db.run(
-      `INSERT INTO codemode_tool_usage (tool_key, score, pending_calls, last_used_at, updated_at)
-       VALUES (?, 0, ?, ?, ?)
+      `INSERT INTO codemode_tool_usage (tool_key, score, pending_calls, pending_external_calls, last_used_at, updated_at)
+       VALUES (?, 0, ?, ?, ?, ?)
        ON CONFLICT(tool_key) DO UPDATE SET
          pending_calls = codemode_tool_usage.pending_calls + excluded.pending_calls,
+         pending_external_calls = codemode_tool_usage.pending_external_calls + excluded.pending_external_calls,
          last_used_at = MAX(codemode_tool_usage.last_used_at, excluded.last_used_at),
          updated_at = MAX(codemode_tool_usage.updated_at, excluded.updated_at)`,
       toolKey,
-      item.calls,
+      isExternal ? 0 : item.calls,
+      isExternal ? item.calls : 0,
       item.lastUsedAt,
       safeNow,
     );
@@ -161,7 +182,7 @@ export async function recordCodemodeToolUsageBatch(
     `DELETE FROM codemode_tool_usage
      WHERE tool_key IN (
        SELECT tool_key FROM codemode_tool_usage
-       ORDER BY score DESC, pending_calls DESC, last_used_at DESC, tool_key ASC
+       ORDER BY score DESC, (pending_calls + pending_external_calls) DESC, pending_calls DESC, last_used_at DESC, tool_key ASC
        LIMIT -1 OFFSET ?
      )`,
     CODEMODE_MAX_TRACKED_TOOLS,
@@ -172,10 +193,12 @@ export async function recordCodemodeToolUsage(
   db: Pick<CodemodeRankDbTx, "run">,
   toolName: string,
   now: number,
+  trust: CodemodeUsageTrust = "trusted",
 ): Promise<void> {
   if (typeof now !== "number" || !Number.isFinite(now) || now < 0) return;
+  if (trust !== "trusted" && trust !== "external") return;
   if (!normalizeValidToolKey(toolName)) return;
-  await recordCodemodeToolUsageBatch(db, [{ toolKey: toolName, calls: 1, lastUsedAt: now }], now);
+  await recordCodemodeToolUsageBatch(db, [{ toolKey: toolName, calls: 1, lastUsedAt: now }], now, trust);
 }
 
 export async function recordSubagentCodemodeUsage(
@@ -218,8 +241,14 @@ export function parseCodemodeWeightsJson(raw: string | undefined | null): Record
   }
 }
 
+const sanitizePendingCalls = (value: unknown): number =>
+  typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
+
 export function computeCodemodeRankSettlement(
-  rows: readonly (Pick<CodemodeUsageRow, "tool_key" | "score" | "pending_calls"> & { last_used_at?: number })[],
+  rows: readonly (Pick<CodemodeUsageRow, "tool_key" | "score" | "pending_calls"> & {
+    pending_external_calls?: number;
+    last_used_at?: number;
+  })[],
   now: number,
   maxTrackedTools = CODEMODE_MAX_TRACKED_TOOLS,
 ): {
@@ -240,11 +269,11 @@ export function computeCodemodeRankSettlement(
       continue;
     }
     const baseScore = typeof row.score === "number" && Number.isFinite(row.score) && row.score > 0 ? row.score : 0;
-    const rawPending =
-      typeof row.pending_calls === "number" && Number.isFinite(row.pending_calls) && row.pending_calls > 0
-        ? Math.floor(row.pending_calls)
-        : 0;
-    const cappedCalls = Math.min(rawPending, CODEMODE_DAILY_CALL_CAP);
+    const rawTrustedPending = sanitizePendingCalls(row.pending_calls);
+    const rawExternalPending = sanitizePendingCalls(row.pending_external_calls);
+    const trustedCapped = Math.min(rawTrustedPending, CODEMODE_DAILY_CALL_CAP);
+    const externalCapped = Math.min(rawExternalPending, CODEMODE_EXTERNAL_DAILY_CALL_CAP);
+    const cappedCalls = Math.min(CODEMODE_DAILY_CALL_CAP, trustedCapped + externalCapped);
     const nextScore = Math.round((baseScore * CODEMODE_RANK_DECAY + cappedCalls) * 10000) / 10000;
     if (!Number.isFinite(nextScore) || nextScore < CODEMODE_MIN_SCORE) {
       deleteSet.add(rawKey);
@@ -327,7 +356,7 @@ export async function settleCodemodeRank(
       };
     }
     const rows = await tx.all<CodemodeUsageRow>(
-      "SELECT tool_key, score, pending_calls, last_used_at, updated_at FROM codemode_tool_usage",
+      "SELECT tool_key, score, pending_calls, pending_external_calls, last_used_at, updated_at FROM codemode_tool_usage",
     );
     const plan = computeCodemodeRankSettlement(rows, safeNow);
     for (const key of plan.deletes) {
@@ -335,7 +364,7 @@ export async function settleCodemodeRank(
     }
     for (const item of plan.updates) {
       await tx.run(
-        "UPDATE codemode_tool_usage SET score = ?, pending_calls = 0, updated_at = ? WHERE tool_key = ?",
+        "UPDATE codemode_tool_usage SET score = ?, pending_calls = 0, pending_external_calls = 0, updated_at = ? WHERE tool_key = ?",
         item.score,
         safeNow,
         item.toolKey,
