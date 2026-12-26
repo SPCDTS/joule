@@ -107,6 +107,7 @@ BridgeDO 是 QQ 唯一发送事实源，RegistryDO 保存授权、技能 CAS 与
 - `write({path:"r2://...",content})` 与 `edit({path:"r2://...",edits})` 直接写入或局部编辑持久 R2 对象（拒绝保留前缀 `r2://.tmp/`，不唤醒容器）。建议长期文档统一保存到 `r2://home/...`。
 - `read({path:"r2://..."})` 直接读取文本或图片；`file_copy({from,to,fromSandboxId?,sandboxId?})` 在 `r2://` 与容器路径（`/scratch`、`/workspace`、`/out` 或相对路径）之间无损复制二进制或文本文件。两处副本后续独立修改。
 - `image(block)` 和超长输出自动写入 `r2://.tmp/<时间戳>/codemode/...`，不唤醒 Linux 容器。系统每小时从 R2 清理一批已超过七天的自动输出和默认 QQ 附件，每批最多 1000 个，资源退出后仍可回收。`write` 写入的自选 key 长期保存；`.tmp/` 为系统保留前缀。要保留自动产物，可用 `file_copy({from:"r2://.tmp/...",to:"r2://home/notes/..."})` 存为持久对象，也可在管理台「沙箱」模块查看或删除。
+- 当嵌套工具（如 MCP/Cua 工具或 `read`）返回图片块时，Code Mode 会在截断和持久化前剥离脚本返回值与文本输出中的原始图片 Base64，同时保留同级文本和 `structuredContent` 字段。若脚本未调用 `image(block)` 展示图片，结果尾部会追加未展示图片提醒。
 - 主 agent 可以通过 `sendIM({attachments:[{path:"r2://...",as?}]})` 转发原始文件或图片。子 agent 汇报其资源 ID 和引用，主人可用 `r2_list({sandboxId,prefix?})` 或 `read({sandboxId,path:"r2://..."})` 核对内容再发送。需要复制到调用方容器时用 `file_copy({fromSandboxId,from,to})`。
 
 ### Skill 专属加密登录态沙箱与信任边界

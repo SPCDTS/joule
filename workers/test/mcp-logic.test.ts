@@ -1,5 +1,17 @@
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
+import type { Context } from "@earendil-works/chord/context";
+import type { CodemodeResult, CodemodeRun, CodemodeRunOptions, CodemodeSandboxBase } from "@earendil-works/pi-codemode/portable";
+import type { ToolExecutionApi } from "@earendil-works/pi-durable";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  countImageBlocks,
+  scrubImageText,
+  scrubImageValue,
+  transformCodemodeResult,
+  wrapCodemodeApi,
+  wrapCodemodeSandbox,
+  type NestedImageTracker,
+} from "../src/codemode-guard";
 import { ANDROID_CAPABILITIES, androidCapability, arcServerConfig, arcServerId, arcSpaceFromServerId, CUA_ANDROID_BASE_TOOLS, normalizeAndroidSpace, virtualCuaServer } from "../src/cua/android";
 import { DEFAULT_MCP_LIMITS, MCP_CONFIG, parseMcpConfig, toolNames } from "../src/mcp/config";
 import { compileMcpSchema, convertMcpResult, cuaMcpInstructions, makeCatalog } from "../src/mcp/schema";
@@ -188,5 +200,214 @@ describe("Agent peer pure helpers", () => {
     expect(isExternalUntrustedRow({ QQ_OWNER: "1" }, sandboxedRow)).toBe(true);
     expect(profileOf(sandboxedRow, { QQ_OWNER: "1" })).toBe("ext:peer:ext-bot");
     expect(externalScopeOf(sandboxedRow)).toBe("peer:ext-bot");
+  });
+});
+
+describe("codemode nested image guard", () => {
+  const sampleBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+  const sampleDataUri = `data:image/png;base64,${sampleBase64}`;
+
+  it("counts image blocks across MCP content, read output, data URIs, and ignores non-images", () => {
+    expect(countImageBlocks({ content: [{ type: "text", text: "ok" }, { type: "image", data: sampleBase64, mimeType: "image/png" }] })).toBe(1);
+    expect(countImageBlocks({ kind: "image", image: { type: "image", data: sampleBase64, mimeType: "image/jpeg" } })).toBe(1);
+    expect(countImageBlocks({ nested: [sampleDataUri, { type: "image", data: sampleBase64 }] })).toBe(2);
+    expect(countImageBlocks({ content: [{ type: "text", text: "plain" }, { type: "image", omitted: true }] })).toBe(0);
+    expect(countImageBlocks("short")).toBe(0);
+    const circular: Record<string, unknown> = { image: { type: "image", data: sampleBase64 } };
+    circular.self = circular;
+    expect(countImageBlocks(circular)).toBe(1);
+  });
+
+  it("scrubs base64 from return values, JSON text, mixed console text, and data URIs while preserving sibling fields", () => {
+    const rawResult = {
+      content: [
+        { type: "text", text: "keep-me" },
+        { type: "image", data: sampleBase64, mimeType: "image/jpeg" },
+      ],
+      structuredContent: { imagePath: "r2://.tmp/x.jpg", count: 3 },
+    };
+
+    const scrubbedValue = scrubImageValue(rawResult);
+    expect(scrubbedValue.omitted).toBe(1);
+    const serialized = JSON.stringify(scrubbedValue.value);
+    expect(serialized).not.toContain(sampleBase64);
+    expect(serialized).toContain("keep-me");
+    expect(serialized).toContain("r2://.tmp/x.jpg");
+    expect(serialized).toContain("image base64 omitted");
+
+    const scrubbedJsonText = scrubImageText(JSON.stringify(rawResult));
+    expect(scrubbedJsonText.omitted).toBe(1);
+    expect(scrubbedJsonText.text).not.toContain(sampleBase64);
+    expect(scrubbedJsonText.text).toContain("keep-me");
+    expect(scrubbedJsonText.text).toContain("r2://.tmp/x.jpg");
+
+    const mixed = scrubImageText(`res: ${JSON.stringify(rawResult)} uri=${sampleDataUri}`);
+    expect(mixed.omitted).toBe(2);
+    expect(mixed.text).not.toContain(sampleBase64);
+    expect(mixed.text).toContain("keep-me");
+    expect(mixed.text).toContain("image base64 omitted");
+  });
+
+  it("warns on unshown nested images, stays quiet when image() was emitted, and keeps console flag", () => {
+    const tracker: NestedImageTracker = { count: 2, tools: new Set(["mcp_cua_call_tool", "read"]) };
+    const unshownInput: CodemodeResult = {
+      ok: true,
+      value: { content: [{ type: "text", text: "kept" }, { type: "image", data: sampleBase64, mimeType: "image/png" }] },
+      output: [{ type: "text", text: `log=${sampleDataUri}`, console: true }],
+      calls: [],
+      storeWrites: { set: {}, delete: [] },
+    };
+    const unshown = transformCodemodeResult(unshownInput, tracker);
+    expect(unshown.ok).toBe(true);
+    expect(JSON.stringify(unshown.ok ? unshown.value : null)).not.toContain(sampleBase64);
+    expect(JSON.stringify(unshown.ok ? unshown.value : null)).toContain("kept");
+    expect(unshown.output[0]).toMatchObject({ type: "text", console: true });
+    expect(unshown.output[0]?.type === "text" ? unshown.output[0].text : "").not.toContain(sampleBase64);
+    const warning = unshown.output.find((item) => item.type === "text" && item.text.includes("Note: nested tools"));
+    expect(warning?.type === "text" ? warning.text : "").toContain("mcp_cua_call_tool, read");
+    expect(warning?.type === "text" ? warning.text : "").toContain("returned 2 images");
+
+    const shownInput: CodemodeResult = {
+      ok: true,
+      value: { content: [{ type: "text", text: "kept" }, { type: "image", data: sampleBase64, mimeType: "image/png" }] },
+      output: [{ type: "image", data: sampleBase64, mimeType: "image/png" }],
+      calls: [],
+      storeWrites: { set: {}, delete: [] },
+    };
+    const shown = transformCodemodeResult(shownInput, tracker);
+    expect(shown.ok).toBe(true);
+    expect(JSON.stringify(shown.ok ? shown.value : null)).not.toContain(sampleBase64);
+    expect(shown.output.some((item) => item.type === "image")).toBe(true);
+    expect(shown.output.some((item) => item.type === "text" && item.text.includes("Note: nested tool"))).toBe(false);
+  });
+
+  it("isolates concurrent trackers across wrapped API and sandbox runs and forwards deliver/finished", async () => {
+    const trackerA: NestedImageTracker = { count: 0, tools: new Set() };
+    const trackerB: NestedImageTracker = { count: 0, tools: new Set() };
+    const executeTool = vi.fn(async (name: string) => ({
+      output: [],
+      structuredOutput: name === "screen_a"
+        ? { content: [{ type: "image", data: sampleBase64, mimeType: "image/png" }] }
+        : { content: [{ type: "text", text: "no-image" }] },
+    }));
+    const rawApi = { executeTool } as unknown as ToolExecutionApi;
+    const apiA = wrapCodemodeApi(rawApi, trackerA);
+    const apiB = wrapCodemodeApi(rawApi, trackerB);
+
+    await Promise.all([
+      apiA.executeTool("screen_a", {}, {} as Context),
+      apiB.executeTool("text_b", {}, {} as Context),
+    ]);
+
+    expect(trackerA.count).toBe(1);
+    expect([...trackerA.tools]).toEqual(["screen_a"]);
+    expect(trackerB.count).toBe(0);
+    expect([...trackerB.tools]).toEqual([]);
+
+    const deliver = vi.fn();
+    const fakeRun: CodemodeRun = {
+      finished: true,
+      deliver,
+      result: Promise.resolve({
+        ok: true,
+        value: { image: { type: "image", data: sampleBase64, mimeType: "image/png" } },
+        output: [],
+        calls: [],
+        storeWrites: { set: {}, delete: [] },
+      }),
+    };
+    const fakeSandbox = { start: vi.fn(() => fakeRun) } as unknown as CodemodeSandboxBase;
+    const wrappedSandbox = wrapCodemodeSandbox(fakeSandbox, trackerA);
+    const run = wrappedSandbox.start("return 1;", {} as CodemodeRunOptions);
+    expect(run.finished).toBe(true);
+    run.deliver(1, 100, 1, { ok: true, value: null });
+    expect(deliver).toHaveBeenCalledWith(1, 100, 1, { ok: true, value: null });
+    const res = await run.result;
+    expect(res.ok).toBe(true);
+    expect(JSON.stringify(res.ok ? res.value : null)).not.toContain(sampleBase64);
+    expect(res.output.some((item) => item.type === "text" && item.text.includes("Note: nested tool (screen_a)"))).toBe(true);
+  });
+
+  it("handles adversarial unclosed braces linearly without backtracking", () => {
+    const adversarial = `{${'"type":"image"'.repeat(4000)}x`;
+    const scrubbed = scrubImageText(adversarial);
+    expect(scrubbed.omitted).toBe(0);
+    expect(scrubbed.text).toBe(adversarial);
+  });
+
+  it("preserves non-base64 image references and short placeholders", () => {
+    const refs = [
+      { type: "image", data: "https://example.com/a.png", mimeType: "image/png" },
+      { type: "image", data: "r2://.tmp/x.png", mimeType: "image/png" },
+      { type: "image", data: "short", mimeType: "image/png" },
+      { type: "image", data: "data:image/png;base64,short", mimeType: "image/png" },
+    ];
+    for (const ref of refs) {
+      expect(countImageBlocks(ref)).toBe(0);
+      expect(scrubImageValue(ref)).toEqual({ value: ref, omitted: 0 });
+      const raw = JSON.stringify(ref);
+      expect(scrubImageText(raw)).toEqual({ text: raw, omitted: 0 });
+    }
+  });
+
+  it("detects valid 1x1 GIF, uppercase data URIs, and line-wrapped base64 data URIs", () => {
+    const tinyGif = "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+    expect(countImageBlocks({ type: "image", data: tinyGif, mimeType: "image/gif" })).toBe(1);
+    const gifScrub = scrubImageValue({ type: "image", data: tinyGif, mimeType: "image/gif" });
+    expect(gifScrub.omitted).toBe(1);
+    expect(JSON.stringify(gifScrub.value)).not.toContain(tinyGif);
+
+    const upperUri = `DATA:IMAGE/PNG;BASE64,${sampleBase64}`;
+    expect(countImageBlocks(upperUri)).toBe(1);
+    const upperScrub = scrubImageText(`before ${upperUri} after`);
+    expect(upperScrub.omitted).toBe(1);
+    expect(upperScrub.text).not.toContain(sampleBase64);
+    expect(upperScrub.text).toContain("before ");
+    expect(upperScrub.text).toContain(" after");
+
+    const wrappedUri = `data:image/png;base64,${sampleBase64.slice(0, 46)}\n${sampleBase64.slice(46)}`;
+    expect(countImageBlocks(wrappedUri)).toBe(1);
+    const wrappedScrub = scrubImageText(`img=${wrappedUri}`);
+    expect(wrappedScrub.omitted).toBe(1);
+    expect(wrappedScrub.text).not.toContain(sampleBase64.slice(0, 46));
+    expect(wrappedScrub.text).not.toContain(sampleBase64.slice(46));
+    expect(wrappedScrub.text).toContain("image base64 omitted");
+  });
+
+  it("memoizes shared-reference diamond DAGs without exponential traversal", () => {
+    let dag: Record<string, unknown> = { img: { type: "image", data: sampleBase64, mimeType: "image/png" } };
+    for (let i = 0; i < 24; i++) dag = { left: dag, right: dag };
+    expect(countImageBlocks(dag)).toBe(2 ** 24);
+    const scrubbed = scrubImageValue(dag);
+    expect(scrubbed.omitted).toBe(2 ** 24);
+    let cursor = scrubbed.value as { left: unknown; right: unknown; img?: { omitted?: boolean; data?: string } };
+    for (let i = 0; i < 24; i++) {
+      expect(cursor.left).toBe(cursor.right);
+      cursor = cursor.left as typeof cursor;
+    }
+    expect(cursor.img).toMatchObject({ omitted: true });
+    expect(cursor.img?.data).toBeUndefined();
+  });
+
+  it("scrubs image base64 and data URIs from failed script error messages and stacks", () => {
+    const failedInput: CodemodeResult = {
+      ok: false,
+      error: {
+        kind: "script",
+        name: "Error",
+        message: `boom ${sampleDataUri}`,
+        stack: `Error: boom ${JSON.stringify({ type: "image", data: sampleBase64, mimeType: "image/png" })}`,
+      },
+      output: [],
+      calls: [],
+    };
+    const transformed = transformCodemodeResult(failedInput, { count: 0, tools: new Set() });
+    expect(transformed.ok).toBe(false);
+    if (!transformed.ok) {
+      expect(transformed.error.message).not.toContain(sampleBase64);
+      expect(transformed.error.message).toContain("image base64 omitted");
+      expect(transformed.error.stack).not.toContain(sampleBase64);
+      expect(transformed.error.stack).toContain("image base64 omitted");
+    }
   });
 });
