@@ -30,7 +30,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - name: Batch main changes for ten minutes
+      - name: Dispatch main release or batch for ten minutes
         env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/release-window.mjs

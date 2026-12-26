@@ -46,7 +46,7 @@ Joule 是运行在 Cloudflare Workers 与 Durable Objects 上的单主人 Person
 ## 开发、提交与 PR 流程
 
 - 在独立 worktree 和功能分支开发，分支按变更性质使用语义前缀（`feat/`、`fix/`、`docs/`、`refactor/`、`test/`、`chore/`、`ci/`）；主工作区仅用于读取和 `git pull --ff-only` 更新 main。
-- 功能更新必须提交 PR，等待 `workers check` 成功后通过 GitHub 合并；禁止直推 main，不得用关闭 hook、强推或 API 更新分支绕过此流程。合并含代码的 PR 到 main 会进入 10 分钟发布窗口，通过完整 CI 与 staging 验收后自动发布生产；创建 PR 不等于获准合并或部署。
+- 功能更新必须提交 PR，等待 `workers check` 成功后通过 GitHub 合并；禁止直推 main，不得用关闭 hook、强推或 API 更新分支绕过此流程。合并含代码的 PR 到 main 会在空闲时立即派发发布，若已有在途主干发布则进入 10 分钟合批窗口，通过完整 CI 与 staging 验收后自动发布生产；创建 PR 不等于获准合并或部署。
 - 每个提交只包含一项完整逻辑变更及其必要测试和文档。提交前检查暂存区，排除私有数据和凭据；使用当前操作者已获授权的 GitHub 身份，不把个人凭据或环境特定的 App 私钥路径写进公共说明。
 - **Co-author 署名**：执行 `git commit` 时保留当前操作者的 Author/Committer，在提交信息末尾空一行追加**与自身 Agent 身份匹配**的唯一一条 `Co-authored-by` trailer（不得冒用其他 Agent，也不要重复追加同类 trailer）：
   - Antigravity：`Co-authored-by: Google Antigravity <242056456+google-antigravity@users.noreply.github.com>`
