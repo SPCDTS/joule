@@ -50,15 +50,15 @@
       ]
     },
     {
-      "id": "cs2-workshop",
+      "id": "remote-tools",
       "enabled": true,
       "transport": {
         "kind": "streamable-http",
-        "url": "https://workshop.spcdts.dev/mcp"
+        "url": "https://tools.example.test/mcp"
       },
       "credential": {
         "kind": "managed",
-        "accountId": "owner-workshop",
+        "accountId": "owner-tools",
         "revision": "1"
       },
       "access": {
@@ -66,27 +66,16 @@
       },
       "tools": {
         "allow": [
-          "workshop_browse",
-          "workshop_context",
-          "workshop_prepare",
-          "workshop_edit",
-          "workshop_mode",
-          "workshop_trial",
-          "workshop_produce",
-          "workshop_status",
-          "workshop_results"
+          "tools_list",
+          "tools_run"
         ],
         "readOnly": [
-          "workshop_browse",
-          "workshop_context",
-          "workshop_status"
+          "tools_list"
         ]
       },
       "replay": "unsafe",
       "resourceAllow": [
-        "workshop://guide",
-        "workshop://edit-director",
-        "workshop://editing-schema"
+        "tools://guide"
       ]
     }
   ]

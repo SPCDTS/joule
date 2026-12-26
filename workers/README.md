@@ -19,7 +19,7 @@
 | `device/` | 桌面端 Cua 一键配对脚本（`join.sh` / `join.ps1`） |
 | `evals/` | 本地 Agent 评测驱动与离线 HTML 报告生成器（见 [EVAL.md](../docs/EVAL.md)） |
 | `tail-consumer/` | 独立日志 Worker（`cs-agent-tail`） |
-| `deployments/` | 部署档案（`example.json` 与生产档案） |
+| `deployments/` | 部署档案（`example.json`、`staging.json` 与生产档案） |
 | `codex-protocol/` | 固定的 Codex 客户端协议版本清单（由 Dependabot 每周检查） |
 | `test/` | `node` 池纯逻辑单测、`workerd` 业务测试与独立 `*.node.mjs` 测试 |
 

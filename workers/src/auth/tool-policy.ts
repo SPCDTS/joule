@@ -217,7 +217,7 @@ export const TOOL_POLICY_CATALOG: readonly ToolCapabilitySpec[] = [
     id: "mcp_tools",
     category: "integrations",
     label: "扩展 MCP 与设备节点",
-    description: "调用 Notion、GitHub、Workshop、Cua 桌面/手机/Windows 反向设备工具，以及向可信外部 Agent（Peer）主动投递消息。",
+    description: "调用 Notion、GitHub、Cua 桌面/手机/Windows 反向设备工具，以及向可信外部 Agent（Peer）主动投递消息。",
     tools: ["mcp_*", "peer_list", "peer_send"],
     codemode: true,
     defaultBackground: true, defaultExternal: false,
