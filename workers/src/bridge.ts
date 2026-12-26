@@ -73,8 +73,8 @@ export class BridgeDO extends DurableObject<Env> {
   private settingsLoad?: Promise<SettingsSnapshot>;
   reverseOnline() { return this.reverse.online(); }
   reverseDisconnect() { this.reverse.closeAll(); }
-  peerWatchOnline() { return this.peerWatch.online(); }
-  peerWatchNotify(message: AgentPeerMessage, pendingCount: number) { return this.peerWatch.notify(message, pendingCount); }
+  peerWatchOnline(expectedWatchKey?: string) { return this.peerWatch.online(expectedWatchKey); }
+  peerWatchNotify(message: AgentPeerMessage, pendingCount: number, expectedWatchKey?: string) { return this.peerWatch.notify(message, pendingCount, expectedWatchKey); }
   peerWatchDisconnect(reason?: string) { this.peerWatch.closeAll(reason); }
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -83,10 +83,13 @@ export class BridgeDO extends DurableObject<Env> {
   private activeSocket(): WebSocket | undefined { return this.ctx.getWebSockets().find(s => (s.deserializeAttachment() as Attachment | null)?.active === true && s.readyState === WebSocket.OPEN); }
   override async fetch(request: Request): Promise<Response> {
     if (PeerWatchHub.isInternalRequest(request)) {
-      const peerId = new URL(request.url).searchParams.get("peerId") ?? "";
-      if (!new RegExp(AGENT_PEER_ID_PATTERN).test(peerId)) return new Response("invalid", { status: 400 });
-      const inbox = await this.env.REGISTRY.getByName("main").agentPeerInbox(peerId, 20);
-      return this.peerWatch.upgrade(request, inbox.messages);
+      const params = new URL(request.url).searchParams;
+      const peerId = params.get("peerId") ?? "";
+      const watchKey = params.get("watchKey") ?? "";
+      if (!new RegExp(AGENT_PEER_ID_PATTERN).test(peerId) || !/^[0-9a-f]{32}$/.test(watchKey)) return new Response("invalid", { status: 400 });
+      const check = await this.env.REGISTRY.getByName("main").agentPeerWatchCheck(peerId, watchKey, 1);
+      if (!check.ok) return new Response("forbidden", { status: 403 });
+      return this.peerWatch.upgrade(request, check.messages, check.pendingCount);
     }
     if (ReverseRelay.isInternalRequest(request)) return this.reverse.upgrade(request);
     if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") return new Response("websocket required", { status: 426 });

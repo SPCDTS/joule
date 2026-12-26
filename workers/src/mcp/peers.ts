@@ -67,6 +67,13 @@ export type AuthenticatedAgentPeer = {
   trust: AgentPeerTrust;
 };
 
+export type AuthenticatedAgentPeerWatch = AuthenticatedAgentPeer & {
+  watchKey: string;
+};
+
+const watchKeyOf = (row: Pick<AgentPeerRow, "id" | "created_at" | "token_hash">) =>
+  sha256Hex(`peer-watch:${row.id}:${row.created_at}:${row.token_hash}`).slice(0, 32);
+
 type AgentPeerRow = {
   id: string;
   name: string;
@@ -214,6 +221,12 @@ export class AgentPeerStore {
     ).toArray().map(toView);
   }
 
+  listWithWatchKeys(): Array<AgentPeerView & { watchKey: string }> {
+    return this.sql.exec<AgentPeerRow>(
+      "SELECT id,name,trust,enabled,token_hash,token_prefix,revision,created_at,updated_at FROM agent_peers ORDER BY created_at DESC, id ASC",
+    ).toArray().map(r => ({ ...toView(r), watchKey: watchKeyOf(r) }));
+  }
+
   create(input: AgentPeerCreateInput, now = Date.now()): { peer: AgentPeerView; token: string } {
     if (!Check(AgentPeerCreateSchema, input)) throw new AgentPeerError("invalid");
     const name = cleanAgentPeerName(input.name);
@@ -278,7 +291,7 @@ export class AgentPeerStore {
     }
   }
 
-  enqueueMessage(peerId: string, rawBody: string, senderTurnId?: string, now = Date.now()): { peer: AgentPeerView; message: AgentPeerMessage } {
+  enqueueMessage(peerId: string, rawBody: string, senderTurnId?: string, now = Date.now()): { peer: AgentPeerView; message: AgentPeerMessage; watchKey: string } {
     if (!AGENT_PEER_ID_RE.test(peerId) || typeof rawBody !== "string") throw new AgentPeerError("invalid");
     const trimmed = rawBody.trim();
     if (!trimmed || trimmed.length > MAX_PEER_MESSAGE_CHARS) throw new AgentPeerError("invalid");
@@ -296,8 +309,22 @@ export class AgentPeerStore {
       );
       this.pruneMessages(peerId, now);
       const row = this.sql.exec<AgentPeerMessageRow>("SELECT * FROM agent_peer_messages WHERE id=?", id).one();
-      return { peer: toView(peerRow), message: toMessage(row) };
+      return { peer: toView(peerRow), message: toMessage(row), watchKey: watchKeyOf(peerRow) };
     });
+  }
+
+  checkWatchAccess(peerId: string, watchKey: string, limit = 1, now = Date.now()): { ok: true; messages: AgentPeerMessage[]; pendingCount: number } | { ok: false } {
+    if (!AGENT_PEER_ID_RE.test(peerId) || !/^[0-9a-f]{32}$/.test(watchKey)) return { ok: false };
+    const peerRow = this.sql.exec<Pick<AgentPeerRow, "id" | "trust" | "enabled" | "token_hash" | "created_at">>(
+      "SELECT id,trust,enabled,token_hash,created_at FROM agent_peers WHERE id=?",
+      peerId,
+    ).toArray()[0];
+    if (!peerRow || peerRow.enabled !== 1 || peerRow.trust !== "trusted") return { ok: false };
+    const expected = watchKeyOf(peerRow);
+    if (!secretsEqual(expected, watchKey)) return { ok: false };
+    const messages = this.listInbox(peerId, { limit, now });
+    const pendingCount = this.pendingCounts(now)[peerId] ?? 0;
+    return { ok: true, messages, pendingCount };
   }
 
   listInbox(peerId: string, options?: { limit?: number; now?: number }): AgentPeerMessage[] {
@@ -336,13 +363,18 @@ export class AgentPeerStore {
   }
 
   authenticate(token: string): AuthenticatedAgentPeer | undefined {
+    const auth = this.authenticateWatch(token);
+    return auth ? { id: auth.id, name: auth.name, trust: auth.trust } : undefined;
+  }
+
+  authenticateWatch(token: string): AuthenticatedAgentPeerWatch | undefined {
     if (!AGENT_PEER_TOKEN_PATTERN.test(token)) return undefined;
     const hash = sha256Hex(token);
-    const row = this.sql.exec<Pick<AgentPeerRow, "id" | "name" | "trust" | "token_hash">>(
-      "SELECT id,name,trust,token_hash FROM agent_peers WHERE token_hash=? AND enabled=1",
+    const row = this.sql.exec<Pick<AgentPeerRow, "id" | "name" | "trust" | "token_hash" | "created_at">>(
+      "SELECT id,name,trust,token_hash,created_at FROM agent_peers WHERE token_hash=? AND enabled=1",
       hash,
     ).toArray()[0];
     if (!row || !secretsEqual(row.token_hash, hash)) return undefined;
-    return { id: row.id, name: row.name, trust: row.trust };
+    return { id: row.id, name: row.name, trust: row.trust, watchKey: watchKeyOf(row) };
   }
 }

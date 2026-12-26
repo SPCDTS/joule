@@ -19,6 +19,11 @@ import { boundedFetch } from "../src/mcp/transport";
 import { AGENT_PEER_TOKEN_PATTERN, cleanAgentPeerName, generateAgentPeerToken, peerMcpConfigSnippet } from "../src/mcp/peers";
 import { redactInPlace } from "../src/shared/redact";
 import { externalScopeOf, isExternalUntrustedRow, isInboundPeer, isOwnerDirectMessage, isSandboxedPeer, isTrustedPeer, isWebAdmin, parsePeerMeta, profileOf } from "../src/thread/model";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { buildMcpToolCall, formatReplyMessage, httpUrl, loadConfig, parseArgs, parseMcpToolResponse, wsWatchUrl } from "../../skills/joule-peer/joule-peer.mjs";
 import seedFixture from "./fixtures/mcp.json";
 
@@ -417,13 +422,31 @@ describe("joule-peer CLI helpers", () => {
   const validToken = generateAgentPeerToken();
   const validMsgId = "11111111-2222-4333-8444-555555555555";
 
-  it("loads config with flag/env/file precedence and rejects insecure URLs or invalid tokens", () => {
+  it("loads config with flag/env/file precedence and rejects insecure URLs, --token flag, or invalid tokens", () => {
     const fileCfg = { url: "https://file.example.com/", token: validToken };
     expect(loadConfig({ env: {}, readJson: () => fileCfg })).toMatchObject({ url: "https://file.example.com", token: validToken });
     expect(loadConfig({ flags: { url: "http://127.0.0.1:8787" }, env: { JOULE_PEER_TOKEN: validToken }, readJson: () => { throw new Error("unexpected"); } }))
       .toMatchObject({ url: "http://127.0.0.1:8787", token: validToken });
-    expect(() => loadConfig({ flags: { url: "http://example.com", token: validToken }, env: {} })).toThrow(/invalid_url/);
-    expect(() => loadConfig({ flags: { url: "https://example.com", token: "bad" }, env: {} })).toThrow(/invalid_token/);
+    expect(() => loadConfig({ flags: { url: "http://example.com" }, env: { JOULE_PEER_TOKEN: validToken } })).toThrow(/invalid_url/);
+    expect(() => loadConfig({ flags: { url: "https://example.com" }, env: { JOULE_PEER_TOKEN: "bad" } })).toThrow(/invalid_token/);
+    expect(() => parseArgs(["send", "--token", validToken, "hi"])).toThrow(/disallowed_flag/);
+    expect(() => loadConfig({ flags: { token: validToken }, env: {} })).toThrow(/disallowed_flag/);
+  });
+
+  it("executes CLI normally when invoked through a symlink", () => {
+    const dir = mkdtempSync(join(tmpdir(), "joule-peer-link-"));
+    try {
+      const target = resolve(fileURLToPath(import.meta.url), "../../../skills/joule-peer/joule-peer.mjs");
+      const link = join(dir, "joule-peer.mjs");
+      symlinkSync(target, link);
+      const out = execFileSync(process.execPath, [link, "config"], {
+        env: { ...process.env, JOULE_URL: "https://joule.example.com", JOULE_PEER_TOKEN: validToken },
+        encoding: "utf8",
+      });
+      expect(JSON.parse(out)).toMatchObject({ url: "https://joule.example.com", tokenPrefix: validToken.slice(0, 10) });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("converts watch/http URLs, formats reply-to envelopes, parses CLI args and MCP responses", () => {

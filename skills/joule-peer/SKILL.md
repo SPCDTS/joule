@@ -10,7 +10,7 @@ description: Bidirectional messaging with Joule over a registered Agent Peer ide
 ## 1. 首次配置
 
 1. 在 Joule 管理台「MCP → 外部 Agent」创建（或轮换）一个 `trust=trusted` 的 Peer 令牌（以 `jp_` 开头）。
-2. 写入本机配置 `~/.config/joule-peer/config.json`（权限 `600`）：
+2. 写入本机配置 `~/.config/joule-peer/config.json` 并收紧权限（`chmod 600 ~/.config/joule-peer/config.json`）：
 
 ```json
 {
@@ -19,7 +19,7 @@ description: Bidirectional messaging with Joule over a registered Agent Peer ide
 }
 ```
 
-   也支持通过环境变量 `JOULE_URL`、`JOULE_PEER_TOKEN` 或命令行 `--url` / `--token` / `--config` 覆盖。切勿将真实令牌提交到仓库或打印到聊天输出中。
+   也支持通过环境变量 `JOULE_URL`、`JOULE_PEER_TOKEN` 或命令行 `--url` / `--config` 覆盖（脚本拒绝 `--token` 参数，避免令牌暴露在进程列表、shell 历史与工具日志中）。切勿将真实令牌提交到仓库或打印到聊天输出中。
 3. 将本目录软链到 Antigravity 技能目录（或直接按路径调用脚本）：
 
 ```bash

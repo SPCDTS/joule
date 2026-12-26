@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -33,9 +33,12 @@ export function normalizeBaseUrl(rawUrl) {
 }
 
 export function loadConfig({ flags = {}, env = process.env, readJson = path => JSON.parse(readFileSync(path, "utf8")) } = {}) {
+  if ("token" in flags) {
+    throw new Error("disallowed_flag: --token (use JOULE_PEER_TOKEN or config.json with chmod 600)");
+  }
   const configPath = flags.config ? resolve(String(flags.config)) : defaultConfigPath(env);
   let fileData = {};
-  if (flags.config || (!flags.url && !env.JOULE_URL) || (!flags.token && !env.JOULE_PEER_TOKEN)) {
+  if (flags.config || (!flags.url && !env.JOULE_URL) || !env.JOULE_PEER_TOKEN) {
     try {
       const loaded = readJson(configPath);
       if (loaded && typeof loaded === "object" && !Array.isArray(loaded)) fileData = loaded;
@@ -46,7 +49,7 @@ export function loadConfig({ flags = {}, env = process.env, readJson = path => J
     }
   }
   const url = normalizeBaseUrl(flags.url ?? env.JOULE_URL ?? fileData.url);
-  const rawToken = String(flags.token ?? env.JOULE_PEER_TOKEN ?? fileData.token ?? "").trim();
+  const rawToken = String(env.JOULE_PEER_TOKEN ?? fileData.token ?? "").trim();
   if (!TOKEN_PATTERN.test(rawToken)) {
     throw new Error("invalid_token: expected jp_ peer token (46 chars)");
   }
@@ -106,7 +109,7 @@ export function parseMcpToolResponse(payload) {
 export function parseArgs(argv) {
   const positionals = [];
   const flags = {};
-  const valueFlags = new Set(["config", "url", "token", "reply-to", "wait", "limit", "timeout"]);
+  const valueFlags = new Set(["config", "url", "reply-to", "wait", "limit", "timeout"]);
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === "--") {
@@ -116,6 +119,9 @@ export function parseArgs(argv) {
     if (arg === "--stdin") {
       flags.stdin = true;
       continue;
+    }
+    if (arg === "--token" || arg.startsWith("--token=")) {
+      throw new Error("disallowed_flag: --token (use JOULE_PEER_TOKEN or config.json with chmod 600)");
     }
     if (arg.startsWith("--")) {
       const eq = arg.indexOf("=");
@@ -150,8 +156,9 @@ function authHeaders(token, extra = {}) {
   return { Authorization: `Bearer ${token}`, ...extra };
 }
 
-async function fetchJson(url, init) {
-  const response = await fetch(url, init);
+async function fetchJson(url, init, timeoutMs = 15_000) {
+  const signal = AbortSignal.timeout(Math.max(500, timeoutMs));
+  const response = await fetch(url, { ...init, signal });
   const text = await response.text();
   let data;
   try { data = text ? JSON.parse(text) : {}; } catch { data = { raw: text }; }
@@ -166,14 +173,15 @@ async function ackRequest(cfg, messageId) {
   });
 }
 
-async function inboxRequest(cfg, limit) {
+async function inboxRequest(cfg, limit, timeoutMs = 15_000) {
   return fetchJson(httpUrl(cfg.url, `/peer/inbox?limit=${encodeURIComponent(String(limit))}`), {
     method: "GET",
     headers: authHeaders(cfg.token),
-  });
+  }, timeoutMs);
 }
 
 async function callMcpTool(cfg, name, args) {
+  const waitSeconds = typeof args.wait_seconds === "number" ? args.wait_seconds : 15;
   const res = await fetchJson(httpUrl(cfg.url, "/mcp/peer"), {
     method: "POST",
     headers: authHeaders(cfg.token, {
@@ -181,7 +189,7 @@ async function callMcpTool(cfg, name, args) {
       Accept: "application/json, text/event-stream",
     }),
     body: JSON.stringify(buildMcpToolCall(name, args)),
-  });
+  }, (waitSeconds + 15) * 1000);
   if (!res.ok) {
     return { ok: false, status: res.status, error: res.data?.error ?? `http_${res.status}` };
   }
@@ -216,7 +224,7 @@ async function runWatch(cfg, timeoutSeconds) {
         return 0;
       }
 
-      const preCheck = await inboxRequest(cfg, 1).catch(() => null);
+      const preCheck = await inboxRequest(cfg, 1, Math.min(10_000, Math.max(500, remainingMs))).catch(() => null);
       if (preCheck && (preCheck.status === 401 || preCheck.status === 403)) {
         writeOut({ event: "auth_error", status: preCheck.status });
         return 2;
@@ -228,6 +236,10 @@ async function runWatch(cfg, timeoutSeconds) {
           message: preCheck.data.messages[0],
           pendingCount: typeof preCheck.data?.pendingCount === "number" ? preCheck.data.pendingCount : preCheck.data.messages.length,
         });
+        return 0;
+      }
+      if (Date.now() >= deadline) {
+        writeOut({ event: "timeout" });
         return 0;
       }
 
@@ -389,7 +401,16 @@ async function main() {
   return 1;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+function isDirectEntry() {
+  if (!process.argv[1]) return false;
+  try {
+    return import.meta.url === pathToFileURL(realpathSync(resolve(process.argv[1]))).href;
+  } catch {
+    return false;
+  }
+}
+
+if (isDirectEntry()) {
   main().then(
     code => {
       process.exitCode = code;

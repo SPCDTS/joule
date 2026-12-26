@@ -612,8 +612,17 @@ describe("MCP onboarding, Reverse WS, OAuth, CodeMode, approvals and delegation"
     expect(livePush.delivered).toBe(true);
     expect(JSON.parse(await waitFrame(s => s.includes(livePush.id)))).toMatchObject({ type: "message", message: { id: livePush.id, body: "实时推送测试" } });
 
+    const staleAuth = await registry().agentPeerAuthenticateWatch(trusted.token);
+    expect(staleAuth).toBeDefined();
+    expect((await registry().agentPeerWatchCheck("antigravity", staleAuth!.watchKey, 1)).ok).toBe(true);
+
     await callAdmin("/admin/agent-peers/antigravity", "PATCH", { expectedRevision: trusted.peer.revision, rotateToken: true });
     expect(await closed).toBe(1000);
+    expect((await registry().agentPeerWatchCheck("antigravity", staleAuth!.watchKey, 1)).ok).toBe(false);
+    expect((await env.BRIDGE.getByName("peer-watch:antigravity").fetch(
+      `https://peer-watch/connect?peerId=antigravity&watchKey=${staleAuth!.watchKey}`,
+      { headers: { Upgrade: "websocket" } },
+    )).status).toBe(403);
     await expect(registry().agentPeerSend("antigravity", "停用检查")).resolves.toMatchObject({ ok: true, delivered: false });
 
     const disabledPeer = await (await callAdmin("/admin/agent-peers")).json() as { peers: Array<{ id: string; revision: string }> };

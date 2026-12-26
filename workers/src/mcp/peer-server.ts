@@ -155,7 +155,7 @@ function peerErrorCode(error: unknown): string | undefined {
 export async function handlePeerInboxRequest(request: Request, env: Env): Promise<Response> {
   const token = extractBearer(request);
   if (!token) return jsonError(401, "unauthorized");
-  const peer = await env.REGISTRY.getByName("main").agentPeerAuthenticate(token);
+  const peer = await env.REGISTRY.getByName("main").agentPeerAuthenticateWatch(token);
   if (!peer) return jsonError(401, "unauthorized");
   if (peer.trust !== "trusted") return jsonError(403, "forbidden");
 
@@ -167,7 +167,7 @@ export async function handlePeerInboxRequest(request: Request, env: Env): Promis
       return jsonError(426, "websocket_required");
     }
     return env.BRIDGE.getByName("peer-watch:" + peer.id).fetch(
-      `https://peer-watch/connect?peerId=${encodeURIComponent(peer.id)}`,
+      `https://peer-watch/connect?peerId=${encodeURIComponent(peer.id)}&watchKey=${encodeURIComponent(peer.watchKey)}`,
       { headers: { Upgrade: "websocket" } },
     );
   }
