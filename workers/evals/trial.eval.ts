@@ -53,7 +53,7 @@ it("执行并封存一个独立的 agent 试验", async () => {
     let attempts = 0; const ownerId = env.SANDBOX.idFromName("owner");
     vi.spyOn(SandboxDO.prototype, "run").mockImplementation(async function (this: SandboxDO, { operation }) {
       if (!(this as unknown as { ctx: DurableObjectState }).ctx.id.equals(ownerId)) throw Error("permission_denied");
-      const path = "path" in operation ? operation.path.replace(/^\/(?:scratch|out)\//, "") : "";
+      const path = "path" in operation ? operation.path.replace(/^\/(?:workspace|out)\//, "") : "";
       let status = "ok";
       if (operation.kind === "read") { if (task.variant === "retry" && path === "primary.txt" && attempts++ === 0) status = "sandbox_unavailable"; else if (!Object.hasOwn(files, path)) status = "not_found"; }
       else if (operation.kind === "write") files[path] = operation.text; else status = "permission_denied";

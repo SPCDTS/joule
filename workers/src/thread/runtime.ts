@@ -461,7 +461,7 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
             parameters: Type.Object({
               text: Type.Optional(Type.String({ maxLength: 4000, description: "展示给用户的纯文本正文（配 attachments 时可省略或留空）。不用 Markdown 链接或内部检索引用标记。" })),
               attachments: Type.Optional(Type.Array(Type.Object({
-                path: Type.String({ minLength: 1, maxLength: 1024, description: "附件路径：r2://... 或容器路径（/scratch、/workspace、/out 或相对路径）。" }),
+                path: Type.String({ minLength: 1, maxLength: 1024, description: "附件路径：r2://... 或容器路径（/workspace、/out 或相对路径）。" }),
                 name: Type.Optional(Type.String({ minLength: 1, maxLength: 255, description: "可选：覆盖发送文件名。" })),
                 sandboxId: Type.Optional(ResourceIdSchema),
                 as: Type.Optional(Type.Union([Type.Literal("auto"), Type.Literal("image"), Type.Literal("file")], { description: "可选：auto 自动按内容识别；image 强制按图片发送；file 强制按原文件发送。" })),
@@ -722,10 +722,8 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
             list: () => resources.list(ns),
             create: async (opId, input) => {
               if (input.parentSandboxId !== undefined || input.branch !== undefined || input.readOnly !== undefined) throw new Error("invalid_request");
-              if (input.storage === "layerfs" && !layerfsConfigured(host.env)) throw new Error("layerfs_unconfigured");
-              const resource = await resources.create(ns, opId, input);
-              if (resource.storage === "layerfs") await host.env.SANDBOX.getByName(resource.name).setStorageMode("layerfs");
-              return resource;
+              if (!layerfsConfigured(host.env)) throw new Error("layerfs_unconfigured");
+              return await resources.create(ns, opId, input);
             },
             remove: async sandboxId => {
               const resource = await resources.get(ns, sandboxId);

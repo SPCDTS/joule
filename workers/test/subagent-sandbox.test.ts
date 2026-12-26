@@ -1,5 +1,5 @@
 import { abortAllDurableObjects, env, evictDurableObject, reset, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   TEST_GROUP,
   TOKEN,
@@ -56,6 +56,14 @@ afterEach(async () => {
 
 
 describe("subagent isolated sandbox allocation, cancel fan-out, and read-only guards", () => {
+  beforeEach(() => {
+    Object.assign(env as unknown as Record<string, unknown>, {
+      LAYERFS_STORE: { fetch: async () => Response.json({ ok: true }) } as unknown as Fetcher,
+      LAYERFS_STORE_TOKEN: "tok",
+      LAYERFS_SIGNING_KEY: "sign",
+    });
+  });
+
   it("supports subagent(spawn, sandbox='isolated'), enforces sandbox_manage policy & clean validation, and runs isolated + r2:// reads while shared bash is pinned", async () => {
     const ownerSbx = env.SANDBOX.getByName("owner");
     await ownerSbx.writeObject("shared/marker.txt", "r2-marker-body");
@@ -90,16 +98,20 @@ describe("subagent isolated sandbox allocation, cancel fan-out, and read-only gu
       const wsDeps = (this as unknown as { workspace: { deps: Record<string, unknown> } }).workspace.deps;
       if (!(wsDeps as { __isoWired?: boolean }).__isoWired && (this as unknown as { ctx: DurableObjectState }).ctx.id.toString() !== env.SANDBOX.idFromName("owner").toString()) {
         const host = sandboxRuntimeFixture();
-        Object.assign(wsDeps, { __isoWired: true, runtime: host.client, runtimeReady: host.ready, resetRuntime: host.reset });
+        Object.assign(wsDeps, {
+          __isoWired: true,
+          runtime: host.client,
+          runtimeReady: host.ready,
+          resetRuntime: host.reset,
+          layerfsConfig: async () => ({ storeKey: "0".repeat(32), endpoint: "https://test", token: "tok", project: "workspace", branch: "work", expiresAt: Date.now() + 3_600_000 }),
+        });
       }
       return origRun.call(this, req);
     });
 
     const { outputs } = twoModels([
-      // Validation errors & model precheck without leaking isolated slots
       { tool: "subagent", args: { action: "list", sandbox: "isolated" } },
       { tool: "subagent", args: { action: "spawn", task: "冲突参数", sandboxId: defaultSandboxId("owner"), sandbox: "isolated" } },
-      { tool: "subagent", args: { action: "spawn", task: "storage缺isolated", sandboxStorage: "layerfs" } },
       { tool: "subagent", args: { action: "spawn", task: "无效模型", sandbox: "isolated", model: { provider: "missing", id: "bad" } } },
       { text: "校验完成" },
       // External QQ & autonomous schedule denial for sandbox='isolated'
@@ -131,12 +143,10 @@ describe("subagent isolated sandbox allocation, cancel fan-out, and read-only gu
 
     try {
       const resourcesDo = env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner");
-      // Validation errors + invalid model never create extra resources
       await thread("owner").submit(input(801, "校验参数与无效模型", 10000001));
       expect(outputs.parent[0]).toContain("只用于 spawn");
       expect(outputs.parent[1]).toContain("不能同时传入");
-      expect(outputs.parent[2]).toContain("sandboxStorage 仅可与");
-      expect(outputs.parent[3]).toContain("目标模型不可用");
+      expect(outputs.parent[2]).toContain("目标模型不可用");
       expect((await resourcesDo.list("owner")).resources).toHaveLength(1);
 
       // Attempting to grant sandbox_manage to external/autonomous is ignored by normalizeToolPolicy, and both remain denied
@@ -152,17 +162,15 @@ describe("subagent isolated sandbox allocation, cancel fan-out, and read-only gu
         expect(attemptUnlock.current.value.external).not.toContain("sandbox_manage");
       }
 
-      // External QQ denied sandbox='isolated'
       await thread("owner").submit(input(802, "外部尝试隔离子任务", 10000004, 200000001, true));
-      expect(outputs.parent[4]).toContain("无权新建或指定该工作区");
+      expect(outputs.parent[3]).toContain("无权新建或指定该工作区");
 
-      // Autonomous schedule turn denied sandbox='isolated' (sandbox_manage is owner-only)
       expect(await thread("owner").deliverAutonomous({ messageId: "schedule:iso-deny:1", text: "自主尝试隔离" })).toBe("accepted");
       await vi.waitFor(async () => {
-        expect(outputs.parent.length).toBeGreaterThanOrEqual(6);
+        expect(outputs.parent.length).toBeGreaterThanOrEqual(5);
         expect(await rows<{ status: string }>("owner", "SELECT status FROM inbound WHERE message_id = ?", "schedule:iso-deny:1")).toEqual([{ status: "done" }]);
       }, { timeout: 5_000 });
-      expect(outputs.parent[5]).toContain("无权新建或指定该工作区");
+      expect(outputs.parent[4]).toContain("无权新建或指定该工作区");
       if (attemptUnlock.ok) await env.REGISTRY.getByName("main").putToolPolicy(pol.defaults, attemptUnlock.current.revision);
 
       // Spawn Child 1 (shared long bash) and wait until it is pinned inside SandboxDO execute()
@@ -288,52 +296,21 @@ describe("subagent isolated sandbox allocation, cancel fan-out, and read-only gu
         ctx,
       );
 
-      // Finally, test setStorageMode('layerfs') failure inside subagentCaller rolls back newly allocated resource
-      const prevEnv = {
-        LAYERFS_STORE: host.subagentHost.deps.env.LAYERFS_STORE,
-        LAYERFS_STORE_TOKEN: host.subagentHost.deps.env.LAYERFS_STORE_TOKEN,
-        LAYERFS_SIGNING_KEY: host.subagentHost.deps.env.LAYERFS_SIGNING_KEY,
-      };
-      Object.assign(host.subagentHost.deps.env, {
-        LAYERFS_STORE: {},
-        LAYERFS_STORE_TOKEN: "tok",
-        LAYERFS_SIGNING_KEY: "a".repeat(64),
-      });
-      const setStorageSpy = vi.spyOn(SandboxDO.prototype, "setStorageMode").mockRejectedValueOnce(new Error("storage_mode_boom"));
-      let storageErr = "";
-      try {
-        await host.subagentHost.subagentCaller(inbound as never, {
-          spawn: true,
-          sandbox: "isolated",
-          sandboxStorage: "layerfs",
-          sandboxSeed: "conv:leak-check:task-layerfs-fail",
-          sandboxLabel: "切层失败回收",
-        });
-      } catch (err) {
-        storageErr = err instanceof Error ? err.message : "";
-      } finally {
-        setStorageSpy.mockRestore();
-        Object.assign(host.subagentHost.deps.env, prevEnv);
-      }
-
-      return { firstFail, replayFail, listAfterFail, admittedFirst, admittedReplay, storageErr };
+      return { firstFail, replayFail, listAfterFail, admittedFirst, admittedReplay };
     });
 
-    expect(startSpy).toHaveBeenCalledTimes(3); // 1 failed start + 2 idempotent start calls for task-admit-ok
+    expect(startSpy).toHaveBeenCalledTimes(3);
     expect(replayToolOutputs.firstFail.isError).toBe(true);
     expect(replayToolOutputs.firstFail.output?.[0]).toMatchObject({ type: "text", text: expect.stringContaining("子 agent 启动失败") });
     expect(replayToolOutputs.replayFail.isError).toBe(true);
     expect(replayToolOutputs.replayFail.output?.[0]).toMatchObject({ type: "text", text: expect.stringContaining("子 agent 启动失败") });
-    // list must NOT reference any deleted sandboxId on the failed row
     const listText = (replayToolOutputs.listAfterFail.output?.[0] as { text: string } | undefined)?.text ?? "";
     const failedLine = listText.split("\n").find(l => l.includes("启动失败隔离任务")) ?? "";
     expect(failedLine).toContain("失败");
     expect(failedLine).not.toContain("sbx:");
-    // Only 2 resources remain (default owner + the 1 active admitted isolated child; both failed allocations were cleaned up!)
     const finalList = await resourcesDo.list("owner");
     expect(finalList.resources).toHaveLength(2);
     expect(purgeSpy).toHaveBeenCalled();
-    expect(replayToolOutputs.storageErr).toBe("storage_mode_boom");
     expect((replayToolOutputs.admittedFirst.output?.[0] as { text: string } | undefined)?.text ?? "").toContain("独立工作区");
     expect((replayToolOutputs.admittedReplay.output?.[0] as { text: string } | undefined)?.text ?? "").toContain("独立工作区");
     // Clean up the 1 admitted child's sandbox
@@ -348,12 +325,12 @@ describe("subagent isolated sandbox allocation, cancel fan-out, and read-only gu
     const sbxRes = await (await worker.fetch(new Request("https://test/admin/threads/owner/workspace/resources", {
       method: "POST",
       headers: { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ label: "cancel-shared", storage: "scratch" }),
-    }), { ...env, ADMIN_TOKEN: TOKEN })).json<{ id: string; name: string }>();
+      body: JSON.stringify({ label: "cancel-shared" }),
+    }), { ...env, ADMIN_TOKEN: TOKEN, LAYERFS_STORE: { fetch: async () => Response.json({ ok: true }) } as unknown as Fetcher, LAYERFS_STORE_TOKEN: "tok", LAYERFS_SIGNING_KEY: "sign" })).json<{ id: string; name: string }>();
 
     const sbxStub = env.SANDBOX.getByName(sbxRes.name);
-    const committedFiles = new Map<string, Uint8Array>();
     let liveFiles = new Map<string, Uint8Array>();
+    let committedFiles = new Map<string, Uint8Array>();
     let containerUp = false;
     const runningAborts = new Map<string, (killed: boolean) => void>();
     const abortCalls: string[] = [];
@@ -362,20 +339,11 @@ describe("subagent isolated sandbox allocation, cancel fan-out, and read-only gu
     const installWorkspaceHost = async () => {
       await runInDurableObject(sbxStub, inst => {
         const ws = (inst as unknown as { workspace: { deps: Record<string, unknown> } }).workspace;
+        ws.deps.layerfsConfig = async () => ({ storeKey: "0".repeat(32), endpoint: "https://test", token: "tok", project: "workspace", branch: "work", expiresAt: Date.now() + 3_600_000 });
         ws.deps.runtime = {
-          scratchFingerprint: async () => {
-            const entries = [...liveFiles.entries()].sort((a, b) => a[0].localeCompare(b[0]));
-            const text = entries.map(([k, v]) => `${k}:${v.byteLength}:${new TextDecoder().decode(v)}`).join("|");
-            return { empty: entries.length === 0, signature: text || "empty", totalBytes: text.length, fileCount: entries.length, overLimit: false };
-          },
-          backupScratch: async () => {
-            committedFiles.clear();
-            for (const [k, v] of liveFiles.entries()) committedFiles.set(k, new Uint8Array(v));
-            return { id: `snap-${committedFiles.size}`, dir: "/scratch", size: committedFiles.size };
-          },
-          restoreScratch: async () => {
-            liveFiles = new Map([...committedFiles.entries()].map(([k, v]) => [k, new Uint8Array(v)]));
-          },
+          layerfsMount: async () => { containerUp = true; liveFiles = new Map(committedFiles); return { mounted: true, path: "/workspace" }; },
+          layerfsCommit: async () => { committedFiles = new Map(liveFiles); return { status: "committed", committed: true, commit: "a".repeat(66) }; },
+          layerfsUnmount: async () => ({ unmounted: true }),
           readFile: async (p: string) => {
             const v = liveFiles.get(p);
             if (!v) throw new Error("not_found");
@@ -390,7 +358,7 @@ describe("subagent isolated sandbox allocation, cancel fan-out, and read-only gu
           exec: async (cmd: string, opts: { operationId?: string; signal?: AbortSignal }) => {
             containerUp = true;
             if (cmd.includes("HOLD_EXEC")) {
-              liveFiles.set("/scratch/cancelstart.txt", new TextEncoder().encode("started"));
+              liveFiles.set("/workspace/cancelstart.txt", new TextEncoder().encode("started"));
               const killed = await new Promise<boolean>(resolve => {
                 const onSignal = () => resolve(false);
                 opts.signal?.addEventListener("abort", onSignal, { once: true });
@@ -401,11 +369,11 @@ describe("subagent isolated sandbox allocation, cancel fan-out, and read-only gu
               });
               runningAborts.delete(opts.operationId ?? "");
               if (killed) return { stdout: "started", stderr: "", code: null, timedOut: false, aborted: true, truncated: false };
-              liveFiles.set("/scratch/cancelend.txt", new TextEncoder().encode("ended"));
-              return { stdout: "finished", stderr: "", code: 0, timedOut: false, truncated: false, scratch: { empty: false, signature: "done", totalBytes: 20, fileCount: 2, overLimit: false } };
+              liveFiles.set("/workspace/cancelend.txt", new TextEncoder().encode("ended"));
+              return { stdout: "finished", stderr: "", code: 0, timedOut: false, truncated: false };
             }
-            if (cmd.includes("WRITE_PEER")) liveFiles.set("/scratch/cancelpeer.txt", new TextEncoder().encode("peer"));
-            return { stdout: "peer-ok", stderr: "", code: 0, timedOut: false, truncated: false, scratch: { empty: false, signature: "peer", totalBytes: 4, fileCount: 1, overLimit: false } };
+            if (cmd.includes("WRITE_PEER")) liveFiles.set("/workspace/cancelpeer.txt", new TextEncoder().encode("peer"));
+            return { stdout: "peer-ok", stderr: "", code: 0, timedOut: false, truncated: false };
           },
           abortExec: async (input: { operationId: string }) => {
             abortCalls.push(input.operationId);

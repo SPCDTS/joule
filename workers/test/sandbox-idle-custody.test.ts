@@ -58,11 +58,11 @@ describe("sandbox idle shutdown, credential refresh, custody recovery, and file_
         body: body === undefined ? undefined : JSON.stringify(body),
       }), { ...baseEnv, ...envOverrides } as never);
 
-      const makeMock = (storageMode: "scratch" | "layerfs") => {
+      const makeMock = () => {
         let running = false;
         let resolveMonitor: ((code?: unknown) => void) | null = null;
         const fakeContainer = {
-          images: { sandbox: "img-scratch", sandbox_layerfs: "img-layerfs" },
+          images: { sandbox_layerfs: "img-layerfs" },
           get running() { return running; },
           start() { running = true; },
           monitor() { return new Promise(resolve => { resolveMonitor = resolve; }); },
@@ -83,7 +83,7 @@ describe("sandbox idle shutdown, credential refresh, custody recovery, and file_
                     code: 0,
                     timedOut: false,
                     truncated: false,
-                    ...(storageMode === "layerfs" ? { layerfsCommit: { status: "unchanged", committed: false, commit: "c-0" } } : {}),
+                    layerfsCommit: { status: "unchanged", committed: false, commit: "c-0" },
                   }
                 : { unmounted: true };
             return {
@@ -118,7 +118,7 @@ describe("sandbox idle shutdown, credential refresh, custody recovery, and file_
               const client = nativeSandboxClient({
                 container: () => (inst as unknown as { startRuntime(): Promise<Container> }).startRuntime(),
                 files: () => mockFiles,
-                workspaceRoot: () => storageMode === "layerfs" ? "/workspace" : "/scratch",
+                workspaceRoot: () => "/workspace",
               });
               Object.assign(inst as unknown as { client: typeof client }, { client });
               const wsDeps = (inst as unknown as { workspace: { deps: Record<string, unknown> } }).workspace.deps;
@@ -129,14 +129,14 @@ describe("sandbox idle shutdown, credential refresh, custody recovery, and file_
       };
 
       const ownerSbx = env.SANDBOX.getByName("owner");
-      const ownerMock = makeMock("scratch");
+      const ownerMock = makeMock();
       await ownerMock.wire(ownerSbx);
 
-      const createdIsoRes = await adminOpsFetch("POST", "/admin/threads/owner/workspace/resources", { label: "pw-iso", storage: "layerfs" });
+      const createdIsoRes = await adminOpsFetch("POST", "/admin/threads/owner/workspace/resources", { label: "pw-iso" });
       expect(createdIsoRes.status).toBe(201);
       const createdIso = await createdIsoRes.json() as { id: string; name: string };
       const isoSbx = env.SANDBOX.getByName(createdIso.name);
-      const isoMock = makeMock("layerfs");
+      const isoMock = makeMock();
       await isoMock.wire(isoSbx);
 
       const putPrewarm = async (enabled: boolean, overrides: Record<string, unknown> = {}) => {
@@ -193,7 +193,7 @@ describe("sandbox idle shutdown, credential refresh, custody recovery, and file_
       // 3a. Natural expiry past idleExpiresAt settles prewarmWasted once and clears bootedInstance; later ops-settings save does not double-count
       await putPrewarm(true);
       expect(await ownerSbx.prewarm({ threadId: "owner", reason: "explicit_workspace_path" })).toMatchObject({ status: "warmed" });
-      expect((await ownerSbx.instanceSummary()).active).toBe("lite");
+      expect((await ownerSbx.instanceSummary()).active).toBe("basic");
       now += 180_000;
       await runInDurableObject(ownerSbx, () => { ownerMock.stopNaturally(); });
       await vi.waitFor(async () => {
@@ -225,9 +225,28 @@ describe("sandbox idle shutdown, credential refresh, custody recovery, and file_
       await ownerMock.wire(ownerSbx, { SANDBOX_PREWARM_ENABLED: "1" });
       const reg = env.REGISTRY.getByName("main");
       const curOps = await reg.opsSettings();
+      const baseSandbox = curOps.value.sandbox!;
+      const legacyRaw = {
+        ...curOps.value,
+        sandbox: {
+          ...baseSandbox,
+          scratchInstance: "basic",
+          keepalive: { ...baseSandbox.keepalive, storageScope: "layerfs_only" },
+          prewarm: { ...baseSandbox.prewarm, storageScope: "layerfs_only" },
+        },
+      };
+      await runInDurableObject(reg, (_i, state) => {
+        state.storage.sql.exec("UPDATE settings SET value=? WHERE key='ops'", JSON.stringify(legacyRaw));
+      });
+      const strippedSnap = await reg.opsSettings();
+      const strippedSandbox = strippedSnap.value.sandbox!;
+      expect("scratchInstance" in strippedSandbox).toBe(false);
+      expect("storageScope" in strippedSandbox.keepalive).toBe(false);
+      expect("storageScope" in strippedSandbox.prewarm).toBe(false);
+
       const legacyVal = { ...curOps.value };
       delete (legacyVal as { sandbox?: unknown }).sandbox;
-      await reg.putOpsSettings(legacyVal, curOps.revision);
+      await reg.putOpsSettings(legacyVal, strippedSnap.revision);
       await ownerSbx.invalidateLifecyclePolicy();
 
       expect(await ownerSbx.prewarm({ threadId: "owner", reason: "explicit_workspace_path" })).toMatchObject({ status: "warmed" });
@@ -311,7 +330,6 @@ describe("sandbox idle shutdown, credential refresh, custody recovery, and file_
         const wsDeps = (inst as unknown as { workspace: { deps: Record<string, unknown> } }).workspace.deps;
         Object.assign(wsDeps, {
           onDiag,
-          storageMode: () => "layerfs",
           layerfsConfig: async (opts?: { ttlMs?: number; existingOnly?: boolean }) => ({
             storeBaseUrl: "https://joule.test/_internal/layerfs", storeKey: "0".repeat(32), r2Endpoint: "https://r2.test", r2Bucket: "b", r2Prefix: "p",
             storeToken: "tok", r2AccessKey: "ak", r2SecretKey: "sk", project: "workspace", branch: "work",
@@ -578,7 +596,7 @@ describe("sandbox idle shutdown, credential refresh, custody recovery, and file_
     const boot = Math.ceil(Date.now() / 1000) * 1000;
     const clock = vi.spyOn(Date, "now").mockReturnValue(boot);
     const resources = env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner");
-    const resource = await resources.create("owner", "ttl-close", { storage: "layerfs" });
+    const resource = await resources.create("owner", "ttl-close", {});
     const sbx = env.SANDBOX.getByName(resource.name);
     const storeKey = layerfsStoreKey(`workspace:${sbx.id}`);
     const stackId = "31" + "ab".repeat(16), branch = "sa-reclaim";
@@ -612,7 +630,6 @@ describe("sandbox idle shutdown, credential refresh, custody recovery, and file_
     await runInDurableObject(sbx, async (inst, state) => {
       const host = inst as unknown as { env: object; client: object; ready: boolean };
       Object.assign(host.env, bindings);
-      await inst.setStorageMode("layerfs");
       Object.defineProperty(state, "container", { configurable: true, value: container });
       Object.assign(host, { layerfsInitializedFlag: true, loadSandboxPolicy: async () => policy });
       Object.assign(host.client, {
@@ -829,8 +846,8 @@ describe("sandbox idle shutdown, credential refresh, custody recovery, and file_
         destroyRuntime(reason: string, label: string, options: object): Promise<boolean>;
         getOrCreateSubMountEntry(record: object): { client: object; workspace: WorkspaceManager };
       };
+      Object.assign(host, { layerfsInitializedFlag: true });
       Object.assign(host.env, { LAYERFS_STORE: { fetch: async () => Response.json({}) }, LAYERFS_STORE_TOKEN: "tok", LAYERFS_SIGNING_KEY: "key" });
-      await inst.setStorageMode("layerfs");
       const container = { running: true, destroy: vi.fn(async () => { container.running = false; }) };
       Object.defineProperty(state, "container", { configurable: true, value: container });
       const retained = { unmounted: false, ...failure };
@@ -897,8 +914,8 @@ describe("sandbox idle shutdown, credential refresh, custody recovery, and file_
         destroyRuntime(reason: string, label: string, options: object): Promise<boolean>;
         getOrCreateSubMountEntry(record: object): { client: object; workspace: WorkspaceManager };
       };
+      Object.assign(host, { layerfsInitializedFlag: true });
       Object.assign(host.env, { LAYERFS_STORE: { fetch: async () => Response.json({}) }, LAYERFS_STORE_TOKEN: "tok", LAYERFS_SIGNING_KEY: "key" });
-      await inst.setStorageMode("layerfs");
       const container = { running: true, destroy: vi.fn(async () => { container.running = false; }) };
       Object.defineProperty(state, "container", { configurable: true, value: container });
       const failure = {
@@ -977,8 +994,8 @@ describe("sandbox idle shutdown, credential refresh, custody recovery, and file_
         idleStopExhausted: boolean;
         idleStopBackoffUntil: number | null;
       };
+      Object.assign(host, { layerfsInitializedFlag: true });
       Object.assign(host.env, { LAYERFS_STORE: { fetch: async () => Response.json({}) }, LAYERFS_STORE_TOKEN: "tok", LAYERFS_SIGNING_KEY: "key" });
-      await inst.setStorageMode("layerfs");
       Object.defineProperty(state, "container", { configurable: true, value: container });
       Object.assign(host.client, {
         layerfsUnmount: vi.fn(async () => ({
@@ -1035,8 +1052,8 @@ describe("sandbox idle shutdown, credential refresh, custody recovery, and file_
         daemonCredsExpiresAt: number | null; ready: boolean; subMounts: Map<string, object>;
         getOrCreateSubMountEntry(record: object): { client: object; workspace: WorkspaceManager };
       };
+      Object.assign(host, { layerfsInitializedFlag: true });
       Object.assign(host.env, { PUBLIC_ORIGIN: "https://joule.test", LAYERFS_STORE: { fetch: async () => Response.json({}) }, LAYERFS_STORE_TOKEN: "tok", LAYERFS_SIGNING_KEY: "key" });
-      await inst.setStorageMode("layerfs");
       const retained = { unmounted: false, stillMounted: true, cliCode: "Failed", errorClass: "cli_internal", detail: "teardown custody retained at Detach; do not resend" };
       const unmount = vi.fn<() => Promise<{ unmounted: boolean; stillMounted?: boolean; cliCode?: string; errorClass?: string; detail?: string }>>(async () => retained);
       const destroy = vi.fn(async () => { container.running = false; });
@@ -1371,7 +1388,6 @@ describe("sandbox idle shutdown, credential refresh, custody recovery, and file_
         },
       });
     });
-    await restartParent.setStorageMode("layerfs");
     containerUp = true;
     await restartParent.forkChildBranch({
       mountKey: "sub:restarted",
@@ -1610,7 +1626,6 @@ describe("sandbox idle shutdown, credential refresh, custody recovery, and file_
       internal.createSubClient = rec => makeClient({ mountName: rec.mountName });
     });
 
-    await parentSbx.setStorageMode("layerfs");
     await parentSbx.forkChildBranch({
       mountKey: "sub:rec",
       project: "workspace",
@@ -1906,7 +1921,7 @@ describe("sandbox idle shutdown, credential refresh, custody recovery, and file_
   });
 
   async function checkWorkspaceQueueTiming() {
-    for (const mode of ["scratch", "layerfs"] as const) {
+    for (const mode of ["layerfs"] as const) {
       resetDiagRateLimiterForTest();
       const sharedSbx = env.SANDBOX.getByName(`shared-${mode}`);
       let sharedExecStarted = false;
@@ -1919,34 +1934,25 @@ describe("sandbox idle shutdown, credential refresh, custody recovery, and file_
       let sharedCommits = 0;
       let sharedResets = 0;
       const sharedFiles = new Map<string, string>();
-      const markerRoot = mode === "layerfs" ? "/workspace" : "/scratch";
+      const markerRoot = "/workspace";
       sharedFiles.set(`${markerRoot}/marker.txt`, `${mode}-marker-ok`);
       await sharedSbx.writeObject("shared/marker.txt", `${mode}-r2-marker-ok`);
 
       await runInDurableObject(sharedSbx, async inst => {
         const wsDeps = (inst as unknown as { workspace: { deps: Record<string, unknown> } }).workspace.deps;
         Object.assign(wsDeps, {
-          storageMode: () => mode,
           queueWarnMs: 15,
-          ...(mode === "layerfs" ? {
-            layerfsConfig: async () => ({
-              storeBaseUrl: "https://joule.test/_internal/layerfs", storeKey: "0".repeat(32), r2Endpoint: "https://r2.test", r2Bucket: "b", r2Prefix: "p",
-              storeToken: "tok", r2AccessKey: "ak", r2SecretKey: "sk", project: "workspace", branch: "work",
-            }),
-          } : {}),
+          layerfsConfig: async () => ({
+            storeBaseUrl: "https://joule.test/_internal/layerfs", storeKey: "0".repeat(32), r2Endpoint: "https://r2.test", r2Bucket: "b", r2Prefix: "p",
+            storeToken: "tok", r2AccessKey: "ak", r2SecretKey: "sk", project: "workspace", branch: "work", expiresAt: Date.now() + 3_600_000,
+          }),
           runtimeReady: () => sharedReady,
           resetRuntime: async () => { sharedResets += 1; const prev = sharedReady; sharedReady = false; return prev; },
           runtime: {
             ...sandboxRuntimeFixture().client,
-            ...(mode === "layerfs" ? {
-              layerfsMount: async () => { sharedReady = true; return { mounted: true as const, path: "/workspace" }; },
-              layerfsCommit: async () => { sharedCommits += 1; return { committed: true, commit: `c-${sharedCommits}` }; },
-              layerfsUnmount: async () => ({ unmounted: true }),
-            } : {
-              scratchFingerprint: async () => ({ empty: false, signature: `sig-${sharedFiles.size}`, totalBytes: 64, fileCount: sharedFiles.size }),
-              backupScratch: async () => ({ id: "b-shared", dir: "/scratch", size: 64 } as never),
-              restoreScratch: async () => { sharedReady = true; },
-            }),
+            layerfsMount: async () => { sharedReady = true; return { mounted: true as const, path: "/workspace" }; },
+            layerfsCommit: async () => { sharedCommits += 1; return { committed: true, commit: `c-${sharedCommits}` }; },
+            layerfsUnmount: async () => ({ unmounted: true }),
             exec: async (cmd: string) => {
               sharedInFlight += 1;
               sharedPeakInFlight = Math.max(sharedPeakInFlight, sharedInFlight);
@@ -1957,7 +1963,7 @@ describe("sandbox idle shutdown, credential refresh, custody recovery, and file_
                     releaseSharedExec = resolve;
                   });
                 }
-                return { stdout: `ran:${cmd}`, stderr: "", code: 0, timedOut: false, truncated: false, ...(mode === "scratch" ? { scratch: { empty: false, signature: "sig-build", totalBytes: 64, fileCount: 1 } } : {}) };
+                return { stdout: `ran:${cmd}`, stderr: "", code: 0, timedOut: false, truncated: false };
               } finally {
                 sharedInFlight -= 1;
               }
@@ -2001,22 +2007,17 @@ describe("sandbox idle shutdown, credential refresh, custody recovery, and file_
           let isoReady = true;
           const wsDeps = (inst as unknown as { workspace: { deps: Record<string, unknown> } }).workspace.deps;
           Object.assign(wsDeps, {
-            storageMode: () => mode,
-            ...(mode === "layerfs" ? {
-              layerfsConfig: async () => ({
-                storeBaseUrl: "https://joule.test/_internal/layerfs", storeKey: "1".repeat(32), r2Endpoint: "https://r2.test", r2Bucket: "b", r2Prefix: "p",
-                storeToken: "tok", r2AccessKey: "ak", r2SecretKey: "sk", project: "workspace", branch: "work",
-              }),
-            } : {}),
+            layerfsConfig: async () => ({
+              storeBaseUrl: "https://joule.test/_internal/layerfs", storeKey: "1".repeat(32), r2Endpoint: "https://r2.test", r2Bucket: "b", r2Prefix: "p",
+              storeToken: "tok", r2AccessKey: "ak", r2SecretKey: "sk", project: "workspace", branch: "work", expiresAt: Date.now() + 3_600_000,
+            }),
             runtimeReady: () => isoReady,
             resetRuntime: async () => { const prev = isoReady; isoReady = false; return prev; },
             runtime: {
               ...sandboxRuntimeFixture().client,
-              ...(mode === "layerfs" ? {
-                layerfsMount: async () => { isoReady = true; return { mounted: true as const, path: "/workspace" }; },
-                layerfsCommit: async () => ({ committed: true, commit: `iso-c-${idx}` }),
-                layerfsUnmount: async () => ({ unmounted: true }),
-              } : {}),
+              layerfsMount: async () => { isoReady = true; return { mounted: true as const, path: "/workspace" }; },
+              layerfsCommit: async () => ({ committed: true, commit: `iso-c-${idx}` }),
+              layerfsUnmount: async () => ({ unmounted: true }),
               readFile: async () => {
                 isoActive += 1;
                 isoPeakActive = Math.max(isoPeakActive, isoActive);
@@ -2125,25 +2126,22 @@ describe("sandbox idle shutdown, credential refresh, custody recovery, and file_
   }
 
   async function checkWorkspaceRollbackIsolation() {
-    for (const mode of ["scratch", "layerfs"] as const) {
+    for (const mode of ["layerfs"] as const) {
       const wsA = env.SANDBOX.getByName(`iso-fault-a-${mode}`);
       const wsB = env.SANDBOX.getByName(`iso-fault-b-${mode}`);
       let readyA = false, resetsA = 0, failPersistA = false, nextTimeoutA = false;
       let readyB = false, resetsB = 0;
       let committedA = new Map<string, string>(), workingA = new Map<string, string>();
       const committedB = new Map<string, string>(), workingB = new Map<string, string>();
-      const root = mode === "layerfs" ? "/workspace" : "/scratch";
+      const root = "/workspace";
 
       const wireFaultSandbox = (stub: DurableObjectStub<SandboxDO>, kind: "A" | "B") => runInDurableObject(stub, inst => {
         const wsDeps = (inst as unknown as { workspace: { deps: Record<string, unknown> } }).workspace.deps;
         Object.assign(wsDeps, {
-          storageMode: () => mode,
-          ...(mode === "layerfs" ? {
-            layerfsConfig: async () => ({
-              storeBaseUrl: "https://joule.test/_internal/layerfs", storeKey: (kind === "A" ? "a" : "b").repeat(32), r2Endpoint: "https://r2.test", r2Bucket: "b", r2Prefix: "p",
-              storeToken: "tok", r2AccessKey: "ak", r2SecretKey: "sk", project: "workspace", branch: "work",
-            }),
-          } : {}),
+          layerfsConfig: async () => ({
+            storeBaseUrl: "https://joule.test/_internal/layerfs", storeKey: (kind === "A" ? "a" : "b").repeat(32), r2Endpoint: "https://r2.test", r2Bucket: "b", r2Prefix: "p",
+            storeToken: "tok", r2AccessKey: "ak", r2SecretKey: "sk", project: "workspace", branch: "work", expiresAt: Date.now() + 3_600_000,
+          }),
           runtimeReady: () => kind === "A" ? readyA : readyB,
           resetRuntime: async () => {
             if (kind === "A") {
@@ -2156,32 +2154,18 @@ describe("sandbox idle shutdown, credential refresh, custody recovery, and file_
           },
           runtime: {
             ...sandboxRuntimeFixture().client,
-            ...(mode === "layerfs" ? {
-              layerfsMount: async () => {
-                if (kind === "A") { readyA = true; workingA = new Map(committedA); }
-                else { readyB = true; workingB.clear(); for (const [k, v] of committedB) workingB.set(k, v); }
-                return { mounted: true as const, path: "/workspace" };
-              },
-              layerfsCommit: async () => {
-                if (kind === "A" && failPersistA) throw new Error("commit_boom");
-                if (kind === "A") committedA = new Map(workingA);
-                else { committedB.clear(); for (const [k, v] of workingB) committedB.set(k, v); }
-                return { committed: true, commit: "c-ok" };
-              },
-              layerfsUnmount: async () => ({ unmounted: true }),
-            } : {
-              scratchFingerprint: async () => ({ empty: false, signature: `sig-${kind}-${(kind === "A" ? workingA : workingB).size}-${[...(kind === "A" ? workingA : workingB).values()].join(",")}`, totalBytes: 64, fileCount: 1 }),
-              backupScratch: async () => {
-                if (kind === "A" && failPersistA) throw new Error("backup_boom");
-                if (kind === "A") committedA = new Map(workingA);
-                else { committedB.clear(); for (const [k, v] of workingB) committedB.set(k, v); }
-                return { id: `bak-${kind}`, dir: "/scratch", size: 64 } as never;
-              },
-              restoreScratch: async () => {
-                if (kind === "A") { readyA = true; workingA = new Map(committedA); }
-                else { readyB = true; workingB.clear(); for (const [k, v] of committedB) workingB.set(k, v); }
-              },
-            }),
+            layerfsMount: async () => {
+              if (kind === "A") { readyA = true; workingA = new Map(committedA); }
+              else { readyB = true; workingB.clear(); for (const [k, v] of committedB) workingB.set(k, v); }
+              return { mounted: true as const, path: "/workspace" };
+            },
+            layerfsCommit: async () => {
+              if (kind === "A" && failPersistA) throw new Error("commit_boom");
+              if (kind === "A") committedA = new Map(workingA);
+              else { committedB.clear(); for (const [k, v] of workingB) committedB.set(k, v); }
+              return { committed: true, commit: "c-ok" };
+            },
+            layerfsUnmount: async () => ({ unmounted: true }),
             writeFile: async (p: string, data: string | Uint8Array) => {
               const text = typeof data === "string" ? data : new TextDecoder().decode(data);
               if (kind === "A") { readyA = true; workingA.set(p, text); } else { readyB = true; workingB.set(p, text); }
@@ -2198,7 +2182,7 @@ describe("sandbox idle shutdown, credential refresh, custody recovery, and file_
                 readyA = true;
                 workingA.set(`${root}/confirmed.txt`, "dirty-uncommitted");
                 if (nextTimeoutA) return { stdout: "", stderr: "", code: null, timedOut: true, truncated: false };
-                return { stdout: "ok", stderr: "", code: 0, timedOut: false, truncated: false, ...(mode === "scratch" ? { scratch: { empty: false, signature: "dirty", totalBytes: 32, fileCount: 1 } } : {}) };
+                return { stdout: "ok", stderr: "", code: 0, timedOut: false, truncated: false };
               }
               readyB = true;
               return { stdout: "b-ok", stderr: "", code: 0, timedOut: false, truncated: false };
@@ -2241,7 +2225,7 @@ describe("sandbox idle shutdown, credential refresh, custody recovery, and file_
     }
   }
 
-  it("quantifies queue/setup/execute/commit timings, serializes shared container reads while keeping r2:// and isolated sandboxes parallel, and isolates timeout/rollback across scratch and layerfs", async () => {
+  it("quantifies queue/setup/execute/commit timings, serializes shared container reads while keeping r2:// and isolated sandboxes parallel, and isolates timeout/rollback on layerfs", async () => {
     await checkWorkspaceQueueTiming();
     await checkWorkspaceRollbackIsolation();
   });
@@ -2251,7 +2235,10 @@ describe("sandbox idle shutdown, credential refresh, custody recovery, and file_
     const host = sandboxRuntimeFixture();
     await runInDurableObject(sbx, inst => {
       Object.assign((inst as unknown as { workspace: { deps: Record<string, unknown> } }).workspace.deps, {
-        runtime: host.client, resetRuntime: host.reset, runtimeReady: host.ready,
+        runtime: host.client,
+        resetRuntime: host.reset,
+        runtimeReady: host.ready,
+        layerfsConfig: async () => ({ storeKey: "0".repeat(32), endpoint: "https://test", token: "tok", project: "workspace", branch: "work", expiresAt: Date.now() + 3_600_000 }),
       });
     });
     const childRes = await env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner").create("owner", "copy-src", {});
@@ -2285,11 +2272,11 @@ describe("sandbox idle shutdown, credential refresh, custody recovery, and file_
         args: {
           code: [
             `const c1 = await tools.file_copy({ from: ${JSON.stringify(tmpRef)}, to: "r2://home/promoted.txt" });`,
-            'const c2 = await tools.file_copy({ from: "r2://home/promoted.txt", to: "/scratch/copied.txt" });',
-            'const c3 = await tools.file_copy({ from: "/scratch/copied.txt", to: "r2://home/roundtrip.txt" });',
+            'const c2 = await tools.file_copy({ from: "r2://home/promoted.txt", to: "/workspace/copied.txt" });',
+            'const c3 = await tools.file_copy({ from: "/workspace/copied.txt", to: "r2://home/roundtrip.txt" });',
             `const c4 = await tools.file_copy({ fromSandboxId: ${JSON.stringify(childRes.id)}, from: "r2://home/from-child.bin", to: "r2://home/from-child.bin" });`,
             'let toTmpErr = "";',
-            `try { await tools.file_copy({ from: "/scratch/copied.txt", to: ${JSON.stringify(tmpRef)} }); } catch (err) { toTmpErr = String(err); }`,
+            `try { await tools.file_copy({ from: "/workspace/copied.txt", to: ${JSON.stringify(tmpRef)} }); } catch (err) { toTmpErr = String(err); }`,
             'text(JSON.stringify({ c1, c2, c3, c4, toTmpErr }));',
           ].join("\n"),
         },

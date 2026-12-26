@@ -27,7 +27,7 @@ Joule 是运行在 Cloudflare Workers 与 Durable Objects 上的单主人 Person
 ## 硬红线与架构不变量
 
 - **DO 与运行安全**：不修改 `workers/wrangler.jsonc` 已上线的 DO 迁移历史；主/子 agent 的 `alarm()` 首行必须同步派发已准备好的模型请求；后台异步 RPC 须挂 `ctx.waitUntil()`；凭据与 PII 脱敏须先检测再截断。
-- **线上资产与设备边界**：`workers/sandbox/Dockerfile` 与 `workers/sandbox/Dockerfile.layerfs` 属于线上编码沙箱镜像必须保留。退役设备接入时保留持久 VM 的工作区和项目盘；WSB 是独立的临时环境，其 session 关闭后销毁。
+- **线上资产与设备边界**：`workers/sandbox/Dockerfile.layerfs` 属于线上编码沙箱镜像必须保留。退役设备接入时保留持久 VM 的工作区和项目盘；WSB 是独立的临时环境，其 session 关闭后销毁。
 - **代码禁止写注释**：源码与测试文件一律禁止新增注释（包括行内注释、块注释与 JSDoc），通过清晰命名、类型定义与结构自解释；仅允许脚本首行 shebang 或编译器/检查器必需指令（如 `@ts-expect-error`、`// ci-timeout-exempt:`），不强制顺手清理未改动代码的历史注释。
 - **测试分池与清理**：纯逻辑单测须登记到 `workers/test/projects.mjs` 的 `NODE_TESTS`；`workers` 池测试文件数上限为 `36`，禁止新建过程命名测试文件（如 `*-fix`、`*-review`、`*-pr<数字>`），同域测试追加到现有文件。自定义 `afterEach` 须依次关闭连接、调用 `reset()`、按需 `abortAllDurableObjects()`、最后 `vi.restoreAllMocks()`（原理见 [CONTRIBUTING.md](CONTRIBUTING.md#do-后台任务与跨用例竞态规避)）。容量与超时边界用批量预置或可注入小超时，测试针对真实行为并保持精简。
 
@@ -59,7 +59,7 @@ Joule 是运行在 Cloudflare Workers 与 Durable Objects 上的单主人 Person
 
 不因 PR 体积小而跳过系统级核查；评审必须跳出局部 diff，核验上下游完整链路：
 
-- **端到端闭环**：涉及读取、导入、持久化或工具输出时，一路追到最终消费者（Agent 工具、`/scratch` / `r2://` 沙箱、管理台 UI 或出站投递），确认写入的数据下游真正可读可用，没有「写入即死胡同」。
+- **端到端闭环**：涉及读取、导入、持久化或工具输出时，一路追到最终消费者（Agent 工具、`/workspace` / `r2://` 沙箱、管理台 UI 或出站投递），确认写入的数据下游真正可读可用，没有「写入即死胡同」。
 - **外部协议与真实契约**：修改或替换外部接口（OneBot / NapCat、模型供应商、Cloudflare API、MCP）时，不以 mock 测试等同真实服务端行为；核对真实请求参数、返回边界（空串、缺省字段、错误码）与事件形态。
 - **删除能力回归面**：移除旧分支或回退路径时，逐一核对旧路径覆盖的全部入口与历史数据（私聊、群聊、通知事件、过期缓存、已有持久化数据），确认新路径完整承接或明确取舍。
 - **运行时硬边界与并发**：涉及大对象编解码、并发 `Promise.all` 或经过全局单例 DO（`BridgeDO`、`RequestsDO`、`RegistryDO`）的路径，核算峰值内存（DO 128 MiB 上限）、WS 帧上限（32 MiB）、RPC 超时与 CPU 预算，防止单点 OOM 或打断共享连接。

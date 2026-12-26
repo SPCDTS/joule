@@ -904,9 +904,9 @@
         <!-- Card 1: Full-width Three-Directory Sandbox & ObjectFiles Lifecycle -->
         <article class="ctx-card ctx-card-span">
           <div class="ctx-card-head">
-            <span class="ctx-kicker">01 / WORKSPACE · 轻量沙箱（/scratch · /out · /tmp）、可选 LayerFS（/workspace）与 r2:// 持久对象</span>
+            <span class="ctx-kicker">01 / WORKSPACE · LayerFS 持久化沙箱（/workspace · /out · /tmp）与 r2:// 持久对象</span>
             <div class="ctx-badges">
-              <span class="ctx-badge is-amber"><i class="ctx-swatch"></i>/scratch 归档 / GC</span>
+              <span class="ctx-badge is-amber"><i class="ctx-swatch"></i>LayerFS 提交 / GC</span>
               <span class="ctx-badge is-in"><i class="ctx-swatch"></i>/out 导出</span>
               <span class="ctx-badge is-accent"><i class="ctx-swatch"></i>epoch 提交 / r2://</span>
               <span class="ctx-badge is-joule"><i class="ctx-swatch"></i>异常回滚</span>
@@ -914,7 +914,7 @@
           </div>
 
           <div class="ctx-svg-scroll">
-            <svg id="per-workspace-svg" class="ctx-svg" viewBox="0 0 1120 246" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="轻量沙箱冷启还原 /scratch 48h 归档、/out 自动导出、r2:// 长期对象直达、异常销毁回滚与自动清理流程图">
+            <svg id="per-workspace-svg" class="ctx-svg" viewBox="0 0 1120 246" fill="none" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="LayerFS 持久化工作区挂载 /workspace、/out 自动导出、r2:// 长期对象直达、异常销毁回滚与自动清理流程图">
               <defs>
                 <marker id="per-arr-accent" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto">
                   <path d="M 0 1.2 L 9 5 L 0 8.8 z" class="loop-arr-wake"/>
@@ -934,16 +934,16 @@
               </defs>
 
               <!-- Step Labels -->
-              <text x="16" y="16" class="ctx-t-axis">① 冷启还原（/scratch）</text>
+              <text x="16" y="16" class="ctx-t-axis">① 冷启挂载（LayerFS）</text>
               <text x="354" y="16" class="ctx-t-axis">② 三目录分流与校验</text>
               <text x="642" y="16" class="ctx-t-axis">③ epoch 幂等提交</text>
-              <text x="804" y="16" class="ctx-t-axis">④ R2 归档、导出与长期对象</text>
+              <text x="804" y="16" class="ctx-t-axis">④ R2 持久化、导出与长期对象</text>
 
-              <!-- Step 1: Restore /scratch Archive into Ephemeral Container -->
+              <!-- Step 1: Mount LayerFS Store into Basic Container -->
               <rect x="16" y="26" width="122" height="74" rx="8" class="ctx-seg-dyn"/>
-              <text x="77" y="48" text-anchor="middle" class="ctx-t-mono ctx-fill-amber">.tar.zst 归档</text>
-              <text x="77" y="67" text-anchor="middle" class="ctx-t-sub">48h /scratch 备份</text>
-              <text x="77" y="85" text-anchor="middle" class="ctx-t-axis">≤32MiB · 5000 文件</text>
+              <text x="77" y="48" text-anchor="middle" class="ctx-t-mono ctx-fill-amber">LayerFS Store</text>
+              <text x="77" y="67" text-anchor="middle" class="ctx-t-sub">持久 /workspace</text>
+              <text x="77" y="85" text-anchor="middle" class="ctx-t-axis">默认配额 1GiB</text>
 
               <path d="M 138 63 H 176" class="ctx-pipe-muted" marker-end="url(#per-arr-amber)"/>
               <circle class="loop-dot" r="2.8" fill="var(--amber)">
@@ -952,8 +952,8 @@
 
               <rect x="178" y="26" width="140" height="74" rx="10" class="per-ephemeral"/>
               <use href="#ico-container" x="190" y="38" width="15" height="15" style="color:var(--ink)"/>
-              <text x="211" y="50" class="ctx-t-title">Lite 容器</text>
-              <text x="248" y="70" text-anchor="middle" class="ctx-t-sub">/scratch · /out · /tmp</text>
+              <text x="211" y="50" class="ctx-t-title">Basic 容器</text>
+              <text x="248" y="70" text-anchor="middle" class="ctx-t-sub">/workspace · /out · /tmp</text>
               <text x="248" y="88" text-anchor="middle" class="ctx-t-axis">空闲 3m 销毁 · 丢 /tmp</text>
 
               <!-- Step 2: Three-Directory Routing & Direct R2 Objects -->
@@ -964,8 +964,8 @@
 
               <rect x="354" y="26" width="252" height="74" rx="8" class="per-panel"/>
               <rect x="362" y="32" width="236" height="18" rx="4" class="ctx-seg-dyn"/>
-              <text x="370" y="45" class="ctx-t-mono">/scratch 工作台</text>
-              <text x="590" y="45" text-anchor="end" class="ctx-t-axis">≤32MiB · 48h 归档</text>
+              <text x="370" y="45" class="ctx-t-mono">/workspace 工作区</text>
+              <text x="590" y="45" text-anchor="end" class="ctx-t-axis">1GiB · 永久留存</text>
 
               <rect x="362" y="54" width="236" height="18" rx="4" class="ctx-seg-win"/>
               <text x="370" y="67" class="ctx-t-mono">/out 交付</text>
@@ -975,7 +975,7 @@
               <text x="370" y="89" class="ctx-t-mono">r2:// 长期对象</text>
               <text x="590" y="89" text-anchor="end" class="ctx-t-mono ctx-fill-accent">read/write/edit 直达</text>
 
-              <text x="480" y="116" text-anchor="middle" class="ctx-t-axis">指纹无变化仅续期 · 遵循 .gitignore 跳缓存 · /tmp 随容器销毁</text>
+              <text x="480" y="116" text-anchor="middle" class="ctx-t-axis">无变更跳过提交 · 缓存随工作区保留 · /tmp 随容器销毁</text>
 
               <!-- Step 3: Epoch Fence Commit -->
               <path d="M 606 63 H 638" class="per-beam-accent" marker-end="url(#per-arr-accent)"/>
@@ -988,7 +988,7 @@
               <text x="706" y="67" text-anchor="middle" class="ctx-t-sub">先校验再提交</text>
               <text x="706" y="86" text-anchor="middle" class="ctx-t-mono ctx-fill-accent">opId 幂等去重</text>
 
-              <!-- Step 4: R2 Scratch Archive, Out Export & ObjectFiles -->
+              <!-- Step 4: LayerFS Commit, Out Export & ObjectFiles -->
               <path d="M 770 63 H 786" class="per-beam-accent"/>
               <path d="M 786 63 V 46 H 800" class="ctx-beam-amber" marker-end="url(#per-arr-amber)"/>
               <circle class="loop-dot" r="2.8" fill="var(--amber)">
@@ -1000,8 +1000,8 @@
               </circle>
 
               <rect x="804" y="26" width="144" height="40" rx="6" class="ctx-seg-dyn"/>
-              <text x="876" y="43" text-anchor="middle" class="ctx-t-mono ctx-fill-amber">/scratch 归档</text>
-              <text x="876" y="57" text-anchor="middle" class="ctx-t-axis">单份 .tar.zst · 48h</text>
+              <text x="876" y="43" text-anchor="middle" class="ctx-t-mono ctx-fill-amber">LayerFS 提交</text>
+              <text x="876" y="57" text-anchor="middle" class="ctx-t-axis">FUSE 分支 · 配额账本</text>
 
               <rect x="958" y="26" width="146" height="40" rx="6" class="ctx-seg-prefix"/>
               <text x="1031" y="43" text-anchor="middle" class="ctx-t-mono ctx-fill-accent">r2:// 永久对象</text>
@@ -1031,9 +1031,9 @@
 
               <!-- Bottom Right: Expiry Cleanup & On-Demand GC -->
               <rect x="564" y="158" width="540" height="68" rx="10" class="ctx-seg-dyn"/>
-              <text x="580" y="184" class="ctx-t-title ctx-fill-amber">自动到期清理、按需 GC 与可选 LayerFS</text>
+              <text x="580" y="184" class="ctx-t-title ctx-fill-amber">自动到期清理与按需 GC</text>
               <text x="1088" y="184" text-anchor="end" class="ctx-t-mono">无状态分页扫描</text>
-              <text x="580" y="206" class="ctx-t-sub">/scratch 48h 清理 · .tmp 超 7d 回收 · layerfs /workspace 永久留存</text>
+              <text x="580" y="206" class="ctx-t-sub">.tmp 超 7d 回收 · LayerFS /workspace 永久留存 · 配额定期对账</text>
             </svg>
           </div>
         </article>
@@ -1062,7 +1062,7 @@
             <text x="16" y="18" class="ctx-t-axis">① 技能代码 · 存 RegistryDO</text>
 
             <rect x="16" y="30" width="112" height="58" rx="8" class="per-node"/>
-            <text x="72" y="54" text-anchor="middle" class="ctx-t-title">/scratch 草稿</text>
+            <text x="72" y="54" text-anchor="middle" class="ctx-t-title">/workspace 草稿</text>
             <text x="72" y="73" text-anchor="middle" class="ctx-t-sub">编写与自检</text>
 
             <path d="M 128 59 H 180" class="per-beam-accent" marker-end="url(#sk-arr-accent)"/>

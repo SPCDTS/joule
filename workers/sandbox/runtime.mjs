@@ -291,7 +291,7 @@ function classifySetupError(err) {
   if (code) return { errorClass: "fs_io" };
   return { errorClass: "unknown" };
 }
-const SCRATCH_MAX_BYTES = 32 * 1024 * 1024, SCRATCH_MAX_FILES = 5000, MAX_TIMEOUT_MS = 120000;
+const MAX_TIMEOUT_MS = 120000;
 const SKILL_OUT_MAX_FILES = 5, SKILL_OUT_MAX_BYTES = 8 * 1024 * 1024, SANDBOX_OUT_MAX_FILES = 10, SANDBOX_OUT_MAX_TOTAL_BYTES = 20 * 1024 * 1024;
 const SKILL_PKG_MAX_FILES = 128, SKILL_PKG_MAX_MARKDOWN_BYTES = 256 * 1024, SKILL_PKG_MAX_FILE_BYTES = 256 * 1024, SKILL_PKG_MAX_FILES_BYTES = 512 * 1024;
 const fail = (code, issues) => { const err = new Error(code); if (issues !== undefined) err.issues = issues; throw err; };
@@ -830,15 +830,15 @@ const isCommitRef = ref => typeof ref === "string" && /^[0-9a-f]{8,66}$/.test(re
 const isCommitOrBranchRef = ref => isHistoryNameValid(ref) || isCommitRef(ref);
 
 export function createSandboxRuntime({
-  scratchRoot = "/scratch", exportOutRoot = "/out", stateRoot = "/opt/skill-state", skillOutRoot = "/opt/skill-out",
-  scratchMaxBytes = SCRATCH_MAX_BYTES, scratchMaxFiles = SCRATCH_MAX_FILES, shell = "/bin/bash", user, env = {},
+  workspaceRoot = "/workspace", exportOutRoot = "/out", stateRoot = "/opt/skill-state", skillOutRoot = "/opt/skill-out",
+  shell = "/bin/bash", user, env = {},
   skillCodeRoot = "/opt/skill", skillDepsRoot = "/opt/skill-deps", cacheRoot = "/tmp/skill-cache", layerfsRoot = "/var/lib/layerfs",
-  layerfs = isLayerfsRootPath(scratchRoot), readOomKillCount = defaultReadOomKillCount,
+  layerfs = isLayerfsRootPath(workspaceRoot), readOomKillCount = defaultReadOomKillCount,
   layerfsBin = "/usr/local/bin/layerfs", layerfsDaemonBin = "/usr/local/bin/layerfs-daemon",
   layerfsBundled = existsSync("/usr/local/bundle/linux-x86_64/layerfs-daemon"),
   layerfsTimingProbe = existsSync("/usr/local/bin/layerfs.commit"),
   probePath = PROBE_PATH,
-  workspaceMountRoot = isLayerfsRootPath(scratchRoot) ? scratchRoot : "/workspace",
+  workspaceMountRoot = isLayerfsRootPath(workspaceRoot) ? workspaceRoot : "/workspace",
   layerfsMountName = isMountNameValid(env.LAYERFS_MOUNT_NAME) ? env.LAYERFS_MOUNT_NAME : "ws",
   layerfsReadOnly = env.LAYERFS_READ_ONLY === "1",
   fuseDevicePath = "/dev/fuse", isWorkspaceMounted: isMountedOverride,
@@ -856,10 +856,10 @@ export function createSandboxRuntime({
   const sampleResources = (mountName = defaultMountName) => collectResourceSnapshot({ includeDaemon: isLayerfs, cgroupDir, procDir, daemonRoot, layerfsRoot, mountName });
   const launch = layerfsLaunch(isLayerfs && layerfsBundled, layerfsDaemonBin);
   const baseEnv = stripLayerfsEnv({ PATH: "/usr/local/bin:/usr/bin:/bin", LANG: "C.UTF-8", TERM: "dumb", USER: "sandbox", ...env });
-  const commandEnv = { ...baseEnv, HOME: "/home/sandbox", UV_CACHE_DIR: isLayerfs && !defaultReadOnly ? path.join(scratchRoot, ".uv-cache") : "/tmp/uv-cache" };
+  const commandEnv = { ...baseEnv, HOME: "/home/sandbox", UV_CACHE_DIR: isLayerfs && !defaultReadOnly ? path.join(workspaceRoot, ".uv-cache") : "/tmp/uv-cache" };
   const isRoot = typeof process.getuid === "function" && process.getuid() === 0;
   const own = async file => { if (user && isRoot) await fs.chown(file, user.uid, user.gid); };
-  const stateWorkspace = workspaceControl({ root: stateRoot, own }), sandboxRoots = [scratchRoot, exportOutRoot];
+  const stateWorkspace = workspaceControl({ root: stateRoot, own }), sandboxRoots = [workspaceRoot, exportOutRoot];
   const resetOwnedDir = async dir => { await fs.rm(dir, { recursive: true, force: true }); await fs.mkdir(dir, { recursive: true }); await own(dir); return { cleared: true }; };
   const ensureExecRegistry = async () => {
     await fs.mkdir(execRegistryDir, { recursive: true });
@@ -918,7 +918,7 @@ export function createSandboxRuntime({
     for (const dir of sandboxRoots) {
       const st = await fs.stat(dir).catch(() => null);
       if (st?.isDirectory()) {
-        if (isRoot && !(isLayerfs && dir === scratchRoot)) await own(dir);
+        if (isRoot && !(isLayerfs && dir === workspaceRoot)) await own(dir);
         continue;
       }
       await fs.mkdir(dir, { recursive: true });
@@ -1028,37 +1028,13 @@ export function createSandboxRuntime({
   const scanSkillOut = () => scanOutDir(skillOutRoot, SKILL_OUT_MAX_FILES, SKILL_OUT_MAX_BYTES, SKILL_OUT_MAX_BYTES);
   const scanOut = () => scanOutDir(exportOutRoot, SANDBOX_OUT_MAX_FILES, FILE_LIMIT, SANDBOX_OUT_MAX_TOTAL_BYTES);
 
-  async function scratchFingerprint() {
-    if (!await fs.stat(scratchRoot).then(s => s.isDirectory(), () => false)) await fs.mkdir(scratchRoot, { recursive: true }); await own(scratchRoot);
-    const entries = [];
-    let totalBytes = 0, fileCount = 0, overLimit = false;
-    async function walk(dir, prefix = "") {
-      if (overLimit) return;
-      for (const item of (await fs.readdir(dir, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name))) {
-        if (overLimit) return;
-        const rel = prefix + item.name, full = path.join(dir, item.name);
-        if (CACHE_DIR_NAMES.has(item.name)) continue;
-        const st = await fs.lstat(full, { bigint: true });
-        if (st.isSymbolicLink()) { if (++fileCount > scratchMaxFiles || entries.length >= scratchMaxFiles) { overLimit = true; return; } entries.push(`L:${rel}:${await fs.readlink(full).catch(() => "")}`); }
-        else if (st.isDirectory()) { if (await isBareGitDir(full)) continue; if (entries.length >= scratchMaxFiles) { overLimit = true; return; } entries.push(`D:${rel}`); await walk(full, rel + "/"); }
-        else if (st.isFile()) {
-          const size = Number(st.size); fileCount++; totalBytes += size;
-          if (totalBytes > scratchMaxBytes || fileCount > scratchMaxFiles || entries.length >= scratchMaxFiles) { overLimit = true; return; }
-          entries.push(`F:${rel}:${st.size}:${st.mtimeNs}:${st.mode & 0o777n}`);
-        }
-      }
-    }
-    await walk(scratchRoot);
-    return { empty: entries.length === 0 && !overLimit, signature: createHash("sha256").update(entries.join("\n")).digest("hex"), totalBytes, fileCount, overLimit };
-  }
-
   async function exec({ command, cwd, timeoutMs = 60000, operationId, timing = false, commitMessage, _startupMs } = {}) {
     const helperStart = performance.now();
     if (typeof command !== "string" || !command.trim() || !Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > MAX_TIMEOUT_MS) fail("invalid_request");
     if (operationId !== undefined && (typeof operationId !== "string" || !operationId || operationId.length > 240)) fail("invalid_request");
     if (commitMessage !== undefined && (typeof commitMessage !== "string" || !commitMessage.trim())) fail("invalid_request");
     await ensureSandboxDirs();
-    const dir = await resolveInsideAny(sandboxRoots, cwd ?? scratchRoot, scratchRoot);
+    const dir = await resolveInsideAny(sandboxRoots, cwd ?? workspaceRoot, workspaceRoot);
     if (!(await fs.stat(dir)).isDirectory()) fail("not_a_directory");
     const cmdStart = performance.now();
     const res = await runProcess({ command, cwd: dir, processEnv: commandEnv, timeoutMs, shellMode: true, trackOom: true, operationId });
@@ -1075,14 +1051,12 @@ export function createSandboxRuntime({
     }
     let outFiles, outError;
     try { const s = await scanOut(); if (s.length) outFiles = s; } catch (e) { outError = e?.message || "output_limit"; }
-    const scratch = isLayerfs ? undefined : await scratchFingerprint();
     const execHelperMs = roundMs(performance.now() - helperStart);
     const willCommitInline = Boolean(isLayerfs && !defaultReadOnly && commitMessage !== undefined);
     const baseResult = {
       ...res,
       ...(outFiles ? { outFiles } : {}),
       ...(outError ? { outError } : {}),
-      ...(scratch ? { scratch } : {}),
       ...buildTiming(execHelperMs, !willCommitInline),
     };
     if (!willCommitInline) return baseResult;
@@ -1198,8 +1172,8 @@ export function createSandboxRuntime({
 
   async function readSkillDir({ path: dirPath }) {
     if (typeof dirPath !== "string" || !dirPath.trim()) fail("invalid_request");
-    if (!await fs.stat(scratchRoot).then(s => s.isDirectory(), () => false)) await fs.mkdir(scratchRoot, { recursive: true });
-    const dir = await resolveInside(scratchRoot, dirPath), dirStat = await fs.lstat(dir).catch(() => null);
+    if (!await fs.stat(workspaceRoot).then(s => s.isDirectory(), () => false)) await fs.mkdir(workspaceRoot, { recursive: true });
+    const dir = await resolveInside(workspaceRoot, dirPath), dirStat = await fs.lstat(dir).catch(() => null);
     if (!dirStat) fail("not_found");
     if (!dirStat.isDirectory()) fail("not_a_directory");
     const rawEntries = [];
@@ -2588,8 +2562,8 @@ export function createSandboxRuntime({
   }
 
   return {
-    resolve: async (raw, scope = "sandbox") => scope === "skill-state" ? resolveInside(stateRoot, raw) : scope === "skill-out" ? resolveInside(skillOutRoot, raw) : (await ensureSandboxDirs(), resolveInsideAny(sandboxRoots, raw, scratchRoot)),
-    exec, abortExec, scratchFingerprint, clearOut: () => resetOwnedDir(exportOutRoot), readSkillDir, materializeSkill, execSkillBash,
+    resolve: async (raw, scope = "sandbox") => scope === "skill-state" ? resolveInside(stateRoot, raw) : scope === "skill-out" ? resolveInside(skillOutRoot, raw) : (await ensureSandboxDirs(), resolveInsideAny(sandboxRoots, raw, workspaceRoot)),
+    exec, abortExec, clearOut: () => resetOwnedDir(exportOutRoot), readSkillDir, materializeSkill, execSkillBash,
     layerfsMount, layerfsRefreshStoreCredentials, layerfsCommit, layerfsUnmount,
     layerfsBranchStatus, layerfsBranchInspect, layerfsCommitInBranch, layerfsBranchFork, layerfsBranchDiff, layerfsBranchMerge, layerfsBranchPublish, layerfsBranchRemove, layerfsRepairMountHolders, layerfsRemount, layerfsSnapshotRead,
     skillStateSnapshot: async () => { await fs.mkdir(stateRoot, { recursive: true }); await own(stateRoot); return stateWorkspace.scan(); },
@@ -2604,8 +2578,8 @@ export function createSandboxRuntime({
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const envRoot = process.env.SANDBOX_WORKSPACE_ROOT;
-  const scratchRoot = isLayerfsRootPath(envRoot) ? envRoot : "/scratch";
-  const runtime = createSandboxRuntime({ scratchRoot, exportOutRoot: "/out", stateRoot: "/opt/skill-state", skillOutRoot: "/opt/skill-out", user: { uid: 1000, gid: 1000 }, env: process.env });
+  const workspaceRoot = isLayerfsRootPath(envRoot) ? envRoot : "/workspace";
+  const runtime = createSandboxRuntime({ workspaceRoot, exportOutRoot: "/out", stateRoot: "/opt/skill-state", skillOutRoot: "/opt/skill-out", user: { uid: 1000, gid: 1000 }, env: process.env });
   try {
     const chunks = []; for await (const chunk of process.stdin) chunks.push(chunk);
     const input = JSON.parse(Buffer.concat(chunks).toString("utf8")), action = process.argv[2];
@@ -2617,7 +2591,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       return input?.timing === true ? { path: resolved, timing: { helperMs: roundMs(performance.now() - start), startupMs } } : resolved;
     };
     const handlers = {
-      resolve: resolveAction, exec: () => runtime.exec(timedInput), abortExec: () => runtime.abortExec(input), scratchFingerprint: () => runtime.scratchFingerprint(),
+      resolve: resolveAction, exec: () => runtime.exec(timedInput), abortExec: () => runtime.abortExec(input),
       clearOut: () => runtime.clearOut(), readSkillDir: () => runtime.readSkillDir(input), materializeSkill: () => runtime.materializeSkill(input),
       execSkillBash: () => runtime.execSkillBash(input), skillStateSnapshot: () => runtime.skillStateSnapshot(),
       skillStateRestore: () => runtime.skillStateRestore(input), clearSkillOut: () => runtime.clearSkillOut(),

@@ -21,7 +21,7 @@ test.beforeAll(async () => {
     rule: { kind: 'lunar', freq: 'yearly', month: 8, day: 15, hour: 9, minute: 0, leap: 'skip' },
   });
   seededScheduleId = schedule.id;
-  extraSandboxId = (await admin<{ id: string }>('/admin/threads/owner/workspace/resources', 'POST', { label: '代码审计', storage: 'scratch' })).id;
+  extraSandboxId = (await admin<{ id: string }>('/admin/threads/owner/workspace/resources', 'POST', { label: '代码审计' })).id;
   const putNote = await request('/admin/threads/owner/workspace/file?key=' + encodeURIComponent(DEMO_NOTE_KEY), {
     method: 'PUT', headers: { ...authorization(), 'Content-Type': 'text/plain; charset=utf-8' }, body: '# 示例笔记\n持久文件正文',
   });
@@ -244,14 +244,12 @@ test('权限与配额落库、沙箱文件编辑/重命名失败保护、LayerFS
     await browser.locator('#ops-pw-tog').click();
     await browser.locator('#ops-inline-commit-tog').click();
     await browser.locator('#ops-ka-idle').fill('12');
-    await setField(browser, '#ops-scratch-inst', 'basic', 'change');
     assert.equal((await submitWait(browser, '#ops-set-form', 'PUT', '**/admin/ops-settings')).status, 200);
-    const updatedOps = await admin<{ value: { sandbox?: { keepalive?: { enabled?: boolean; idleMs?: number }; prewarm?: { enabled?: boolean }; inlineCommit?: boolean; scratchInstance?: string } } }>('/admin/ops-settings');
+    const updatedOps = await admin<{ value: { sandbox?: { keepalive?: { enabled?: boolean; idleMs?: number }; prewarm?: { enabled?: boolean }; inlineCommit?: boolean } } }>('/admin/ops-settings');
     assert.equal(updatedOps.value.sandbox?.keepalive?.enabled, !kaWasOn);
     assert.equal(updatedOps.value.sandbox?.keepalive?.idleMs, 12 * 60_000);
     assert.equal(updatedOps.value.sandbox?.prewarm?.enabled, !pwWasOn);
     assert.equal(updatedOps.value.sandbox?.inlineCommit, !icWasOn);
-    assert.equal(updatedOps.value.sandbox?.scratchInstance, 'basic');
   } finally {
     const latestPolicy = await admin<{ revision: string; value: { background: string[] } }>('/admin/tool-policy');
     if (latestPolicy.value.background.includes('subagent') !== hadBgSubagent) {
@@ -262,8 +260,6 @@ test('权限与配额落库、沙箱文件编辑/重命名失败保护、LayerFS
   }
 
   let borrowed = false, storeEpoch = 0, gcCalled = false, resetCalls = 0, deleteFileCalled = false;
-  let extraStorage: 'scratch' | 'layerfs' = 'scratch';
-  const storagePuts: Array<{ sandboxId: string | null; storage: unknown }> = [];
   try {
     await browser.route('**/admin/threads/owner/workspace/file*', async route => {
       const url = new URL(route.request.url);
@@ -271,20 +267,13 @@ test('权限与配额落库、沙箱文件编辑/重命名失败保护、LayerFS
       if (route.request.method === 'DELETE') deleteFileCalled = true;
       await route.continue();
     });
-    await browser.route('**/admin/threads/owner/workspace/storage*', async route => {
-      const url = new URL(route.request.url), parsed: unknown = JSON.parse(route.request.postData ?? '{}');
-      const next = isRecord(parsed) && parsed.storage === 'layerfs' ? 'layerfs' : 'scratch';
-      storagePuts.push({ sandboxId: url.searchParams.get('sandboxId'), storage: isRecord(parsed) ? parsed.storage : undefined });
-      if (url.searchParams.get('sandboxId') === extraSandboxId) extraStorage = next;
-      await route.fulfill({ status: 200, json: { storage: next } });
-    });
     await browser.route('**/admin/threads/owner/workspace/gc*', async route => { gcCalled = true; await route.fulfill({ status: 200, json: { deleted: 1, freedBytes: 128 } }); });
     await browser.route('**/admin/threads/owner/workspace/reset-layerfs*', async route => {
       resetCalls += 1; storeEpoch += 1;
       await route.fulfill({ status: 200, json: { reset: true, previousStoreKey: 'a'.repeat(32), storeKey: 'b'.repeat(32), storeEpoch, deletedObjects: 3 } });
     });
     await browser.route('**/admin/threads/owner/workspace?*', async route => {
-      if (new URL(route.request.url).searchParams.get('sandboxId') === extraSandboxId) return route.fulfill({ status: 200, json: buildLayerfsDiagFixture(borrowed, storeEpoch, extraStorage) });
+      if (new URL(route.request.url).searchParams.get('sandboxId') === extraSandboxId) return route.fulfill({ status: 200, json: buildLayerfsDiagFixture(borrowed, storeEpoch) });
       await route.continue();
     });
 
@@ -313,14 +302,7 @@ test('权限与配额落库、沙箱文件编辑/重命名失败保护、LayerFS
       browser.locator(`[data-ws="${extraSandboxId}"]`).click(),
     ]);
     await expect(browser).toHaveClass(browser.locator(`[data-ws="${extraSandboxId}"]`), /is-on/);
-    await expect(browser).toHaveClass(browser.locator('[data-sb-mode="scratch"]'), /is-on/);
-    await Promise.all([
-      browser.waitForResponse({ method: 'PUT', url: '**/admin/threads/owner/workspace/storage*' }),
-      browser.waitForResponse({ method: 'GET', url: '**/admin/threads/owner/workspace?*' }),
-      browser.locator('[data-sb-mode="layerfs"]').click(),
-    ]);
-    assert.deepEqual(storagePuts.at(-1), { sandboxId: extraSandboxId, storage: 'layerfs' });
-    await expect(browser).toHaveClass(browser.locator('[data-sb-mode="layerfs"]'), /is-on/);
+    await expect(browser.locator('[data-sb-mode]')).toHaveCount(0);
 
     for (const pillText of ['保温中', '冷启 25%', 'P50 380ms', '+45s']) await expect(browser.locator('.sb-lifecycle-pill')).toContainText(pillText);
     const diag = browser.locator('.sb-layerfs-diag');

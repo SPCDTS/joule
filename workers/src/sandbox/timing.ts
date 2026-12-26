@@ -1,4 +1,3 @@
-import type { WorkspaceStorageKind } from "./client";
 import type { MountLockTiming, MountTiming } from "./mount-profile";
 
 export type WorkspaceOpKind = "exec" | "read" | "write" | "writeBytes" | "edit";
@@ -19,7 +18,7 @@ type MountSummary = {
 };
 
 export type WorkspaceRunTiming = WorkspaceMountTiming & {
-  mode: WorkspaceStorageKind;
+  mode: "layerfs";
   op: WorkspaceOpKind;
   status: WorkspaceRunOutcomeStatus;
   cold: boolean;

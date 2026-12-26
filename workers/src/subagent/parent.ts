@@ -9,7 +9,7 @@ import { sanitizeCodemodeWeights, type CodemodeWeights } from "../codemode-rank"
 import type { Env } from "../env";
 import { McpToolSelectionSchema, type McpToolSelection } from "../mcp/policy";
 import { LAYERFS_BRANCH_NAME_RE, LAYERFS_COMMIT_REF_RE } from "../sandbox/layerfs-identity";
-import { ResourceIdSchema, WorkspaceStorageSchema, type WorkspaceStorageKind } from "../sandbox/resources";
+import { ResourceIdSchema } from "../sandbox/resources";
 import { ownerIds, scopeOf, type InboundInput, type Target } from "../policy";
 import { ModelSelectionSchema, type ModelSelection } from "../settings";
 import { formatBeijingTime } from "../memory/types";
@@ -54,7 +54,7 @@ import {
   type SubagentWorkspacePlacement,
 } from "./model";
 
-export const SUBAGENT_SCHEMA = `CREATE TABLE IF NOT EXISTS subagents (id TEXT PRIMARY KEY, task TEXT NOT NULL, summary TEXT, created_at INTEGER NOT NULL, status TEXT NOT NULL CHECK (status IN ('running', 'done', 'failed', 'cancelled', 'timeout')), ended_at INTEGER, identity_json TEXT NOT NULL, last_report_at INTEGER, origin_json TEXT NOT NULL, timeout_ms INTEGER NOT NULL, deadline INTEGER NOT NULL, child_version INTEGER NOT NULL DEFAULT 0, last_watch_at INTEGER, last_progress_at INTEGER, watch_alert_at INTEGER, watch_seq INTEGER NOT NULL DEFAULT 0, cancel_detail_json TEXT); CREATE INDEX IF NOT EXISTS subagents_deadline ON subagents(status, deadline); CREATE TABLE IF NOT EXISTS subagent_workspaces (subagent_id TEXT PRIMARY KEY, parent_sandbox_id TEXT NOT NULL, mode TEXT NOT NULL CHECK (mode IN ('shared', 'isolated', 'branch', 'snapshot')), placement TEXT NOT NULL CHECK (placement IN ('shared', 'isolated')), storage_kind TEXT NOT NULL CHECK (storage_kind IN ('scratch', 'layerfs')), store_key TEXT, project TEXT NOT NULL, parent_branch TEXT, branch TEXT, branch_id TEXT, sandbox_id TEXT, mount_key TEXT, mount_path TEXT, baseline_commit TEXT, baseline_dirty_parent INTEGER NOT NULL DEFAULT 0, head_commit TEXT, diff_summary_json TEXT, merge_status TEXT NOT NULL DEFAULT 'none' CHECK (merge_status IN ('none', 'pending', 'merged', 'fast_forward', 'conflict', 'skipped')), merge_commit TEXT, merge_target_branch TEXT, merged_at INTEGER, reclaim_status TEXT NOT NULL DEFAULT 'active' CHECK (reclaim_status IN ('active', 'reclaimed', 'blocked_unknown', 'blocked_pinned', 'failed')), reclaim_phase TEXT DEFAULT 'none', recovery_json TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL); CREATE INDEX IF NOT EXISTS subagent_workspaces_parent ON subagent_workspaces(parent_sandbox_id, reclaim_status);`;
+export const SUBAGENT_SCHEMA = `CREATE TABLE IF NOT EXISTS subagents (id TEXT PRIMARY KEY, task TEXT NOT NULL, summary TEXT, created_at INTEGER NOT NULL, status TEXT NOT NULL CHECK (status IN ('running', 'done', 'failed', 'cancelled', 'timeout')), ended_at INTEGER, identity_json TEXT NOT NULL, last_report_at INTEGER, origin_json TEXT NOT NULL, timeout_ms INTEGER NOT NULL, deadline INTEGER NOT NULL, child_version INTEGER NOT NULL DEFAULT 0, last_watch_at INTEGER, last_progress_at INTEGER, watch_alert_at INTEGER, watch_seq INTEGER NOT NULL DEFAULT 0, cancel_detail_json TEXT); CREATE INDEX IF NOT EXISTS subagents_deadline ON subagents(status, deadline); CREATE TABLE IF NOT EXISTS subagent_workspaces (subagent_id TEXT PRIMARY KEY, parent_sandbox_id TEXT NOT NULL, mode TEXT NOT NULL CHECK (mode IN ('shared', 'isolated', 'branch', 'snapshot')), placement TEXT NOT NULL CHECK (placement IN ('shared', 'isolated')), storage_kind TEXT NOT NULL DEFAULT 'layerfs' CHECK (storage_kind IN ('scratch', 'layerfs')), store_key TEXT, project TEXT NOT NULL, parent_branch TEXT, branch TEXT, branch_id TEXT, sandbox_id TEXT, mount_key TEXT, mount_path TEXT, baseline_commit TEXT, baseline_dirty_parent INTEGER NOT NULL DEFAULT 0, head_commit TEXT, diff_summary_json TEXT, merge_status TEXT NOT NULL DEFAULT 'none' CHECK (merge_status IN ('none', 'pending', 'merged', 'fast_forward', 'conflict', 'skipped')), merge_commit TEXT, merge_target_branch TEXT, merged_at INTEGER, reclaim_status TEXT NOT NULL DEFAULT 'active' CHECK (reclaim_status IN ('active', 'reclaimed', 'blocked_unknown', 'blocked_pinned', 'failed')), reclaim_phase TEXT DEFAULT 'none', recovery_json TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL); CREATE INDEX IF NOT EXISTS subagent_workspaces_parent ON subagent_workspaces(parent_sandbox_id, reclaim_status);`;
 
 export type SubagentMergedRecoveryProof = {
   sourceHead: string;
@@ -84,7 +84,6 @@ export type SubagentWorkspaceInit = {
   parentSandboxId: string;
   mode: SubagentWorkspaceMode;
   placement: SubagentWorkspacePlacement;
-  storageKind: WorkspaceStorageKind;
   storeKey?: string;
   project: string;
   parentBranch?: string;
@@ -108,7 +107,6 @@ export type SubagentCallerSelection = {
   sandboxId?: string;
   sandbox?: SubagentWorkspaceMode;
   sandboxPlacement?: SubagentWorkspacePlacement;
-  sandboxStorage?: WorkspaceStorageKind;
   sandboxSeed?: string;
   sandboxLabel?: string;
   commit?: string;
@@ -122,7 +120,6 @@ type WorkspaceRow = {
   parent_sandbox_id: string;
   mode: SubagentWorkspaceMode;
   placement: SubagentWorkspacePlacement;
-  storage_kind: WorkspaceStorageKind;
   store_key: string | null;
   project: string;
   parent_branch: string | null;
@@ -218,7 +215,6 @@ const workspaceInfoFromRow = (row: WorkspaceRow): SubagentWorkspaceInfo => {
     parentSandboxId: row.parent_sandbox_id,
     mode: row.mode,
     placement: row.placement,
-    storageKind: row.storage_kind,
     ...(row.store_key ? { storeKey: row.store_key } : {}),
     project: row.project,
     ...(row.parent_branch ? { parentBranch: row.parent_branch } : {}),
@@ -264,7 +260,6 @@ const PARAMETERS = Type.Object({
   sandboxPlacement: Type.Optional(Type.Union([Type.Literal("shared"), Type.Literal("isolated")], {
     description: 'branch 和 snapshot 默认用 shared。每容器保留 1 个父挂载，未回收的共享分支和快照合计最多 16 个。满额请先 reclaim，或传 sandboxPlacement="isolated" 在独立容器中使用同一 Store。',
   })),
-  sandboxStorage: Type.Optional(Type.Union([WorkspaceStorageSchema.anyOf[0], WorkspaceStorageSchema.anyOf[1]], { description: "spawn 且 sandbox='isolated' 时可选：scratch（默认，48h 暂存 /scratch）或 layerfs（持久化 /workspace）" })),
   commit: Type.Optional(COMMIT_REF_SCHEMA),
   autoCommit: Type.Optional(Type.Boolean({ description: "spawn 且 sandbox 为 branch 或 snapshot 时可选：父分支有未提交更改时是否先自动提交再派生（默认 false）" })),
   mcpTools: Type.Optional(McpToolSelectionSchema),
@@ -451,7 +446,7 @@ export class ParentSubagents {
           const w = caller.workspaceInit;
           await tx.run(
             `INSERT OR IGNORE INTO subagent_workspaces (subagent_id,parent_sandbox_id,mode,placement,storage_kind,store_key,project,parent_branch,branch,branch_id,sandbox_id,mount_key,mount_path,baseline_commit,baseline_dirty_parent,head_commit,merge_status,reclaim_status,reclaim_phase,recovery_json,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-            id, w.parentSandboxId, w.mode, w.placement, w.storageKind, w.storeKey ?? null, w.project, w.parentBranch ?? null, w.branch ?? null, w.branchId ?? null, w.sandboxId ?? null, w.mountKey ?? null, w.mountPath ?? null, w.baselineCommit ?? null, w.baselineDirtyParent ? 1 : 0, w.headCommit ?? w.baselineCommit ?? null, w.mergeStatus ?? (w.mode === "branch" ? "pending" : "none"), w.reclaimStatus ?? "active", "none", w.recovery ? JSON.stringify(w.recovery) : null, now, now,
+            id, w.parentSandboxId, w.mode, w.placement, "layerfs", w.storeKey ?? null, w.project, w.parentBranch ?? null, w.branch ?? null, w.branchId ?? null, w.sandboxId ?? null, w.mountKey ?? null, w.mountPath ?? null, w.baselineCommit ?? null, w.baselineDirtyParent ? 1 : 0, w.headCommit ?? w.baselineCommit ?? null, w.mergeStatus ?? (w.mode === "branch" ? "pending" : "none"), w.reclaimStatus ?? "active", "none", w.recovery ? JSON.stringify(w.recovery) : null, now, now,
           );
         }
       });
@@ -850,11 +845,10 @@ export class ParentSubagents {
     return defineTool({
       name: "subagent", description: DESCRIPTION, parameters: PARAMETERS, replay: "safe",
       execute: async (args, api, context) => {
-        if ((args.sandboxId || args.sandbox || args.sandboxStorage || args.sandboxPlacement || args.commit !== undefined || args.autoCommit !== undefined || args.mcpTools) && args.action !== "spawn") {
-          return reply("sandboxId、sandbox、sandboxPlacement、sandboxStorage、commit、autoCommit 与 mcpTools 只用于 spawn；已有子任务不能改绑。", true);
+        if ((args.sandboxId || args.sandbox || args.sandboxPlacement || args.commit !== undefined || args.autoCommit !== undefined || args.mcpTools) && args.action !== "spawn") {
+          return reply("sandboxId、sandbox、sandboxPlacement、commit、autoCommit 与 mcpTools 只用于 spawn；已有子任务不能改绑。", true);
         }
         if (args.sandboxId && args.sandbox === "isolated") return reply("sandboxId 与 sandbox='isolated' 不能同时传入；绑定已有工作区请只传 sandboxId，新建隔离工作区请传 sandbox='isolated'。", true);
-        if (args.sandboxStorage && args.sandbox !== "isolated") return reply("sandboxStorage 仅可与 sandbox='isolated' 同用。", true);
         if ((args.sandboxPlacement || args.commit !== undefined || args.autoCommit !== undefined) && args.sandbox !== "branch" && args.sandbox !== "snapshot") {
           return reply("sandboxPlacement、commit 与 autoCommit 仅可与 sandbox='branch' 或 'snapshot' 同用。", true);
         }
@@ -922,7 +916,6 @@ export class ParentSubagents {
             sandboxId: replaySandboxId ?? args.sandboxId,
             sandbox: existingRow ? undefined : args.sandbox,
             sandboxPlacement: existingRow ? undefined : args.sandboxPlacement,
-            sandboxStorage: existingRow ? undefined : args.sandboxStorage,
             sandboxSeed: seed,
             sandboxLabel: args.summary,
             commit: existingRow ? undefined : args.commit,
@@ -935,8 +928,7 @@ export class ParentSubagents {
           if (code === "permission_denied") return reply("当前回合无权新建或指定该工作区。", true);
           if (code === "sandbox_not_assigned") return reply("指定的 sandboxId 不存在或无权访问；请先用 sandbox_list 查看可用工作区。", true);
           if (code === "sandbox_limit") return reply("隔离工作区已达 256 个上限，请先用 sandbox_delete 回收已完成的隔离工作区。", true);
-          if (code === "layerfs_unconfigured") return reply("LayerFS 存储未配置，无法创建 layerfs 工作区或分支；请改用 scratch 或省略相关参数。", true);
-          if (code === "layerfs_required") return reply("sandbox='branch' / 'snapshot' 需要基于 layerfs 持久化工作区（当前父工作区为 scratch）；请先切换到 layerfs 工作区，或改用 sandbox='isolated'。", true);
+          if (code === "layerfs_unconfigured") return reply("LayerFS 存储未配置，无法创建工作区或分支。", true);
           if (code === "readonly_workspace") return reply("当前只读快照工作区不能派生可写子分支。", true);
           if (code === "not_found" || code === "commit_not_found") return reply("指定的分支或提交不存在，请检查 commit 或父工作区状态。", true);
           if (code === "layerfs_conflict" || code === "operation_conflict" || code === "invalid_request") return reply(`工作区分配参数无效或冲突（${code}）。`, true);

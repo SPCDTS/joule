@@ -7,7 +7,6 @@ import {
   cloneLifecycleState,
   defaultSandboxLifecyclePolicy,
   effectiveSandboxInlineCommit,
-  effectiveSandboxScratchInstance,
   emptyLifecycleState,
   episodeIdleDeadline,
   evaluateKeepalive,
@@ -80,28 +79,23 @@ describe("sandbox lifecycle policy, keepalive, prewarm, and intent resolution", 
     expect(off.keepalive.enabled).toBe(false);
     expect(off.prewarm.enabled).toBe(false);
     expect(off.inlineCommit).toBe(true);
-    expect(off.scratchInstance).toBe("lite");
 
     const on = defaultSandboxLifecyclePolicy({
       SANDBOX_KEEPALIVE_ENABLED: "true",
       SANDBOX_PREWARM_ENABLED: "1",
       SANDBOX_INLINE_COMMIT: "0",
-      SANDBOX_SCRATCH_INSTANCE: "basic",
     });
     expect(on.keepalive.enabled).toBe(true);
     expect(on.prewarm.enabled).toBe(true);
     expect(on.keepalive.idleMs).toBe(600_000);
     expect(on.inlineCommit).toBe(false);
-    expect(on.scratchInstance).toBe("basic");
     expect(effectiveSandboxInlineCommit(undefined, { SANDBOX_INLINE_COMMIT: "false" })).toBe(false);
-    expect(effectiveSandboxScratchInstance({ scratchInstance: "basic" })).toBe("basic");
-    expect(effectiveSandboxScratchInstance({})).toBe("lite");
   });
 
   it("accumulates live and settled runtime across cold boots without charging stopped time", () => {
     const policy = defaultSandboxLifecyclePolicy();
     const state = emptyLifecycleState();
-    const keepalive = evaluateKeepalive(state, policy, "layerfs", 0);
+    const keepalive = evaluateKeepalive(state, policy, 0);
     const snapshot = (now: number) => buildLifecycleSnapshot(state, policy, { containerAvailable: true, containerRunning: !!state.episode, now });
     recordContainerStart(state, keepalive.idleMs, 0);
     expect(snapshot(1_000)).toMatchObject({ totalContainerSeconds: 1, extraContainerSeconds: 0, workspaceOpCount: 0, coldStartCount: 1 });
@@ -125,7 +119,7 @@ describe("sandbox lifecycle policy, keepalive, prewarm, and intent resolution", 
   it("settles a failed initial mount only if the container started and stays stopped after ready", () => {
     const policy = defaultSandboxLifecyclePolicy();
     const state = emptyLifecycleState();
-    const keepalive = evaluateKeepalive(state, policy, "layerfs", 0);
+    const keepalive = evaluateKeepalive(state, policy, 0);
     const failedReady = (now: number) => recordWorkspaceOpBegin(state, { now, coldBoot: true, containerRunning: false, keepalive });
     failedReady(1_000);
     expect(state.episode).toBeNull();
@@ -198,7 +192,7 @@ describe("sandbox lifecycle policy, keepalive, prewarm, and intent resolution", 
     expect(cappedState.keepaliveBudgetWindow).toEqual([{ at: 700_000, ms: 420_000 }]);
   });
 
-  it("keeps the turn and keepalive when scratch starts lazily after ready", () => {
+  it("keeps the turn and keepalive when container starts lazily after ready", () => {
     const state = emptyLifecycleState();
     const keepalive = { idleMs: 600_000, extended: true, reason: "active" } as const;
     recordWorkspaceOpBegin(state, { now: 0, coldBoot: true, containerRunning: false, keepalive, turnId: "t1" });
@@ -223,32 +217,20 @@ describe("sandbox lifecycle policy, keepalive, prewarm, and intent resolution", 
     policy.keepalive.maxExtraRuntimeMs = 15 * 60_000;
     const state = emptyLifecycleState();
 
-    // First op has < minRecentOps (2) recent ops -> stays on 3m baseline
-    const d1 = evaluateKeepalive(state, policy, "layerfs", t0);
+    const d1 = evaluateKeepalive(state, policy, t0);
     expect(d1).toEqual({ idleMs: 180_000, extended: false, reason: "not_active" });
     const tr1 = recordWorkspaceOpBegin(state, { now: t0, coldBoot: true, keepalive: d1, turnId: "t1", turnFirst: true });
     expect(tr1).toEqual({ wasColdStart: true, wasPrewarmHit: false, wasKeepaliveHit: false, isFirstOp: true });
     recordWorkspaceOpEnd(state, { finishedAt: t0 + 3000, durationMs: 3000, isFirstOp: tr1.isFirstOp, failed: false });
 
-    // Second op within activeWindowMs activates 10m keepalive
     const t1 = t0 + 40_000;
-    const d2 = evaluateKeepalive(state, policy, "layerfs", t1);
+    const d2 = evaluateKeepalive(state, policy, t1);
     expect(d2).toEqual({ idleMs: 600_000, extended: true, reason: "active" });
     const tr2 = recordWorkspaceOpBegin(state, { now: t1, coldBoot: false, keepalive: d2, turnId: "t1", turnFirst: false });
     expect(tr2.wasKeepaliveHit).toBe(false);
     expect(state.metrics.keepaliveArmedCount).toBe(1);
     recordWorkspaceOpEnd(state, { finishedAt: t1 + 400, durationMs: 400, isFirstOp: tr2.isFirstOp, failed: false });
 
-    // storageScope="layerfs" skips scratch workspaces even when active
-    const layerfsOnly = structuredClone(policy);
-    layerfsOnly.keepalive.storageScope = "layerfs";
-    expect(evaluateKeepalive(state, layerfsOnly, "scratch", t1 + 10_000)).toEqual({
-      idleMs: 180_000,
-      extended: false,
-      reason: "storage_scope",
-    });
-
-    // Op after 5 minutes (crossing 3m baseline under 10m keepalive) scores keepalive hit & extra runtime
     const t2 = t1 + 5 * 60_000;
     const liveDuringKeepalive = buildLifecycleSnapshot(state, policy, { containerAvailable: true, containerRunning: true, now: t2 });
     expect(liveDuringKeepalive.phase).toBe("running_keepalive");
@@ -256,22 +238,20 @@ describe("sandbox lifecycle policy, keepalive, prewarm, and intent resolution", 
     expect(liveDuringKeepalive.keepaliveExtraSec).toBeCloseTo(120, 0);
     expect(liveDuringKeepalive).toMatchObject({ totalContainerSeconds: 340, extraContainerSeconds: 119.6 });
 
-    const d3 = evaluateKeepalive(state, policy, "layerfs", t2);
+    const d3 = evaluateKeepalive(state, policy, t2);
     expect(d3).toEqual({ idleMs: 600_000, extended: true, reason: "active" });
     const tr3 = recordWorkspaceOpBegin(state, { now: t2, coldBoot: false, keepalive: d3, turnId: "t2", turnFirst: true });
     expect(tr3.wasKeepaliveHit).toBe(true);
     expect(state.metrics.keepaliveHitCount).toBe(1);
     recordWorkspaceOpEnd(state, { finishedAt: t2 + 350, durationMs: 350, isFirstOp: tr3.isFirstOp, failed: false });
 
-    // Next op after another 5m hits maxConsecutiveExtensions=2 -> falls back to 3m baseline
     const t3 = t2 + 5 * 60_000;
-    const d4 = evaluateKeepalive(state, policy, "layerfs", t3);
+    const d4 = evaluateKeepalive(state, policy, t3);
     expect(d4).toEqual({ idleMs: 180_000, extended: false, reason: "capped_extensions" });
     recordWorkspaceOpBegin(state, { now: t3, coldBoot: false, keepalive: d4, turnId: "t3", turnFirst: true });
     expect(state.metrics.keepaliveCappedCount).toBe(1);
 
-    // Subsequent op within 3m of fallback stays capped for the remainder of the container episode
-    expect(evaluateKeepalive(state, policy, "layerfs", t3 + 60_000)).toEqual({
+    expect(evaluateKeepalive(state, policy, t3 + 60_000)).toEqual({
       idleMs: 180_000,
       extended: false,
       reason: "capped_extensions",
@@ -293,8 +273,7 @@ describe("sandbox lifecycle policy, keepalive, prewarm, and intent resolution", 
     policy.prewarm.maxExtraRuntimeMs = 150_000;
     const state = emptyLifecycleState();
 
-    // 1. Prewarmed then wasted when container stops without ops -> cooldown + budget accrue
-    const e1 = evaluatePrewarmEligibility(state, policy, "layerfs", t0);
+    const e1 = evaluatePrewarmEligibility(state, policy, t0);
     expect(e1.allowed).toBe(true);
     beginPrewarmEpisode(state, 120_000, t0);
     expect(buildLifecycleSnapshot(state, policy, { containerAvailable: true, containerRunning: true, now: t0 + 10_000 }).phase).toBe("running_prewarmed");
@@ -303,30 +282,26 @@ describe("sandbox lifecycle policy, keepalive, prewarm, and intent resolution", 
     expect(state.metrics.prewarmExtraMs).toBe(90_000);
     expect(state.metrics.containerActiveMs).toBe(90_000);
 
-    // During cooldown (< 30s after waste) -> denied
-    expect(evaluatePrewarmEligibility(state, policy, "layerfs", t0 + 100_000)).toEqual({ allowed: false, reason: "cooldown" });
+    expect(evaluatePrewarmEligibility(state, policy, t0 + 100_000)).toEqual({ allowed: false, reason: "cooldown" });
 
-    // 2. After cooldown -> fails once -> enters cooldown again, no error leaked into firstOp samples
     const tFail = t0 + 130_000;
-    expect(evaluatePrewarmEligibility(state, policy, "layerfs", tFail).allowed).toBe(true);
+    expect(evaluatePrewarmEligibility(state, policy, tFail).allowed).toBe(true);
     beginPrewarmEpisode(state, 120_000, tFail);
     recordPrewarmFailure(state, tFail + 5_000);
     expect(state.metrics.prewarmFailures).toBe(1);
     expect(state.metrics.containerActiveMs).toBe(95_000);
-    expect(evaluatePrewarmEligibility(state, policy, "layerfs", tFail + 10_000)).toEqual({ allowed: false, reason: "cooldown" });
+    expect(evaluatePrewarmEligibility(state, policy, tFail + 10_000)).toEqual({ allowed: false, reason: "cooldown" });
 
-    // 3. After cooldown -> prewarm hit consumes prewarm episode cleanly
     const tHit = tFail + 40_000;
-    expect(evaluatePrewarmEligibility(state, policy, "layerfs", tHit).allowed).toBe(true);
+    expect(evaluatePrewarmEligibility(state, policy, tHit).allowed).toBe(true);
     beginPrewarmEpisode(state, 120_000, tHit);
     recordContainerStart(state, 120_000, tHit + 1_000);
-    const keepalive = evaluateKeepalive(state, policy, "layerfs", tHit + 65_000);
+    const keepalive = evaluateKeepalive(state, policy, tHit + 65_000);
     const hitTr = recordWorkspaceOpBegin(state, { now: tHit + 65_000, coldBoot: false, keepalive, turnId: "hit", turnFirst: true });
     expect(hitTr).toEqual({ wasColdStart: false, wasPrewarmHit: true, wasKeepaliveHit: false, isFirstOp: true });
     recordWorkspaceOpEnd(state, { finishedAt: tHit + 65_380, durationMs: 380, isFirstOp: true, failed: false });
 
-    // Rolling prewarm budget used = 90s + 5s + 65s = 160s >= 150s -> budget cap denies next prewarm
-    expect(evaluatePrewarmEligibility(state, policy, "layerfs", tHit + 70_000)).toEqual({ allowed: false, reason: "budget" });
+    expect(evaluatePrewarmEligibility(state, policy, tHit + 70_000)).toEqual({ allowed: false, reason: "budget" });
 
     const snap = buildLifecycleSnapshot(state, policy, { containerAvailable: true, containerRunning: true, now: tHit + 70_000 });
     expect(snap.prewarmAttempts).toBe(3);
@@ -400,7 +375,7 @@ describe("sandbox lifecycle policy, keepalive, prewarm, and intent resolution", 
     expect(episodeIdleDeadline(state.episode)).toBe(t0 + 120_000);
 
     // Prewarm hit counts firstOp once; second op in same turn does not double-count
-    const kaOff = evaluateKeepalive(state, policy, "layerfs", t0 + 10_000);
+    const kaOff = evaluateKeepalive(state, policy, t0 + 10_000);
     const hit1 = recordWorkspaceOpBegin(state, { now: t0 + 10_000, coldBoot: false, keepalive: kaOff, turnId: "turn-a", turnFirst: true });
     expect(hit1.wasPrewarmHit).toBe(true);
     expect(hit1.isFirstOp).toBe(true);

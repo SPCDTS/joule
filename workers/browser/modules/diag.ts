@@ -444,10 +444,6 @@ function renderOpsTab(state: D7State): string {
               <div class="diag-ops-label"><span>单次上限与额外时长预算</span><span class="diag-ops-hint">maxConsecutiveExtensions · maxExtraRuntimeMs</span></div>
               <div class="diag-ops-ctrl"><input class="px-input diag-ops-num" type="number" min="1" max="20" id="ops-ka-ext" value="${ops.keepaliveMaxExt}"><span class="diag-ops-unit">次</span><input class="px-input diag-ops-num" type="number" min="1" max="120" id="ops-ka-bud" value="${ops.keepaliveBudgetMin}"><span class="diag-ops-unit">min</span></div>
             </label>
-            <label class="diag-ops-row">
-              <div class="diag-ops-label"><span>保温适用存储</span><span class="diag-ops-hint">keepalive.storageScope</span></div>
-              <div class="diag-ops-ctrl"><select class="px-select" id="ops-ka-scope"><option value="all" ${ops.keepaliveScope === "all" ? "selected" : ""}>all</option><option value="layerfs" ${ops.keepaliveScope === "layerfs" ? "selected" : ""}>layerfs</option></select></div>
-            </label>
             <div class="diag-ops-row">
               <div class="diag-ops-label"><span>推理期定向预启动</span><span class="diag-ops-hint">prewarm.enabled · 仅对已授权目标非阻塞启动</span></div>
               <div class="diag-ops-ctrl"><button type="button" class="px-switch ${ops.prewarmEnabled ? "is-on" : ""}" id="ops-pw-tog" aria-label="推理期定向预启动"></button></div>
@@ -460,18 +456,10 @@ function renderOpsTab(state: D7State): string {
               <div class="diag-ops-label"><span>并发上限、冷却与预算</span><span class="diag-ops-hint">maxConcurrency · cooldownMs · maxExtraRuntimeMs</span></div>
               <div class="diag-ops-ctrl"><input class="px-input diag-ops-num" type="number" min="1" max="4" id="ops-pw-conc" value="${ops.prewarmConcurrency}"><span class="diag-ops-unit">并发</span><input class="px-input diag-ops-num" type="number" min="5" max="900" id="ops-pw-cd" value="${ops.prewarmCooldownSec}"><span class="diag-ops-unit">s</span><input class="px-input diag-ops-num" type="number" min="1" max="60" id="ops-pw-bud" value="${ops.prewarmBudgetMin}"><span class="diag-ops-unit">min</span></div>
             </label>
-            <label class="diag-ops-row">
-              <div class="diag-ops-label"><span>预启动适用存储</span><span class="diag-ops-hint">prewarm.storageScope</span></div>
-              <div class="diag-ops-ctrl"><select class="px-select" id="ops-pw-scope"><option value="all" ${ops.prewarmScope === "all" ? "selected" : ""}>all</option><option value="layerfs" ${ops.prewarmScope === "layerfs" ? "selected" : ""}>layerfs</option></select></div>
-            </label>
             <div class="diag-ops-row">
               <div class="diag-ops-label"><span>Bash 单次内联提交（exec+commit）</span><span class="diag-ops-hint">sandbox.inlineCommit · 关闭可切回双调用以便实验对照</span></div>
               <div class="diag-ops-ctrl"><button type="button" class="px-switch ${ops.inlineCommit ? "is-on" : ""}" id="ops-inline-commit-tog" aria-label="Bash 单次内联提交"></button></div>
             </div>
-            <label class="diag-ops-row">
-              <div class="diag-ops-label"><span>scratch 容器规格（下一次冷启动生效）</span><span class="diag-ops-hint">sandbox.scratchInstance · 切换前请先停止当前容器或新建工作区</span></div>
-              <div class="diag-ops-ctrl"><select class="px-select" id="ops-scratch-inst"><option value="lite" ${ops.scratchInstance === "lite" ? "selected" : ""}>lite (256 MiB)</option><option value="basic" ${ops.scratchInstance === "basic" ? "selected" : ""}>basic (1 GiB)</option></select></div>
-            </label>
           </div>
         </section>
         <div class="diag-ops-bar">
@@ -673,14 +661,11 @@ export function renderDiag(el: HTMLElement, state: D7State, ctx: ModCtx): void {
       ops.keepaliveMinOps = Number(el.querySelector<HTMLInputElement>("#ops-ka-ops")?.value) || ops.keepaliveMinOps;
       ops.keepaliveMaxExt = Number(el.querySelector<HTMLInputElement>("#ops-ka-ext")?.value) || ops.keepaliveMaxExt;
       ops.keepaliveBudgetMin = Number(el.querySelector<HTMLInputElement>("#ops-ka-bud")?.value) || ops.keepaliveBudgetMin;
-      ops.keepaliveScope = el.querySelector<HTMLSelectElement>("#ops-ka-scope")?.value === "layerfs" ? "layerfs" : "all";
       ops.prewarmIdleSec = Number(el.querySelector<HTMLInputElement>("#ops-pw-idle")?.value) || ops.prewarmIdleSec;
       ops.prewarmTtlMin = Number(el.querySelector<HTMLInputElement>("#ops-pw-ttl")?.value) || ops.prewarmTtlMin;
       ops.prewarmConcurrency = Number(el.querySelector<HTMLInputElement>("#ops-pw-conc")?.value) || ops.prewarmConcurrency;
       ops.prewarmCooldownSec = Number(el.querySelector<HTMLInputElement>("#ops-pw-cd")?.value) || ops.prewarmCooldownSec;
       ops.prewarmBudgetMin = Number(el.querySelector<HTMLInputElement>("#ops-pw-bud")?.value) || ops.prewarmBudgetMin;
-      ops.prewarmScope = el.querySelector<HTMLSelectElement>("#ops-pw-scope")?.value === "layerfs" ? "layerfs" : "all";
-      ops.scratchInstance = el.querySelector<HTMLSelectElement>("#ops-scratch-inst")?.value === "basic" ? "basic" : "lite";
       void ctx.sync.saveOpsSettings();
     });
   }

@@ -23,7 +23,7 @@ import { BYTE_COMPACT_THRESHOLD_BYTES, DEFAULT_SWITCH_COMPACT_TIMEOUT_MS, ModelA
 import { appendTurnContext, PI_SAFETY_RULE, WEB_RULE } from "../prompt";
 import { withTraceInput } from "../requests/capture";
 import { notifyAdmin } from "../requests/live-hub";
-import { workspaceRootFor } from "../sandbox/client";
+import { WORKSPACE_ROOT } from "../sandbox/client";
 import { workspaceExecutionEnv } from "../sandbox/execution-env";
 import type { ModelSelection } from "../settings";
 import { wakeBy as wakeAlarmBy } from "../shared/alarm";
@@ -404,7 +404,7 @@ export class SubagentDO extends DurableObject<Env> {
         registry.install(defineExtension({
           name: "cs-subagent",
           sections: [
-            section("agent-session", () => "agentSessionId=" + subagentName(meta.parent, meta.id) + "；父会话 agentSessionId=" + meta.parent + "。同 sandboxId 子 agent 共享容器串行队列，容器读写 /scratch 或 /workspace 会与同组长命令排队，而 r2:// 读写（r2_list/read/write/edit）不进容器队列可并发访问；在长任务达成关键里程碑、遇明显卡点或需向父会话传递工作区文件时可用 agent_send 发给父会话（不会直接发 QQ，由父会话决定是否同步主人）。"),
+            section("agent-session", () => "agentSessionId=" + subagentName(meta.parent, meta.id) + "；父会话 agentSessionId=" + meta.parent + "。同 sandboxId 子 agent 共享容器串行队列，容器读写 /workspace 会与同组长命令排队，而 r2:// 读写（r2_list/read/write/edit）不进容器队列可并发访问；在长任务达成关键里程碑、遇明显卡点或需向父会话传递工作区文件时可用 agent_send 发给父会话（不会直接发 QQ，由父会话决定是否同步主人）。"),
             section("subagent", () => SUBAGENT_RULE + "\n" + SUBAGENT_PROGRESS_RULE + "\n" + WEB_RULE + "\n" + PI_SAFETY_RULE),
           ],
           hooks: [
@@ -470,7 +470,7 @@ export class SubagentDO extends DurableObject<Env> {
             : undefined,
         );
       },
-      executionEnv: async target => { const a = await parent().validateSubagentAccess(meta.id); if (a?.capabilities.coding) return workspaceExecutionEnv({ id: "cloudflare:" + this.env.SANDBOX.idFromName(a.sandboxName ?? a.sandbox?.name ?? subagentName(meta.parent, meta.id)), cwd: target.cwd ?? a.capabilities.mountPath ?? workspaceRootFor(a.sandbox?.storage ?? "scratch"), readOnly: Boolean(a.capabilities.readOnly), files: async () => files() }); },
+      executionEnv: async target => { const a = await parent().validateSubagentAccess(meta.id); if (a?.capabilities.coding) return workspaceExecutionEnv({ id: "cloudflare:" + this.env.SANDBOX.idFromName(a.sandboxName ?? a.sandbox?.name ?? subagentName(meta.parent, meta.id)), cwd: target.cwd ?? a.capabilities.mountPath ?? WORKSPACE_ROOT, readOnly: Boolean(a.capabilities.readOnly), files: async () => files() }); },
     });
     if (usesDynamicCatalog(shared.selection.provider) && !usesDynamicCatalog(meta.model.provider)) await this.refreshCatalogs().catch(() => {});
     void shared.harness.closed.then(() => { this.runtime = undefined; void delegated.close(); });

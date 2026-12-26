@@ -1,4 +1,4 @@
-# 带 LayerFS FUSE 客户端的持久化工作区容器镜像（默认 scratch 镜像仍使用 Dockerfile）。
+# 带 LayerFS FUSE 客户端的持久化工作区容器镜像。
 ARG LAYERFS_BUILDER=buildpack-deps:bookworm-curl
 ARG LAYERFS_BINARIES=source
 FROM ${LAYERFS_BUILDER} AS source
@@ -54,9 +54,9 @@ RUN apt-get update \
  && uv pip install --system --break-system-packages --no-cache httpx beautifulsoup4 lxml pypdf openpyxl pillow pyyaml \
  && usermod --login sandbox --home /home/sandbox --move-home --shell /bin/bash node \
  && groupmod --new-name sandbox node \
- && mkdir -p /var/lib/layerfs /workspace /scratch /out /opt/skill-state /opt/skill-out \
+ && mkdir -p /var/lib/layerfs /workspace /out /opt/skill-state /opt/skill-out \
  && chmod 0700 /var/lib/layerfs \
- && chown -R sandbox:sandbox /var/lib/layerfs /workspace /scratch /out /opt/skill-state /opt/skill-out
+ && chown -R sandbox:sandbox /var/lib/layerfs /workspace /out /opt/skill-state /opt/skill-out
 
 COPY --from=binaries /out/ /usr/local/bin/
 ARG LAYERFS_BUILD_COMMIT

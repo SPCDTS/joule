@@ -8,7 +8,6 @@ type LocalDependencies = {
   workspaceRoot?(): string;
   mountName?(): string | undefined;
   readOnly?(): boolean;
-  scratchBackup?(): Promise<unknown>;
   dirCache?(): Promise<unknown>;
   files?(container: NativeContainer): NativeFiles;
 };
@@ -47,7 +46,10 @@ export function nativeSandboxClient(deps: LocalDependencies): SandboxClient {
     clearOut: async () => {
       await rpc(instanceId, "clearOut");
     },
-    scratchFingerprint: () => rpc(instanceId, "scratchFingerprint"),
+    layerfsMount: async () => ({ mounted: true, path: "/workspace" }),
+    layerfsCommit: async () => ({ status: "committed", committed: true, commit: "a".repeat(66) }),
+    layerfsUnmount: async () => ({ unmounted: true }),
+    layerfsRefreshStoreCredentials: async () => {},
     exec: (command, options) => rpc<ExecResult>(instanceId, "exec", {
       command,
       ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),

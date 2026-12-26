@@ -108,7 +108,6 @@ export interface SubagentWorkspaceView {
   parentSandboxId: string;
   mode: "shared" | "isolated" | "branch" | "snapshot";
   placement: "shared" | "isolated";
-  storageKind: "scratch" | "layerfs";
   project: string;
   parentBranch?: string;
   branch?: string;
@@ -147,10 +146,9 @@ export interface MailPage { messages: MailSummary[]; next: number | null }
 export interface MailDetail { message: MailSummary; text: string; attachments: string[] }
 export interface MaintenanceOverride { rawDays?: number; rawHardMaxDays?: number; summaryDays?: number; eventsDays?: number; consolidate?: boolean }
 export interface SandboxLifecyclePolicy {
-  keepalive: { enabled: boolean; idleMs: number; activeWindowMs: number; minRecentOps: number; maxConsecutiveExtensions: number; maxExtraRuntimeMs: number; storageScope: "all" | "layerfs" };
-  prewarm: { enabled: boolean; idleMs: number; credentialTtlMs: number; maxConcurrency: number; cooldownMs: number; maxExtraRuntimeMs: number; recentWindowMs: number; storageScope: "all" | "layerfs" };
+  keepalive: { enabled: boolean; idleMs: number; activeWindowMs: number; minRecentOps: number; maxConsecutiveExtensions: number; maxExtraRuntimeMs: number };
+  prewarm: { enabled: boolean; idleMs: number; credentialTtlMs: number; maxConcurrency: number; cooldownMs: number; maxExtraRuntimeMs: number; recentWindowMs: number };
   inlineCommit?: boolean;
-  scratchInstance?: "lite" | "basic";
 }
 export interface SandboxLifecycleSnapshot {
   phase: "stopped" | "unavailable" | "running_base" | "running_keepalive" | "running_prewarmed";
@@ -241,11 +239,9 @@ export interface SandboxDaemonStatsView {
   sampledAt: number;
 }
 export interface WorkspaceInstanceView {
-  active: "lite" | "basic" | null;
-  configured: "lite" | "basic";
-  configuredScratch: "lite" | "basic";
+  active: "basic" | null;
+  configured: "basic";
   inlineCommit: boolean;
-  restartRequired: boolean;
 }
 export interface LayerfsOpDetailView { containerMs?: number; execRequestMs?: number; ipcMs?: number; startupMs?: number; helperMs?: number; commandMs?: number; resolveMs?: number; ioMs?: number; cliMs?: number; daemonMs?: number; cliSteps?: SandboxCliStepsView; traceReadMs?: number; resources?: SandboxResourceSnapshotView }
 export interface LayerfsCommitFailureView { stage: string; errorClass: string; cliCode?: string; cliPhase?: string; attempted?: boolean; oomKilled?: boolean; exitCode?: number; signal?: string; quotaRejected?: number; ms: number }
@@ -297,17 +293,15 @@ export interface LayerfsSummary {
 export interface WorkspaceSubMountView { mountKey: string; mountPath: string; branch: string; readOnly: boolean }
 export interface WorkspaceSummary {
   container: string;
-  storage?: "scratch" | "layerfs";
   instance?: WorkspaceInstanceView;
   resources?: SandboxResourceSnapshotView;
   daemonStats?: SandboxDaemonStatsView;
-  layerfs?: LayerfsSummary | null;
-  scratch: { hasBackup: boolean; sizeBytes: number; updatedAt: number | null; expiresAt: number | null; lastColdStart?: LayerfsColdStartView | null; lastColdStartFailure?: LayerfsColdStartView | null; warm?: LayerfsWarmSummaryView | null };
+  layerfs: LayerfsSummary | null;
   subMounts?: WorkspaceSubMountView[];
   objects: { files: WorkspaceObject[]; totalBytes: number; truncated: boolean };
   lifecycle?: SandboxLifecycleSnapshot;
 }
-export interface WorkspaceResourceItem { id: string; owner: string; createdAt: number; kind: "cloudflare"; providerId: "cloudflare"; name: string; sourceId?: string; label?: string; storage?: "scratch" | "layerfs"; parentSandboxId?: string; branch?: string; readOnly?: boolean; isDefault: boolean; runningSubagents: number; activeBranches?: number }
+export interface WorkspaceResourceItem { id: string; owner: string; createdAt: number; kind: "cloudflare"; providerId: "cloudflare"; name: string; sourceId?: string; label?: string; parentSandboxId?: string; branch?: string; readOnly?: boolean; isDefault: boolean; runningSubagents: number; activeBranches?: number }
 export interface WorkspaceResourcesResponse { assignedSandboxId: string; capacity: number; resources: WorkspaceResourceItem[] }
 export interface AgentPeerRecord {
   id: string;
@@ -423,7 +417,7 @@ export const G = {
   alerts: asRec<{ alerts: AlertItem[]; next?: string }>(r => isArr(r.alerts)),
   deliveries: asRec<{ deliveries: DeliveryItem[]; next?: string }>(r => isArr(r.deliveries)),
   diagLogs: asRec<{ logs: DiagLog[]; next?: number }>(r => isArr(r.logs)),
-  workspace: asRec<WorkspaceSummary>(r => isStr(r.container) && isRec(r.scratch) && isRec(r.objects) && isArr(r.objects.files)),
+  workspace: asRec<WorkspaceSummary>(r => isStr(r.container) && (r.layerfs === null || isRec(r.layerfs)) && isRec(r.objects) && isArr(r.objects.files)),
   workspaceResources: asRec<WorkspaceResourcesResponse>(r => isStr(r.assignedSandboxId) && isNum(r.capacity) && isArr(r.resources)),
   mcpServers: asRec<{ servers: McpServerRecord[] }>(r => isArr(r.servers)),
   agentPeers: asRec<{ endpoint: string; peers: AgentPeerRecord[] }>(r => isStr(r.endpoint) && isArr(r.peers)),

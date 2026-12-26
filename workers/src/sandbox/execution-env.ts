@@ -1,7 +1,7 @@
 import type { Context } from "@earendil-works/chord/context";
 import { ExecutionError, FileError, type ExecutionEnv, type FileErrorCode, type Result } from "@earendil-works/pi-durable/env";
 import { FILE_MAX_BYTES } from "../media/model";
-import { OUT_ROOT, SCRATCH_ROOT, sandboxPath, submountRootOf, WORKSPACE_ROOT } from "./client";
+import { OUT_ROOT, sandboxPath, submountRootOf, WORKSPACE_ROOT } from "./client";
 import type { SandboxDO } from "./do";
 import { fileKey } from "./object-files";
 
@@ -24,12 +24,12 @@ export function workspaceExecutionEnv(options: { id: string; cwd?: string; readO
     }
   };
   const cwdSubRoot = options.cwd ? submountRootOf(options.cwd) : undefined;
-  const allowedRoots = [SCRATCH_ROOT, WORKSPACE_ROOT, OUT_ROOT, ...(cwdSubRoot ? [cwdSubRoot] : [])];
-  const path = (v: string) => v.startsWith("r2://") ? "r2://" + fileKey(v) : sandboxPath(v.startsWith("/") ? v : `${env.cwd}/${v}`, SCRATCH_ROOT, allowedRoots);
+  const allowedRoots = [WORKSPACE_ROOT, OUT_ROOT, ...(cwdSubRoot ? [cwdSubRoot] : [])];
+  const path = (v: string) => v.startsWith("r2://") ? "r2://" + fileKey(v) : sandboxPath(v.startsWith("/") ? v : `${env.cwd}/${v}`, WORKSPACE_ROOT, allowedRoots);
   const read = async (files: WorkspaceFiles, v: string) => v.startsWith("r2://") ? files.readObject(v) : (await files.readBlob(path(v))).bytes;
   const decoder = new TextDecoder("utf-8", { ignoreBOM: true, fatal: false });
   const env: ExecutionEnv = {
-    id: options.id, cwd: sandboxPath(options.cwd ?? SCRATCH_ROOT, SCRATCH_ROOT, allowedRoots),
+    id: options.id, cwd: sandboxPath(options.cwd ?? WORKSPACE_ROOT, WORKSPACE_ROOT, allowedRoots),
     absolutePath: (v, c) => boundary(c, async () => path(v)), joinPath: (p, c) => boundary(c, async () => path(p.join("/"))),
     readBinaryFile: (v, c) => boundary(c, f => read(f, v)), readTextFile: (v, c) => boundary(c, async f => decoder.decode(await read(f, v))),
     readTextLines: (v, limits, c) => boundary(c, async f => { const l = decoder.decode(await read(f, v)).split(/\r?\n/); return limits?.maxLines === undefined ? l : l.slice(0, limits.maxLines); }),

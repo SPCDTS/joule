@@ -29,20 +29,20 @@ function getSandboxInstance(instanceId) {
   let entry = instances.get(safeId);
   if (!entry) {
     const dir = path.join(sandboxBase, safeId);
-    const scratchRoot = path.join(dir, 'scratch');
+    const workspaceRoot = path.join(dir, 'workspace');
     const exportOutRoot = path.join(dir, 'out');
     const stateRoot = path.join(dir, 'skill-state');
     const skillOutRoot = path.join(dir, 'skill-out');
-    for (const d of [dir, scratchRoot, exportOutRoot, stateRoot, skillOutRoot]) mkdirSync(d, { recursive: true });
+    for (const d of [dir, workspaceRoot, exportOutRoot, stateRoot, skillOutRoot]) mkdirSync(d, { recursive: true });
     const runtime = createSandboxRuntime({
-      scratchRoot,
+      workspaceRoot,
       exportOutRoot,
       stateRoot,
       skillOutRoot,
       shell,
       env: process.platform === 'win32' ? { PATH: '/usr/bin:/bin' } : {},
     });
-    entry = { scratchRoot, exportOutRoot, runtime };
+    entry = { workspaceRoot, exportOutRoot, runtime };
     instances.set(safeId, entry);
   }
   return entry;
@@ -51,7 +51,7 @@ function getSandboxInstance(instanceId) {
 function rewriteVirtualCommand(command, entry) {
   return String(command)
     .replace(/(?<=^|[\s"'=])\/out(?=\/|\s|["']|$)/g, entry.exportOutRoot)
-    .replace(/(?<=^|[\s"'=])\/scratch(?=\/|\s|["']|$)/g, entry.scratchRoot);
+    .replace(/(?<=^|[\s"'=])\/workspace(?=\/|\s|["']|$)/g, entry.workspaceRoot);
 }
 
 async function resolveVirtualPath(rawPath, scope, entry) {
@@ -60,8 +60,8 @@ async function resolveVirtualPath(rawPath, scope, entry) {
     const rel = clean.startsWith('/out/') ? clean.slice(5) : clean === '/out' ? '' : clean.replace(/^\/+/, '');
     return resolveInside(entry.exportOutRoot, path.join(entry.exportOutRoot, rel));
   }
-  const rel = clean.startsWith('/scratch/') ? clean.slice(9) : clean === '/scratch' ? '' : clean.replace(/^\/+/, '');
-  return resolveInside(entry.scratchRoot, path.join(entry.scratchRoot, rel));
+  const rel = clean.startsWith('/workspace/') ? clean.slice(11) : clean === '/workspace' ? '' : clean.replace(/^\/+/, '');
+  return resolveInside(entry.workspaceRoot, path.join(entry.workspaceRoot, rel));
 }
 
 let onebotSocket;
@@ -81,7 +81,7 @@ const harnessServer = createServer(async (req, res) => {
       const entry = getSandboxInstance(body.instanceId);
       let result;
       if (body.action === 'exec') {
-        const cwd = body.cwd ? await resolveVirtualPath(body.cwd, 'workspace', entry) : entry.scratchRoot;
+        const cwd = body.cwd ? await resolveVirtualPath(body.cwd, 'workspace', entry) : entry.workspaceRoot;
         result = await entry.runtime.exec({
           command: rewriteVirtualCommand(body.command, entry),
           cwd,
@@ -100,8 +100,6 @@ const harnessServer = createServer(async (req, res) => {
       } else if (body.action === 'clearOut') {
         await entry.runtime.clearOut();
         result = { cleared: true };
-      } else if (body.action === 'scratchFingerprint') {
-        result = await entry.runtime.scratchFingerprint();
       } else {
         throw new Error('invalid_request');
       }
@@ -158,6 +156,9 @@ try {
   config.alias = {
     './providers/faux': './test/fixtures/models-faux.ts',
     './native': './test/fixtures/sandbox-local-native.ts',
+    './layerfs-gateway': './test/fixtures/sandbox-local-layerfs.ts',
+    '../sandbox/layerfs-gateway': './test/fixtures/sandbox-local-layerfs.ts',
+    './sandbox/layerfs-gateway': './test/fixtures/sandbox-local-layerfs.ts',
     './sandbox-local-endpoint': './' + endpointPath,
   };
   config.triggers = { crons: [] };
@@ -188,6 +189,8 @@ try {
       QQ_OWNER: '10000001',
       QQ_ALLOW_USERS: '10000003',
       QQ_ALLOW_GROUPS: '200000001',
+      LAYERFS_STORE_TOKEN: randomBytes(16).toString('hex'),
+      LAYERFS_SIGNING_KEY: randomBytes(32).toString('hex'),
     },
     experimental: { watch: false, disableDevRegistry: true, enableContainers: false },
   });

@@ -710,7 +710,10 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
       await runInDurableObject(env.SANDBOX.getByName(name), instance => {
         const host = sandboxRuntimeFixture();
         Object.assign((instance as unknown as { workspace: { deps: Record<string, unknown> } }).workspace.deps, {
-          runtime: host.client, runtimeReady: host.ready, resetRuntime: host.reset,
+          runtime: host.client,
+          runtimeReady: host.ready,
+          resetRuntime: host.reset,
+          layerfsConfig: async () => ({ storeKey: "0".repeat(32), endpoint: "https://test", token: "tok", project: "workspace", branch: "work", expiresAt: Date.now() + 3_600_000 }),
         });
       });
     }
@@ -720,7 +723,7 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
 
     const { outputs } = twoModels([
       { tool: "readIM", args: { action: "media", messageId: "45", kind: "image", ordinal: 1 } },
-      { tool: "readIM", args: { action: "media", messageId: "45", ordinal: 2, saveTo: "/scratch/grp-attach.txt" } },
+      { tool: "readIM", args: { action: "media", messageId: "45", ordinal: 2, saveTo: "/workspace/grp-attach.txt" } },
       { tool: "sendIM", args: { text: "已读取群图片和附件", final: true } },
     ], []);
 
@@ -743,10 +746,10 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
 
     const attachResult = JSON.parse(outputs.parent[1]!) as { path: string; savedTo: string };
     expect(attachResult.path).toMatch(/^r2:\/\/\.tmp\/\d{13}\/attachments\//);
-    expect(attachResult.savedTo).toBe("/scratch/grp-attach.txt");
-    const extBytes = (await env.SANDBOX.getByName(`ext:${TEST_GROUP}`).readBlob("/scratch/grp-attach.txt")).bytes;
+    expect(attachResult.savedTo).toBe("/workspace/grp-attach.txt");
+    const extBytes = (await env.SANDBOX.getByName(`ext:${TEST_GROUP}`).readBlob("/workspace/grp-attach.txt")).bytes;
     expect(new TextDecoder().decode(extBytes)).toBe("GROUP_ATTACH_BODY");
-    const ownerCheck = await env.SANDBOX.getByName("owner").run({ operationId: "grp-no-leak", operation: { kind: "read", path: "/scratch/grp-attach.txt" } });
+    const ownerCheck = await env.SANDBOX.getByName("owner").run({ operationId: "grp-no-leak", operation: { kind: "read", path: "/workspace/grp-attach.txt" } });
     expect(JSON.stringify(ownerCheck)).not.toContain("GROUP_ATTACH_BODY");
   });
 
@@ -1392,7 +1395,7 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
       const dispatchSpy = vi.spyOn(ModelAlarm.prototype, "dispatch");
       const prewarmSpy = vi.spyOn(SandboxDO.prototype, "prewarm").mockImplementation(async () => {
         await pwGate.promise;
-        return { status: "warmed" as const, mode: "scratch" as const };
+        return { status: "warmed" as const, mode: "mounted" as const };
       });
       const cancelSpy = vi.spyOn(SandboxDO.prototype, "cancelPrewarm").mockResolvedValue({ cancelled: true, reset: false });
 
@@ -1530,6 +1533,10 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
         Object.defineProperty(state, "container", { configurable: true, get: () => fakeContainer });
         const client = {
           ...host.client,
+          async layerfsMount(cfg: Parameters<NonNullable<typeof host.client.layerfsMount>>[0], opts?: Parameters<NonNullable<typeof host.client.layerfsMount>>[1]) {
+            await (inst as unknown as { startRuntime(): Promise<unknown> }).startRuntime();
+            return host.client.layerfsMount!(cfg, opts);
+          },
           async exec(cmd: string, opts: Parameters<typeof host.client.exec>[1]) {
             await (inst as unknown as { startRuntime(): Promise<unknown> }).startRuntime();
             return host.client.exec(cmd, opts);
@@ -1543,6 +1550,7 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
           runtime: client,
           runtimeReady: () => running,
           resetRuntime: async () => { running = false; resolveMonitor?.(0); resolveMonitor = null; return host.reset(); },
+          layerfsConfig: async () => ({ storeKey: "0".repeat(32), endpoint: "https://test", token: "tok", project: "workspace", branch: "work", expiresAt: Date.now() + 3_600_000 }),
         });
       });
       return sbx;
@@ -1552,8 +1560,8 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
       const res = await worker.fetch(new Request("https://test/admin/threads/owner/workspace/resources", {
         method: "POST",
         headers: { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ label, storage: "scratch" }),
-      }), { ...env, ADMIN_TOKEN: TOKEN });
+        body: JSON.stringify({ label }),
+      }), { ...env, ADMIN_TOKEN: TOKEN, LAYERFS_STORE: { fetch: async () => Response.json({ ok: true }) } as unknown as Fetcher, LAYERFS_STORE_TOKEN: "tok", LAYERFS_SIGNING_KEY: "sign" });
       expect(res.status).toBe(201);
       return await res.json() as { id: string; name: string };
     };

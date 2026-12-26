@@ -58,9 +58,9 @@ function echoProvider(): Provider {
       );
     }
 
-    const scratchExport = /sandboxId="(sbx:[a-f0-9-]{36,64})".*在 \/out 写入文件 ([^\s，]+)，文件内容只有 ([^\s，]+)/.exec(text);
-    if (scratchExport) {
-      const [, sandboxId, fileName, marker] = scratchExport;
+    const workspaceExport = /sandboxId="(sbx:[a-f0-9-]{36,64})".*在 \/out 写入文件 ([^\s，]+)，文件内容只有 ([^\s，]+)/.exec(text);
+    if (workspaceExport) {
+      const [, sandboxId, fileName, marker] = workspaceExport;
       if (!lastAfterUser) {
         const command = `printf %s ${shellQuote(marker!)} > ${shellQuote("/out/" + fileName!)}`;
         const code = `text(await tools.bash({ sandboxId: ${JSON.stringify(sandboxId)}, command: ${JSON.stringify(command)} }));`;

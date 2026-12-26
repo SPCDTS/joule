@@ -167,16 +167,14 @@ export interface D7SyncController {
   updateSchedule(id: string, input: { name?: string; prompt?: string; rule?: ScheduleRuleSpec }): Promise<boolean>;
   scheduleAction(id: string, action: "pause" | "resume" | "run-now" | "delete"): Promise<void>;
   loadWorkspace(sandboxId?: string): Promise<void>;
-  createSandboxResource(label: string, storage: "scratch" | "layerfs"): Promise<void>;
+  createSandboxResource(label: string): Promise<void>;
   deleteSandboxResource(id: string): Promise<void>;
-  changeSandboxStorage(storage: "scratch" | "layerfs"): Promise<void>;
   loadWorkspaceFile(key: string): Promise<void>;
   saveWorkspaceFile(key: string, content: string): Promise<boolean>;
   uploadWorkspaceFile(key: string, body: Blob | string, contentType?: string): Promise<boolean>;
   downloadWorkspaceFile(key: string): Promise<void>;
   deleteWorkspaceFile(key: string): Promise<void>;
   resetSandboxRuntime(): Promise<void>;
-  clearSandboxScratch(): Promise<void>;
   gcSandbox(): Promise<void>;
   resetSandboxLayerfs(): Promise<void>;
   loadMcp(): Promise<void>;
@@ -2042,12 +2040,11 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     syncSandboxUrlParam(wsId, Boolean(activeRes?.isDefault || wsId === "owner"));
     const summary = await readChannel("workspace", G.workspace, wsPath("", wsId));
     myEpoch.throwIfAborted();
-    const totalBytes = summary.objects.totalBytes + summary.scratch.sizeBytes + (summary.layerfs?.bytes ?? 0);
+    const totalBytes = summary.objects.totalBytes + (summary.layerfs?.bytes ?? 0);
     if (resourcesRes) {
       state.sandbox.resources = resourcesRes.resources.map((r): SandboxResourceView => ({
         id: r.id,
         label: r.label || (r.isDefault ? "owner (默认)" : r.id.slice(0, 14)),
-        storage: r.storage ?? "scratch",
         ...(r.parentSandboxId ? { parentSandboxId: r.parentSandboxId } : {}),
         ...(r.branch ? { branch: r.branch } : {}),
         ...(r.readOnly ? { readOnly: true } : {}),
@@ -2058,12 +2055,8 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         isDefault: r.isDefault,
       }));
     }
-    state.sandbox.activeStorage = summary.storage ?? activeRes?.storage ?? "scratch";
     state.sandbox.capacity = resourcesRes?.capacity ?? 256;
     state.sandbox.totalBytes = totalBytes;
-    state.sandbox.scratchHasBackup = Boolean(summary.scratch.hasBackup);
-    state.sandbox.scratchUpdatedAt = summary.scratch.updatedAt ? fmtClock(summary.scratch.updatedAt) : "—";
-    state.sandbox.scratchExpiresAt = summary.scratch.expiresAt ? fmtClock(summary.scratch.expiresAt) : "—";
     state.sandbox.layerfsConfigured = Boolean(summary.layerfs?.configured);
     state.sandbox.layerfsBorrowed = Boolean(summary.layerfs?.borrowed || activeRes?.parentSandboxId || activeRes?.branch);
     state.sandbox.layerfsStoreEpoch = summary.layerfs?.storeEpoch ?? 0;
@@ -2073,9 +2066,6 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     state.sandbox.layerfsLastColdStart = summary.layerfs?.lastColdStart ?? null;
     state.sandbox.layerfsLastColdStartFailure = summary.layerfs?.lastColdStartFailure ?? null;
     state.sandbox.layerfsWarm = summary.layerfs?.warm ?? null;
-    state.sandbox.scratchLastColdStart = summary.scratch.lastColdStart ?? null;
-    state.sandbox.scratchLastColdStartFailure = summary.scratch.lastColdStartFailure ?? null;
-    state.sandbox.scratchWarm = summary.scratch.warm ?? null;
     state.sandbox.instanceInfo = summary.instance ?? null;
     state.sandbox.resourceSnapshot = summary.resources ?? null;
     state.sandbox.daemonStats = summary.daemonStats ?? null;
@@ -2367,7 +2357,6 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       keepaliveMinOps: ka?.minRecentOps ?? 2,
       keepaliveMaxExt: ka?.maxConsecutiveExtensions ?? 4,
       keepaliveBudgetMin: Math.round((ka?.maxExtraRuntimeMs ?? 1_800_000) / 60_000),
-      keepaliveScope: ka?.storageScope ?? "all",
       prewarmEnabled: pw?.enabled ?? false,
       prewarmIdleSec: Math.round((pw?.idleMs ?? 120_000) / 1000),
       prewarmTtlMin: Math.round((pw?.credentialTtlMs ?? 900_000) / 60_000),
@@ -2375,9 +2364,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       prewarmCooldownSec: Math.round((pw?.cooldownMs ?? 60_000) / 1000),
       prewarmBudgetMin: Math.round((pw?.maxExtraRuntimeMs ?? 900_000) / 60_000),
       prewarmRecentWindowMin: Math.round((pw?.recentWindowMs ?? 900_000) / 60_000),
-      prewarmScope: pw?.storageScope ?? "all",
       inlineCommit: v.sandbox?.inlineCommit ?? true,
-      scratchInstance: v.sandbox?.scratchInstance ?? "lite",
       threads: structuredClone(v.threads),
     };
   };
@@ -3682,11 +3669,10 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       }
     },
 
-    async createSandboxResource(label: string, storage: "scratch" | "layerfs") {
+    async createSandboxResource(label: string) {
       try {
         const created = (await api("POST", "/admin/threads/owner/workspace/resources", {
           ...(label.trim() ? { label: label.trim() } : {}),
-          storage,
         })) as { id?: string };
         if (created?.id) state.sandbox.activeId = created.id;
         await loadWorkspace(state.sandbox.activeId);
@@ -3706,19 +3692,6 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         cb.flashCore();
         cb.syncHudAndTopology();
         cb.renderOpenModule("sandbox");
-      } catch (err) {
-        notifyError(err);
-      }
-    },
-
-    async changeSandboxStorage(storage: "scratch" | "layerfs") {
-      try {
-        state.sandbox.confirmAction = null;
-        await api("PUT", wsPath("/storage", state.sandbox.activeId), { storage });
-        await loadWorkspace(state.sandbox.activeId);
-        cb.flashCore();
-        cb.renderOpenModule("sandbox");
-        cb.showToast(storage === "layerfs" ? "已切换为 r2:// LayerFS" : "已切换为 /scratch");
       } catch (err) {
         notifyError(err);
       }
@@ -3786,19 +3759,6 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         await loadWorkspace(state.sandbox.activeId);
         cb.renderOpenModule("sandbox");
         cb.showToast("沙箱已停止");
-      } catch (err) {
-        notifyError(err);
-      }
-    },
-
-    async clearSandboxScratch() {
-      try {
-        await api("POST", wsPath("/clear-scratch", state.sandbox.activeId), {});
-        state.sandbox.confirmAction = null;
-        await loadWorkspace(state.sandbox.activeId);
-        cb.flashCore();
-        cb.renderOpenModule("sandbox");
-        cb.showToast("已清空临时区");
       } catch (err) {
         notifyError(err);
       }
@@ -4275,7 +4235,6 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
             minRecentOps: Math.min(20, Math.max(1, Math.round(os.keepaliveMinOps))),
             maxConsecutiveExtensions: Math.min(20, Math.max(1, Math.round(os.keepaliveMaxExt))),
             maxExtraRuntimeMs: Math.min(7_200_000, Math.max(60_000, Math.round(os.keepaliveBudgetMin * 60_000))),
-            storageScope: os.keepaliveScope,
           },
           prewarm: {
             enabled: os.prewarmEnabled,
@@ -4285,10 +4244,8 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
             cooldownMs: Math.min(900_000, Math.max(5_000, Math.round(os.prewarmCooldownSec * 1000))),
             maxExtraRuntimeMs: Math.min(3_600_000, Math.max(60_000, Math.round(os.prewarmBudgetMin * 60_000))),
             recentWindowMs: Math.min(3_600_000, Math.max(60_000, Math.round(os.prewarmRecentWindowMin * 60_000))),
-            storageScope: os.prewarmScope,
           },
           inlineCommit: os.inlineCommit,
-          scratchInstance: os.scratchInstance,
         },
       };
       try {

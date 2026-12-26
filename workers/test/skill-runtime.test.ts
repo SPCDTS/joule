@@ -171,7 +171,7 @@ describe("skill state runtime, publishing and scoped grants", () => {
             'const out = [];',
             'for (const fn of [',
             '  () => tools.skill_state_list({skill:"shop"}),',
-            '  () => tools.skill_state_import({skill:"shop",fromPath:"/scratch/a.txt",toPath:"a.txt"}),',
+            '  () => tools.skill_state_import({skill:"shop",fromPath:"/workspace/a.txt",toPath:"a.txt"}),',
             '  () => tools.skill_state_clear({skill:"shop"}),',
             ']) {',
             '  try { out.push("OK:" + JSON.stringify(await fn())); } catch (e) { out.push("ERR:" + String(e)); }',
@@ -506,5 +506,51 @@ describe("skill state runtime, publishing and scoped grants", () => {
     expect(t7Detail.status).toBe("error");
     expect(t7Detail.result?.text).toBe("技能 read-test 不存在或已停用。");
     expect(capturedToolResults.child[1]![0]!.isError).toBe(true);
+  });
+
+  it("skips layerfsUnmount when tearing down a skill-state sandbox DO without a LayerFS mount", async () => {
+    await seedShopSkill();
+    const skillSbx = env.SANDBOX.getByName("skill-state:shop");
+    const unmountSpy = vi.fn(async () => ({ unmounted: true }));
+    let running = false;
+    await runInDurableObject(skillSbx, inst => {
+      const fakeContainer = {
+        get running() { return running; },
+        start() { running = true; },
+        monitor() { return new Promise(() => {}); },
+        async setInactivityTimeout() {},
+        async destroy() { running = false; },
+      };
+      const host = inst as unknown as {
+        ctx: { container?: unknown };
+        client: { layerfsUnmount?: () => Promise<{ unmounted: boolean }> };
+        skillState: { deps: Record<string, unknown> };
+      };
+      host.ctx.container = fakeContainer;
+      host.client.layerfsUnmount = unmountSpy;
+      const fx = skillSandboxFixture(async () => {
+        running = true;
+        return { stdout: "ok", stderr: "", code: 0, timedOut: false, truncated: false, outputs: [] };
+      });
+      Object.assign(host.skillState.deps, {
+        runtime: fx.client,
+        runtimeReady: () => running,
+        resetRuntime: async () => { const prev = running; running = false; return prev; },
+      });
+    });
+
+    const outcome = await skillSbx.skillBash({
+      skill: "shop",
+      revision: "rev-1",
+      files: { "scripts/query.py": "print('query')" },
+      installNpmDeps: false,
+      depsHash: "",
+      command: "echo hi",
+      timeoutMs: 5_000,
+    });
+    expect(outcome.code).toBe(0);
+    await skillSbx.resetRuntime();
+    expect(running).toBe(false);
+    expect(unmountSpy).toHaveBeenCalledTimes(0);
   });
 });

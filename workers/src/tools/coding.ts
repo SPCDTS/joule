@@ -6,7 +6,7 @@ import { Check } from "typebox/value";
 import type { SandboxDO } from "../sandbox/do";
 import { CreateResourceSchema, ResourceIdSchema, ResourceListSchema, SandboxResourceSchema, SandboxToolCreateSchema } from "../sandbox/resources";
 import { persistentFileKey } from "../sandbox/object-files";
-import { CLOUDFLARE_INSTRUCTIONS, CLOUDFLARE_RESOURCE_INSTRUCTIONS, decodeFileRead, EXEC_MAX_TIMEOUT_MS, formatBashOutput, formatSandboxFailure, isLoggableSandboxFailure, isUnexpectedSandboxFailure, normalizeGroupWorkspace, normalizeToolPath, OUT_ROOT, SCRATCH_ROOT, sandboxFailure, WORKSPACE_ROOT, type SandboxFailure, type ReadResult } from "../sandbox/client";
+import { CLOUDFLARE_INSTRUCTIONS, CLOUDFLARE_RESOURCE_INSTRUCTIONS, decodeFileRead, EXEC_MAX_TIMEOUT_MS, formatBashOutput, formatSandboxFailure, isLoggableSandboxFailure, isUnexpectedSandboxFailure, normalizeGroupWorkspace, normalizeToolPath, OUT_ROOT, sandboxFailure, WORKSPACE_ROOT, type SandboxFailure, type ReadResult } from "../sandbox/client";
 
 type SandboxApi = Pick<SandboxDO, "exec" | "readFile" | "writeFile" | "editFile" | "readObject" | "writeObject" | "editObject">;
 type WorkspaceReadInput = NonNullable<Parameters<SandboxApi["readFile"]>[1]> & { workspace: string; path: string };
@@ -59,7 +59,7 @@ function codingTool<P extends TSchema>(deps: CodingDeps, { kind, audit, run, ...
 }
 const sandboxTarget = { sandboxId: Type.Optional(ResourceIdSchema) };
 const EditParams = Type.Object({
-  ...sandboxTarget, path: Type.String({ minLength: 1, description: `Path to the file to edit (relative to workspace root, under ${SCRATCH_ROOT}, ${WORKSPACE_ROOT}, ${OUT_ROOT}, or durable r2://...)` }),
+  ...sandboxTarget, path: Type.String({ minLength: 1, description: `Path to the file to edit (relative to workspace root, under ${WORKSPACE_ROOT}, ${OUT_ROOT}, or durable r2://...)` }),
   edits: Type.Array(Type.Object({
     oldText: Type.String({ minLength: 1, description: "Exact text for one targeted replacement. Must be unique in the original file and must not overlap with other edits[].oldText." }),
     newText: Type.String({ description: "Replacement text for this targeted edit." }),
@@ -80,9 +80,9 @@ export function createCodingExtension(deps: CodingDeps) {
   const tools = [
     codingTool(deps, {
       name: "read", kind: "coding_read", replay: "safe", structuredOutputSchema: SandboxReadOutput,
-      description: `Read a text file or image from the sandbox or private R2 storage (requires an exact file path; use r2_list for r2:// directories or bash ls for ${SCRATCH_ROOT}/${WORKSPACE_ROOT} directories, never guess filenames). Images return structured content for image(result.image). Text truncates at 2000 lines or 50KB; use offset/limit for large files. Relative paths resolve against workspace root (${SCRATCH_ROOT} or ${WORKSPACE_ROOT}); pass r2://... to read durable objects without booting a container. Owner turns may set workspace="qq:group:<id>" to read that group's r2:// object.`,
+      description: `Read a text file or image from the sandbox or private R2 storage (requires an exact file path; use r2_list for r2:// directories or bash ls for ${WORKSPACE_ROOT} directories, never guess filenames). Images return structured content for image(result.image). Text truncates at 2000 lines or 50KB; use offset/limit for large files. Relative paths resolve against workspace root (${WORKSPACE_ROOT}); pass r2://... to read durable objects without booting a container. Owner turns may set workspace="qq:group:<id>" to read that group's r2:// object.`,
       parameters: Type.Object({ ...sandboxTarget,
-        path: Type.String({ minLength: 1, description: `Path to read (relative to workspace root, under ${SCRATCH_ROOT}, ${WORKSPACE_ROOT}, ${OUT_ROOT}, or r2://...)` }),
+        path: Type.String({ minLength: 1, description: `Path to read (relative to workspace root, under ${WORKSPACE_ROOT}, ${OUT_ROOT}, or r2://...)` }),
         workspace: Type.Optional(Type.String({ pattern: "^(?:qq:)?group:[1-9][0-9]{0,19}$", description: "Owner-only target group workspace for r2:// objects; omitted reads the current sandbox" })),
         offset: Type.Optional(Type.Integer({ minimum: 1, description: "1-indexed start line number" })),
         limit: Type.Optional(Type.Integer({ minimum: 1, description: "Maximum number of lines to read" })),
@@ -109,8 +109,8 @@ export function createCodingExtension(deps: CodingDeps) {
     }),
     codingTool(deps, {
       name: "write", kind: "coding_write", replay: "safe",
-      description: `Write content to a sandbox file (${SCRATCH_ROOT}, ${WORKSPACE_ROOT}, or ${OUT_ROOT}) or durable R2 object (r2://...; rejects reserved r2://.tmp/). Relative paths resolve against the workspace root. R2 writes do not boot a container. Creates parent directories automatically.`,
-      parameters: Type.Object({ ...sandboxTarget, path: Type.String({ minLength: 1, description: `Path to write (relative to workspace root, under ${SCRATCH_ROOT}, ${WORKSPACE_ROOT}, ${OUT_ROOT}, or durable r2://...)` }), content: Type.String({ description: "File content to write" }) }, { additionalProperties: false }),
+      description: `Write content to a sandbox file (${WORKSPACE_ROOT} or ${OUT_ROOT}) or durable R2 object (r2://...; rejects reserved r2://.tmp/). Relative paths resolve against the workspace root. R2 writes do not boot a container. Creates parent directories automatically.`,
+      parameters: Type.Object({ ...sandboxTarget, path: Type.String({ minLength: 1, description: `Path to write (relative to workspace root, under ${WORKSPACE_ROOT}, ${OUT_ROOT}, or durable r2://...)` }), content: Type.String({ description: "File content to write" }) }, { additionalProperties: false }),
       run: async ({ path, content, sandboxId }, sandbox, api, context) => {
         if (path.startsWith("r2://")) {
           if (path.endsWith("/")) throw new Error("is_directory");
@@ -142,7 +142,7 @@ export function createCodingExtension(deps: CodingDeps) {
     }),
     codingTool(deps, {
       name: "bash", kind: "coding_exec", replay: "unsafe", outputLimits: { retain: "tail", maxLines: 50_000 }, audit: ({ command }) => ({ commandLength: command.length }),
-      description: `Execute a bash command in the sandbox (default cwd=${SCRATCH_ROOT} for scratch, ${WORKSPACE_ROOT} for layerfs). Files written to ${OUT_ROOT} export as 7-day r2:// outputs on normal exit. Returns a plain text string (not a {content:[...]} object) containing stdout, stderr (up to 48KB combined, preserving both stdout and stderr tails when both are present), and non-zero exit status; default timeout ${DEFAULT_TIMEOUT_S}s, max ${EXEC_MAX_TIMEOUT_MS / 1000}s.`,
+      description: `Execute a bash command in the sandbox (default cwd=${WORKSPACE_ROOT}). Files written to ${OUT_ROOT} export as 7-day r2:// outputs on normal exit. Returns a plain text string (not a {content:[...]} object) containing stdout, stderr (up to 48KB combined, preserving both stdout and stderr tails when both are present), and non-zero exit status; default timeout ${DEFAULT_TIMEOUT_S}s, max ${EXEC_MAX_TIMEOUT_MS / 1000}s.`,
       parameters: Type.Object({ ...sandboxTarget, command: Type.String({ minLength: 1, description: "Bash command to execute" }), cwd: Type.Optional(Type.String({ minLength: 1, description: "Working directory (defaults to workspace root)" })),
         timeout: Type.Optional(Type.Number({ exclusiveMinimum: 0, maximum: EXEC_MAX_TIMEOUT_MS / 1000, description: `Timeout in seconds (default ${DEFAULT_TIMEOUT_S}, max ${EXEC_MAX_TIMEOUT_MS / 1000})` })) }, { additionalProperties: false }),
       run: async ({ command, cwd, timeout, sandboxId }, sandbox, api, context) => {
@@ -186,7 +186,7 @@ export function sandboxResourceTools(resources: { list(): Promise<Static<typeof 
     defineTool({ name: "sandbox_list", replay: "safe", callers: ["tools"], description: "List available Cloudflare sandbox workspaces (resources) and the default assignedSandboxId for this thread.",
       parameters: Type.Object({}, { additionalProperties: false }), structuredOutputSchema: ResourceListSchema,
       execute: async (_a, api, c) => await resources.allowed(api, c) ? resourceResult(ResourceListSchema, await resources.list()) : text(NOT_ALLOWED, true) }),
-    defineTool({ name: "sandbox_create", replay: "safe", callers: ["tools"], description: "Create an isolated Cloudflare sandbox workspace (optional label up to 80 chars; storage: \"scratch\" for 48h /scratch or \"layerfs\" for permanently durable /workspace). Pass the returned id to subagent.spawn.sandboxId to assign it to subagents (or pass sandbox=\"isolated\" directly to subagent.spawn for one-step isolated allocation).",
+    defineTool({ name: "sandbox_create", replay: "safe", callers: ["tools"], description: "Create an isolated Cloudflare sandbox workspace (optional label up to 80 chars, permanently durable /workspace via LayerFS). Pass the returned id to subagent.spawn.sandboxId to assign it to subagents (or pass sandbox=\"isolated\" directly to subagent.spawn for one-step isolated allocation).",
       parameters: SandboxToolCreateSchema, structuredOutputSchema: SandboxResourceSchema,
       execute: async (args, api, c) => {
         if (!await resources.allowed(api, c)) return text(NOT_ALLOWED, true);
@@ -196,7 +196,7 @@ export function sandboxResourceTools(resources: { list(): Promise<Static<typeof 
           return text((err instanceof Error && /^[a-z_]{1,100}$/.test(err.message) ? err.message : "sandbox_error") + "：无法创建 Cloudflare 工作区。", true);
         }
       } }),
-    defineTool({ name: "sandbox_delete", replay: "unsafe", callers: ["tools"], description: "Delete an isolated Cloudflare sandbox workspace created by sandbox_create after its subagents finish, purging its container, workspace storage (/scratch backup or LayerFS /workspace), and r2:// files to reclaim the 256-slot quota. Cannot delete the default workspace or a workspace with running subagents or unreclaimed child branches/snapshots.",
+    defineTool({ name: "sandbox_delete", replay: "unsafe", callers: ["tools"], description: "Delete an isolated Cloudflare sandbox workspace created by sandbox_create after its subagents finish, purging its container, LayerFS /workspace storage, and r2:// files to reclaim the 256-slot quota. Cannot delete the default workspace or a workspace with running subagents or unreclaimed child branches/snapshots.",
       parameters: Type.Object({ sandboxId: ResourceIdSchema }, { additionalProperties: false }), structuredOutputSchema: DeleteResourceResultSchema,
       execute: async ({ sandboxId }, api, c) => {
         if (!await resources.allowed(api, c)) return text(NOT_ALLOWED, true);

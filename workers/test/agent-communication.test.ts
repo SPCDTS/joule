@@ -48,7 +48,7 @@ describe("communication service boundaries & credential redaction", () => {
 
   it("detects credentials in text/files and redacts structured secret blocks in reports", () => {
     expect(() => assertNoCredentials("token=ghp_1234567890abcdefghij1234567890")).toThrow("agent_credentials_forbidden");
-    expect(() => assertNoCredentials("ok", "/scratch/.env.production")).toThrow("agent_credentials_forbidden");
+    expect(() => assertNoCredentials("ok", "/workspace/.env.production")).toThrow("agent_credentials_forbidden");
 
     const yamlSecret = "before: keep\npassword: |\n  SYNTHETIC_BLOCK_123456\nvisible: ok";
     expect(() => assertNoCredentials(yamlSecret)).toThrow("agent_credentials_forbidden");
