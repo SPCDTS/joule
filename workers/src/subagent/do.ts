@@ -329,11 +329,12 @@ export class SubagentDO extends DurableObject<Env> {
     const meta = await this.meta(); if (!meta) throw new Error("subagent_missing");
     if (usesDynamicCatalog(meta.model.provider)) await this.refreshCatalogs();
     this.toolPolicy = await this.env.REGISTRY.getByName("main").toolPolicy().then(r => r.value, () => DEFAULT_TOOL_POLICY);
-    const policyScope = meta.trust === "sandboxed" ? "external"
-      : meta.trust === "trusted" ? (meta.mode === "direct" ? undefined : "background")
-        : meta.domain === "external" ? "external"
-          : meta.domain === "autonomous" ? "background"
-            : meta.identity.as?.owner ? undefined : "external";
+    const policyScope = !meta.identity.as?.owner ? "external"
+      : meta.trust === "sandboxed" ? "external"
+        : meta.trust === "trusted" ? (meta.mode === "direct" ? undefined : "background")
+          : meta.domain === "external" ? "external"
+            : meta.domain === "autonomous" ? "background"
+              : undefined;
     const parent = () => this.env.THREAD.getByName(meta.parent);
     const files = () => ({ readBlob: (p: string) => parent().subagentReadBlob(meta.id, p), writeFile: (p: string, c: string | Uint8Array, op?: string) => parent().subagentWriteFile(meta.id, p, c, op), createOutputPrefix: (prefix?: string) => parent().subagentCreateOutputPrefix(meta.id, prefix), readObject: (k: string) => parent().subagentReadObject(meta.id, k), writeObject: (k: string, c: string | Uint8Array) => parent().subagentWriteObject(meta.id, k, c), listObjects: (prefix?: string, limit?: number) => parent().subagentListObjects(meta.id, prefix, limit) });
     let runtimeRef: SharedHarness | undefined, delegated!: ReturnType<typeof installDelegatedCapabilities>;

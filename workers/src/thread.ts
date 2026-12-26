@@ -870,7 +870,7 @@ export class ThreadDO extends DurableObject<Env> {
     let sandboxName: string | null = null;
     if (coding.trust === "sandboxed") {
       if (intent.kind === "resource") return;
-      sandboxName = "ext:" + scopeOf(targetOf(turn.row));
+      sandboxName = "ext:" + coding.externalScope;
     } else if (intent.kind === "resource") {
       const resource = await this.env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner").get(ns, intent.resourceId);
       sandboxName = resource?.name ?? null;

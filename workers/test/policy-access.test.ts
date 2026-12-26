@@ -361,5 +361,42 @@ describe("personal agent policy boundaries & ordinary QQ chat isolation", () => 
     expect(seen.outputs[1]).toContain('"status":"sent"');
     expect(seen.outputs[2]).toContain("web_reply_only");
     expect(frames.some(f => (f as { action?: string }).action === "send_group_msg")).toBe(false);
+
+    await runInDurableObject(ownerDo, async (i, state) => {
+      const policy = (i as unknown as { policy: ThreadPolicy }).policy;
+      const gen = state.storage.sql.exec<{ generation: number }>("SELECT generation FROM session_state WHERE id=1").one().generation;
+      const peerRow: InboundRow = {
+        message_id: "peer:22222222-2222-4222-8222-222222222222",
+        platform_message_id: "peer:22222222-2222-4222-8222-222222222222",
+        user_id: "peer:ext-ops",
+        self_id: "",
+        text: "hello",
+        received_at: Date.now() / 1000,
+        status: "done",
+        chat_kind: "private",
+        chat_id: "peer:ext-ops",
+        nickname: "Ext Ops",
+        scope_name: "Ext Ops",
+        kind: "message",
+        reply_channel: "web",
+        session_generation: gen,
+        turn_id: "turn:peer-ext",
+        when_busy: null,
+        peer_meta: JSON.stringify({ peerId: "ext-ops", peerName: "Ext Ops", trust: "sandboxed" }),
+      };
+      const resolved = await policy.resolvePrincipal(peerRow);
+      expect(resolved).toMatchObject({ trust: "sandboxed", channel: "peer", externalScope: "private:peer:ext-ops" });
+      const badScheduleRow: InboundRow = {
+        ...peerRow,
+        message_id: "run_bad_admin_web_qq",
+        platform_message_id: "run_bad_admin_web_qq",
+        user_id: "admin:web",
+        chat_id: "10000001",
+        kind: "schedule",
+        reply_channel: "qq",
+        peer_meta: null,
+      };
+      expect(await policy.resolvePrincipal(badScheduleRow)).toBeUndefined();
+    });
   });
 });
