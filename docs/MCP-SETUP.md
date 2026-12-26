@@ -75,11 +75,17 @@ Windows runner 的固定 `env_*` 工具遵循单主人权限模型：仅向 `tru
 
 - **令牌与权限管理**：在管理台「MCP → 外部 Agent」创建接入身份，选择信任等级（`trusted` 可信己方 Agent 或 `sandboxed` 外部隔离 Agent）。令牌以 `jp_` 开头并在 `RegistryDO` 的 `agent_peers` 表仅保存 SHA-256 哈希（旧库启动时原子迁移 `domain` 列为 `trust`），创建或轮换后仅一次性回显明文令牌与连接配置 JSON。
 - **管理 API**（沿用管理员 Bearer 或会话票据鉴权）：
-  - `GET /admin/agent-peers`：列出已登记外部 Agent（不含明文令牌）与 `/mcp/peer` 地址。
+  - `GET /admin/agent-peers`：列出已登记外部 Agent（不含明文令牌）、`online` 在线值班状态、`pendingCount` 待签收条数与 `/mcp/peer` 地址。
   - `POST /admin/agent-peers`：传入 `{ id, name, trust }` 创建并签发一次性令牌。
-  - `PATCH /admin/agent-peers/:id`：传入 `expectedRevision` 与可选 `name`、`trust`、`enabled` 或 `rotateToken`，按版本并发控制更新或轮换令牌。
-  - `DELETE /admin/agent-peers/:id`：移除外部 Agent 并立即作废令牌。
+  - `PATCH /admin/agent-peers/:id`：传入 `expectedRevision` 与可选 `name`、`trust`、`enabled` 或 `rotateToken`，按版本并发控制更新或轮换令牌；停用或轮换令牌会立即断开该 Peer 的活跃 `/peer/watch` 连接。
+  - `DELETE /admin/agent-peers/:id`：移除外部 Agent、级联清理其信箱消息并断开活跃 `/peer/watch` 连接。
 - **暴露工具**（需携带 `Authorization: Bearer jp_...`，非 `POST` 请求返回 `405`）：
   - `ask_joule(message, wait_seconds?)`：写入 `ThreadDO("owner")` 队列并最多等待 20 秒（默认 15 秒）；快回合直接返回 `status: "completed"`、`turnId` 与 `replies`，长任务或已派生子任务时返回 `status: "working"` 与 `turnId`。
   - `poll_joule(turn_id, wait_seconds?)`：传入 `ask_joule` 返回的 `turnId`，轮询当前 Peer 自己发起的回合直至终态，禁止跨 Peer 读取。
+- **主动下行信箱与实时监听**（复用同一把 `Authorization: Bearer jp_...`）：
+  - `GET /peer/watch`：WebSocket 端点（由 `BridgeDO("peer-watch:<id>")` 托管并支持休眠与 `ping`/`pong` 保活）；连上后先发 `ready` 帧，若信箱存在未签收消息则立即推送首条 `message` 帧，后续 Joule 调用 `peer_send` 时实时推送。
+  - `GET /peer/inbox?limit=<1..100>`：按时间顺序拉取当前 Peer 自己待签收的消息（默认 20 条，单 Peer 最多保留 100 条、7 天 TTL）。
+  - `POST /peer/inbox/:id/ack`：幂等签收指定消息（禁止跨 Peer 签收）。
+  - Joule 侧通过 `codemode` 的 `peer_list` 与 `peer_send` 工具发起下行投递（归属 `mcp_tools` 权限策略；仅允许向已启用的 `trusted` Peer 投递，正文入库前执行 `redactInPlace` 脱敏）。
+  - **本机 Skill 与 CLI（`skills/joule-peer/`）**：仓库顶层提供零 npm 依赖的 `joule-peer.mjs` 与 `SKILL.md`（支持 `watch`、`inbox`、`ack`、`send --reply-to`、`poll` 与 `config`），只需一份 `~/.config/joule-peer/config.json` 即可在任意本机会话中完成上下行值班闭环。
 - **隔离与脱敏**：`trusted` 信任级锁定控制面与技能发布，允许跨会话只读查阅 IM 历史（`readIM`）与向主人 QQ 私聊通知（`sendIM(target="qq:private:<owner>")`），禁止向第三方群或好友跨会话发消息，Tier 2 高危动作自动生成 `#8位短ID` 待审提案（可直接在 IM 或管理台批准）；`sandboxed` 信任级沿用独立 `ext:private:peer:<id>` 沙箱与媒体隔离及隐私安检。所有返回文本先经 `redactInPlace` 脱敏再交付，Peer 回合不进入主人自动记忆抽取队列。

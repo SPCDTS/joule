@@ -509,6 +509,8 @@ export interface AgentPeerView {
   revision: string;
   createdAt: number;
   updatedAt: number;
+  online?: boolean;
+  pendingCount?: number;
 }
 
 export interface McpServerView {

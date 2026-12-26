@@ -23,3 +23,4 @@
 - `trusted` 信任级复用主人会话上下文并锁定控制面与技能发布，允许跨会话 `readIM` 查阅历史与向主人 QQ 私聊通知，禁止向第三方群或好友跨会话发消息，Tier 2 动作自动挂起并生成 `#8位短ID` 提案待主人审批。
 - `sandboxed` 信任级强制包裹 `<untrusted-external-message>`，限制在独立 `ext:private:peer:<id>` 沙箱与公开记忆视图，并经出站隐私安检。
 - 所有返回正文先执行 `redactInPlace` 脱敏，`jp_` 接入令牌本身亦纳入脱敏规则；`poll_joule` 仅允许查询调用方自身发起的回合。
+- **Joule 主动下行与离线信箱**：`trusted` 回合（后台 `schedule` / `peer` 需在 `toolPolicy.background` 开启 `mcp_tools`）可通过 `codemode` 的 `peer_list` 查看各 Peer 在线状态与待收条数，并通过 `peer_send` 向已启用的 `trusted` Peer 投递消息（先经 `redactInPlace` 脱敏再写入 `agent_peer_messages` 离线信箱，禁止主动发往 `sandboxed` Peer）。本机侧使用同一把 `jp_` 令牌连接 `GET /peer/watch`（按 Peer 独立的 `BridgeDO("peer-watch:<id>")` 休眠 WebSocket）实时接收，或通过 `GET /peer/inbox`、`POST /peer/inbox/:id/ack` 拉取与签收；配套零依赖 Skill 与 CLI 见 `skills/joule-peer/`。

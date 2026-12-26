@@ -16,6 +16,7 @@ import type { Env } from "../env";
 import { createMailExtension } from "../mail/tools";
 import { ThreadMcp } from "../mcp";
 import { createMcpManagementExtension } from "../mcp/index";
+import { createPeerOutboundExtension } from "../mcp/peer-server";
 import type { McpAuthority, McpToolSelection } from "../mcp/policy";
 import type { ExtractComplete } from "../memory/extractor";
 import { MEMORY_RULE } from "../memory/types";
@@ -774,7 +775,20 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
       }));
       mcp = new ThreadMcp(host.database, host.env, registry, async (api, c) => host.mcpAuthority(await curInput(api, c)), await host.env.REGISTRY.getByName("main").mcpConfig(ns),
         { scope: ns, callerNamespace: host.ctx.id.toString(), current: (id, digest) => host.env.REGISTRY.getByName("main").mcpServerCurrent(id, digest) });
-      if (ns === "owner") registry.install(createMcpManagementExtension(host.env, ownerMayManage, async refresh => { await mcp.syncConfig(await host.env.REGISTRY.getByName("main").mcpConfig(ns)); if (refresh) await mcp.refreshAll(); }, change => host.audit("mcp_management", { ...change, source: "agent" })));
+      if (ns === "owner") {
+        registry.install(createMcpManagementExtension(host.env, ownerMayManage, async refresh => { await mcp.syncConfig(await host.env.REGISTRY.getByName("main").mcpConfig(ns)); if (refresh) await mcp.refreshAll(); }, change => host.audit("mcp_management", { ...change, source: "agent" })));
+        registry.install(createPeerOutboundExtension({
+          env: host.env,
+          allowed: async (api, c) => {
+            const i = await curInput(api, c);
+            if (!i || i.revoked || i.session_generation !== await host.sessionGeneration()) return false;
+            const [p, policy] = await Promise.all([host.policyPrincipal(i), host.loadToolPolicy()]);
+            return Boolean(p?.trust === "trusted" && canUseCapability(p, "mcp_tools", policy));
+          },
+          currentTurnId: async (api, c) => (await curInput(api, c))?.turn_id ?? undefined,
+          audit: detail => host.audit("peer_send", detail),
+        }));
+      }
       codemode = installCodemode(registry, {
         allowed: async (api, c) => {
           if (await codingAllowed(api, c) || await mcp.canUseCodemode(api, c) || (ns === "owner" && await ownerMayManage(api, c)) || (await host.scheduleAccess(await curInput(api, c))).kind !== "none" || await ownerMindAllowed(api, c)) return true;

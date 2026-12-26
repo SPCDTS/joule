@@ -3,6 +3,7 @@ import { Check } from "typebox/value";
 import { secretsEqual } from "../auth";
 import { randomSecret } from "../shared/crypto";
 import { sha256Hex } from "../shared/hash";
+import { redactInPlace } from "../shared/redact";
 
 const strict = { additionalProperties: false } as const;
 
@@ -10,6 +11,10 @@ export const AGENT_PEER_ID_PATTERN = "^[a-z][a-z0-9_-]{0,47}$";
 export const AGENT_PEER_TOKEN_PREFIX = "jp_";
 export const AGENT_PEER_TOKEN_PATTERN = /^jp_[A-Za-z0-9_-]{43}$/;
 export const MAX_AGENT_PEERS = 64;
+export const MAX_PEER_MESSAGE_CHARS = 16_000;
+export const MAX_PEER_MESSAGES_PER_PEER = 100;
+export const PEER_MESSAGE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+export const PEER_MESSAGE_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export const AgentPeerTrustSchema = Type.Union([
   Type.Literal("trusted"),
@@ -42,6 +47,18 @@ export type AgentPeerView = {
   revision: string;
   createdAt: number;
   updatedAt: number;
+  online?: boolean;
+  pendingCount?: number;
+};
+
+export type AgentPeerMessage = {
+  id: string;
+  peerId: string;
+  body: string;
+  senderTurnId: string | null;
+  status: "pending" | "acked";
+  createdAt: number;
+  ackedAt: number | null;
 };
 
 export type AuthenticatedAgentPeer = {
@@ -62,8 +79,18 @@ type AgentPeerRow = {
   updated_at: number;
 };
 
+type AgentPeerMessageRow = {
+  id: string;
+  peer_id: string;
+  body: string;
+  sender_turn_id: string | null;
+  status: "pending" | "acked";
+  created_at: number;
+  acked_at: number | null;
+};
+
 export class AgentPeerError extends Error {
-  constructor(readonly code: "invalid" | "not_found" | "conflict" | "limit") {
+  constructor(readonly code: "invalid" | "not_found" | "conflict" | "limit" | "disabled" | "untrusted") {
     super("agent_peer:" + code);
     this.name = "AgentPeerError";
   }
@@ -104,9 +131,36 @@ const toView = (r: AgentPeerRow): AgentPeerView => ({
   updatedAt: r.updated_at,
 });
 
+const toMessage = (r: AgentPeerMessageRow): AgentPeerMessage => ({
+  id: r.id,
+  peerId: r.peer_id,
+  body: r.body,
+  senderTurnId: r.sender_turn_id,
+  status: r.status,
+  createdAt: r.created_at,
+  ackedAt: r.acked_at,
+});
+
+const AGENT_PEER_ID_RE = new RegExp(AGENT_PEER_ID_PATTERN);
+
 export class AgentPeerStore {
   constructor(private readonly storage: DurableObjectStorage) {}
   private get sql() { return this.storage.sql; }
+
+  private ensureMessagesTable(): void {
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS agent_peer_messages (
+        id TEXT PRIMARY KEY,
+        peer_id TEXT NOT NULL,
+        body TEXT NOT NULL,
+        sender_turn_id TEXT,
+        status TEXT NOT NULL CHECK (status IN ('pending', 'acked')),
+        created_at INTEGER NOT NULL,
+        acked_at INTEGER
+      );
+      CREATE INDEX IF NOT EXISTS agent_peer_messages_peer_status ON agent_peer_messages(peer_id, status, created_at);
+    `);
+  }
 
   initialize(): void {
     const exists = this.sql.exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type='table' AND name='agent_peers'").toArray().length > 0;
@@ -133,6 +187,7 @@ export class AgentPeerStore {
             CREATE UNIQUE INDEX IF NOT EXISTS agent_peers_token_hash ON agent_peers(token_hash);
           `);
         });
+        this.ensureMessagesTable();
         return;
       }
     }
@@ -150,6 +205,7 @@ export class AgentPeerStore {
       );
       CREATE UNIQUE INDEX IF NOT EXISTS agent_peers_token_hash ON agent_peers(token_hash);
     `);
+    this.ensureMessagesTable();
   }
 
   list(): AgentPeerView[] {
@@ -201,10 +257,82 @@ export class AgentPeerStore {
   }
 
   delete(id: string): { ok: true; id: string } {
-    if (!new RegExp(AGENT_PEER_ID_PATTERN).test(id)) throw new AgentPeerError("invalid");
-    const rows = this.sql.exec("DELETE FROM agent_peers WHERE id=? RETURNING id", id).toArray();
-    if (!rows.length) throw new AgentPeerError("not_found");
-    return { ok: true, id };
+    if (!AGENT_PEER_ID_RE.test(id)) throw new AgentPeerError("invalid");
+    return this.storage.transactionSync(() => {
+      const rows = this.sql.exec("DELETE FROM agent_peers WHERE id=? RETURNING id", id).toArray();
+      if (!rows.length) throw new AgentPeerError("not_found");
+      this.sql.exec("DELETE FROM agent_peer_messages WHERE peer_id=?", id);
+      return { ok: true as const, id };
+    });
+  }
+
+  private pruneMessages(peerId: string, now: number): void {
+    this.sql.exec("DELETE FROM agent_peer_messages WHERE peer_id=? AND created_at < ?", peerId, now - PEER_MESSAGE_TTL_MS);
+    const total = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM agent_peer_messages WHERE peer_id=?", peerId).one().n;
+    const excess = total - MAX_PEER_MESSAGES_PER_PEER;
+    if (excess > 0) {
+      this.sql.exec(
+        "DELETE FROM agent_peer_messages WHERE id IN (SELECT id FROM agent_peer_messages WHERE peer_id=? ORDER BY CASE status WHEN 'acked' THEN 0 ELSE 1 END, created_at ASC, rowid ASC LIMIT ?)",
+        peerId, excess,
+      );
+    }
+  }
+
+  enqueueMessage(peerId: string, rawBody: string, senderTurnId?: string, now = Date.now()): { peer: AgentPeerView; message: AgentPeerMessage } {
+    if (!AGENT_PEER_ID_RE.test(peerId) || typeof rawBody !== "string") throw new AgentPeerError("invalid");
+    const trimmed = rawBody.trim();
+    if (!trimmed || trimmed.length > MAX_PEER_MESSAGE_CHARS) throw new AgentPeerError("invalid");
+    return this.storage.transactionSync(() => {
+      const peerRow = this.sql.exec<AgentPeerRow>("SELECT * FROM agent_peers WHERE id=?", peerId).toArray()[0];
+      if (!peerRow) throw new AgentPeerError("not_found");
+      if (peerRow.enabled !== 1) throw new AgentPeerError("disabled");
+      if (peerRow.trust !== "trusted") throw new AgentPeerError("untrusted");
+      const redacted = redactInPlace(trimmed).text;
+      const id = crypto.randomUUID();
+      const turnId = senderTurnId ? senderTurnId.slice(0, 128) : null;
+      this.sql.exec(
+        "INSERT INTO agent_peer_messages(id,peer_id,body,sender_turn_id,status,created_at,acked_at) VALUES(?,?,?,?,'pending',?,NULL)",
+        id, peerId, redacted, turnId, now,
+      );
+      this.pruneMessages(peerId, now);
+      const row = this.sql.exec<AgentPeerMessageRow>("SELECT * FROM agent_peer_messages WHERE id=?", id).one();
+      return { peer: toView(peerRow), message: toMessage(row) };
+    });
+  }
+
+  listInbox(peerId: string, options?: { limit?: number; now?: number }): AgentPeerMessage[] {
+    if (!AGENT_PEER_ID_RE.test(peerId)) throw new AgentPeerError("invalid");
+    const now = options?.now ?? Date.now();
+    const limit = Math.max(1, Math.min(MAX_PEER_MESSAGES_PER_PEER, Math.floor(options?.limit ?? 20)));
+    this.sql.exec("DELETE FROM agent_peer_messages WHERE peer_id=? AND created_at < ?", peerId, now - PEER_MESSAGE_TTL_MS);
+    return this.sql.exec<AgentPeerMessageRow>(
+      "SELECT id,peer_id,body,sender_turn_id,status,created_at,acked_at FROM agent_peer_messages WHERE peer_id=? AND status='pending' ORDER BY created_at ASC, rowid ASC LIMIT ?",
+      peerId, limit,
+    ).toArray().map(toMessage);
+  }
+
+  ackMessage(peerId: string, messageId: string, now = Date.now()): { ok: true; id: string; alreadyAcked: boolean } {
+    if (!AGENT_PEER_ID_RE.test(peerId) || !PEER_MESSAGE_ID_PATTERN.test(messageId)) throw new AgentPeerError("invalid");
+    return this.storage.transactionSync(() => {
+      const row = this.sql.exec<Pick<AgentPeerMessageRow, "id" | "status">>(
+        "SELECT id,status FROM agent_peer_messages WHERE id=? AND peer_id=?",
+        messageId, peerId,
+      ).toArray()[0];
+      if (!row) throw new AgentPeerError("not_found");
+      if (row.status === "acked") return { ok: true as const, id: messageId, alreadyAcked: true };
+      this.sql.exec("UPDATE agent_peer_messages SET status='acked', acked_at=? WHERE id=? AND peer_id=?", now, messageId, peerId);
+      return { ok: true as const, id: messageId, alreadyAcked: false };
+    });
+  }
+
+  pendingCounts(now = Date.now()): Record<string, number> {
+    const rows = this.sql.exec<{ peer_id: string; n: number }>(
+      "SELECT peer_id, COUNT(*) AS n FROM agent_peer_messages WHERE status='pending' AND created_at >= ? GROUP BY peer_id",
+      now - PEER_MESSAGE_TTL_MS,
+    ).toArray();
+    const out: Record<string, number> = {};
+    for (const r of rows) out[r.peer_id] = r.n;
+    return out;
   }
 
   authenticate(token: string): AuthenticatedAgentPeer | undefined {

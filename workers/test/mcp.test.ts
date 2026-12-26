@@ -518,4 +518,118 @@ describe("MCP onboarding, Reverse WS, OAuth, CodeMode, approvals and delegation"
       expect(store.list()).toHaveLength(2);
     });
   });
+
+  it("delivers outbound peer messages via mailbox and /peer/watch, enforces trust and redaction, and disconnects on revoke", async () => {
+    const aEnv = adminEnv();
+    const callAdmin = (path: string, method = "GET", body?: unknown) =>
+      worker.fetch(new Request(`${aEnv.PUBLIC_ORIGIN}${path}`, {
+        method,
+        headers: { Authorization: `Bearer ${aEnv.ADMIN_TOKEN}`, ...(body ? { "Content-Type": "application/json" } : {}) },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      }), aEnv);
+    const peerHttp = (path: string, token?: string, method = "GET", extraHeaders?: Record<string, string>) =>
+      worker.fetch(new Request(`${aEnv.PUBLIC_ORIGIN}${path}`, {
+        method,
+        headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), ...extraHeaders },
+      }), aEnv);
+
+    expect((await peerHttp("/peer/inbox")).status).toBe(401);
+    expect((await peerHttp("/peer/watch", undefined, "GET", { Upgrade: "websocket" })).status).toBe(401);
+
+    const trusted = await (await callAdmin("/admin/agent-peers", "POST", { id: "antigravity", name: "Antigravity", trust: "trusted" })).json() as { peer: { id: string; revision: string }; token: string };
+    const otherTrusted = await (await callAdmin("/admin/agent-peers", "POST", { id: "other-trusted", name: "Other Trusted", trust: "trusted" })).json() as { peer: { id: string; revision: string }; token: string };
+    const sandboxed = await (await callAdmin("/admin/agent-peers", "POST", { id: "ext-watch", name: "Ext Watch", trust: "sandboxed" })).json() as { peer: { id: string; revision: string }; token: string };
+    expect((await peerHttp("/peer/inbox", trusted.token, "POST")).status).toBe(405);
+    expect((await peerHttp("/peer/watch", trusted.token, "GET")).status).toBe(426);
+    expect((await peerHttp("/peer/inbox", sandboxed.token)).status).toBe(403);
+    expect((await peerHttp("/peer/watch", sandboxed.token, "GET", { Upgrade: "websocket" })).status).toBe(403);
+    expect(await (await peerHttp("/peer/inbox", trusted.token)).json()).toEqual({ peerId: "antigravity", messages: [], pendingCount: 0 });
+
+    const seen = scriptedModel([
+      {
+        name: "codemode",
+        args: {
+          code: `
+            const list = await tools.peer_list({});
+            const ok = await tools.peer_send({ peer_id: "antigravity", message: "离线任务 token=${trusted.token}" });
+            const bad = await tools.peer_send({ peer_id: "ext-watch", message: "禁止发往外部" }).catch(e => ({ caught: String(e) }));
+            return { list, ok, bad };
+          `,
+        },
+      },
+      { name: "sendIM", args: { text: "已处理", final: true } },
+    ]);
+    await env.THREAD.getByName("owner").submit(input(701, "派活给 antigravity", 10000001));
+    const codemodeOut = seen.outputs.join("\n");
+    expect(codemodeOut).toContain("antigravity");
+    expect(codemodeOut).toContain("untrusted");
+
+    const inboxData = await (await peerHttp("/peer/inbox?limit=10", trusted.token)).json() as { peerId: string; messages: Array<{ id: string; body: string; status: string }>; pendingCount: number };
+    expect(inboxData.pendingCount).toBe(1);
+    expect(inboxData.messages).toHaveLength(1);
+    const offlineMsg = inboxData.messages[0]!;
+    expect(offlineMsg.body).toContain("[令牌已隐藏]");
+    expect(offlineMsg.body).not.toContain(trusted.token);
+
+    expect((await peerHttp(`/peer/inbox/${offlineMsg.id}/ack`, sandboxed.token, "POST")).status).toBe(403);
+    expect((await peerHttp(`/peer/inbox/${offlineMsg.id}/ack`, otherTrusted.token, "POST")).status).toBe(404);
+
+    const watchRes = await peerHttp("/peer/watch", trusted.token, "GET", { Upgrade: "websocket" });
+    expect(watchRes.status).toBe(101);
+    const ws = watchRes.webSocket!;
+    sockets.push(ws);
+    const frames: string[] = [];
+    const waitFrame = (pred: (s: string) => boolean) => new Promise<string>((resolve, reject) => {
+      const hit = frames.find(pred);
+      if (hit) return resolve(hit);
+      const timer = setTimeout(() => reject(new Error("ws_frame_timeout:" + JSON.stringify(frames))), 5_000);
+      const onMsg = (ev: MessageEvent) => {
+        const s = typeof ev.data === "string" ? ev.data : "";
+        if (pred(s)) { clearTimeout(timer); ws.removeEventListener("message", onMsg); resolve(s); }
+      };
+      ws.addEventListener("message", onMsg);
+    });
+    ws.addEventListener("message", ev => { if (typeof ev.data === "string") frames.push(ev.data); });
+    const closed = new Promise<number>(resolve => ws.addEventListener("close", ev => resolve(ev.code), { once: true }));
+    ws.accept();
+
+    expect(JSON.parse(await waitFrame(s => s.includes('"type":"ready"')))).toMatchObject({ type: "ready", peerId: "antigravity", pendingCount: 1 });
+    expect(JSON.parse(await waitFrame(s => s.includes(offlineMsg.id)))).toMatchObject({ type: "message", message: { id: offlineMsg.id } });
+
+    ws.send("ping");
+    expect(await waitFrame(s => s === "pong")).toBe("pong");
+
+    const liveAdminList = await (await callAdmin("/admin/agent-peers")).json() as { peers: Array<{ id: string; online: boolean; pendingCount: number }> };
+    expect(liveAdminList.peers.find(p => p.id === "antigravity")).toMatchObject({ online: true, pendingCount: 1 });
+
+    const ack1 = await (await peerHttp(`/peer/inbox/${offlineMsg.id}/ack`, trusted.token, "POST")).json() as { ok: boolean; alreadyAcked: boolean };
+    expect(ack1).toEqual({ ok: true, id: offlineMsg.id, alreadyAcked: false });
+    const ack2 = await (await peerHttp(`/peer/inbox/${offlineMsg.id}/ack`, trusted.token, "POST")).json() as { ok: boolean; alreadyAcked: boolean };
+    expect(ack2).toEqual({ ok: true, id: offlineMsg.id, alreadyAcked: true });
+    expect(await (await peerHttp("/peer/inbox", trusted.token)).json()).toEqual({ peerId: "antigravity", messages: [], pendingCount: 0 });
+
+    const livePush = await registry().agentPeerSend("antigravity", "实时推送测试");
+    expect(livePush.delivered).toBe(true);
+    expect(JSON.parse(await waitFrame(s => s.includes(livePush.id)))).toMatchObject({ type: "message", message: { id: livePush.id, body: "实时推送测试" } });
+
+    await callAdmin("/admin/agent-peers/antigravity", "PATCH", { expectedRevision: trusted.peer.revision, rotateToken: true });
+    expect(await closed).toBe(1000);
+    await expect(registry().agentPeerSend("antigravity", "停用检查")).resolves.toMatchObject({ ok: true, delivered: false });
+
+    const disabledPeer = await (await callAdmin("/admin/agent-peers")).json() as { peers: Array<{ id: string; revision: string }> };
+    const curRev = disabledPeer.peers.find(p => p.id === "antigravity")!.revision;
+    await callAdmin("/admin/agent-peers/antigravity", "PATCH", { expectedRevision: curRev, enabled: false });
+    const expectPeerReject = async (fn: () => Promise<unknown>, pattern: RegExp) => {
+      let caught: unknown;
+      try { await fn(); } catch (error) { caught = error; }
+      expect(caught).toBeInstanceOf(Error);
+      expect((caught as Error).message).toMatch(pattern);
+    };
+    await expectPeerReject(() => registry().agentPeerSend("antigravity", "should fail"), /agent_peer:disabled/);
+    await expectPeerReject(() => registry().agentPeerSend("ext-watch", "should fail"), /agent_peer:untrusted/);
+
+    expect((await callAdmin("/admin/agent-peers/antigravity", "DELETE")).status).toBe(200);
+    expect((await callAdmin("/admin/agent-peers/other-trusted", "DELETE")).status).toBe(200);
+    expect((await callAdmin("/admin/agent-peers/ext-watch", "DELETE")).status).toBe(200);
+  });
 });

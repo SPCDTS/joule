@@ -443,4 +443,37 @@ describe("personal agent policy boundaries & ordinary QQ chat isolation", () => 
       expect(await subagentHost.subagentAccess(tamperedSubId, true)).toBeUndefined();
     });
   });
+
+  it("gates peer_list and peer_send behind trusted principal and mcp_tools policy", async () => {
+    const reg = env.REGISTRY.getByName("main");
+    await reg.agentPeerCreate({ id: "ops-peer", name: "Ops Peer", trust: "trusted" });
+
+    const snap1 = await reg.toolPolicy();
+    await reg.putToolPolicy({ ...snap1.value, background: snap1.value.background.filter(id => id !== "mcp_tools") }, snap1.revision);
+    const ownerDo = thread("owner");
+    const blockedBgSeen = scriptedModel([
+      { name: "codemode", args: { code: `return await tools.peer_list({});` } },
+      { name: "sendIM", args: { text: "bg-blocked", final: true } },
+    ]);
+    await ownerDo.peerAsk({ peerId: "ops-peer", peerName: "Ops Peer", trust: "trusted", message: "查列表", waitMs: 10_000 });
+    expect(blockedBgSeen.outputs.join("\n")).toContain("background_turn_denied");
+
+    const snap2 = await reg.toolPolicy();
+    await reg.putToolPolicy({ ...snap2.value, background: [...snap2.value.background, "mcp_tools"] }, snap2.revision);
+    await evictDurableObject(ownerDo);
+    const allowedBgSeen = scriptedModel([
+      { name: "codemode", args: { code: `return await tools.peer_list({});` } },
+      { name: "sendIM", args: { text: "bg-allowed", final: true } },
+    ]);
+    await ownerDo.peerAsk({ peerId: "ops-peer", peerName: "Ops Peer", trust: "trusted", message: "查列表", waitMs: 10_000 });
+    expect(allowedBgSeen.outputs.join("\n")).toContain("ops-peer");
+
+    await evictDurableObject(ownerDo);
+    const sandboxedSeen = scriptedModel([
+      { name: "codemode", args: { code: `return await tools.peer_send({ peer_id: "ops-peer", message: "越权发送" });` } },
+      { name: "sendIM", args: { text: "ext-done", final: true } },
+    ]);
+    await ownerDo.peerAsk({ peerId: "ext-sender", peerName: "Ext Sender", trust: "sandboxed", message: "尝试外发", waitMs: 10_000 });
+    expect(sandboxedSeen.outputs.join("\n")).toContain("external_turn_denied");
+  });
 });

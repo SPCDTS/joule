@@ -1,3 +1,5 @@
+import { PeerWatchHub } from "./mcp/peer-watch";
+import { AGENT_PEER_ID_PATTERN, type AgentPeerMessage } from "./mcp/peers";
 import { ReverseRelay } from "./mcp/transport";
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "./env";
@@ -66,17 +68,26 @@ function decodeMediaContent(encoded: string, invalidCode: string): Uint8Array {
 }
 
 export class BridgeDO extends DurableObject<Env> {
-  private readonly reverse = new ReverseRelay(this.ctx); private readonly ledger = new DeliveryStore(this.ctx.storage); private readonly rules = new SendRules(this.ctx.storage);
+  private readonly reverse = new ReverseRelay(this.ctx); private readonly peerWatch = new PeerWatchHub(this.ctx); private readonly ledger = new DeliveryStore(this.ctx.storage); private readonly rules = new SendRules(this.ctx.storage);
   private readonly sending = new Map<string, Promise<Delivery>>(); private readonly runSending = new Map<string, Promise<Delivery>>(); private readonly pending = new Map<string, Pending>(); private readonly deliveries = new Map<string, Promise<void>>(); private readonly groupQueries = new Map<string, Promise<string | undefined>>();
   private settingsLoad?: Promise<SettingsSnapshot>;
   reverseOnline() { return this.reverse.online(); }
   reverseDisconnect() { this.reverse.closeAll(); }
+  peerWatchOnline() { return this.peerWatch.online(); }
+  peerWatchNotify(message: AgentPeerMessage, pendingCount: number) { return this.peerWatch.notify(message, pendingCount); }
+  peerWatchDisconnect(reason?: string) { this.peerWatch.closeAll(reason); }
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS seen (id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL UNIQUE); CREATE TABLE IF NOT EXISTS threads (key TEXT PRIMARY KEY, seen_at INTEGER NOT NULL);");
   }
   private activeSocket(): WebSocket | undefined { return this.ctx.getWebSockets().find(s => (s.deserializeAttachment() as Attachment | null)?.active === true && s.readyState === WebSocket.OPEN); }
-  override fetch(request: Request): Response {
+  override async fetch(request: Request): Promise<Response> {
+    if (PeerWatchHub.isInternalRequest(request)) {
+      const peerId = new URL(request.url).searchParams.get("peerId") ?? "";
+      if (!new RegExp(AGENT_PEER_ID_PATTERN).test(peerId)) return new Response("invalid", { status: 400 });
+      const inbox = await this.env.REGISTRY.getByName("main").agentPeerInbox(peerId, 20);
+      return this.peerWatch.upgrade(request, inbox.messages);
+    }
     if (ReverseRelay.isInternalRequest(request)) return this.reverse.upgrade(request);
     if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") return new Response("websocket required", { status: 426 });
     for (const s of this.ctx.getWebSockets()) { this.disconnect(s); s.close(1000, "replaced"); }
@@ -86,6 +97,7 @@ export class BridgeDO extends DurableObject<Env> {
     return new Response(null, { status: 101, webSocket: client });
   }
   override async webSocketMessage(socket: WebSocket, raw: string | ArrayBuffer): Promise<void> {
+    if (this.peerWatch.owns(socket)) return this.peerWatch.message(socket, raw);
     if (this.reverse.owns(socket)) return this.reverse.message(socket, raw);
     const frame = parseFrame(raw); if (!frame) return;
     if (frame.kind === "response") {
@@ -297,6 +309,6 @@ export class BridgeDO extends DurableObject<Env> {
     if (a?.active) { this.ctx.waitUntil(this.ctx.storage.put("disconnectedAt", Date.now())); notifyAdmin(this.env, this.ctx, { topics: ["health"] }); }
     for (const p of this.pending.values()) if (p.socket === socket) p.reject(new Error(p.mediaRead ? "onebot_disconnected" : "onebot_disconnected: API 结果不确定，请先核实，不要重试"));
   }
-  override webSocketClose(socket: WebSocket, code: number) { if (this.reverse.owns(socket)) return this.reverse.disconnect(socket); this.disconnect(socket); socket.close(code === 1005 || code === 1006 ? 1000 : code); }
-  override webSocketError(socket: WebSocket) { if (this.reverse.owns(socket)) return this.reverse.disconnect(socket); this.disconnect(socket); socket.close(1011, "websocket error"); }
+  override webSocketClose(socket: WebSocket, code: number) { if (this.peerWatch.owns(socket)) return this.peerWatch.disconnect(socket); if (this.reverse.owns(socket)) return this.reverse.disconnect(socket); this.disconnect(socket); socket.close(code === 1005 || code === 1006 ? 1000 : code); }
+  override webSocketError(socket: WebSocket) { if (this.peerWatch.owns(socket)) return this.peerWatch.disconnect(socket); if (this.reverse.owns(socket)) return this.reverse.disconnect(socket); this.disconnect(socket); socket.close(1011, "websocket error"); }
 }

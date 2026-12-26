@@ -11,6 +11,7 @@ Joule 是运行在 Cloudflare Workers 与 Durable Objects 上的单主人个人�
 | `runner/` | Windows 宿主机 WSB 临时环境与 Cua 反向 MCP 桥（独立 `package-lock.json`） |
 | `e2e/` | Playwright 浏览器与渠道验收套件（独立 `package-lock.json`） |
 | `deploy/cua/` | Cua 控制机（VPS）systemd、Caddyfile 与自动发布脚本 |
+| `skills/` | 可独立挂载到外部编码 Agent 的配套 Skill 与零依赖脚本（如 `skills/joule-peer/`） |
 | `scripts/` | 仓库级工具与门禁（`run-check.mjs`、`ci-scope.mjs`、`check-test-hygiene.mjs`、`check-import-cycles.mjs`、`wt.ps1`、`workshop-local.*`） |
 | `docs/` | 架构、契约、接入与运维文档（含 `docs/assets/` 深/浅双色架构图） |
 
