@@ -131,7 +131,7 @@ MACHINE_ID=computer-alpha
 CUA_ENV_TOKEN=<设备专属令牌>
 ```
 
-运行 `systemctl start cua-directory-register@18281`，仅在设备已加入且能力握手成功后登记该条目。Cua 默认采用 `GetCapabilities.hostname` 作为设备卡名称。旧版曾显式指定名称时，安装新版 register unit、运行 `systemctl daemon-reload`，然后对仍在线的设备重新执行同一个 register 服务即可刷新名称。Space ID 和配对凭据保持有效。第二台设备使用另一份文件和端口。到 Joule 管理台「MCP → 设备」，核对设备名与完整 Space ID；Cua 设备仅向主人工作线程（`owner`、`work:*` 与授权子任务）开放，无需按群聊或私聊逐个分配。列表中的状态反映 Cua 最近的握手结果。管理台可点击「改名」设置中文显示名，清除显示名后恢复设备默认名称。模型按完整 Space ID 调用设备。
+运行 `systemctl start cua-directory-register@18281`，仅在设备已加入且能力握手成功后登记该条目。Cua 默认采用 `GetCapabilities.hostname` 作为设备卡名称。旧版曾显式指定名称时，安装新版 register unit、运行 `systemctl daemon-reload`，然后对仍在线的设备重新执行同一个 register 服务即可刷新名称。Space ID 和配对凭据保持有效。第二台设备使用另一份文件和端口。到 Joule 管理台「MCP → 设备」，核对设备名与完整 Space ID；Cua 设备仅向单一 `owner` 线程中的 `trust: "trusted"` 回合（主人直连、启用 `mcp_tools` 的 `schedule` / `peer` 后台回合及其授权子任务）开放，无需按群聊或私聊逐个分配。列表中的状态反映 Cua 最近的握手结果。管理台可点击「改名」设置中文显示名，清除显示名后恢复设备默认名称。模型按完整 Space ID 调用设备。
 
 ## 为设备启用执行能力（Shell、后台任务、写文件与完整桌面）
 

@@ -15,16 +15,16 @@
 当 `NAPCAT_TOKEN` 和 `QQ_OWNER` 均为空且无连接时，`GET /admin/health` 的 `components.bridge` 返回 `unconfigured`（界面显示「IM 未配置」）。此状态不影响整体健康。配置了接入信息后断线仍会降级（显示「IM 断线」）。
 
 登录后进入空间拓扑总览（Hub），共包含 11 个模块：
-- **中央核心与状态**：点击像素核心进入「对话」（`#v=chat`，支持 `owner` 续聊、只读外部会话、执行轨迹抽屉与归档历史），点击顶部状态胶囊进入「诊断」（`#v=diag`，分「健康」「权限」「告警」「配额」子标签），中央命令栏支持提问与 `/` 快速跳转模块。
-- **9 个外围节点**：「IM」（`#v=im`，兼容 `#v=qq`）、「模型」（`#v=model`）、「用量」（`#v=usage`）、「提案」（`#v=proposals`，含 Tier 2 审批与外部收件箱）、「记忆」（`#v=memory`，分「记忆」「大脑」「技能」「会话」子标签）、「事件源」（`#v=events`，含来源配置、Joule 邮箱与审计）、「定时任务」（`#v=cron`，支持公历、RRULE 与农历规则）、「沙箱」（`#v=sandbox`，支持隔离池、`/scratch` 与 `layerfs` 切换、GC 与文件编辑）与「MCP」（`#v=mcp`，分「MCP」「设备」「Cloudflare」子标签）。
+- **中央核心与状态**：点击像素核心进入「对话」（`#v=chat`，支持 `owner` 续聊、执行轨迹抽屉与归档历史），点击顶部状态胶囊进入「诊断」（`#v=diag`，分「健康」「权限」「告警」「配额」子标签），中央命令栏支持提问与 `/` 快速跳转模块。
+- **9 个外围节点**：「IM」（`#v=im`，兼容 `#v=qq`）、「模型」（`#v=model`）、「用量」（`#v=usage`）、「提案」（`#v=proposals`，含 Tier 2 `#8位短ID` 审批与外部收件箱）、「记忆」（`#v=memory`，分「记忆」「大脑」「技能」「会话」子标签）、「事件源」（`#v=events`，含来源配置、Joule 邮箱与审计）、「定时任务」（`#v=cron`，支持公历、RRULE 与农历规则）、「沙箱」（`#v=sandbox`，支持隔离池、`/scratch` 与 `layerfs` 切换、GC 与文件编辑）与「MCP」（`#v=mcp`，分「MCP」「设备」「Cloudflare」「外部 Agent」子标签，支持 `/mcp/peer` 与 `/peer/watch`）。
 
 管理台与 `QQ_OWNER` 私聊共用统一的主人身份（见 `src/identity.ts`）；网页续聊共享所选会话上下文，网页回复默认留在网页（主人显式指定 `target` 时可发往 IM）。`QQ_OWNER` 改为可选配置，未接入 IM 通道时仅使用管理台与外部邮箱、事件来源即可运行。
 
-设置与权限策略均使用 revision CAS；保存时发生冲突会返回 409，不能覆盖别人刚写入的版本。普通 IM 群聊、非主人私聊与 Joule 来信统一进入 `owner` 会话共享只增不减的前缀以最大化提示词缓存复用，外部消息统一包裹在 `<untrusted-external-message>` 中。系统将执行域收敛为 `owner`（主人直连）、`autonomous`（后台自主）与 `external`（外部通道）：管理员可在「诊断 → 权限」调整自主与外部通道的工具开关，白名单 IM 启用的编码沙箱、子任务、附件读取与生图均严格隔离在独立的 `ext:<scope>` 命名空间，与 `owner` 主工作区、控制面和 `owner_private` 记忆物理或逻辑隔离；外部来信与只读事件分诊维持严格只读边界。
+设置与权限策略均使用 revision CAS；保存时发生冲突会返回 409，不能覆盖别人刚写入的版本。普通 IM 群聊、非主人私聊与 Joule 来信统一进入 `owner` 会话共享只增不减的前缀以最大化提示词缓存复用，外部消息统一包裹在 `<untrusted-external-message>` 中。权限按 `TurnPrincipal`（`trusted` / `sandboxed` / `readonly`）与双范围动态 `toolPolicy`（`background` / `external`）判定：管理员可在「诊断 → 权限」调整后台自主与外部通道的工具开关，白名单 IM 与 `sandboxed` Peer 启用的编码沙箱、子任务、附件读取与生图均严格隔离在独立的 `ext:<scope>` 命名空间，与 `owner` 主工作区、控制面和 `owner_private` 记忆隔离；外部来信与只读事件分诊维持严格只读边界。
 
 ## 最终答复与进度消息
 
-本轮工作完成或已派出异步子任务时，调用 `sendIM({text, final: true})`。只有网页写入成功或普通 QQ 回合投递回执为 `sent` 时才请求结束本轮（网页回合显式指定 `target` 发往 QQ 时，即使 QQ 回执为 `sent` 也不终止本轮，以便模型继续向网页回复）；仅入队、结果未知或失败时继续处理。`final` 为必填布尔参数；进度消息或发完仍需继续调查询或工作区工具时显式传 `final: false`。同一回合内可将 `sendIM(final: true)` 与 `update_steps` 或 `subagent` 的 `spawn`、`message`、`cancel`、`set_model` 动作并行调用，全部无错且投递回执均为 `sent` 后经 `afterTools` 钩子直接结束本轮；若同批混入 `read_skill`、`mind_recall`、`readIM`、`mail_read`、`web_page`、`codemode`、`subagent(list)` 等只读工具、任一调用失败或存在非 `sent` 的投递回执，仍继续进入下一轮推理。下一条用户消息仍会开启新回合。
+本轮工作完成或已派出异步子任务时，调用 `sendIM({text, final: true})`。只有网页写入成功或普通 QQ 回合投递回执为 `sent` 时才请求结束本轮（网页回合显式指定 `target` 发往 QQ 时，即使 QQ 回执为 `sent` 也不终止本轮，以便模型继续向网页回复）；仅入队、结果未知或失败时继续处理。`final` 为必填布尔参数；进度消息或发完仍需继续调查询或工作区工具时显式传 `final: false`。同一 QQ 会话的 `sendIM` 正文或图片末尾会自动附加会话状态行（`⏳ 状态：运行中` / `⏳ 状态：后台运行中` / `✓ 状态：已结束`），Web 与跨会话投递不附加。同一回合内可将 `sendIM(final: true)` 与 `update_steps` 或 `subagent` 的 `spawn`、`message`、`cancel`、`set_model` 动作并行调用，全部无错且投递回执均为 `sent` 后经 `afterTools` 钩子直接结束本轮；若同批混入 `read_skill`、`mind_recall`、`readIM`、`mail_read`、`web_page`、`codemode`、`subagent(list)` 等只读工具、任一调用失败或存在非 `sent` 的投递回执，仍继续进入下一轮推理。下一条用户消息仍会开启新回合。
 
 ## 模型与 ChatGPT 登录
 
@@ -37,9 +37,9 @@
 
 配对码有效期为 10 分钟，只授权一次凭据导入。账号注册与稳定 host id 保存在 Registry，凭据使用 `OAUTH_STORE_KEY` 加密；本机助手不保存令牌文件，页面不会收到访问令牌。Thread 经 Registry 租锁串行续期，切换账号不会把旧请求的续期结果写给新账号。
 
-管理台可切换账号、刷新目录和登出。登录固定使用 Codex client id 与 `/oauth/authorize`、`/oauth/token`。新登录身份验证通过后先加密保存；模型目录暂时失败会显示「已授权，目录待恢复」并保留旧活动账号，选择新账号点击「使用所选账号」即可重试目录，无需重复登录。模型目录由 Registry 的按需 alarm 请求，使用 DO 自身的执行上下文；不固定出口 IP 或国家。管理台只显示 HTTP 状态、错误分类和请求标识，不显示上游正文或凭据。请独立登录 Joule，不复制正在使用的 Codex CLI / 桌面端凭据，以免多端争用轮换令牌。实现位于 `src/models/` 与 `src/admin/chatgpt-helper.ts`。
+管理台可切换账号、刷新目录和登出。登录固定使用 Codex client id 与 `/oauth/authorize`、`/oauth/token`。新登录身份验证通过后先加密保存；模型目录暂时失败会显示「目录待恢复」并保留旧活动账号，直接点击新账号即可切换并重试目录，无需重复登录。模型目录由 Registry 的按需 alarm 请求，使用 DO 自身的执行上下文；不固定出口 IP 或国家。管理台只显示 HTTP 状态、错误分类和请求标识，不显示上游正文或凭据。请独立登录 Joule，不复制正在使用的 Codex CLI / 桌面端凭据，以免多端争用轮换令牌。实现位于 `src/models/` 与 `src/admin/routes.ts`（`GET /admin/model/oauth/codex/helper.mjs`）。
 
-点击「刷新模型列表」后，当前账号在 Codex 目录中可见的模型即可供管理台、主 agent 和子 agent 使用。上下文窗口、输入类型和推理能力取自目录，内置定义补充缺失字段。Codex 客户端协议版本固定在 `codex-protocol/package.json`，Dependabot 每周检查更新并提交 PR。这个独立清单只提供版本号，Worker 构建无需安装 CLI。验证协议更新时，应从账号目录选择型号并做一次真实推理。
+点击「刷新」后，当前账号在 Codex 目录中可见的模型即可供管理台、主 agent 和子 agent 使用。上下文窗口、输入类型和推理能力取自目录，内置定义补充缺失字段。Codex 客户端协议版本固定在 `codex-protocol/package.json`，Dependabot 每周检查更新并提交 PR。这个独立清单只提供版本号，Worker 构建无需安装 CLI。验证协议更新时，应从账号目录选择型号并做一次真实推理。
 
 ## 订阅生图
 
@@ -54,7 +54,7 @@ DeepSeek、Gemini 和 GPT 的普通聊天、网页聊天都能通过 `codemode`�
 ## 联网与外部工具
 
 - **服务端联网搜索**：主 agent 和子 agent 使用当前模型的服务端搜索，GPT 走 ChatGPT 账号的 `web_search`，Gemini 走原生 `googleSearch`，DeepSeek Pro 走 Responses API 的 `web_search`，Flash 走 `deepseek_web_search`（未指定推理强度或设为 `none` 时自动开启 `low` 思考）。是否搜索由模型判断，管理台请求详情记录实际调用；后台提取与上下文压缩不启用搜索，`web_page` 仍可读取指定 URL。
-- **MCP 与远程设备接入**：管理员在管理台「MCP」模块配置 MCP 服务、凭据与工具白名单（仅在 `owner` 交互或启用授权的 `autonomous` 后台自主回合可用，`external` 外部回合硬锁定禁止调用）。全局默认 MCP 限额位于 `src/mcp/config.ts`（`DEFAULT_MCP_LIMITS`），默认服务目录为空；升级不会覆盖已保存的服务。远程执行环境由各自服务提供，个人电脑与持久 VM 见 [Cua 设备接入](../docs/DEVICE-MCP.md)，Android 手机见 [Android ARC 配置](../docs/android-arc-setup.md)，临时 WSB 宿主机见 [Windows Sandbox](../docs/WINDOWS-MCP.md)；OAuth 登录、目录刷新、资源读取与子任务委派见 [云端功能与契约](../docs/CLOUD-PARITY.md#4-mcp-与子-agent-能力委派)。
+- **MCP 与远程设备接入**：管理员在管理台「MCP」模块配置 MCP 服务、凭据与工具白名单（仅对 `trust: "trusted"` 回合开放；后台 `schedule` / `peer` 需在 `toolPolicy.background` 启用 `mcp_tools`，`sandboxed` 与 `readonly` 永久锁定禁止调用）。全局默认 MCP 限额位于 `src/mcp/config.ts`（`DEFAULT_MCP_LIMITS`），默认服务目录为空；升级不会覆盖已保存的服务。远程执行环境由各自服务提供，个人电脑与持久 VM 见 [Cua 设备接入](../docs/DEVICE-MCP.md)，Android 手机见 [Android ARC 配置](../docs/android-arc-setup.md)，临时 WSB 宿主机见 [Windows Sandbox](../docs/WINDOWS-MCP.md)；OAuth 登录、目录刷新、资源读取与子任务委派见 [云端功能与契约](../docs/CLOUD-PARITY.md#4-mcp-与子-agent-能力委派)。
 
 CS2 Workshop 是外部项目。此仓库的 `scripts/workshop-local.*` 只维护连接它的本机 MCP 与 Cloudflare Tunnel；录制、合成、投稿和资源状态由 Workshop 自己管理，见 [本机接入](../docs/WORKSHOP-LOCAL.md)。
 
@@ -74,7 +74,7 @@ ScheduleDO 管理定时规则、下次触发和运行状态；EventsDO 管理外
 
 ## 编码沙箱与持久文件
 
-`sandbox/Dockerfile` 与 `sandbox/Dockerfile.layerfs` 属于当前 Cloudflare 部署：前者为默认 `scratch` 模式，后者额外集成 LayerFS FUSE 客户端（仅在工作区切换或创建为 `layerfs` 时使用）。SandboxDO 按需启动容器，通过原生 `container.exec` 调用 `/opt/sandbox/runtime.mjs`，并经 `@cloudflare/sandbox` 的 `Files`（`sandbox-shim`）操作文件；执行命令的用户为 sandbox（uid 1000）。`bash` 默认 60 秒、最长 120 秒（子任务委派最长 60 秒），stdout / stderr 各保留末尾 64 KiB。镜像含 Python、Node、Git 和 curl，具体版本及软件以 Dockerfile 为准。
+`sandbox/Dockerfile` 与 `sandbox/Dockerfile.layerfs` 属于当前 Cloudflare 部署：前者为默认 `scratch` 模式，后者额外集成 LayerFS FUSE 客户端（仅在工作区切换或创建为 `layerfs` 时使用）。SandboxDO 按需启动容器，通过原生 `container.exec` 调用 `/opt/sandbox/runtime.mjs`，并经 `@cloudflare/sandbox` 的 `Files`（`sandbox-shim`）操作文件；执行命令的用户为 sandbox（uid 1000）。`bash` 默认 60 秒、最长 120 秒（子任务委派最长同样 120 秒），容器内单流缓冲保留末尾 64 KiB，返回模型的合并输出上限为 48 KiB。镜像含 Python、Node、Git 和 curl，具体版本及软件以 Dockerfile 为准；`scratch` 容器规格可通过 `SANDBOX_SCRATCH_INSTANCE` 或「诊断 → 配额」在 `lite` 与 `basic` 间切换，LayerFS 卸载与提交恢复边界见 [云端功能与契约](../docs/CLOUD-PARITY.md#32-沙箱工作区与持久文件)。
 
 主人可以在 Code Mode 中调用 `sandbox_list({})` 查看默认工作区 ID 和已分配资源，用 `sandbox_create({label?,storage?})` 创建新的独立工作区（`scratch` 为 48 小时 `/scratch`，`layerfs` 为永久 `/workspace`），任务完成后用 `sandbox_delete({sandboxId})` 回收释放配额；管理台「沙箱」模块也可直接切换沙箱工作区与存储模式、清空 `/scratch`、触发 LayerFS 存储回收或执行「重置 LayerFS 存储」（清空旧存储对象并切换至新 `storeKey`，同时保留 `r2://` 持久文件），并在线预览、编辑或上传 `r2://home/` 持久文件。
 
@@ -87,7 +87,7 @@ ScheduleDO 管理定时规则、下次触发和运行状态；EventsDO 管理外
 从仓库根运行 `npm run check`，由 `scripts/run-check.mjs` 先构建管理台资源与 `runner` 产物，再并行执行：
 
 1. `workers`（服务端与浏览器端）与 `runner` 的 TypeScript 类型检查。
-2. `npm run test:ci`（仓库脚本单测与测试卫生门禁）。
+2. `npm run test:ci`（仓库脚本单测、测试卫生门禁与循环依赖检查）。
 3. `vitest run`，覆盖 `node` 池纯逻辑（含管理台会话与同步状态机）与 `workers` 池 Worker / DO 业务与权限（本机按 CPU 自适应 2～6 并发，可用 `VITEST_MAX_WORKERS` 覆盖，CI 3 并发）。
 4. `npm run test:node`，运行 `workers/test/*.node.mjs`（部署配置、沙箱脚本与登录助手等）与 `runner` 测试；管理台界面交互统一在本地 `workerd` 与 Chromium 套件（`npm run test:admin-ui`）中验证。
 5. Wrangler 默认开发配置（`wrangler.jsonc`）与 `tail-consumer` 的 dry-run 打包检查，不发布容器。

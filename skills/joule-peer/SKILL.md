@@ -30,17 +30,17 @@ ln -s /abs/path/to/joule/skills/joule-peer ~/.gemini/config/skills/joule-peer
 
 设 `<cli>` 为本 Skill 目录下的 `joule-peer.mjs` 绝对路径：
 
-- **下行守候（零 token 等待）**：`node <cli> watch`
+- **下行守候（零 token 等待）**：`node <cli> watch [--timeout <sec>]`（可选 `0..86400` 秒，超时输出 `{ event: "timeout" }` 并退出 `0`）
   - 断线自动退避重连，收到 Joule 投递的未签收消息后向 stdout 输出 JSON（含 `event: "message"`、`from: "joule"`、`message.id`、`message.body`、`pendingCount`）并立即退出 `0`，自动唤醒当前会话。
   - 若返回 `event: "auth_error"`（退出码 `2`），说明令牌被轮换、停用或删除，停止重试并提醒用户更新配置。
 - **查看 / 签收收件箱**：
-  - `node <cli> inbox [--limit 20]`
+  - `node <cli> inbox [--limit 20]`（`1..100`）
   - `node <cli> ack <message_id>`
 - **上行发送 / 回复**：
-  - `node <cli> send "内容" [--reply-to <message_id>] [--wait 15]`
+  - `node <cli> send "内容" [--reply-to <message_id>] [--wait 15]`（`--wait` 范围 `0..20`）
   - 长文本可用管道：`cat report.md | node <cli> send --stdin --reply-to <message_id>`
   - 携带 `--reply-to` 且发送成功时，脚本会自动调用 `ack` 签收原消息。
-- **轮询长耗时回合**：`node <cli> poll <turn_id> [--wait 15]`
+- **轮询长耗时回合**：`node <cli> poll <turn_id> [--wait 15]`（`--wait` 范围 `0..20`）
 - **核对配置**：`node <cli> config`（仅显示域名与令牌前缀，不回显完整令牌）。
 
 ## 3. 值班闭环规则
@@ -51,5 +51,5 @@ ln -s /abs/path/to/joule/skills/joule-peer ~/.gemini/config/skills/joule-peer
    - 涉及不可逆或高风险动作（强推、合并 PR、删除数据、修改生产配置、对外发布等）时，先在本会话向主人确认或回报给 Joule 请求主人拍板，不得直接执行。
 3. **回报与续听**：
    - 处理完消息后，优先用 `node <cli> send --reply-to <message.id> "<简明结果>"` 将结论回报给 Joule（自动签收原消息）；若消息本身无需回复，执行 `node <cli> ack <message.id>`。
-   - 若 `send` 返回 `status: "working"`，按需用 `poll <turnId>` 跟进终态。
+   - 若 `send` 返回 `status: "working"` 或 `status: "queued"`，按需用 `poll <turnId>` 跟进终态。
    - 若 `pendingCount > 1` 或本轮处理完毕，立即重新在后台挂起 `node <cli> watch`，维持值班闭环。
