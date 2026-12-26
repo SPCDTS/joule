@@ -397,6 +397,50 @@ describe("personal agent policy boundaries & ordinary QQ chat isolation", () => 
         peer_meta: null,
       };
       expect(await policy.resolvePrincipal(badScheduleRow)).toBeUndefined();
+
+      const legacyPeerSubId = "33333333-3333-4333-8333-333333333333";
+      const tamperedSubId = "44444444-4444-4444-8444-444444444444";
+      state.storage.sql.exec(
+        "INSERT OR REPLACE INTO inbound(message_id,platform_message_id,user_id,self_id,text,received_at,status,chat_kind,chat_id,nickname,scope_name,kind,reply_channel,session_generation,turn_id,peer_meta) VALUES(?,?,?,?,?,?,?,'private',?,?,?,'message','web',?,?,?)",
+        peerRow.message_id, peerRow.platform_message_id, peerRow.user_id, "", peerRow.text, peerRow.received_at, "done",
+        peerRow.chat_id, peerRow.nickname, peerRow.scope_name, gen, peerRow.turn_id, peerRow.peer_meta,
+      );
+      const legacyOrigin = JSON.stringify({
+        sourceInputId: peerRow.message_id,
+        trust: "sandboxed",
+        channel: "peer",
+        externalScope: "peer:ext-ops",
+        capabilities: { coding: true },
+        generation: gen,
+        target: { kind: "private", userId: "peer:ext-ops" },
+        selfId: "",
+        scopeName: "Ext Ops",
+        replyChannel: "web",
+      });
+      const tamperedOrigin = JSON.stringify({
+        sourceInputId: peerRow.message_id,
+        trust: "trusted",
+        mode: "peer",
+        capabilities: { coding: true },
+        generation: gen,
+        target: { kind: "private", userId: "peer:ext-ops" },
+        selfId: "",
+        scopeName: "Ext Ops",
+        replyChannel: "web",
+      });
+      const sandboxedIdentity = JSON.stringify({ turn: "message", as: { userId: "peer:ext-ops", nickname: "Ext Ops", owner: false } });
+      state.storage.sql.exec(
+        "INSERT INTO subagents(id,task,summary,created_at,status,identity_json,origin_json,timeout_ms,deadline,child_version,revoked) VALUES(?,'legacy','legacy',0,'running',?,?,60000,9999999999999,1,0)",
+        legacyPeerSubId, sandboxedIdentity, legacyOrigin,
+      );
+      state.storage.sql.exec(
+        "INSERT INTO subagents(id,task,summary,created_at,status,identity_json,origin_json,timeout_ms,deadline,child_version,revoked) VALUES(?,'tampered','tampered',0,'running',?,?,60000,9999999999999,1,0)",
+        tamperedSubId, sandboxedIdentity, tamperedOrigin,
+      );
+      const subagentHost = (i as unknown as { subagentHost: { subagentAccess(id: string, completed?: boolean): Promise<{ principal: { externalScope?: string } } | undefined> } }).subagentHost;
+      const legacyAccess = await subagentHost.subagentAccess(legacyPeerSubId, true);
+      expect(legacyAccess?.principal).toMatchObject({ trust: "sandboxed", channel: "peer", externalScope: "private:peer:ext-ops" });
+      expect(await subagentHost.subagentAccess(tamperedSubId, true)).toBeUndefined();
     });
   });
 });

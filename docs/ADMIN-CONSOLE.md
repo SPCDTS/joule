@@ -113,4 +113,4 @@ Joule 采用单主人单会话架构，所有渠道共享 `owner` 会话的静�
 
 在「事件源 → Joule 邮箱」切换地址即可查看收发历史、点击「写信」或点击「回复」回信。点击一封邮件可读正文、查看附件名称并点击「↓ .eml」下载含附件的完整邮件。单封来信支持到 25 MiB，4 MiB 以内提供正文预览。列表中的「已提交」表示 Cloudflare 已接受投递；「结果待核」可通过 Cloudflare 的发信活动日志核对。
 
-原件保存在现有私有 R2 桶的 `joule/v1/mail/owner/` 下，邮箱列表和邮件索引由 EventsDO 的 SQLite 保存。主人可以在管理台或私聊会话中让 Joule 通过 `mail_read` 与 `codemode`（`mail` 命名空间）查看邮箱、发信或回信。陌生或外部联系人的来信经 `owner` 会话的 `external` 外部来信受限模式接收入站，通过 `external_action(action="mail_reply")` 原路回信并附带 `X-Joule-Loop: 1` 与每发件人每小时 5 次回信频控，同时将摘要写入 `external_inbox` 并经 `deliverAutonomous` 唤醒 `owner` 通过统一 `sendIM` 通道主动通知主人（送达后自动标为已读）。
+原件保存在现有私有 R2 桶的 `joule/v1/mail/owner/` 下，邮箱列表和邮件索引由 EventsDO 的 SQLite 保存。主人可以在管理台或私聊会话中让 Joule 通过 `mail_read` 与 `codemode`（`mail` 命名空间）查看邮箱、发信或回信。陌生或外部联系人的来信经 `owner` 会话的 `readonly` 外部来信受限模式接收入站，通过 `external_action(action="mail_reply")` 原路回信并附带 `X-Joule-Loop: 1` 与每发件人每小时 5 次回信频控，同时将摘要写入 `external_inbox` 并经 `deliverAutonomous` 唤醒 `owner` 通过统一 `sendIM` 通道主动通知主人（送达后自动标为已读）。

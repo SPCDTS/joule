@@ -115,7 +115,7 @@ export class ThreadSubagentRuntime {
           trust: "sandboxed",
           channel: access.origin.channel ?? (peer ? "peer" : "qq"),
           scope,
-          externalScope: access.origin.externalScope ?? scopeOf(access.origin.target),
+          externalScope: scopeOf(access.origin.target),
           actor: as.userId,
           delegated: true,
           generation,
@@ -159,7 +159,7 @@ export class ThreadSubagentRuntime {
     if (!origin.capabilities?.coding) return "no_sandbox";
     const identity = confirmedIdentity(JSON.parse(row.identity_json) as SubagentIdentity, ownerIds(this.deps.env));
     const ns = await this.deps.namespace();
-    const isExternal = origin.trust === "sandboxed" || (origin.trust === undefined && (origin.domain === "external" || !identity.as?.owner));
+    const isExternal = !identity.as?.owner || origin.trust === "sandboxed" || (origin.trust === undefined && origin.domain === "external");
     const scope = isExternal ? scopeOf(origin.target) : ns;
     let sandboxName: string | undefined;
     if (isExternal) sandboxName = "ext:" + scope;
