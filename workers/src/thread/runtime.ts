@@ -166,7 +166,7 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
     const p = input ? await host.policyPrincipal(input) : undefined;
     if (p?.trust === "sandboxed") {
       if (id) throw new Error("permission_denied");
-      return "ext:" + scopeOf(targetOf(input!));
+      return "ext:" + p.externalScope;
     }
     if (!id) return ns;
     const r = await resources.get(ns, id);
@@ -175,7 +175,7 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
   };
   const mediaScopeForInput = async (input: InboundRow | undefined) => {
     const p = input ? await host.policyPrincipal(input) : undefined;
-    return p?.trust === "sandboxed" ? "ext:" + scopeOf(targetOf(input!)) : ns;
+    return p?.trust === "sandboxed" ? "ext:" + p.externalScope : ns;
   };
   let runtimeRef: Runtime | undefined, mcp!: ThreadMcp, codemode!: ReturnType<typeof installCodemode>;
   const remindedInputs = new Set<string>(), approvedProposals = new Map<string, string>();

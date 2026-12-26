@@ -472,6 +472,28 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
     expect(userContexts.join("\n")).toContain("<pending-proposals>");
     expect(userContexts.join("\n")).toContain(`#${shortId}`);
     expect(gmailSpy).toHaveBeenCalledTimes(1);
+
+    const collideIdA = "deadbeef-0000-4000-8000-000000000001";
+    const collideIdB = "deadbeef-0000-4000-8000-000000000002";
+    await runInDurableObject(mind, async (_i, state) => {
+      const now = Date.now();
+      state.storage.sql.exec(
+        "INSERT INTO action_proposals(id,tier,action,summary,payload_json,source_thread,status,result_json,created_at,decided_at) VALUES(?,2,'gmail_send','碰撞测试 A','{}','owner','pending',NULL,?,NULL)",
+        collideIdA, now,
+      );
+      state.storage.sql.exec(
+        "INSERT INTO action_proposals(id,tier,action,summary,payload_json,source_thread,status,result_json,created_at,decided_at) VALUES(?,2,'gmail_send','碰撞测试 B','{}','owner','pending',NULL,?,NULL)",
+        collideIdB, now + 1,
+      );
+    });
+    let collideErr = "";
+    try {
+      await mind.decideProposal("#deadbeef", "approved", undefined, { notifyThread: false });
+    } catch (error) {
+      collideErr = String(error);
+    }
+    expect(collideErr).toContain("proposal_id_ambiguous");
+    expect((await mind.decideProposal(collideIdA, "rejected", undefined, { notifyThread: false }))?.status).toBe("rejected");
   });
 
   it("skips redundant nightly profile synthesis when MindDO memories are unchanged", async () => {

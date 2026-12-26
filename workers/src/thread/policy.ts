@@ -92,7 +92,7 @@ export class ThreadPolicy {
     if (peer) {
       return peer.trust === "trusted" && scope === "owner"
         ? { trust: "trusted", mode: "peer", scope: "owner", actor: `peer:${peer.peerId}`, delegated: false, generation, replyChannel: "web", sourceInputId: input.message_id, turnId: input.turn_id, inputId: input.message_id }
-        : { trust: "sandboxed", channel: "peer", scope, externalScope: `peer:${peer.peerId}`, actor: `peer:${peer.peerId}`, delegated: false, generation, replyChannel: "web", sourceInputId: input.message_id, turnId: input.turn_id, inputId: input.message_id };
+        : { trust: "sandboxed", channel: "peer", scope, externalScope: scopeOf(targetOf(input)), actor: `peer:${peer.peerId}`, delegated: false, generation, replyChannel: "web", sourceInputId: input.message_id, turnId: input.turn_id, inputId: input.message_id };
     }
     if (input.self_id && input.user_id === input.self_id) return;
     if (input.kind === "message") {
@@ -108,7 +108,7 @@ export class ThreadPolicy {
       return delegatedPrincipal(report.sourceAccess, report.sourceId, scope, generation, input, isWebAdmin(input));
     }
     if (input.kind === "schedule") {
-      const owner = scope === "owner" && (input.user_id === "owner" || input.user_id === "admin:web" || isOwnerActor(this.deps.env, input.user_id, input.reply_channel));
+      const owner = scope === "owner" && (input.user_id === "owner" || isOwnerActor(this.deps.env, input.user_id, input.reply_channel));
       if (!owner) return;
       return { trust: "trusted", mode: "schedule", scope: "owner", actor: input.user_id || "owner", delegated: false, generation, replyChannel: input.reply_channel, sourceInputId: input.message_id, turnId: input.turn_id, inputId: input.message_id };
     }

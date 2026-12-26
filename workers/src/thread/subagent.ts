@@ -94,8 +94,9 @@ export class ThreadSubagentRuntime {
       if (scopeOf(targetOf(source)) !== scopeOf(access.origin.target)) return;
       if (scope !== "owner" && scope !== scopeOf(access.origin.target)) return;
     }
-    const isTrusted = access.origin.trust === "trusted"
-      || (access.origin.trust === undefined && (access.origin.domain === "owner" || access.origin.domain === "autonomous" || (access.origin.domain === undefined && (peer ? peer.trust === "trusted" : as.owner))));
+    if (access.origin.trust === "trusted" && !as.owner) return;
+    const isTrusted = as.owner === true && (access.origin.trust === "trusted"
+      || (access.origin.trust === undefined && (access.origin.domain === "owner" || access.origin.domain === "autonomous" || (access.origin.domain === undefined && (peer ? peer.trust === "trusted" : true)))));
     if (!isTrusted && isInboundMail(source)) return;
     const principal: TurnPrincipal = isTrusted && scope === "owner"
       ? {
@@ -114,7 +115,7 @@ export class ThreadSubagentRuntime {
           trust: "sandboxed",
           channel: access.origin.channel ?? (peer ? "peer" : "qq"),
           scope,
-          externalScope: access.origin.externalScope ?? scopeOf(access.origin.target),
+          externalScope: scopeOf(access.origin.target),
           actor: as.userId,
           delegated: true,
           generation,
@@ -158,7 +159,7 @@ export class ThreadSubagentRuntime {
     if (!origin.capabilities?.coding) return "no_sandbox";
     const identity = confirmedIdentity(JSON.parse(row.identity_json) as SubagentIdentity, ownerIds(this.deps.env));
     const ns = await this.deps.namespace();
-    const isExternal = origin.trust === "sandboxed" || (origin.trust === undefined && (origin.domain === "external" || !identity.as?.owner));
+    const isExternal = !identity.as?.owner || origin.trust === "sandboxed" || (origin.trust === undefined && origin.domain === "external");
     const scope = isExternal ? scopeOf(origin.target) : ns;
     let sandboxName: string | undefined;
     if (isExternal) sandboxName = "ext:" + scope;
@@ -1356,7 +1357,7 @@ export class ThreadSubagentRuntime {
       readFile: async path => {
         const coding = input && await this.deps.codingPrincipalForInput(input);
         if (!coding) throw new Error("agent_file_access_denied");
-        const sandbox = this.deps.env.SANDBOX.getByName(coding.trust === "sandboxed" ? "ext:" + scopeOf(targetOf(input!)) : await this.deps.namespace());
+        const sandbox = this.deps.env.SANDBOX.getByName(coding.trust === "sandboxed" ? "ext:" + coding.externalScope : await this.deps.namespace());
         if (path.startsWith("r2://")) { const n = "r2://" + fileKey(path); return { bytes: await sandbox.readObject(n), mime: "application/octet-stream", name: n.split("/").at(-1) ?? "file" }; }
         return sandbox.readBlob(normalizeToolPath(path));
       },
