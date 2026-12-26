@@ -18,7 +18,7 @@ import { McpAdmin } from "./mcp/index";
 import { MCP_POLICY_SCHEMA } from "./mcp/policy";
 import { MCP_CATALOG_SCHEMA } from "./mcp/schema";
 import { MediaRepository, gcMediaTickets } from "./media/repository";
-import { DIRECT_COMPLETE_PLAIN_MAX_TOKENS, EXTRACT_ALARM_DELAY_MS, EXTRACT_SCHEMA, MemoryExtractor, directComplete, type ExtractComplete } from "./memory/extractor";
+import { EXTRACT_ALARM_DELAY_MS, EXTRACT_SCHEMA, MemoryExtractor, directComplete, type ExtractComplete } from "./memory/extractor";
 import { BYTE_COMPACT_THRESHOLD_BYTES, DEFAULT_SWITCH_COMPACT_TIMEOUT_MS, ModelAlarm, compactAndSwitchModel, compactWithTimeout, hydrateCatalogs, isModelCallable, modelChange, openModels, planByteCompaction, remoteCredentials, sameSelection, shouldSwitchCompact, type ProviderCatalogs } from "./models";
 import { inboundKey, ownerIds, scopeOf, type InboundInput, type Target, type TurnKind } from "./policy";
 import { captureModels, withTraceInput } from "./requests/capture";
@@ -1112,7 +1112,7 @@ export class ThreadDO extends DurableObject<Env> {
   }
   async consolidateMind() {
     await this.initialize();
-    return runConsolidate({ db: this.database, kv: this.ctx.storage, mind: this.env.MIND.getByName("main"), complete: this.maintenanceComplete, now: Date.now() }, { force: true });
+    return runConsolidate({ db: this.database, kv: this.ctx.storage, mind: this.env.MIND.getByName("main"), complete: this.consolidateComplete, now: Date.now() }, { force: true });
   }
   async maintain(job: MaintenanceJob): Promise<MaintenanceReport> {
     await this.initialize();
@@ -1129,7 +1129,8 @@ export class ThreadDO extends DurableObject<Env> {
     await this.deliveryHost.syncDeliveries(); if (job.kind === "retention") await this.collectAssets();
     const config = threadOpsSettings((await this.env.REGISTRY.getByName("main").opsSettings()).value, await this.namespace());
     if (job.kind === "consolidate" && !config.consolidate) return { kind: "consolidate", status: "skipped" };
-    return runMaintenanceJob(job.kind, { db: this.database, kv: this.ctx.storage, mind: this.env.MIND.getByName("main"), complete: this.maintenanceComplete, config, now: job.now });
+    const complete = job.kind === "consolidate" ? this.consolidateComplete : this.complete;
+    return runMaintenanceJob(job.kind, { db: this.database, kv: this.ctx.storage, mind: this.env.MIND.getByName("main"), complete, config, now: job.now });
   }
   private async sessionGeneration() { return (await this.database.get<{ generation: number }>("SELECT generation FROM session_state WHERE id=1"))?.generation ?? 0; }
   private async recoverSessionReset(root: Conversation): Promise<void> {
@@ -1217,7 +1218,7 @@ export class ThreadDO extends DurableObject<Env> {
   }
   refreshMcp(...args: Parameters<McpAdmin["refreshMcp"]>) { return this.mcpAdmin.refreshMcp(...args); }
   recordMcpChange(...args: Parameters<McpAdmin["recordMcpChange"]>) { return this.mcpAdmin.recordMcpChange(...args); }
-  private completeWith(defaultEffort: ThinkingLevel, maxTokens?: number): ExtractComplete {
+  private completeWith(defaultEffort: ThinkingLevel): ExtractComplete {
     return async (prompt, signal) => {
       const s = await this.loadSettings(), envModel = this.env.MEMORY_EXTRACT_MODEL?.trim(), sel = envModel ? { provider: s.model.provider, id: envModel } : s.backgroundModel ?? s.subagentModel ?? s.model;
       signal.throwIfAborted();
@@ -1226,12 +1227,11 @@ export class ThreadDO extends DurableObject<Env> {
         sel.provider,
         sel.id,
         sel.reasoningEffort ?? defaultEffort,
-        maxTokens !== undefined ? { maxTokens } : undefined,
       )(prompt, signal);
     };
   }
-  private readonly complete: ExtractComplete = this.completeWith("low", DIRECT_COMPLETE_PLAIN_MAX_TOKENS);
-  private readonly maintenanceComplete: ExtractComplete = this.completeWith("high");
+  private readonly complete: ExtractComplete = this.completeWith("low");
+  private readonly consolidateComplete: ExtractComplete = this.completeWith("high");
   private async loadToolPolicy(fresh = false): Promise<ToolPolicyConfig> {
     let cache = this.toolPolicyCache;
     if (fresh || !cache || Date.now() - cache.at >= TOOL_POLICY_TTL_MS) {

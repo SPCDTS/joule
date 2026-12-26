@@ -294,6 +294,10 @@ describe("semantic consolidation candidate clustering and strict action validati
     expect(parseSemanticReply(JSON.stringify({ actions: [{ clusterId: cManual.clusterId, op: "delete", keepId: "m-manual", dropIds: ["m-ext-dup"] }] }))).toBeUndefined();
     expect(parseSemanticReply(JSON.stringify({ actions: [], extra: 1 }))).toBeUndefined();
     expect(parseSemanticReply(JSON.stringify({ actions: [{ clusterId: cLoc.clusterId, op: "supersede", keepId: "m-ext-new", dropIds: ["m-ext-old"], mergedText: "非空意外文本" }] }))).toBeUndefined();
+    expect(parseSemanticReply(JSON.stringify({ actions: [{ clusterId: cManual.clusterId, op: "duplicate", keepId: "m-manual", dropIds: ["m-ext-dup"], mergedText: " " }] }))).toBeUndefined();
+    expect(parseSemanticReply(JSON.stringify({ actions: [{ clusterId: cLoc.clusterId, op: "merge", keepId: "m-ext-new", dropIds: ["m-ext-old"], mergedText: "" }] }))).toBeUndefined();
+    expect(parseSemanticReply(JSON.stringify({ actions: [{ clusterId: cLoc.clusterId, op: "merge", keepId: "m-ext-new", dropIds: ["m-ext-old"], mergedText: null }] }))).toBeUndefined();
+    expect(parseSemanticReply(JSON.stringify({ actions: [{ clusterId: cSign.clusterId, op: "coexist", dropIds: ["m-pos"] }] }))).toBeUndefined();
     expect(parseSemanticReply(JSON.stringify({
       actions: [
         { clusterId: cLoc.clusterId, op: "supersede", keepId: "m-ext-new", dropIds: ["m-ext-old"], mergedText: "", reason: null },
@@ -654,6 +658,7 @@ describe("directComplete token budgets and reasoning effort defaults", () => {
     } as unknown as Models;
 
     const signal = new AbortController().signal;
+    expect(DIRECT_COMPLETE_REASONING_MAX_TOKENS).toBe(49_152);
     const r1 = await directComplete(fakeModels, "deepseek", "deepseek-flash")("consolidate", signal);
     expect(r1.text).toBe('{"actions":[]}');
     expect(seen[0]).toEqual({ maxTokens: DIRECT_COMPLETE_REASONING_MAX_TOKENS, reasoning: "low" });
