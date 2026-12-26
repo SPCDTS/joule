@@ -110,13 +110,43 @@ if (!adminEntryPath || !(adminEntryPath in adminAssets)) {
   throw new Error("Failed to resolve hashed admin entry chunk from esbuild metafile");
 }
 
-const adminPreloadPaths = [adminEntryPath];
+const UNAUTH_PRELOAD_BUDGET = 80 * 1024;
+const outKeyToPublicPath = (outKey) => "/admin/" + relative(virtualOutDir, resolve(rootDir, outKey)).split("\\").join("/");
+const collectStaticPreloads = (outKey, outList, seen) => {
+  if (!outKey || seen.has(outKey)) return;
+  seen.add(outKey);
+  const meta = result.metafile.outputs[outKey];
+  if (!meta) return;
+  const publicPath = outKeyToPublicPath(outKey);
+  if (publicPath in adminAssets && !outList.includes(publicPath)) {
+    outList.push(publicPath);
+  }
+  for (const imp of meta.imports ?? []) {
+    if (imp.kind !== "import-statement") continue;
+    collectStaticPreloads(imp.path, outList, seen);
+  }
+};
+
+const adminPreloadPaths = [];
+const adminAuthPreloadPaths = [];
+const preloadSeen = new Set();
+collectStaticPreloads(adminEntryOutKey, adminPreloadPaths, preloadSeen);
 for (const imp of result.metafile.outputs[adminEntryOutKey]?.imports ?? []) {
-  if (imp.kind !== "import-statement") continue;
-  const rel = relative(virtualOutDir, resolve(rootDir, imp.path)).split("\\").join("/");
-  const publicPath = "/admin/" + rel;
-  if (publicPath in adminAssets && !adminPreloadPaths.includes(publicPath)) {
-    adminPreloadPaths.push(publicPath);
+  if (imp.kind !== "dynamic-import") continue;
+  const targetEntry = result.metafile.outputs[imp.path]?.entryPoint;
+  if (targetEntry === "browser/d7-pixel.ts") {
+    const pixelSeen = new Set(preloadSeen);
+    const pixelPaths = [];
+    collectStaticPreloads(imp.path, pixelPaths, pixelSeen);
+    const nextBytes = [...adminPreloadPaths, ...pixelPaths].reduce((sum, p) => sum + Buffer.byteLength(adminAssets[p] ?? "", "utf8"), 0);
+    if (nextBytes < UNAUTH_PRELOAD_BUDGET) {
+      for (const k of pixelSeen) preloadSeen.add(k);
+      adminPreloadPaths.push(...pixelPaths);
+    } else {
+      collectStaticPreloads(imp.path, adminAuthPreloadPaths, preloadSeen);
+    }
+  } else {
+    collectStaticPreloads(imp.path, adminAuthPreloadPaths, preloadSeen);
   }
 }
 
@@ -224,6 +254,7 @@ await writeFile(
   + "export const ADMIN_ENTRY_PATH = " + JSON.stringify(adminEntryPath) + ";\n"
   + "export const ADMIN_MODULES_CSS_PATH = " + JSON.stringify(modulesCssPath) + ";\n"
   + "export const ADMIN_PRELOAD_PATHS: string[] = " + JSON.stringify(adminPreloadPaths) + ";\n"
+  + "export const ADMIN_AUTH_PRELOAD_PATHS: string[] = " + JSON.stringify(adminAuthPreloadPaths) + ";\n"
   + "export const ADMIN_ASSET_PATHS: string[] = " + JSON.stringify(adminAssetPaths) + ";\n"
   + "export const ADMIN_HTML_ETAG = " + JSON.stringify(adminHtmlEtag) + ";\n"
   + "export const CUA_MAC_JOIN = " + JSON.stringify(macJoin) + ";\n"

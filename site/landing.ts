@@ -69,6 +69,9 @@ if ("IntersectionObserver" in window && navLinks.length > 0) {
 }
 
 /* Interactive Colored Pixel-Matrix Joule Canvas (with visibility/offscreen pause) */
+const reducedMotionMedia = window.matchMedia("(prefers-reduced-motion: reduce)");
+let reducedMotion = reducedMotionMedia.matches;
+
 const jouleCanvas = $<HTMLCanvasElement>("joule-canvas");
 
 type PixelCell = {
@@ -97,6 +100,7 @@ const LOGICAL_W = PIXEL_COLS * CELL_STEP;
 const LOGICAL_H = PIXEL_ROWS * CELL_STEP;
 
 let redrawCanvasSingleFrame: (() => void) | undefined;
+let syncCanvasMotion: (() => void) | undefined;
 
 function buildPixelGrid(): PixelCell[] {
   return JOULE_PIXELS.map(([gx, gy, r, g, b]) => {
@@ -153,10 +157,11 @@ function startPixelEngine(cells: PixelCell[]) {
   let pulseTime = -9999;
   let pulseX = LOGICAL_W * 0.5;
   let pulseY = LOGICAL_H * 0.5;
-  const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   let rafId: number | undefined;
   let heroVisible = true;
   let pageVisible = !document.hidden;
+  let springActive = false;
+  let lastRenderAt = -9999;
 
   const renderFrame = (now: number) => {
     const isDark = document.body.classList.contains("dark");
@@ -175,6 +180,7 @@ function startPixelEngine(cells: PixelCell[]) {
     const halfBlock = block * 0.5;
     const coreGlow = reducedMotion ? 0 : Math.round((Math.sin(t * 0.005) * 0.5 + 0.5) * 34);
     let lastFill = "";
+    let nextSpringActive = false;
 
     ctx.clearRect(0, 0, LOGICAL_W, LOGICAL_H);
 
@@ -182,13 +188,13 @@ function startPixelEngine(cells: PixelCell[]) {
       const c = cells[i]!;
       const sway = reducedMotion ? 0 : Math.sin(t * 0.0024 + c.gx * 0.1 + c.gy * 0.06) * 1.1;
       const homeX = c.gx * step;
-      const homeY = c.gy * step + sway;
+      const homeY = c.gy * step;
 
       let fx = 0;
       let fy = 0;
       let hoverFactor = 0;
       const cx = c.x + halfBlock;
-      const cy = c.y + halfBlock;
+      const cy = c.y + sway + halfBlock;
       if (pointerActive && !reducedMotion) {
         const dx = cx - pointerX;
         const dy = cy - pointerY;
@@ -222,11 +228,14 @@ function startPixelEngine(cells: PixelCell[]) {
       if (reducedMotion) {
         c.x = homeX;
         c.y = homeY;
+        c.vx = 0;
+        c.vy = 0;
       } else {
         c.vx = (c.vx + (homeX - c.x) * 0.14 + fx) * 0.74;
         c.vy = (c.vy + (homeY - c.y) * 0.14 + fy) * 0.74;
         c.x += c.vx;
         c.y += c.vy;
+        if (Math.abs(c.vx) + Math.abs(c.vy) > 0.04) nextSpringActive = true;
       }
 
       const boost = Math.max(hoverFactor * 75, shockFactor * 110);
@@ -262,8 +271,11 @@ function startPixelEngine(cells: PixelCell[]) {
         ctx.fillStyle = fill;
         lastFill = fill;
       }
-      ctx.fillRect(c.x, c.y, drawBlock, drawBlock);
+      ctx.fillRect(c.x, c.y + sway, drawBlock, drawBlock);
     }
+
+    springActive = nextSpringActive;
+    lastRenderAt = now;
 
     if (pointerActive && !reducedMotion) {
       ctx.save();
@@ -285,7 +297,10 @@ function startPixelEngine(cells: PixelCell[]) {
   };
 
   const loop = (now: number) => {
-    renderFrame(now);
+    const pulseActive = !reducedMotion && now - pulseTime >= 0 && now - pulseTime < 850;
+    if (pointerActive || pulseActive || springActive || now - lastRenderAt >= 32) {
+      renderFrame(now);
+    }
     if (!reducedMotion && heroVisible && pageVisible) {
       rafId = window.requestAnimationFrame(loop);
     } else {
@@ -295,6 +310,10 @@ function startPixelEngine(cells: PixelCell[]) {
 
   const syncLoop = () => {
     if (reducedMotion) {
+      if (rafId !== undefined) {
+        window.cancelAnimationFrame(rafId);
+        rafId = undefined;
+      }
       renderFrame(performance.now());
       return;
     }
@@ -307,6 +326,7 @@ function startPixelEngine(cells: PixelCell[]) {
   };
 
   redrawCanvasSingleFrame = () => renderFrame(performance.now());
+  syncCanvasMotion = syncLoop;
 
   const updatePointer = (e: PointerEvent) => {
     const rect = jouleCanvas.getBoundingClientRect();
@@ -322,6 +342,7 @@ function startPixelEngine(cells: PixelCell[]) {
     pointerActive = false;
     pointerX = -9999;
     pointerY = -9999;
+    lastRenderAt = -9999;
   });
   jouleCanvas.addEventListener("pointerdown", e => {
     updatePointer(e);
@@ -380,3 +401,45 @@ if ("IntersectionObserver" in window) {
   );
   for (const s of chapters) io.observe(s);
 }
+
+const animatedSvgs = Array.from(document.querySelectorAll<SVGSVGElement>("svg")).filter(
+  svg => svg.querySelector("animate, animateMotion, animateTransform") !== null,
+);
+const intersectingSvgs = new Set<SVGSVGElement>();
+
+for (const svg of animatedSvgs) {
+  svg.pauseAnimations?.();
+}
+
+function syncSvgAnimations() {
+  const canAnimate = !document.hidden && !reducedMotion;
+  for (const svg of animatedSvgs) {
+    if (canAnimate && intersectingSvgs.has(svg)) {
+      if (svg.animationsPaused?.() !== false) svg.unpauseAnimations?.();
+    } else {
+      if (svg.animationsPaused?.() !== true) svg.pauseAnimations?.();
+    }
+  }
+}
+
+if ("IntersectionObserver" in window && animatedSvgs.length > 0) {
+  const svgIo = new IntersectionObserver(entries => {
+    for (const entry of entries) {
+      const svg = entry.target as SVGSVGElement;
+      if (entry.isIntersecting) {
+        intersectingSvgs.add(svg);
+      } else {
+        intersectingSvgs.delete(svg);
+      }
+    }
+    syncSvgAnimations();
+  });
+  for (const svg of animatedSvgs) svgIo.observe(svg);
+}
+
+document.addEventListener("visibilitychange", syncSvgAnimations);
+reducedMotionMedia.addEventListener?.("change", () => {
+  reducedMotion = reducedMotionMedia.matches;
+  syncCanvasMotion?.();
+  syncSvgAnimations();
+});

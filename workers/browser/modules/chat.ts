@@ -60,6 +60,9 @@ interface CardPresentation {
 }
 
 const seenIdsByThread = new Map<string, Set<string>>();
+const openBatchFoldIds = new Set<string>();
+const openPropFoldIds = new Set<string>();
+let activeUsedIcons: Set<SourceIconKind> | null = null;
 let streamResizeObserver: ResizeObserver | null = null;
 let observedStream: HTMLElement | null = null;
 let observedChatState: D7State["chat"] | null = null;
@@ -127,34 +130,93 @@ function shortId(id: string, len = 10): string {
   return id.length > len ? `${id.slice(0, len)}…` : id;
 }
 
+const SOURCE_ICON_SPECS: Record<
+  SourceIconKind,
+  { brand?: boolean; w: number; h: number; viewBox: string; body: string }
+> = {
+  github: {
+    brand: true,
+    w: 15,
+    h: 15,
+    viewBox: "0 0 16 16",
+    body: `<circle cx="8" cy="8" r="7.4" fill="#21262D" stroke="#30363D" stroke-width="1"/><path fill="#F0F6FC" d="M8 2.3a5.7 5.7 0 0 0-1.8 11.1c.28.05.39-.12.39-.27v-.98c-1.58.34-1.92-.76-1.92-.76-.26-.66-.63-.83-.63-.83-.52-.35.04-.35.04-.35.57.04.87.59.87.59.51.87 1.33.62 1.66.47.05-.37.2-.62.36-.76-1.26-.14-2.59-.63-2.59-2.81 0-.62.22-1.13.59-1.53-.06-.14-.26-.72.06-1.51 0 0 .48-.15 1.56.59a5.4 5.4 0 0 1 2.85 0c1.09-.74 1.56-.59 1.56-.59.31.79.11 1.37.06 1.51.37.4.59.91.59 1.53 0 2.19-1.33 2.67-2.6 2.81.2.18.39.53.39 1.07v1.58c0 .15.1.33.39.27A5.7 5.7 0 0 0 8 2.3Z"/>`,
+  },
+  gmail: {
+    brand: true,
+    w: 16,
+    h: 14,
+    viewBox: "0 0 24 18",
+    body: `<path fill="#4285F4" d="M2 18h3.5V8.7L0 4.6V16a2 2 0 0 0 2 2Z"/><path fill="#34A853" d="M18.5 18H22a2 2 0 0 0 2-2V4.6l-5.5 4.1V18Z"/><path fill="#FBBC04" d="M18.5 2v6.7L24 4.6V2.5a2.5 2.5 0 0 0-4-2L18.5 2Z"/><path fill="#EA4335" d="M5.5 8.7V2L12 6.9 18.5 2v6.7L12 13.6 5.5 8.7Z"/><path fill="#C5221F" d="M0 2.5v2.1l5.5 4.1V2L4 .5a2.5 2.5 0 0 0-4 2Z"/>`,
+  },
+  outlook: {
+    brand: true,
+    w: 16,
+    h: 15,
+    viewBox: "0 0 24 22",
+    body: `<rect x="8.5" y="2" width="14.5" height="17" rx="2" fill="#0364B8"/><path fill="#28A8EA" d="M23 11.2 15.8 15.8 8.5 11.2V17a2 2 0 0 0 2 2H21a2 2 0 0 0 2-2v-5.8Z"/><path fill="#50D9FF" d="M21 2H10.5a2 2 0 0 0-2 2v1.2l7.3 4.6L23 5.2V4a2 2 0 0 0-2-2Z"/><path fill="#1490DF" d="M8.5 5.2v6l7.3 4.6L23 11.2v-6l-7.2 4.6-7.3-4.6Z"/><rect x="1" y="4.5" width="12.5" height="12.5" rx="2.2" fill="#0364B8" stroke="#50D9FF" stroke-opacity="0.35" stroke-width="0.8"/><circle cx="7.25" cy="10.75" r="3.4" fill="none" stroke="#FFFFFF" stroke-width="1.9"/>`,
+  },
+  qq: {
+    brand: true,
+    w: 15,
+    h: 16,
+    viewBox: "0 0 24 26",
+    body: `<ellipse cx="12" cy="14" rx="7.6" ry="8.4" fill="#1F2937"/><ellipse cx="12" cy="16.4" rx="5.1" ry="5.5" fill="#F8FAFC"/><circle cx="9.2" cy="9.4" r="1.45" fill="#F8FAFC"/><circle cx="14.8" cy="9.4" r="1.45" fill="#F8FAFC"/><circle cx="9.5" cy="9.4" r="0.7" fill="#0F172A"/><circle cx="14.5" cy="9.4" r="0.7" fill="#0F172A"/><path fill="#FFAE00" d="M8.3 11.9c2.2-1.1 5.2-1.1 7.4 0-1.1 1.6-2.4 2.2-3.7 2.2s-2.6-.6-3.7-2.2Z"/><path fill="#EB1923" d="M4.6 13.7c2.4 1.6 12.4 1.6 14.8 0l-.5 2.4c-2.5 1.3-11.3 1.3-13.8 0l-.5-2.4Z"/><path fill="#EB1923" d="M8 15.8h2.6l-.8 4.4-1.8-.9V15.8Z"/><ellipse cx="8.5" cy="23.2" rx="3.1" ry="1.5" fill="#FFAE00"/><ellipse cx="15.5" cy="23.2" rx="3.1" ry="1.5" fill="#FFAE00"/>`,
+  },
+  mail: {
+    w: 14,
+    h: 14,
+    viewBox: "0 0 16 16",
+    body: `<g fill="none" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round"><rect x="1.8" y="3.3" width="12.4" height="9.4" rx="1.2"/><path d="M2.3 4.2 8 8.6l5.7-4.4"/></g>`,
+  },
+  subagent: {
+    w: 14,
+    h: 14,
+    viewBox: "0 0 16 16",
+    body: `<g fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8" r="2.1"/><circle cx="3" cy="3.5" r="1.4"/><circle cx="13" cy="3.5" r="1.4"/><circle cx="8" cy="13.4" r="1.4"/><path d="M4.2 4.5 6.4 6.5M11.8 4.5 9.6 6.5M8 10.1V12"/></g>`,
+  },
+  schedule: {
+    w: 14,
+    h: 14,
+    viewBox: "0 0 16 16",
+    body: `<g fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round"><circle cx="8" cy="8.5" r="5.5"/><path d="M6.2 1.6h3.6M8 5.4v3.2l2.3 1.4"/></g>`,
+  },
+  seal: {
+    w: 14,
+    h: 14,
+    viewBox: "0 0 16 16",
+    body: `<g fill="none" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round"><path d="M8 1.6 13.4 3.8v4.3c0 3.2-2.2 5.4-5.4 6.4-3.2-1-5.4-3.2-5.4-6.4V3.8L8 1.6Z"/><path d="m5.6 8.1 1.7 1.7 3.2-3.3"/></g>`,
+  },
+  agent: {
+    w: 14,
+    h: 14,
+    viewBox: "0 0 16 16",
+    body: `<g fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 5.4h10.5l-2.4-2.3M13.5 10.6H3l2.4 2.3"/></g>`,
+  },
+  web: {
+    w: 14,
+    h: 14,
+    viewBox: "0 0 16 16",
+    body: `<g fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round"><rect x="1.8" y="2.6" width="12.4" height="10.8" rx="1.2"/><path d="m4.4 6 2.4 2-2.4 2M8.4 10.2h3"/></g>`,
+  },
+};
+
 function renderSourceIcon(kind: SourceIconKind): string {
-  switch (kind) {
-    case "github":
-      return `<svg class="chat-src-icon is-brand" width="15" height="15" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="7.4" fill="#21262D" stroke="#30363D" stroke-width="1"/><path fill="#F0F6FC" d="M8 2.3a5.7 5.7 0 0 0-1.8 11.1c.28.05.39-.12.39-.27v-.98c-1.58.34-1.92-.76-1.92-.76-.26-.66-.63-.83-.63-.83-.52-.35.04-.35.04-.35.57.04.87.59.87.59.51.87 1.33.62 1.66.47.05-.37.2-.62.36-.76-1.26-.14-2.59-.63-2.59-2.81 0-.62.22-1.13.59-1.53-.06-.14-.26-.72.06-1.51 0 0 .48-.15 1.56.59a5.4 5.4 0 0 1 2.85 0c1.09-.74 1.56-.59 1.56-.59.31.79.11 1.37.06 1.51.37.4.59.91.59 1.53 0 2.19-1.33 2.67-2.6 2.81.2.18.39.53.39 1.07v1.58c0 .15.1.33.39.27A5.7 5.7 0 0 0 8 2.3Z"/></svg>`;
-    case "gmail":
-      return `<svg class="chat-src-icon is-brand" width="16" height="14" viewBox="0 0 24 18" aria-hidden="true"><path fill="#4285F4" d="M2 18h3.5V8.7L0 4.6V16a2 2 0 0 0 2 2Z"/><path fill="#34A853" d="M18.5 18H22a2 2 0 0 0 2-2V4.6l-5.5 4.1V18Z"/><path fill="#FBBC04" d="M18.5 2v6.7L24 4.6V2.5a2.5 2.5 0 0 0-4-2L18.5 2Z"/><path fill="#EA4335" d="M5.5 8.7V2L12 6.9 18.5 2v6.7L12 13.6 5.5 8.7Z"/><path fill="#C5221F" d="M0 2.5v2.1l5.5 4.1V2L4 .5a2.5 2.5 0 0 0-4 2Z"/></svg>`;
-    case "outlook":
-      return `<svg class="chat-src-icon is-brand" width="16" height="15" viewBox="0 0 24 22" aria-hidden="true"><rect x="8.5" y="2" width="14.5" height="17" rx="2" fill="#0364B8"/><path fill="#28A8EA" d="M23 11.2 15.8 15.8 8.5 11.2V17a2 2 0 0 0 2 2H21a2 2 0 0 0 2-2v-5.8Z"/><path fill="#50D9FF" d="M21 2H10.5a2 2 0 0 0-2 2v1.2l7.3 4.6L23 5.2V4a2 2 0 0 0-2-2Z"/><path fill="#1490DF" d="M8.5 5.2v6l7.3 4.6L23 11.2v-6l-7.2 4.6-7.3-4.6Z"/><rect x="1" y="4.5" width="12.5" height="12.5" rx="2.2" fill="#0364B8" stroke="#50D9FF" stroke-opacity="0.35" stroke-width="0.8"/><circle cx="7.25" cy="10.75" r="3.4" fill="none" stroke="#FFFFFF" stroke-width="1.9"/></svg>`;
-    case "qq":
-      return `<svg class="chat-src-icon is-brand" width="15" height="16" viewBox="0 0 24 26" aria-hidden="true"><ellipse cx="12" cy="14" rx="7.6" ry="8.4" fill="#1F2937"/><ellipse cx="12" cy="16.4" rx="5.1" ry="5.5" fill="#F8FAFC"/><circle cx="9.2" cy="9.4" r="1.45" fill="#F8FAFC"/><circle cx="14.8" cy="9.4" r="1.45" fill="#F8FAFC"/><circle cx="9.5" cy="9.4" r="0.7" fill="#0F172A"/><circle cx="14.5" cy="9.4" r="0.7" fill="#0F172A"/><path fill="#FFAE00" d="M8.3 11.9c2.2-1.1 5.2-1.1 7.4 0-1.1 1.6-2.4 2.2-3.7 2.2s-2.6-.6-3.7-2.2Z"/><path fill="#EB1923" d="M4.6 13.7c2.4 1.6 12.4 1.6 14.8 0l-.5 2.4c-2.5 1.3-11.3 1.3-13.8 0l-.5-2.4Z"/><path fill="#EB1923" d="M8 15.8h2.6l-.8 4.4-1.8-.9V15.8Z"/><ellipse cx="8.5" cy="23.2" rx="3.1" ry="1.5" fill="#FFAE00"/><ellipse cx="15.5" cy="23.2" rx="3.1" ry="1.5" fill="#FFAE00"/></svg>`;
-    case "mail":
-      return `<svg class="chat-src-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round" aria-hidden="true"><rect x="1.8" y="3.3" width="12.4" height="9.4" rx="1.2"/><path d="M2.3 4.2 8 8.6l5.7-4.4"/></svg>`;
-    case "subagent":
-      return `<svg class="chat-src-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><circle cx="8" cy="8" r="2.1"/><circle cx="3" cy="3.5" r="1.4"/><circle cx="13" cy="3.5" r="1.4"/><circle cx="8" cy="13.4" r="1.4"/><path d="M4.2 4.5 6.4 6.5M11.8 4.5 9.6 6.5M8 10.1V12"/></svg>`;
-    case "schedule":
-      return `<svg class="chat-src-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" aria-hidden="true"><circle cx="8" cy="8.5" r="5.5"/><path d="M6.2 1.6h3.6M8 5.4v3.2l2.3 1.4"/></svg>`;
-    case "seal":
-      return `<svg class="chat-src-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linejoin="round" aria-hidden="true"><path d="M8 1.6 13.4 3.8v4.3c0 3.2-2.2 5.4-5.4 6.4-3.2-1-5.4-3.2-5.4-6.4V3.8L8 1.6Z"/><path d="m5.6 8.1 1.7 1.7 3.2-3.3"/></svg>`;
-    case "agent":
-      return `<svg class="chat-src-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 5.4h10.5l-2.4-2.3M13.5 10.6H3l2.4 2.3"/></svg>`;
-    case "web": {
-      return `<svg class="chat-src-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="1.8" y="2.6" width="12.4" height="10.8" rx="1.2"/><path d="m4.4 6 2.4 2-2.4 2M8.4 10.2h3"/></svg>`;
-    }
-    default: {
-      const _exhaustive: never = kind;
-      return _exhaustive;
-    }
+  const spec = SOURCE_ICON_SPECS[kind];
+  const cls = spec.brand ? "chat-src-icon is-brand" : "chat-src-icon";
+  if (activeUsedIcons) {
+    activeUsedIcons.add(kind);
+    return `<svg class="${cls}" width="${spec.w}" height="${spec.h}" viewBox="${spec.viewBox}" aria-hidden="true"><use href="#chat-src-ico-${kind}"></use></svg>`;
   }
+  return `<svg class="${cls}" width="${spec.w}" height="${spec.h}" viewBox="${spec.viewBox}" aria-hidden="true">${spec.body}</svg>`;
+}
+
+function renderSourceIconDefs(icons: ReadonlySet<SourceIconKind>): string {
+  if (!icons.size) return "";
+  const symbols = Array.from(icons, (kind) => {
+    const spec = SOURCE_ICON_SPECS[kind];
+    return `<symbol id="chat-src-ico-${kind}" viewBox="${spec.viewBox}">${spec.body}</symbol>`;
+  }).join("");
+  return `<svg id="chat-icon-defs" width="0" height="0" style="position:absolute;width:0;height:0;overflow:hidden;pointer-events:none" aria-hidden="true"><defs>${symbols}</defs></svg>`;
 }
 
 function resolveCardPresentation(m: ChatMessageItem, card: ParsedChatCard): CardPresentation {
@@ -487,7 +549,7 @@ function renderEventBatchBody(batch: ParsedEventBatch, msgId: string): string {
       }
       ${
         extraItems.length
-          ? `<details class="px-fold chat-batch-fold" id="batch-fold-${escapeHtml(msgId)}"><summary>其余 ${extraItems.length} ${unit}</summary><div class="chat-event-list">${extraItems.map((it) => renderEventBatchItem(it, batch.isMail)).join("")}</div></details>`
+          ? `<details class="px-fold chat-batch-fold" id="batch-fold-${escapeHtml(msgId)}" data-batch-fold="${escapeHtml(msgId)}"${openBatchFoldIds.has(msgId) ? " open" : ""}><summary>其余 ${extraItems.length} ${unit}</summary>${openBatchFoldIds.has(msgId) ? `<div class="chat-event-list">${extraItems.map((it) => renderEventBatchItem(it, batch.isMail)).join("")}</div>` : ""}</details>`
           : ""
       }
       ${
@@ -582,7 +644,7 @@ function renderCardBody(card: ParsedChatCard, msgId: string, dataSource: string)
           ${pr.note ? `<div class="chat-spec-body chat-prose">${formatChatProse(pr.note)}</div>` : ""}
           ${
             pr.payload
-              ? `<details class="px-fold chat-spec-fold" id="prop-fold-${escapeHtml(msgId)}"><summary>查看已审参数</summary><pre class="chat-code">${escapeHtml(pr.payload)}</pre></details>`
+              ? `<details class="px-fold chat-spec-fold" id="prop-fold-${escapeHtml(msgId)}" data-prop-fold="${escapeHtml(msgId)}"${openPropFoldIds.has(msgId) ? " open" : ""}><summary>查看已审参数</summary>${openPropFoldIds.has(msgId) ? `<pre class="chat-code">${escapeHtml(pr.payload)}</pre>` : ""}</details>`
               : ""
           }
         </div>`;
@@ -881,7 +943,11 @@ export function renderChat(el: HTMLElement, state: D7State, ctx: ModCtx): void {
   if (lastRenderedChatState !== ch || !state.authenticated) {
     lastRenderedChatState = state.authenticated ? ch : null;
     seenIdsByThread.clear();
+    openBatchFoldIds.clear();
+    openPropFoldIds.clear();
   }
+  const usedIcons = new Set<SourceIconKind>();
+  activeUsedIcons = usedIcons;
   const activeThread = ch.threads.find((t) => t.key === ch.activeThread) || ch.threads[0]!;
   const isOwnerThread = activeThread.kind === "owner" || activeThread.key === "owner";
   const msgs = ch.messagesByThread[activeThread.key] || [];
@@ -1036,6 +1102,9 @@ export function renderChat(el: HTMLElement, state: D7State, ctx: ModCtx): void {
   }
   const wasNearBottom = existingStream ? isChatStreamNearBottom(existingStream) : true;
 
+  activeUsedIcons = null;
+  const iconDefsHtml = renderSourceIconDefs(usedIcons);
+
   setHtml(
     el,
     `
@@ -1062,12 +1131,40 @@ export function renderChat(el: HTMLElement, state: D7State, ctx: ModCtx): void {
       </div>
     </div>
     <div class="fs-canvas is-fill ${traceExpanded ? "has-trace-full" : trace ? "has-trace" : ""} m-stagger" style="--row-i:2">
+      ${iconDefsHtml}
       ${
         traceExpanded && trace
           ? renderTraceFullInspector(trace, ch)
           : `${stageMainHtml}${trace ? renderTraceDrawer(trace, ch) : ""}`
       }
     </div>`,
+  );
+
+  el.querySelectorAll<HTMLDetailsElement>("[data-batch-fold]").forEach((fold) =>
+    fold.addEventListener("toggle", () => {
+      const id = fold.dataset.batchFold;
+      if (!id) return;
+      if (fold.open && !openBatchFoldIds.has(id)) {
+        openBatchFoldIds.add(id);
+        ctx.refresh({ sync: true });
+      } else if (!fold.open && openBatchFoldIds.has(id)) {
+        openBatchFoldIds.delete(id);
+        ctx.refresh({ sync: true });
+      }
+    }),
+  );
+  el.querySelectorAll<HTMLDetailsElement>("[data-prop-fold]").forEach((fold) =>
+    fold.addEventListener("toggle", () => {
+      const id = fold.dataset.propFold;
+      if (!id) return;
+      if (fold.open && !openPropFoldIds.has(id)) {
+        openPropFoldIds.add(id);
+        ctx.refresh({ sync: true });
+      } else if (!fold.open && openPropFoldIds.has(id)) {
+        openPropFoldIds.delete(id);
+        ctx.refresh({ sync: true });
+      }
+    }),
   );
 
   el.querySelector("#chat-back-parent")?.addEventListener("click", () => {

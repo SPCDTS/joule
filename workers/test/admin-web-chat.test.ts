@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall, type FauxResponseFactory } from "@earendil-works/pi-ai/providers/faux";
 import { AlertStore } from "../src/alerts";
 import { ADMIN_CSRF_HEADER, ADMIN_SESSION_MAX_AGE_S, issueAdminSession } from "../src/auth";
-import { ADMIN_ASSET_PATHS, ADMIN_ENTRY_PATH, ADMIN_PRELOAD_PATHS, JOULE_PNG_PATH, LANDING_JS_PATH } from "../src/admin/app.generated";
+import { ADMIN_ASSET_PATHS, ADMIN_AUTH_PRELOAD_PATHS, ADMIN_ENTRY_PATH, ADMIN_PRELOAD_PATHS, JOULE_PNG_PATH, LANDING_JS_PATH } from "../src/admin/app.generated";
 import { threadView } from "../src/admin/read-views";
 import { BridgeDO } from "../src/bridge";
 import { CloudflareGrant } from "../src/cloudflare/cloudflare";
@@ -59,8 +59,15 @@ describe("admin routes, session, settings, alerts and web chat", () => {
 
     const adminRes = await admin("GET", "/admin/", undefined, null);
     expect(adminRes.status).toBe(200);
-    expect(adminRes.headers.get("link")).toContain(`<${ADMIN_ENTRY_PATH}>; rel=modulepreload; as=script`);
-    for (const preload of ADMIN_PRELOAD_PATHS) expect(await adminRes.clone().text()).toContain(preload);
+    const unauthLink = adminRes.headers.get("link") ?? "";
+    expect(unauthLink).toContain(`<${ADMIN_ENTRY_PATH}>; rel=modulepreload; as=script`);
+    expect(unauthLink).not.toContain(JOULE_PNG_PATH);
+    const unauthHtml = await adminRes.clone().text();
+    for (const preload of ADMIN_PRELOAD_PATHS) expect(unauthHtml).toContain(preload);
+    for (const authPreload of ADMIN_AUTH_PRELOAD_PATHS) {
+      expect(unauthLink).not.toContain(authPreload);
+      expect(unauthHtml).not.toContain(authPreload);
+    }
     let preloadBytes = 0;
     for (const preload of new Set([ADMIN_ENTRY_PATH, ...ADMIN_PRELOAD_PATHS])) {
       const js = await (await staticFetch(preload)).text();
@@ -83,8 +90,24 @@ describe("admin routes, session, settings, alerts and web chat", () => {
     }
 
     const ticket = issueAdminSession(TOKEN).ticket;
-    expect(await (await worker.fetch(new Request("https://test/admin/", { headers: { Cookie: `__Host-joule_admin=${ticket}`, "Sec-Fetch-Site": "same-origin" } }), { ...env, ADMIN_TOKEN: TOKEN })).text()).toContain('data-session-hint="1"');
-    expect(await (await worker.fetch(new Request("https://test/admin/", { headers: { Cookie: `__Host-joule_admin=${ticket}`, "Sec-Fetch-Site": "cross-site" } }), { ...env, ADMIN_TOKEN: TOKEN })).text()).not.toContain("data-session-hint");
+    const authedAdminRes = await worker.fetch(new Request("https://test/admin/", { headers: { Cookie: `__Host-joule_admin=${ticket}`, "Sec-Fetch-Site": "same-origin" } }), { ...env, ADMIN_TOKEN: TOKEN });
+    const authedAdminHtml = await authedAdminRes.text();
+    const authedAdminLink = authedAdminRes.headers.get("link") ?? "";
+    expect(authedAdminHtml).toContain('data-session-hint="1"');
+    expect(authedAdminLink).not.toContain(JOULE_PNG_PATH);
+    expect(ADMIN_AUTH_PRELOAD_PATHS.length).toBeGreaterThan(0);
+    for (const preload of [...ADMIN_PRELOAD_PATHS, ...ADMIN_AUTH_PRELOAD_PATHS]) {
+      expect(authedAdminLink).toContain(`<${preload}>; rel=modulepreload; as=script`);
+      expect(authedAdminHtml).toContain(`<link rel="modulepreload" href="${preload}">`);
+    }
+    for (const lazyPrefix of ["chat-", "mcp-", "memory-", "events-", "cron-", "sandbox-", "model-", "usage-", "proposals-", "qq-", "diag-"]) {
+      expect(authedAdminLink).not.toContain(`/admin/chunks/${lazyPrefix}`);
+      expect(authedAdminHtml).not.toContain(`/admin/chunks/${lazyPrefix}`);
+    }
+    const crossSiteRes = await worker.fetch(new Request("https://test/admin/", { headers: { Cookie: `__Host-joule_admin=${ticket}`, "Sec-Fetch-Site": "cross-site" } }), { ...env, ADMIN_TOKEN: TOKEN });
+    const crossSiteHtml = await crossSiteRes.text();
+    expect(crossSiteHtml).not.toContain("data-session-hint");
+    for (const authPreload of ADMIN_AUTH_PRELOAD_PATHS) expect(crossSiteHtml).not.toContain(authPreload);
 
     const commit = "0123456789abcdef0123456789abcdef01234567";
     const aEnv = { ...env, JOULE_COMMIT: commit as typeof env.JOULE_COMMIT, ADMIN_TOKEN: TOKEN, NAPCAT_TOKEN: TOKEN };

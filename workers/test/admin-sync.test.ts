@@ -111,9 +111,10 @@ function setupHarness(
   let hudCommit = "dev";
   const toasts: Array<{ msg: string; isErr: boolean }> = [];
   const calls: Array<{ key: string; url: string; csrf: string | null; signal?: AbortSignal | null }> = [];
+  const renders: string[] = [];
   const sync = createD7Sync(state, {
     getOpenModule: () => currentMod,
-    renderOpenModule: () => {},
+    renderOpenModule: (forceId) => { renders.push(forceId ?? currentMod ?? ""); },
     syncAuthUI: () => {},
     syncHudAndTopology: () => { hudCommit = state.commit; },
     showToast: (msg, isError) => { toasts.push({ msg, isErr: Boolean(isError) }); },
@@ -135,7 +136,7 @@ function setupHarness(
     if (path.endsWith("/subagents") || path.includes("/progress")) return Response.json([]);
     throw new Error("unexpected " + key);
   };
-  return { state, sync, toasts, calls, getHudCommit: () => hudCommit, setOpenModule: (m: string | null) => { currentMod = m; } };
+  return { state, sync, toasts, calls, renders, getHudCommit: () => hudCommit, setOpenModule: (m: string | null) => { currentMod = m; } };
 }
 
 describe("admin d7-sync and api session state machine", () => {
@@ -1454,6 +1455,347 @@ describe("admin d7-sync and api session state machine", () => {
       msg: "ARC 连通（受管 7/9：读屏 2 / 交互 4 / 敏感 1）",
       isErr: false,
     });
+  });
+
+  it("loadMcp 兼容精简后的 discovered 工具名投影，且记忆模块仅在切到 skills 子标签时拉取 skill-runtime 与 SKILL.md 正文", async () => {
+    let gateMemories: Promise<Response> | null = null;
+    const { state, sync, calls, renders, setOpenModule } = setupHarness("mcp", (key) => {
+      if (key === "GET /admin/mcp/servers") {
+        return Response.json({
+          servers: [{
+            server: {
+              id: "github",
+              enabled: true,
+              transport: { kind: "streamable-http", url: "https://mcp.github.test/mcp", headers: {} },
+              credential: { kind: "oauth" },
+              resourceAllow: ["repo://main"],
+              access: { revision: "acc-1" },
+              tools: { allow: ["search_code"], readOnly: ["search_code"] },
+            },
+            revision: "rev-gh-1",
+            credentialSet: true,
+            discovered: [{ name: "search_code" }, { name: "create_issue" }],
+          }],
+        });
+      }
+      if (key === "GET /admin/cua/devices") return Response.json({ configured: false, online: false, enabled: false, available: false, devices: [], revision: "r0" });
+      if (key === "GET /admin/cloudflare") return Response.json({ available: false, scopes: [] });
+      if (key === "GET /admin/cloudflare/changes") return Response.json([]);
+      if (key === "GET /admin/agent-peers") return Response.json({ endpoint: "https://staging.example.test/mcp/peer", peers: [] });
+      if (key.startsWith("GET /admin/mind/memories")) {
+        return gateMemories ?? Response.json({ items: [], page: 1, total: 0, limit: 10 });
+      }
+      if (key === "GET /admin/mind/overview") return Response.json({ self: { persona: "", updatedAt: 1 }, owner: { summary: "", updatedAt: 1 }, counts: { people: 0, memories: 0, inboxUnread: 0, proposalsPending: 0, conversations: 1 } });
+      if (key === "GET /admin/mind/people") return Response.json({ people: [] });
+      if (key === "GET /admin/skills") {
+        return Response.json({
+          skills: [
+            { name: "boss-zhipin", description: "招聘自动化", files: ["SKILL.md", "watch.mjs"], enabled: true },
+            { name: "ego-browser", description: "浏览器控制", files: ["SKILL.md"], enabled: false },
+          ],
+        });
+      }
+      if (key === "GET /admin/skill-runtime") {
+        return Response.json({
+          skills: [{
+            skill: "boss-zhipin",
+            description: "招聘自动化",
+            enabled: true,
+            deps: null,
+            state: { skill: "boss-zhipin", updatedAt: 100, totalBytes: 2048, fileCount: 2, files: [{ path: "cookies.json", bytes: 2048 }] },
+          }],
+        });
+      }
+      if (key === "GET /admin/skills/boss-zhipin") {
+        return Response.json({
+          name: "boss-zhipin",
+          body: "---\nname: boss-zhipin\ndescription: 招聘自动化\n---\n完整大体积技能正文",
+          files: {},
+        });
+      }
+      return undefined;
+    });
+
+    await sync.loadMcp();
+    expect(state.mcp.servers[0]?.tools).toEqual([
+      { name: "search_code", allow: true, readOnly: true },
+      { name: "create_issue", allow: false, readOnly: false },
+    ]);
+
+    calls.length = 0;
+    renders.length = 0;
+    expect(state.memory.subtab).toBe("entries");
+    await sync.loadModuleData("memory");
+    expect(calls.some((c) => c.url.includes("/admin/skill-runtime"))).toBe(false);
+    expect(calls.some((c) => c.url.startsWith("/admin/skills/"))).toBe(false);
+    expect(state.memory.skills).toHaveLength(2);
+    expect(state.memory.skills[0]?.loadedDetail).toBe(false);
+
+    calls.length = 0;
+    state.memory.subtab = "skills";
+    await flushAsync();
+    expect(calls.map((c) => c.key).sort()).toEqual([
+      "GET /admin/skill-runtime",
+      "GET /admin/skills/boss-zhipin",
+    ]);
+    expect(state.memory.skills[0]).toMatchObject({
+      name: "boss-zhipin",
+      runtimeKeys: 2,
+      runtimeBytes: "2.0 KB",
+      loadedDetail: true,
+    });
+    expect(state.memory.skills[0]?.md).toContain("完整大体积技能正文");
+    expect(renders).toContain("memory");
+
+    calls.length = 0;
+    state.memory.subtab = "entries";
+    state.memory.subtab = "skills";
+    await flushAsync();
+    expect(calls).toHaveLength(0);
+
+    await sync.performLogout();
+    writeToken("synthetic-admin-live");
+    calls.length = 0;
+    state.memory.subtab = "skills";
+    await sync.loadModuleData("memory");
+    expect(calls.filter((c) => c.key === "GET /admin/skills")).toHaveLength(1);
+    expect(calls.some((c) => c.key === "GET /admin/skill-runtime")).toBe(true);
+    expect(calls.some((c) => c.key === "GET /admin/skills/boss-zhipin")).toBe(true);
+    expect(state.memory.skills[0]?.loadedDetail).toBe(true);
+
+    await sync.performLogout();
+    writeToken("synthetic-admin-live");
+    setOpenModule("memory");
+    const slowMemories = Promise.withResolvers<Response>();
+    gateMemories = slowMemories.promise;
+    calls.length = 0;
+    expect(state.memory.subtab).toBe("entries");
+    const midLoadTask = sync.loadModuleData("memory");
+    await flushAsync();
+    expect(calls.filter((c) => c.key === "GET /admin/skills")).toHaveLength(1);
+    expect(calls.some((c) => c.key === "GET /admin/skill-runtime")).toBe(false);
+    expect(calls.some((c) => c.key === "GET /admin/skills/boss-zhipin")).toBe(false);
+
+    state.memory.subtab = "skills";
+    await flushAsync();
+    expect(calls.filter((c) => c.key === "GET /admin/skills")).toHaveLength(1);
+    expect(calls.filter((c) => c.key === "GET /admin/skill-runtime")).toHaveLength(1);
+    expect(calls.filter((c) => c.key === "GET /admin/skills/boss-zhipin")).toHaveLength(1);
+    expect(state.memory.skills[0]).toMatchObject({
+      name: "boss-zhipin",
+      runtimeKeys: 2,
+      loadedDetail: true,
+    });
+    expect(state.memory.skills[0]?.md).toContain("完整大体积技能正文");
+
+    slowMemories.resolve(Response.json({ items: [], page: 1, total: 0, limit: 10 }));
+    gateMemories = null;
+    await midLoadTask;
+    expect(calls.filter((c) => c.key === "GET /admin/skills")).toHaveLength(1);
+    expect(calls.filter((c) => c.key === "GET /admin/skill-runtime")).toHaveLength(1);
+    expect(calls.filter((c) => c.key === "GET /admin/skills/boss-zhipin")).toHaveLength(1);
+  });
+
+  it("chat 首屏在 chat?limit=40 返回后立即渲染消息，不阻塞于慢速 subagents 与 progress，并用代次守卫丢弃过期 progress", async () => {
+    const subagentsGate = Promise.withResolvers<Response>();
+    const progressGate1 = Promise.withResolvers<Response>();
+    const progressGate2 = Promise.withResolvers<Response>();
+    let chatRound = 0;
+    let progressRound = 0;
+
+    const { state, sync, renders } = setupHarness("chat", (key) => {
+      if (key.startsWith("GET /admin/threads/owner/chat")) {
+        chatRound += 1;
+        if (chatRound === 1) {
+          return Response.json({
+            active: 1,
+            delta: false,
+            messages: [
+              { id: "m-u1", source: "web", role: "user", name: "主人", text: "第一轮提问", at: 1000, assets: [], status: "done", turnId: "turn-1" },
+              { id: "m-a1", source: "web", role: "assistant", name: "Joule", text: "第一轮回复", at: 1100, assets: [], status: "done", turnId: "turn-1" },
+            ],
+          });
+        }
+        return Response.json({
+          active: 0,
+          delta: false,
+          messages: [
+            { id: "m-u2", source: "web", role: "user", name: "主人", text: "第二轮提问", at: 2000, assets: [], status: "done", turnId: "turn-2" },
+            { id: "m-a2", source: "web", role: "assistant", name: "Joule", text: "第二轮回复", at: 2100, assets: [], status: "done", turnId: "turn-2" },
+          ],
+        });
+      }
+      if (key === "GET /admin/threads/owner/subagents") {
+        return subagentsGate.promise;
+      }
+      if (key.startsWith("GET /admin/threads/owner/progress")) {
+        progressRound += 1;
+        return progressRound === 1 ? progressGate1.promise : progressGate2.promise;
+      }
+      return undefined;
+    });
+
+    const loadTask = sync.loadModuleData("chat");
+    await flushAsync();
+    expect(state.chat.loadedThreads.owner).toBe(true);
+    expect(state.chat.messagesByThread.owner?.map((m) => m.text)).toEqual(["第一轮提问", "第一轮回复"]);
+    expect(renders).toContain("chat");
+    expect(progressRound).toBe(1);
+
+    const reloadPromise = sync.loadChatThread("owner");
+    subagentsGate.resolve(
+      Response.json([{ id: "sub-01", task: "后台检索", summary: "后台检索摘要", status: "running", createdAt: 1500, lastActiveAt: 1600 }]),
+    );
+    await Promise.all([loadTask, reloadPromise]);
+    expect(state.chat.messagesByThread.owner?.map((m) => m.text)).toEqual(["第二轮提问", "第二轮回复"]);
+    expect(state.chat.threads[0]?.subagents.map((s) => s.id)).toEqual(["sub-01"]);
+
+    progressGate1.resolve(
+      Response.json([{ turnId: "turn-1", active: false, steps: [{ title: "过期步骤不应写入", status: "done" }] }]),
+    );
+    await flushAsync();
+    expect(state.chat.messagesByThread.owner?.every((m) => m.steps === undefined)).toBe(true);
+
+    const rendersBeforeProg2 = renders.length;
+    progressGate2.resolve(
+      Response.json([{ turnId: "turn-2", active: false, steps: [{ title: "最新步骤已水合", status: "done" }] }]),
+    );
+    await flushAsync();
+    expect(state.chat.messagesByThread.owner?.find((m) => m.id === "m-a2")?.steps).toEqual([
+      { title: "最新步骤已水合", status: "done" },
+    ]);
+    expect(renders.length).toBeGreaterThan(rendersBeforeProg2);
+  });
+
+  it("对 overview/health/settings/ops-settings 实施实例级 5000ms 短缓存与在途合并，并在写操作、WS 推送、手动探测与登出时立即失效", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+    vi.setSystemTime(new Date("2026-12-26T12:00:00Z"));
+    let overviewHits = 0;
+    let healthHits = 0;
+    let settingsHits = 0;
+    let opsHits = 0;
+
+    const baseSettings = () => ({
+      revision: `rev-s-${settingsHits}`,
+      value: {
+        groupTrigger: "mention_or_reply",
+        allowGroups: [],
+        allowUsers: [],
+        extractNamespaces: ["owner"],
+        replyGuard: true,
+        model: { provider: "faux", id: "test" },
+      },
+      defaults: {
+        groupTrigger: "mention_or_reply",
+        allowGroups: [],
+        allowUsers: [],
+        extractNamespaces: ["owner"],
+        replyGuard: true,
+        model: { provider: "faux", id: "test" },
+      },
+      overrides: null,
+    });
+
+    const baseOps = () => ({
+      revision: `rev-ops-${opsHits}`,
+      value: {
+        defaults: { rawDays: 30, rawHardMaxDays: 90, summaryDays: 365, eventsDays: 30, consolidate: true },
+        sendLimits: { perChatMinute: 6, perChatHour: 60, chatBreakerMinutes: 60, globalMinute: 30, globalBreakerMinutes: 10 },
+        alertOwner: true,
+        alertThrottleMinutes: 10,
+        ownerAlertThrottleMinutes: 30,
+        threads: {},
+      },
+    });
+
+    const responder = (key: string) => {
+      if (key === "GET /admin/overview") { overviewHits += 1; return overviewJson("a".repeat(40), `bot-${overviewHits}`); }
+      if (key === "GET /admin/health") { healthHits += 1; return healthJson("a".repeat(40)); }
+      if (key === "GET /admin/settings") { settingsHits += 1; return Response.json(baseSettings()); }
+      if (key === "GET /admin/ops-settings") { opsHits += 1; return Response.json(baseOps()); }
+      if (key === "GET /admin/deliveries?limit=25") return Response.json({ deliveries: [] });
+      if (key === "GET /admin/model") {
+        return Response.json({
+          revision: "rev-m-1",
+          current: { provider: "faux", id: "test" },
+          providers: [{ id: "faux", name: "Faux", available: true, models: [{ id: "test", name: "Test" }] }],
+          codex: { status: "logged_out", loggedIn: false, hasCredential: false, accounts: [] },
+        });
+      }
+      if (key.startsWith("GET /admin/logs")) return Response.json({ logs: [] });
+      if (key === "GET /admin/tool-policy") {
+        return Response.json({
+          revision: "rev-tp-1",
+          updatedAt: null,
+          value: { background: [], external: [] },
+          defaults: { background: [], external: [] },
+          scopes: [],
+          categories: [],
+          catalog: [],
+        });
+      }
+      if (key.startsWith("GET /admin/alerts")) return Response.json({ alerts: [] });
+      if (key === "GET /admin/schedules") return Response.json([]);
+      if (key === "PUT /admin/settings") return Response.json(baseSettings());
+      return undefined;
+    };
+
+    const h1 = setupHarness(null, responder);
+    try {
+      await h1.sync.bootSession();
+      await flushAsync();
+      MockWebSocket.instances[0]!.open();
+      expect(overviewHits).toBe(1);
+      expect(healthHits).toBe(1);
+
+      vi.advanceTimersByTime(1_200);
+      h1.setOpenModule("qq");
+      await h1.sync.loadModuleData("qq");
+      expect(overviewHits).toBe(1);
+      expect(settingsHits).toBe(1);
+
+      vi.advanceTimersByTime(800);
+      h1.setOpenModule("model");
+      await h1.sync.loadModuleData("model");
+      expect(settingsHits).toBe(1);
+
+      vi.advanceTimersByTime(800);
+      h1.setOpenModule("diag");
+      await h1.sync.loadModuleData("diag");
+      expect(healthHits).toBe(1);
+      expect(opsHits).toBe(1);
+
+      vi.advanceTimersByTime(800);
+      h1.setOpenModule("cron");
+      await h1.sync.loadModuleData("cron");
+      expect(opsHits).toBe(1);
+
+      await h1.sync.probeHealth();
+      expect(healthHits).toBe(2);
+
+      await h1.sync.toggleReplyGuard(false);
+      expect(settingsHits).toBe(2);
+      expect(overviewHits).toBe(2);
+      expect(h1.state.qq.selfId).toBe("bot-2");
+
+      MockWebSocket.instances[0]!.emitMessage(JSON.stringify({ type: "invalidate", topics: ["health"], at: Date.now() }));
+      await vi.advanceTimersByTimeAsync(120);
+      await flushAsync();
+      expect(healthHits).toBe(3);
+      expect(overviewHits).toBe(3);
+
+      const h2 = setupHarness("qq", responder);
+      writeToken("synthetic-admin-live");
+      await h2.sync.loadModuleData("qq");
+      expect(overviewHits).toBe(4);
+      expect(settingsHits).toBe(3);
+
+      vi.advanceTimersByTime(5_100);
+      await h1.sync.probeHealth();
+      expect(healthHits).toBe(4);
+    } finally {
+      await h1.sync.performLogout();
+    }
   });
 });
 
