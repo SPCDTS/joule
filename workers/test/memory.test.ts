@@ -1012,7 +1012,7 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
     });
   });
 
-  it("distinguishes superseded/merged vs manual tombstones, triggers detached profile rebuild, recalls contact names, and diffs multi-turn context append-only", async () => {
+  it("distinguishes superseded/merged/expired vs manual tombstones and triggers detached profile rebuild", async () => {
     await owner().stats();
     const mind = env.MIND.getByName("main");
     const auth = { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" };
@@ -1173,6 +1173,14 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
     });
     expect((await mind.searchMemories({ query: "法兰克福" }))[0]?.text).toBe("备份节点位于法兰克福机房（8 核 32G）");
     expect((await mind.listMemories({ status: "forgotten" })).items.find(i => i.id === mergeA.id)?.forgottenReason).toBe("merged");
+  });
+
+  it("recalls contact names, merges and deduplicates person identities, and guards inbox self-references", async () => {
+    await owner().stats();
+    const mind = env.MIND.getByName("main");
+    const auth = { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" };
+    const req = (path: string, init: RequestInit = {}) =>
+      worker.fetch(new Request(`https://test${path}`, { ...init, headers: auth }), { ...env, ADMIN_TOKEN: TOKEN });
 
     const pMain = await mind.upsertPerson({ displayName: "木木", relationship: "设计搭档", channel: "qq", externalId: "10000003" });
     await mind.linkIdentity(pMain.id, "email", "mumu@example.test");
@@ -1289,6 +1297,32 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
     const mumuSnap = await mind.privacyGuardSnapshot({ channel: "qq", senderId: "10000003", sourceThread: "owner" });
     expect(mumuSnap.inboxSummaries).not.toContain("木木本人此前转达的公开口信内容用于防自引误报");
     expect(mumuSnap.inboxSummaries).toContain("第三方发给主人的机密合作报价单");
+  });
+
+  it("diffs multi-turn context append-only, enforces outbound privacy guards, and applies mind_profile edits", async () => {
+    await owner().stats();
+    const mind = env.MIND.getByName("main");
+    const auth = { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" };
+    const req = (path: string, init: RequestInit = {}) =>
+      worker.fetch(new Request(`https://test${path}`, { ...init, headers: auth }), { ...env, ADMIN_TOKEN: TOKEN });
+
+    await mind.updateSelf({ persona: "我是连续统一的 Joule 初版" });
+    await mind.updateOwnerProfile({ summary: "主人画像：独立全栈工程师" });
+    for (let i = 1; i <= 4; i++) {
+      await mind.remember({ domain: "owner", visibility: "owner_private", trust: "owner_direct", text: `长期稳定背景事实 ${i}`, sourceThread: "owner", author: "owner" });
+    }
+    await mind.remember({ domain: "project", visibility: "owner_private", trust: "joule_verified", text: "备份节点位于法兰克福机房（8 核 32G）", sourceThread: "owner", author: "extractor" });
+    const pMain = await mind.upsertPerson({ displayName: "木木", relationship: "设计搭档", channel: "qq", externalId: "10000003" });
+    await mind.remember({
+      domain: "person",
+      visibility: "shared_with_person",
+      trust: "external_unverified",
+      subject: "设计评审",
+      text: "偏好周五下午评审设计稿",
+      subjectPersonId: pMain.id,
+      sourceThread: "owner",
+      author: "extractor",
+    });
 
     const pubMem = await mind.remember({
       domain: "self",

@@ -4,7 +4,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { test } from '@e2e-dev/web';
 import { expect, secrets } from 'e2e';
 import {
-  admin, assertChatAtBottom, assertNoOverflow, authorization, buildLayerfsDiagFixture, clickWait, controlVal,
+  admin, assertChatAtBottom, assertNoOverflow, authorization, buildLayerfsDiagFixture, clearRoutes, clickWait, controlVal,
   isRecord, openDrawerFor, request, seedConsoleChatHistory, setField, submitForm, submitWait, waitForDeploymentReady, waitForModuleReady,
 } from '../support.ts';
 import { commit } from '../target.mjs';
@@ -361,7 +361,7 @@ test('权限与配额落库、沙箱文件编辑/重命名失败保护、LayerFS
       await assertNoOverflow(browser, `mobile-${width}-sandbox-layerfs`);
     }
   } finally {
-    await browser.unrouteAll();
+    await clearRoutes(app, browser);
   }
 });
 
@@ -718,11 +718,16 @@ test('跨通道消息贴底与上翻发消息回底、子任务历史检视、�
       await route.continue();
     });
 
-    await browser.evaluate(() => { location.hash = '#v=usage'; });
+    await Promise.all([
+      browser.waitForResponse({ method: 'GET', url: /\/admin\/usage(?:\?|$)/ }),
+      browser.waitForResponse({ method: 'GET', url: /\/admin\/requests(?:\?|$)/ }),
+      browser.waitForResponse({ method: 'GET', url: /\/admin\/requests\/[^/?]+/ }),
+      browser.evaluate(() => { location.hash = '#v=usage'; }),
+    ]);
     await waitForModuleReady(browser, 'usage');
     await expect(browser.locator('.u-wave-svg rect').first()).toBeVisible();
     await expect(browser.locator('.u-req-item').first()).toBeVisible();
-    await openDrawerFor(browser, '#u-ctx-drawer');
+    await browser.locator('#u-ctx-drawer > summary').click();
     await expect(browser.locator('#u-ctx-drawer [data-usage-snap-mode="styled"].is-on')).toBeVisible();
     await browser.locator('#u-ctx-drawer [data-usage-snap-mode="raw"]').click();
     await expect(browser.locator('#u-ctx-drawer [data-usage-snap-mode="raw"].is-on')).toBeVisible();
@@ -824,7 +829,7 @@ test('跨通道消息贴底与上翻发消息回底、子任务历史检视、�
       }
     }
   } finally {
-    await browser.unrouteAll();
+    await clearRoutes(app, browser);
   }
 });
 
@@ -982,7 +987,7 @@ test('记忆 409 冲突提示与服务端分页、联系人增改、农历任务
     await browser.locator(`[data-ex-act="ack"][data-ex-id="${inboxId}"]`).click();
     await expect(async () => { assert.equal(inboxAcked, true); }).toPass();
   } finally {
-    await browser.unrouteAll();
+    await clearRoutes(app, browser);
     await Promise.allSettled([
       ...createdMemoryIds.map(id => admin(`/admin/mind/memories/${id}`, 'DELETE')),
       createdLunarOnceId ? admin(`/admin/schedules/${createdLunarOnceId}/delete`, 'POST', {}) : Promise.resolve(),
@@ -1050,7 +1055,7 @@ test('模型预设与推理强度、MCP 与 Cua Android ARC 真实增删改、�
     await openDrawerFor(browser, '#m-codex-oauth');
     await clickWait(browser, '#m-codex-oauth', 'POST', '**/admin/model/oauth/codex/start');
     assert.ok(codexCalls.includes('/admin/model/oauth/codex/catalog') && codexCalls.includes('/admin/model/oauth/codex/start'));
-    await browser.unrouteAll();
+    await clearRoutes(app, browser);
 
     const mcpManageCalls: Array<Record<string, unknown>> = [];
     let mcpLoginCalled = false, mcpRefreshCalled = false, mcpLogoutCalled = false, arcOauthCalled = false;
@@ -1132,17 +1137,25 @@ test('模型预设与推理强度、MCP 与 Cua Android ARC 真实增删改、�
     assert.equal(mcpLogoutCalled, true);
     await expect(browser.locator('[data-mcp-logout="linear"]')).toHaveCount(0);
 
+    const waitMcpSync = () => Promise.all([
+      browser.waitForResponse({ method: 'GET', url: '**/admin/mcp/servers' }),
+      browser.waitForResponse({ method: 'GET', url: '**/admin/cua/devices' }),
+      browser.waitForResponse({ method: 'GET', url: '**/admin/cloudflare' }),
+      browser.waitForResponse({ method: 'GET', url: '**/admin/cloudflare/changes' }),
+      browser.waitForResponse({ method: 'GET', url: '**/admin/agent-peers' }),
+    ]);
     await browser.locator('[data-mcptab="cua"]').click();
     await setField(browser, '#cua-setup-token', 'a'.repeat(32));
-    await submitWait(browser, '#cua-setup-form', 'PUT', '**/admin/cua/setup');
-    await browser.locator('#cua-pair-btn').click();
+    await Promise.all([waitMcpSync(), submitWait(browser, '#cua-setup-form', 'PUT', '**/admin/cua/setup')]);
+    await expect(browser.locator('#cua-setup-form')).toBeHidden();
+    await clickWait(browser, '#cua-pair-btn', 'POST', '**/admin/cua/pair');
     await expect(browser.locator('[data-pc-plat]')).toBeVisible();
     await setField(browser, '[data-pc-plat]', 'win', 'change');
     await expect(browser.locator('.mcp-cmd-box')).toContainText('-Origin');
     await expect(browser.locator('.mcp-cmd-box')).toContainText('-Ticket');
     const arcFields: Array<[string, string, 'input' | 'change']> = [['#arc-in-id', 'pixel-9', 'input'], ['#arc-in-name', 'Pixel 9', 'input'], ['#arc-in-url', 'https://pixel9.example.test/mcp', 'input'], ['#arc-in-auth', 'oauth', 'change'], ['#arc-in-scope', 'device:read', 'input']];
     for (const [sel, val, ev] of arcFields) await setField(browser, sel, val, ev);
-    await submitWait(browser, '#cua-arc-form', 'PUT', '**/admin/cua/android/devices');
+    await Promise.all([waitMcpSync(), submitWait(browser, '#cua-arc-form', 'PUT', '**/admin/cua/android/devices')]);
     await expect(browser.locator('[data-cua-sel="android:pixel-9"]')).toBeVisible();
     await browser.locator('[data-cua-sel="android:pixel-9"]').click();
     await browser.locator('[data-cua-oauth="android:pixel-9"]').click();
@@ -1150,21 +1163,23 @@ test('模型预设与推理强度、MCP 与 Cua Android ARC 真实增删改、�
     await browser.locator('[data-cua-edit="android:pixel-9"]').click();
     await expect(browser.locator('#cua-arc-cancel')).toBeVisible();
     await browser.locator('#arc-in-url').fill('https://pixel9-v2.example.test/mcp');
-    assert.equal((await clickWait(browser, '#cua-arc-form button[type="submit"]', 'PUT', '**/admin/cua/android/devices')).status, 200);
+    const [, arcEditRes] = await Promise.all([waitMcpSync(), clickWait(browser, '#cua-arc-form button[type="submit"]', 'PUT', '**/admin/cua/android/devices')]);
+    assert.equal(arcEditRes.status, 200);
     await expect(browser.locator('#cua-arc-cancel')).toHaveCount(0);
     await browser.locator('[data-ren-open="android:pixel-9"]').click();
     await browser.locator('[data-ren-in="android:pixel-9"]').fill('新像素');
-    await clickWait(browser, '[data-ren-save="android:pixel-9"]', 'PUT', '**/admin/cua/name');
+    await Promise.all([waitMcpSync(), clickWait(browser, '[data-ren-save="android:pixel-9"]', 'PUT', '**/admin/cua/name')]);
     await expect(browser.locator('#module-stage')).toContainText('新像素');
     await browser.locator('[data-ren-open="android:pixel-9"]').click();
     await browser.locator('[data-ren-in="android:pixel-9"]').fill('');
-    await clickWait(browser, '[data-ren-save="android:pixel-9"]', 'PUT', '**/admin/cua/name');
+    await Promise.all([waitMcpSync(), clickWait(browser, '[data-ren-save="android:pixel-9"]', 'PUT', '**/admin/cua/name')]);
     await expect(browser.locator('[data-ren-in="android:pixel-9"]')).toHaveCount(0);
     await browser.locator('[data-cua-del="android:pixel-9"]').click();
-    assert.equal((await clickWait(browser, '[data-cua-del="android:pixel-9"]', 'DELETE', '**/admin/cua/android/devices/*')).status, 200);
+    const [, arcDelRes] = await Promise.all([waitMcpSync(), clickWait(browser, '[data-cua-del="android:pixel-9"]', 'DELETE', '**/admin/cua/android/devices/*')]);
+    assert.equal(arcDelRes.status, 200);
 
     for (const id of ['docs', 'scoped-oauth', 'edge-ws']) await admin('/admin/mcp/manage', 'POST', { action: 'delete', id }).catch(() => {});
-    await browser.unrouteAll();
+    await clearRoutes(app, browser);
 
     const ghFilters = { requireLabels: ['bug'], excludeLabels: ['wontfix'], excludeSenders: ['renovate'] };
     const ghSource = {
@@ -1286,7 +1301,7 @@ test('模型预设与推理强度、MCP 与 Cua Android ARC 真实增删改、�
     await submitWait(browser, '#mail-send-form', 'POST', '**/admin/mail/send');
     assert.ok(evCalls.some(c => c.path === '/admin/mail/send' && isRecord(c.body) && c.body.replyToId === msgId));
   } finally {
-    await browser.unrouteAll();
+    await clearRoutes(app, browser);
   }
 });
 
@@ -1378,7 +1393,11 @@ test('降级态下故障主题色与就绪健康态指示色解耦', { session: 
     await assertColor('.px-switch.is-on', 'rgba(56, 189, 248, 0.14)');
     await assertColor('.px-switch.is-on', diagAccent, { property: 'borderTopColor' });
     await assertColor('.px-switch.is-on', diagAccent, { pseudo: '::after' });
-    await browser.evaluate(() => { location.hash = '#v=im'; });
+    await Promise.all([
+      browser.waitForResponse({ method: 'GET', url: '**/admin/overview' }),
+      browser.waitForResponse({ method: 'GET', url: '**/admin/deliveries*' }),
+      browser.evaluate(() => { location.hash = '#v=im'; }),
+    ]);
     await waitForModuleReady(browser, 'qq');
     await expect(browser.locator('.qq-deliv-item')).toHaveCount(2);
     await assertColor('#q-add-form .px-btn.accent', 'rgb(7, 187, 209)');
@@ -1392,7 +1411,7 @@ test('降级态下故障主题色与就绪健康态指示色解耦', { session: 
     await assertColor('.qq-deliv-item.is-err .p-pip.red', danger);
     await assertColor('.qq-deliv-item.is-err .px-badge.err', danger, { pseudo: '::before' });
   } finally {
-    await browser.unrouteAll();
+    await clearRoutes(app, browser);
   }
 });
 
@@ -1523,6 +1542,6 @@ test('子任务菜单滚轮仅滚动菜单且边界不穿透主消息流', { ses
     const streamAfterBackdrop = await browser.evaluate(() => document.getElementById('chat-stream-box')?.scrollTop ?? -1);
     assert.ok(streamAfterBackdrop > streamBeforeBackdrop, `非滚动区域未转发到主消息流: ${streamBeforeBackdrop} -> ${streamAfterBackdrop}`);
   } finally {
-    await browser.unrouteAll();
+    await clearRoutes(app, browser);
   }
 });

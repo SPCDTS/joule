@@ -2080,7 +2080,8 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
   };
 
   const loadDevices = async () => {
-    const cuaData = await readApi(G.cuaDir, "GET", "/admin/cua/devices").catch(fallback(null));
+    abortChannel("cuaDevices");
+    const cuaData = await readChannel("cuaDevices", G.cuaDir, "/admin/cua/devices").catch(fallback(null));
     if (cuaData) {
       cuaRevision = cuaData.revision;
       state.mcp.cua.revision = cuaData.revision;
