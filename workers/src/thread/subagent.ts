@@ -1371,7 +1371,7 @@ export class ThreadSubagentRuntime {
     const recipientChild = childAddress(args.to);
     let childWeights: Record<string, number> | undefined;
     if (ns === "owner" && recipientChild?.parent === "owner" && this.deps.codemodeWeights) {
-      const childAccess = await this.subagentAccess(recipientChild.id);
+      const childAccess = await this.subagentAccess(recipientChild.id, true);
       if (childAccess?.principal.trust === "trusted" && childAccess.principal.scope === "owner") {
         childWeights = sanitizeCodemodeWeights(await this.deps.codemodeWeights());
       }

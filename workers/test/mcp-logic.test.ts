@@ -15,6 +15,8 @@ import {
   type NestedImageTracker,
 } from "../src/codemode-guard";
 import {
+  CODEMODE_MAX_KEY_CHARS,
+  CODEMODE_MAX_TRACKED_TOOLS,
   CODEMODE_RANK_INLINE_BUDGET,
   codemodeToolBlockCost,
   computeCodemodeRankSettlement,
@@ -25,6 +27,7 @@ import {
   parseCodemodeWeightsJson,
   recordCodemodeToolUsage,
   recordCodemodeToolUsageBatch,
+  recordSubagentCodemodeUsage,
   renderRankedCodemodeForAgent,
   sanitizeCodemodeWeights,
   selectRankedCodemodeTools,
@@ -32,6 +35,7 @@ import {
   type CodemodeRankDbTx,
   type CodemodeUsageRow,
 } from "../src/codemode-rank";
+import { fingerprint, type AgentMessage } from "../src/communication/service";
 import { isOwnerTrustedSubagent } from "../src/subagent/model";
 import { ANDROID_CAPABILITIES, androidCapability, arcServerConfig, arcServerId, arcSpaceFromServerId, CUA_ANDROID_BASE_TOOLS, normalizeAndroidSpace, virtualCuaServer } from "../src/cua/android";
 import { DEFAULT_MCP_LIMITS, MCP_CONFIG, parseMcpConfig, toolNames } from "../src/mcp/config";
@@ -543,17 +547,34 @@ describe("codemode nightly ranking", () => {
     let snapshot: { weights_json: string; settled_at: number } | undefined;
 
     const tx: CodemodeRankDbTx = {
-      all: async <T extends object>() => [...usage.values()].map((r) => ({ ...r })) as unknown as T[],
+      all: async <T extends object>(sql: string) => {
+        if (sql.includes("codemode_rank_snapshot")) {
+          return (snapshot ? [{ ...snapshot }] : []) as unknown as T[];
+        }
+        return [...usage.values()].map((r) => ({ ...r })) as unknown as T[];
+      },
       run: async (sql: string, ...params: unknown[]) => {
         if (sql.includes("INSERT INTO codemode_tool_usage")) {
-          const [key, lastUsed, updated] = params as [string, number, number];
+          const [key, calls, lastUsed, updated] = params as [string, number, number, number];
           const cur = usage.get(key);
           if (cur) {
-            cur.pending_calls += 1;
-            cur.last_used_at = lastUsed;
-            cur.updated_at = updated;
+            cur.pending_calls += calls;
+            cur.last_used_at = Math.max(cur.last_used_at, lastUsed);
+            cur.updated_at = Math.max(cur.updated_at, updated);
           } else {
-            usage.set(key, { tool_key: key, score: 0, pending_calls: 1, last_used_at: lastUsed, updated_at: updated });
+            usage.set(key, { tool_key: key, score: 0, pending_calls: calls, last_used_at: lastUsed, updated_at: updated });
+          }
+        } else if (sql.includes("DELETE FROM codemode_tool_usage") && sql.includes("OFFSET")) {
+          const cap = Number(params[0]);
+          if (usage.size > cap) {
+            const sorted = [...usage.values()].sort(
+              (a, b) =>
+                b.score - a.score ||
+                b.pending_calls - a.pending_calls ||
+                b.last_used_at - a.last_used_at ||
+                (a.tool_key < b.tool_key ? -1 : a.tool_key > b.tool_key ? 1 : 0),
+            );
+            for (const item of sorted.slice(cap)) usage.delete(item.tool_key);
           }
         } else if (sql.startsWith("DELETE FROM codemode_tool_usage")) {
           usage.delete(String(params[0]));
@@ -613,14 +634,53 @@ describe("codemode nightly ranking", () => {
     expect(usage.get("read")?.pending_calls).toBe(0);
     expect(usage.get("ops_logs")?.pending_calls).toBe(0);
 
+    const day7Now = snapshot!.settled_at;
+    await recordCodemodeToolUsage(tx, "read", day7Now + 1000);
+    const sameUtcDay = await settleCodemodeRank(db, day7Now + 60_000);
+    expect(sameUtcDay.report.settledAt).toBe(day7Now);
+    expect(sameUtcDay.weights.read).toBe(18.1179);
+    expect(usage.get("read")?.pending_calls).toBe(1);
+
+    const rollback = await settleCodemodeRank(db, day7Now - 86_400_000);
+    expect(rollback.report.settledAt).toBe(day7Now);
+    expect(rollback.weights.read).toBe(18.1179);
+    expect(usage.get("read")?.pending_calls).toBe(1);
+
+    const badNow = await settleCodemodeRank(db, Number.NaN);
+    expect(badNow.report.settledAt).toBe(day7Now);
+    expect(badNow.weights.read).toBe(18.1179);
+
     const directPlan = computeCodemodeRankSettlement([
       { tool_key: "z_keep", score: 0, pending_calls: 1 },
       { tool_key: "a_keep", score: 0.0588, pending_calls: 0 },
       { tool_key: "drop_me", score: 0.058, pending_calls: 0 },
+      { tool_key: "nan_both", score: Number.NaN, pending_calls: Number.NaN },
+      { tool_key: "nan_score_pos_calls", score: Number.NaN, pending_calls: 2.9 },
+      { tool_key: "neg_score_pos_calls", score: -10, pending_calls: 3 },
+      { tool_key: "inf_calls", score: 0, pending_calls: Number.POSITIVE_INFINITY },
+      { tool_key: "   ", score: 5, pending_calls: 5 },
+      { tool_key: "k".repeat(CODEMODE_MAX_KEY_CHARS + 1), score: 5, pending_calls: 5 },
     ], baseNow);
-    expect(directPlan.deletes).toEqual(["drop_me"]);
-    expect(Object.keys(directPlan.weights)).toEqual(["a_keep", "z_keep"]);
+    expect(directPlan.deletes).toContain("drop_me");
+    expect(directPlan.deletes).toContain("nan_both");
+    expect(directPlan.deletes).toContain("inf_calls");
+    expect(directPlan.weights.nan_score_pos_calls).toBe(2);
+    expect(directPlan.weights.neg_score_pos_calls).toBe(3);
+    expect(Object.keys(directPlan.weights)).toEqual(["a_keep", "nan_score_pos_calls", "neg_score_pos_calls", "z_keep"]);
     expect(directPlan.weights.a_keep).toBe(0.05);
+
+    const overflowRows = Array.from({ length: CODEMODE_MAX_TRACKED_TOOLS + 10 }, (_, idx) => ({
+      tool_key: `tool_${String(idx).padStart(3, "0")}`,
+      score: idx + 1,
+      pending_calls: 0,
+    }));
+    const cappedPlan = computeCodemodeRankSettlement(overflowRows, baseNow);
+    expect(cappedPlan.updates).toHaveLength(CODEMODE_MAX_TRACKED_TOOLS);
+    expect(cappedPlan.deletes).toHaveLength(10);
+    expect(cappedPlan.weights.tool_000).toBeUndefined();
+    expect(cappedPlan.weights[`tool_${CODEMODE_MAX_TRACKED_TOOLS + 9}`]).toBe(
+      Math.round((CODEMODE_MAX_TRACKED_TOOLS + 10) * 0.85 * 10000) / 10000,
+    );
   });
 
   it("matches upstream cold-start round-robin byte-for-byte, respects inlineBudget <= 3000, and promotes hot tools + new MCP namespaces", () => {
@@ -802,25 +862,31 @@ describe("codemode nightly ranking", () => {
     }
   });
 
-  it("invokes onToolExecuted hook via wrapCodemodeApi and swallows recording failures", async () => {
-    const executed: Array<{ name: string; now: number }> = [];
+  it("invokes onToolExecuted hook via wrapCodemodeApi only on non-error results, passes api/context, and swallows recording failures", async () => {
+    const executed: Array<{ name: string; now: number; hasApi: boolean; hasCtx: boolean }> = [];
     const rawApi = {
       now: () => 123_456,
-      executeTool: vi.fn(async () => ({ output: [{ type: "text" as const, text: "ok" }] })),
+      executeTool: vi.fn(async (name: string) =>
+        name === "fail_tool"
+          ? { isError: true, output: [{ type: "text" as const, text: "denied" }] }
+          : { output: [{ type: "text" as const, text: "ok" }] },
+      ),
     } as unknown as ToolExecutionApi;
+    const callCtx = {} as Context;
     const tracker: NestedImageTracker = { count: 0, tools: new Set() };
-    const wrapped = wrapCodemodeApi(rawApi, tracker, async (name, now) => {
-      executed.push({ name, now });
+    const wrapped = wrapCodemodeApi(rawApi, tracker, async (name, now, apiArg, ctxArg) => {
+      executed.push({ name, now, hasApi: apiArg === rawApi, hasCtx: ctxArg === callCtx });
       if (name === "throw_hook") throw new Error("sqlite_busy");
     });
 
-    await wrapped.executeTool("mcp_cua_list_tools_0c65854e870f", {}, {} as Context);
-    await expect(wrapped.executeTool("throw_hook", {}, {} as Context)).resolves.toMatchObject({
+    await wrapped.executeTool("mcp_cua_list_tools_0c65854e870f", {}, callCtx);
+    await wrapped.executeTool("fail_tool", {}, callCtx);
+    await expect(wrapped.executeTool("throw_hook", {}, callCtx)).resolves.toMatchObject({
       output: [{ type: "text", text: "ok" }],
     });
     expect(executed).toEqual([
-      { name: "mcp_cua_list_tools_0c65854e870f", now: 123_456 },
-      { name: "throw_hook", now: 123_456 },
+      { name: "mcp_cua_list_tools_0c65854e870f", now: 123_456, hasApi: true, hasCtx: true },
+      { name: "throw_hook", now: 123_456, hasApi: true, hasCtx: true },
     ]);
   });
 
@@ -878,9 +944,31 @@ describe("codemode nightly ranking", () => {
       read: 8,
     });
 
+    expect(parseCodemodeWeightsJson(JSON.stringify({
+      "mcp_cua_call_tool_0c65854e870f": 9.5,
+      "mcp_cua_call_tool_998877665544": 12.5,
+      read: 8,
+    }))).toEqual({
+      mcp_cua_call_tool: 12.5,
+      read: 8,
+    });
+
+    const baseMessage: AgentMessage = {
+      id: "agent:" + "a".repeat(64),
+      from: "owner",
+      to: "sub:owner:11111111-1111-4111-8111-111111111111",
+      text: "follow-up",
+      files: [],
+      targetGeneration: 100,
+    };
+    expect(fingerprint({ ...baseMessage, codemodeWeights: { read: 6 } })).toBe(fingerprint(baseMessage));
+    expect(fingerprint({ ...baseMessage, codemodeWeights: { read: 18.1179, bash: 4 } })).toBe(fingerprint(baseMessage));
+    expect(fingerprint({ ...baseMessage, text: "different" })).not.toBe(fingerprint(baseMessage));
+
     const rows = new Map<string, { calls: number; lastUsedAt: number; updatedAt: number }>();
     const db = {
-      run: async (_sql: string, ...params: unknown[]) => {
+      run: async (sql: string, ...params: unknown[]) => {
+        if (!sql.includes("INSERT INTO codemode_tool_usage")) return;
         const [key, calls, lastUsed, updated] = params as [string, number, number, number];
         const cur = rows.get(key);
         if (cur) {
@@ -900,9 +988,31 @@ describe("codemode nightly ranking", () => {
       { toolKey: "bad_zero", calls: 0, lastUsedAt: 100 },
       { toolKey: "bad_neg", calls: -2, lastUsedAt: 100 },
     ], 500);
+    await recordCodemodeToolUsageBatch(db, [{ toolKey: "ignored_nan_now", calls: 2, lastUsedAt: 100 }], Number.NaN);
     expect(rows.get("mcp_cua_call_tool")).toEqual({ calls: 5, lastUsedAt: 250, updatedAt: 500 });
     expect(rows.get("r2_list")).toEqual({ calls: 4, lastUsedAt: 180, updatedAt: 500 });
     expect(rows.has("bad_zero")).toBe(false);
     expect(rows.has("bad_neg")).toBe(false);
+    expect(rows.has("ignored_nan_now")).toBe(false);
+
+    const subBuf = new Map<string, { calls: number; lastUsedAt: number }>();
+    const subDb = {
+      run: async (sql: string, ...params: unknown[]) => {
+        if (!sql.includes("INSERT INTO codemode_usage_buffer")) return;
+        const [key, lastUsed] = params as [string, number];
+        const cur = subBuf.get(key);
+        if (cur) {
+          cur.calls += 1;
+          cur.lastUsedAt = Math.max(cur.lastUsedAt, lastUsed);
+        } else {
+          subBuf.set(key, { calls: 1, lastUsedAt: lastUsed });
+        }
+      },
+    };
+    await recordSubagentCodemodeUsage(subDb, "mcp_cua_list_tools_0c65854e870f", 900);
+    await recordSubagentCodemodeUsage(subDb, "pi.codemode.internal", 900);
+    await recordSubagentCodemodeUsage(subDb, "x".repeat(CODEMODE_MAX_KEY_CHARS + 1), 900);
+    await recordSubagentCodemodeUsage(subDb, "read", Number.NaN);
+    expect([...subBuf.entries()]).toEqual([["mcp_cua_list_tools", { calls: 1, lastUsedAt: 900 }]]);
   });
 });

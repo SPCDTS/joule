@@ -800,7 +800,12 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
         ...(ns === "owner"
           ? {
               getWeights: () => host.codemodeWeights(),
-              onToolExecuted: (toolName, now) => recordCodemodeToolUsage(host.database, toolName, now),
+              onToolExecuted: async (toolName, now, toolApi, callContext) => {
+                const cur = await curInput(toolApi, callContext);
+                const principal = cur ? await host.policyPrincipal(cur) : undefined;
+                if (principal?.trust !== "trusted") return;
+                await recordCodemodeToolUsage(host.database, toolName, now);
+              },
             }
           : {}),
       });

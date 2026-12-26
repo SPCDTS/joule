@@ -20,6 +20,7 @@ import { MCP_CATALOG_SCHEMA, compileMcpSchema, convertMcpResult, makeCatalog, mc
 import { CuaGrants } from "../src/cua/grants";
 import { buildPairingPayload, issuePairingTicket } from "../src/cua/pairing";
 import { createCuaPairingExtension } from "../src/tools/cua-pairing";
+import { subagentName } from "../src/subagent/model";
 import { MediaRepository } from "../src/media/repository";
 import worker from "../src/index";
 import { ACCESS, adminEnv, callback, child, ensureNotionServer, fakeRemote, idOf, input, login, reports, sampleTools, scriptedModel, spawn, threadWithBindings, twoModels } from "./helpers";
@@ -834,6 +835,28 @@ describe("MCP onboarding, Reverse WS, OAuth, CodeMode, approvals and delegation"
         spawn("外部隔离子任务", { summary: "外部隔离子任务核验" }),
         { text: "外部已派出" },
         { text: "外部已收到汇报" },
+        {
+          tool: "codemode",
+          args: {
+            code: `
+              await tools.r2_list({});
+              await tools.write({ path: "r2://ext-direct.txt", content: "isolated" });
+              return "ext-direct-ok";
+            `,
+          },
+        },
+        { text: "外部直接调用完成" },
+        {
+          tool: "codemode",
+          args: {
+            code: `
+              await tools.read({ path: "r2://missing-nonexistent-file.txt" }).catch(() => "failed");
+              return "owner-err-skipped";
+            `,
+          },
+        },
+        { text: "失败调用不计入完成" },
+        { text: "幂等追问汇报完成" },
       ],
       [
         {
@@ -871,6 +894,7 @@ describe("MCP onboarding, Reverse WS, OAuth, CodeMode, approvals and delegation"
           },
         },
         { text: "外部子任务完成" },
+        { text: "幂等重试回复" },
       ],
     );
 
@@ -1009,6 +1033,56 @@ describe("MCP onboarding, Reverse WS, OAuth, CodeMode, approvals and delegation"
         { tool_key: "mcp_notion_op_09", score: 6, pending_calls: 2 },
         { tool_key: "r2_list", score: 6, pending_calls: 2 },
       ]);
+
+      expect(await owner.submit(input(906, "群内直接调用 codemode", 10000003, 200000001, true))).toEqual({ status: "done" });
+      expect(await owner.submit(input(907, "主人调用失败工具不污染计数", 10000001))).toEqual({ status: "done" });
+
+      const ownerAfterExtDirectAndErr = await runInDurableObject(owner, async (_inst, state) =>
+        state.storage.sql
+          .exec<{ tool_key: string; score: number; pending_calls: number }>(
+            "SELECT tool_key, score, pending_calls FROM codemode_tool_usage ORDER BY tool_key",
+          )
+          .toArray(),
+      );
+      expect(ownerAfterExtDirectAndErr).toEqual([
+        { tool_key: "mcp_notion_op_09", score: 6, pending_calls: 2 },
+        { tool_key: "r2_list", score: 6, pending_calls: 2 },
+      ]);
+
+      const ownerCallerIdentity = { turn: "message" as const, as: { userId: "10000001", nickname: "主人", owner: true } };
+      const toChild = subagentName("owner", ownerChildId);
+      const firstSend = await runInDurableObject(owner, async (inst) => {
+        const subHost = (inst as unknown as {
+          subagentHost: { sendAgentMessage(a: unknown, seed: string, i: undefined, c: unknown): Promise<{ messageId: string; status: string }> };
+        }).subagentHost;
+        return subHost.sendAgentMessage({ to: toChild, text: "跨结算幂等重试检查" }, "retry-across-settle", undefined, ownerCallerIdentity);
+      });
+      expect(firstSend.status).toBe("accepted");
+
+      const nextDaySettledAt = settledAt + 86_400_000;
+      const nextDayReport = await owner.maintain({ kind: "codemode_rank", now: nextDaySettledAt });
+      expect(nextDayReport).toEqual({ kind: "codemode_rank", ranked: 2, settledAt: nextDaySettledAt });
+
+      const retryAfterWeightChange = await runInDurableObject(owner, async (inst) => {
+        const subHost = (inst as unknown as {
+          subagentHost: { sendAgentMessage(a: unknown, seed: string, i: undefined, c: unknown): Promise<{ messageId: string; status: string }> };
+        }).subagentHost;
+        return subHost.sendAgentMessage({ to: toChild, text: "跨结算幂等重试检查" }, "retry-across-settle", undefined, ownerCallerIdentity);
+      });
+      expect(retryAfterWeightChange).toMatchObject({ messageId: firstSend.messageId, status: "duplicate" });
+
+      const childGen = await child("owner", ownerChildId).agentGeneration();
+      const retryWithoutWeights = await child("owner", ownerChildId).agentReceive({
+        id: firstSend.messageId,
+        from: "owner",
+        to: toChild,
+        text: "跨结算幂等重试检查",
+        files: [],
+        targetGeneration: childGen,
+      });
+      expect(retryWithoutWeights).toMatchObject({ messageId: firstSend.messageId, status: "duplicate" });
+
+      await reports("owner", 4);
     } finally {
       if (extEnabled.ok) {
         await registry().putToolPolicy(curPolicy.defaults, extEnabled.current.revision);

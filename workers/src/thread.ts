@@ -90,6 +90,8 @@ export class ThreadDO extends DurableObject<Env> {
   private toolPolicyCache?: { at: number; load: Promise<ToolPolicyConfig> };
   private codemodeWeightsCache: CodemodeWeights = {};
   private codemodeWeightsLoaded = false;
+  private codemodeWeightsEpoch = 0;
+  private codemodeWeightsLoad?: Promise<CodemodeWeights>;
   private currentSearchAllowed = true;
   private runtime?: Promise<Runtime>; private admissions: Promise<void> = Promise.resolve();
   private readonly waiters = new Map<string, (admission: Admission | undefined) => void>(); private readonly settling = new Map<string, Admission>(); private readonly alarmCommands: (() => Promise<void>)[] = [];
@@ -226,11 +228,21 @@ export class ThreadDO extends DurableObject<Env> {
   private models(): MutableModels { return this.modelsCache ??= openModels(this.env, remoteCredentials(() => this.env.REGISTRY.getByName("main")), this.modelAlarm.fetch, () => this.catalogs); }
   private async loadCodemodeWeights(): Promise<CodemodeWeights> {
     if (this.codemodeWeightsLoaded) return this.codemodeWeightsCache;
-    await this.initialize();
-    const row = await this.database.get<{ weights_json: string }>("SELECT weights_json FROM codemode_rank_snapshot WHERE id = 1");
-    this.codemodeWeightsCache = parseCodemodeWeightsJson(row?.weights_json);
-    this.codemodeWeightsLoaded = true;
-    return this.codemodeWeightsCache;
+    if (this.codemodeWeightsLoad) return this.codemodeWeightsLoad;
+    const epoch = this.codemodeWeightsEpoch;
+    const load = (async () => {
+      await this.initialize();
+      const row = await this.database.get<{ weights_json: string }>("SELECT weights_json FROM codemode_rank_snapshot WHERE id = 1");
+      if (this.codemodeWeightsEpoch === epoch && !this.codemodeWeightsLoaded) {
+        this.codemodeWeightsCache = parseCodemodeWeightsJson(row?.weights_json);
+        this.codemodeWeightsLoaded = true;
+      }
+      return this.codemodeWeightsCache;
+    })().finally(() => {
+      if (this.codemodeWeightsLoad === load) this.codemodeWeightsLoad = undefined;
+    });
+    this.codemodeWeightsLoad = load;
+    return load;
   }
   private async openRuntime(): Promise<Runtime> {
     await this.initialize();
@@ -1103,7 +1115,11 @@ export class ThreadDO extends DurableObject<Env> {
   async maintain(job: MaintenanceJob): Promise<MaintenanceReport> {
     await this.initialize();
     if (job.kind === "codemode_rank") {
+      if ((await this.namespace()) !== "owner") {
+        return { kind: "codemode_rank", ranked: 0, settledAt: job.now };
+      }
       const settled = await settleCodemodeRank(this.database, job.now);
+      this.codemodeWeightsEpoch++;
       this.codemodeWeightsCache = settled.weights;
       this.codemodeWeightsLoaded = true;
       return settled.report;

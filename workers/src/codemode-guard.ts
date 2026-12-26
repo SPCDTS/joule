@@ -225,7 +225,12 @@ export function transformCodemodeResult(result: CodemodeResult, tracker: NestedI
   return { ...result, error, output };
 }
 
-export type CodemodeToolExecutedHook = (toolName: string, now: number) => void | Promise<void>;
+export type CodemodeToolExecutedHook = (
+  toolName: string,
+  now: number,
+  api: ToolExecutionApi,
+  context: Context,
+) => void | Promise<void>;
 
 export type GuardedCodemodeOptions = {
   allowed(api: ToolExecutionApi, context: Context): Promise<boolean>;
@@ -244,10 +249,11 @@ export function wrapCodemodeApi(
       if (prop === "executeTool") {
         return (async (name: string, toolArgs: JsonObject, callContext: Context, opts?: unknown) => {
           const res = await target.executeTool(name, toolArgs, callContext, opts as never);
-          if (onToolExecuted) {
+          const isError = Boolean(res && typeof res === "object" && "isError" in res && res.isError);
+          if (onToolExecuted && !isError) {
             const now = typeof target.now === "function" ? target.now() : Date.now();
             try {
-              await onToolExecuted(name, now);
+              await onToolExecuted(name, now, target, callContext);
             } catch {}
           }
           if (res && typeof res === "object" && "structuredOutput" in res) {

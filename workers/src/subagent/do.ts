@@ -8,9 +8,10 @@ import { SUBAGENT_READ_IM_DESCRIPTION, SUBAGENT_READ_IM_PARAMETERS } from "../co
 import type { Env } from "../env";
 import { DEFAULT_TOOL_POLICY, isCapabilityEnabled, type ToolPolicyConfig } from "../auth/tool-policy";
 import {
+  CODEMODE_MAX_TRACKED_TOOLS,
   CODEMODE_RANK_INLINE_BUDGET,
-  normalizeCodemodeToolKey,
   parseCodemodeWeightsJson,
+  recordSubagentCodemodeUsage,
   sanitizeCodemodeWeights,
   type CodemodeUsageDelta,
   type CodemodeWeights,
@@ -81,16 +82,7 @@ export class SubagentDO extends DurableObject<Env> {
     });
   }
   private async recordCodemodeUsage(toolName: string, now: number): Promise<void> {
-    const toolKey = normalizeCodemodeToolKey(toolName);
-    await this.database.run(
-      `INSERT INTO codemode_usage_buffer (tool_key, calls, last_used_at)
-       VALUES (?, 1, ?)
-       ON CONFLICT(tool_key) DO UPDATE SET
-         calls = codemode_usage_buffer.calls + 1,
-         last_used_at = MAX(codemode_usage_buffer.last_used_at, excluded.last_used_at)`,
-      toolKey,
-      now,
-    );
+    await recordSubagentCodemodeUsage(this.database, toolName, now);
   }
   async subagentConversation(cursor?: string) { await this.initialize(); return querySubagentConversation(this.database, cursor); }
   private async meta(): Promise<SubagentMeta | undefined> {
@@ -332,7 +324,8 @@ export class SubagentDO extends DurableObject<Env> {
       let usageJson: string | null = null;
       if (isOwnerTrustedSubagent(meta)) {
         const buffered = await tx.all<{ tool_key: string; calls: number; last_used_at: number }>(
-          "SELECT tool_key, calls, last_used_at FROM codemode_usage_buffer WHERE calls > 0 ORDER BY tool_key",
+          "SELECT tool_key, calls, last_used_at FROM codemode_usage_buffer WHERE calls > 0 ORDER BY calls DESC, last_used_at DESC, tool_key ASC LIMIT ?",
+          CODEMODE_MAX_TRACKED_TOOLS,
         );
         if (buffered.length > 0) {
           usageJson = JSON.stringify(

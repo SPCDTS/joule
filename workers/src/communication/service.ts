@@ -17,7 +17,10 @@ export type AgentReceipt = { messageId: string; status: "accepted" | "duplicate"
 export type AgentSend = { to: string; text?: string; files?: string[]; childModel?: ModelSelection; childSteer?: true; codemodeWeights?: Record<string, number> };
 export function sessionId(value: string): string { if (!new RegExp(SESSION_PATTERN).test(value)) throw new Error("agent_invalid_session"); return value; }
 export function childAddress(value: string) { const m = /^sub:(.+):([0-9a-f-]{36})$/.exec(value); return m ? { parent: m[1]!, id: m[2]! } : undefined; }
-export const fingerprint = (message: AgentMessage) => sha256Hex(JSON.stringify(message));
+export const fingerprint = (message: AgentMessage) => {
+  const { codemodeWeights: _codemodeWeights, ...core } = message;
+  return sha256Hex(JSON.stringify(core));
+};
 export const messageId = (from: string, seed: string) => "agent:" + sha256Hex(from + ":" + seed);
 export const redactReport = (text: string): string => redactInPlace(text).text;
 export function assertNoCredentials(text: string, path = ""): void {
