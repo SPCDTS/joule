@@ -45,7 +45,7 @@ Cua 桌面设备与 Android ARC 设备仅服务 `trust: "trusted"` 回合（后�
 
 ## 从旧设备服务切换
 
-合并含代码的 PR 到 `main` 会进入 [10 分钟发布窗口](DEPLOY.md#发布)，通过完整 CI 与 staging 验收后自动发布生产。新版 `RegistryDO` 初始化仅清理残留的旧授权/跨线程边表及已移除的 `android` 服务记录，不再扫描删除旧配对表或匹配旧桌面契约的 MCP 记录。由生产操作者在约定的切换窗口执行以下清单，先核销旧入口，再合并。
+合并含代码的 PR 到 `main` 会进入 [10 分钟发布窗口](DEPLOY.md#发布)，通过完整 CI 与 staging 验收后自动发布生产。新版 `RegistryDO` 初始化仅清理残留的旧授权/跨线程边表、`skill_runtime_grants`、`cua_device_grants`、`settings` 中的 `persona` 键及已移除的 `android` 服务记录，并在 `migrateLegacyExternalAccounts` 中执行一次性旧外部账号字段迁移，不再扫描删除旧配对表或匹配旧桌面契约的 MCP 记录。由生产操作者在约定的切换窗口执行以下清单，先核销旧入口，再合并。
 
 | 时点 | 操作与完成判据 |
 | --- | --- |

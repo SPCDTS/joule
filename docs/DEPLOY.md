@@ -96,7 +96,7 @@ NapCat 独立运行，在其反向 WebSocket 客户端中配置 `wss://<Worker �
 - “刷新失败”：最近一次刷新失败，但尚无需要重新授权的明确证据。
 - “需重授权”：上游返回 `invalid_grant`、`invalid_client`、`unauthorized_client`、`refresh_token_reused`、`refresh_token_expired` 或 `refresh_token_invalidated` 等明确拒绝凭据的 OAuth 错误码（其余如缺少订阅权限归为“刷新失败”）。
 
-点击「刷新」可以验证现有凭据及刷新路径，不会发起模型生成或 QQ 发送。失败时弹出脱敏诊断提示（含 HTTP 状态、已知 OAuth 错误码、响应类型、请求 ID 和 Cloudflare Ray），下次重新加载模型面板后展示最新账号状态；凭据保留，以便临时故障后重试。重新授权或刷新成功会清除旧故障。
+点击「刷新」可以验证现有凭据及刷新路径，不会发起模型生成或 QQ 发送。失败时弹出错误码与 HTTP 状态提示，完整脱敏诊断字段（HTTP 状态、已知 OAuth 错误码、响应类型、请求 ID 和 Cloudflare Ray）保存在接口响应 `diagnostic`、`RegistryDO` 账号元数据与 `model_oauth_refresh_failed` 日志中；重新加载模型面板后展示最新账号状态，凭据保留以便临时故障后重试。重新授权或刷新成功会清除旧故障。
 
 模型请求列表保留相同的脱敏诊断；Workers 日志事件名是 model_oauth_refresh_failed。账号状态保存在 Registry 的凭据元数据中，DO 重启后仍可读取；跨会话失败按当时的账号和凭据版本写回，不影响后来切换或更新的账号。错误正文、错误描述、认证头和令牌均不写日志；未知错误码显示为 unrecognized。
 
