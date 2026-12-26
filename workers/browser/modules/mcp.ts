@@ -578,11 +578,12 @@ function renderPeersCanvas(m: D7State["mcp"]): string {
   const listHTML = peers
     .map((p) => {
       const isSelected = activePeer?.id === p.id;
+      const pendingCount = p.pendingCount ?? 0;
       return `
         <div class="mcp-srv-card ${isSelected ? "is-on" : ""}" data-peer-sel="${escapeHtml(p.id)}">
           <div class="hw-slot-top">
             <div class="m-row-main">
-              <span class="${p.enabled ? "hw-pulse-dot" : "p-pip muted"}"></span>
+              <span class="${p.online ? "hw-pulse-dot" : "p-pip muted"}"></span>
               <span class="mono mcp-row-title" title="${escapeHtml(p.id)}">${escapeHtml(p.name)}</span>
             </div>
             <div class="m-row-right">
@@ -593,6 +594,8 @@ function renderPeersCanvas(m: D7State["mcp"]): string {
             <div class="m-row-main" style="gap:6px">
               <span class="hw-sub-pill">${escapeHtml(p.id)}</span>
               <span class="px-badge ${p.trust === "trusted" ? "warn" : ""}">${p.trust === "trusted" ? "trusted" : "sandboxed"}</span>
+              ${p.online ? `<span class="px-badge ok">在线值班</span>` : ""}
+              ${pendingCount > 0 ? `<span class="px-badge warn">待收 ${pendingCount}</span>` : ""}
             </div>
             <span class="mono muted" style="font-size:10.5px">${escapeHtml(p.tokenPrefix)}…</span>
           </div>
@@ -604,9 +607,10 @@ function renderPeersCanvas(m: D7State["mcp"]): string {
     ? `
       <div class="fs-card-head">
         <div class="m-row-main">
-          <span class="${activePeer.enabled ? "hw-pulse-dot" : "p-pip muted"}"></span>
+          <span class="${activePeer.online ? "hw-pulse-dot" : "p-pip muted"}"></span>
           <span class="mono mcp-detail-title">${escapeHtml(activePeer.name)}</span>
           <span class="px-badge ${activePeer.enabled ? "ok" : ""}">${activePeer.enabled ? "已启用" : "已停用"}</span>
+          ${activePeer.online ? `<span class="px-badge ok">在线值班</span>` : ""}
         </div>
         <div class="m-row-right">
           <button type="button" class="px-btn sm" data-peer-rot="${escapeHtml(activePeer.id)}">轮换令牌</button>
@@ -616,11 +620,13 @@ function renderPeersCanvas(m: D7State["mcp"]): string {
       ${specGridHTML([
         ["Peer ID", activePeer.id, undefined],
         ["信任等级", activePeer.trust === "trusted" ? "trusted（可信己方 Agent）" : "sandboxed（外部隔离 Agent）", activePeer.trust === "trusted" ? "amber" : undefined],
+        ["值班状态", activePeer.online ? "在线监听中" : "离线（留言将暂存信箱）", activePeer.online ? "accent" : undefined],
+        ["待签收消息", String(activePeer.pendingCount ?? 0), (activePeer.pendingCount ?? 0) > 0 ? "amber" : undefined],
         ["令牌前缀", `${activePeer.tokenPrefix}…`, undefined],
         ["MCP 端点", endpoint, "accent"],
       ])}
       <div class="mcp-spotlight-stage">
-        <div class="muted" style="font-size:11.5px">在 Claude Code、Codex 或其他支持 Streamable HTTP MCP 的客户端中配置 POST 端点并携带 Bearer 令牌，即可调用 ask_joule 与 poll_joule。</div>
+        <div class="muted" style="font-size:11.5px">在 Claude Code、Codex 或其他支持 Streamable HTTP MCP 的客户端中配置 POST 端点并携带 Bearer 令牌即可调用 ask_joule 与 poll_joule；配合仓库内 skills/joule-peer/ 与 /peer/watch、/peer/inbox 可接收 Joule 主动投递的离线或实时消息。</div>
       </div>`
     : emptyPlateHTML("PEER-00", "暂无外部 Agent 接入", "在左侧创建 Peer 令牌后，把 MCP 配置贴入对方客户端即可双向对话");
 

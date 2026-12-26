@@ -1,7 +1,7 @@
 import { receiveMail } from "./mail/messages";
 import { devicePairing, finishCuaSetup } from "./cua/pairing";
 import { registerReverse } from "./mcp/index";
-import { handlePeerMcpRequest } from "./mcp/peer-server";
+import { handlePeerInboxRequest, handlePeerMcpRequest } from "./mcp/peer-server";
 import { handleMediaRequest } from "./media/routes";
 import { authenticated, authenticatedAdmin } from "./auth";
 import { handleAdmin } from "./admin/routes";
@@ -83,6 +83,7 @@ export default {
       } catch (e) { return new Response(oauthErrorCode(e), { status: 400, headers }); }
     }
     if (path === "/mcp/peer") return handlePeerMcpRequest(request, env);
+    if (path === "/peer/watch" || path === "/peer/inbox" || path.startsWith("/peer/inbox/")) return handlePeerInboxRequest(request, env);
     const rev = /^\/mcp\/reverse\/([A-Za-z][A-Za-z0-9_-]{0,63})$/.exec(path);
     if (rev && request.method === "GET") return registerReverse(request, env, rev[1]!, ctx);
     if (request.method === "GET" && path === "/onebot") return await authenticated(request, env.NAPCAT_TOKEN, true) ? env.BRIDGE.getByName("napcat").fetch(request) : new Response("unauthorized", { status: 401 });

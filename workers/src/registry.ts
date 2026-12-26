@@ -119,24 +119,74 @@ export class RegistryDO extends DurableObject<Env> {
     return this.mcpServers.cuaDirectoryToolsJson(digestValue) ?? (this.androidDevices.listEnabledSync().devices.length > 0 ? JSON.stringify({ tools: CUA_ANDROID_BASE_TOOLS }) : undefined);
   }
   cuaRevision() { return this.cuaGrants.revision(); }
-  agentPeersList() {
-    return { peers: this.agentPeers.list(), endpoint: publicOrigin(this.env.PUBLIC_ORIGIN) + "/mcp/peer" };
+  private async disconnectPeerWatch(id: string, reason: string): Promise<void> {
+    await Promise.race([
+      this.env.BRIDGE.getByName("peer-watch:" + id).peerWatchDisconnect(reason).catch(() => {}),
+      new Promise<void>(resolve => setTimeout(resolve, 3_000)),
+    ]);
+  }
+  async agentPeersList() {
+    const peers = this.agentPeers.listWithWatchKeys();
+    const pending = this.agentPeers.pendingCounts();
+    const online = await Promise.all(
+      peers.map(p => p.enabled && p.trust === "trusted"
+        ? this.env.BRIDGE.getByName("peer-watch:" + p.id).peerWatchOnline(p.watchKey).catch(() => false)
+        : Promise.resolve(false)),
+    );
+    return {
+      peers: peers.map(({ watchKey: _watchKey, ...p }, i) => ({ ...p, online: online[i]!, pendingCount: pending[p.id] ?? 0 })),
+      endpoint: publicOrigin(this.env.PUBLIC_ORIGIN) + "/mcp/peer",
+    };
   }
   agentPeerCreate(input: AgentPeerCreateInput) {
     const endpoint = publicOrigin(this.env.PUBLIC_ORIGIN) + "/mcp/peer";
     const res = this.agentPeers.create(input);
     return { ...res, endpoint, config: peerMcpConfigSnippet(endpoint, res.token) };
   }
-  agentPeerUpdate(id: string, input: AgentPeerUpdateInput) {
+  async agentPeerUpdate(id: string, input: AgentPeerUpdateInput) {
     const endpoint = publicOrigin(this.env.PUBLIC_ORIGIN) + "/mcp/peer";
     const res = this.agentPeers.update(id, input);
+    if (!res.peer.enabled || Boolean(res.token) || res.peer.trust !== "trusted") {
+      await this.disconnectPeerWatch(id, "credentials_changed");
+    }
     return { ...res, endpoint, ...(res.token ? { config: peerMcpConfigSnippet(endpoint, res.token) } : {}) };
   }
-  agentPeerDelete(id: string) {
-    return this.agentPeers.delete(id);
+  async agentPeerDelete(id: string) {
+    const res = this.agentPeers.delete(id);
+    await this.disconnectPeerWatch(id, "deleted");
+    return res;
   }
   agentPeerAuthenticate(token: string) {
     return this.agentPeers.authenticate(token);
+  }
+  agentPeerAuthenticateWatch(token: string) {
+    return this.agentPeers.authenticateWatch(token);
+  }
+  agentPeerWatchCheck(peerId: string, watchKey: string, limit?: number) {
+    return this.agentPeers.checkWatchAccess(peerId, watchKey, limit);
+  }
+  agentPeerInbox(peerId: string, limit?: number) {
+    const messages = this.agentPeers.listInbox(peerId, { limit });
+    const pendingCount = this.agentPeers.pendingCounts()[peerId] ?? 0;
+    return { messages, pendingCount };
+  }
+  agentPeerAck(peerId: string, messageId: string) {
+    return this.agentPeers.ackMessage(peerId, messageId);
+  }
+  async agentPeerSend(peerId: string, message: string, senderTurnId?: string) {
+    const { peer, message: msg, watchKey } = this.agentPeers.enqueueMessage(peerId, message, senderTurnId);
+    const pendingCount = this.agentPeers.pendingCounts()[peerId] ?? 1;
+    const delivered = await this.env.BRIDGE.getByName("peer-watch:" + peerId).peerWatchNotify(msg, pendingCount, watchKey).catch(() => 0);
+    return {
+      ok: true as const,
+      id: msg.id,
+      peerId: peer.id,
+      peerName: peer.name,
+      delivered: delivered > 0,
+      online: delivered > 0,
+      pendingCount,
+      createdAt: msg.createdAt,
+    };
   }
   cuaAccessState(scope: string, _serverRevision: string, configDigest: string, space?: string): { current: boolean; deviceRevision?: string } {
     if (!MCP_CONFIG.enabled || !isPrivilegedThread(scope)) return { current: false };

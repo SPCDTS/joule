@@ -1,10 +1,12 @@
+import type { Context } from "@earendil-works/chord/context";
+import { defineExtension, defineTool, type ToolExecutionApi } from "@earendil-works/pi-durable";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError } from "@modelcontextprotocol/sdk/types.js";
 import { Type } from "typebox";
 import { Check } from "typebox/value";
 import type { Env } from "../env";
-import { AGENT_PEER_TOKEN_PATTERN } from "./peers";
+import { AGENT_PEER_ID_PATTERN, AGENT_PEER_TOKEN_PATTERN, MAX_PEER_MESSAGE_CHARS } from "./peers";
 
 const NO_STORE_HEADERS = { "Cache-Control": "no-store" } as const;
 const MAX_WAIT_SECONDS = 20;
@@ -141,4 +143,139 @@ export async function handlePeerMcpRequest(request: Request, env: Env): Promise<
   } finally {
     await server.close().catch(() => {});
   }
+}
+
+function peerErrorCode(error: unknown): string | undefined {
+  if (error instanceof Error && error.message.startsWith("agent_peer:")) {
+    return error.message.slice("agent_peer:".length);
+  }
+  return undefined;
+}
+
+export async function handlePeerInboxRequest(request: Request, env: Env): Promise<Response> {
+  const token = extractBearer(request);
+  if (!token) return jsonError(401, "unauthorized");
+  const peer = await env.REGISTRY.getByName("main").agentPeerAuthenticateWatch(token);
+  if (!peer) return jsonError(401, "unauthorized");
+  if (peer.trust !== "trusted") return jsonError(403, "forbidden");
+
+  const url = new URL(request.url);
+  const path = url.pathname;
+  if (path === "/peer/watch") {
+    if (request.method !== "GET") return jsonError(405, "method_not_allowed", { Allow: "GET" });
+    if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
+      return jsonError(426, "websocket_required");
+    }
+    return env.BRIDGE.getByName("peer-watch:" + peer.id).fetch(
+      `https://peer-watch/connect?peerId=${encodeURIComponent(peer.id)}&watchKey=${encodeURIComponent(peer.watchKey)}`,
+      { headers: { Upgrade: "websocket" } },
+    );
+  }
+  if (path === "/peer/inbox") {
+    if (request.method !== "GET") return jsonError(405, "method_not_allowed", { Allow: "GET" });
+    const rawLimit = url.searchParams.get("limit");
+    let limit = 20;
+    if (rawLimit !== null) {
+      if (!/^[1-9][0-9]{0,2}$/.test(rawLimit)) return jsonError(400, "invalid_limit");
+      limit = Number(rawLimit);
+      if (limit > 100) return jsonError(400, "invalid_limit");
+    }
+    const { messages, pendingCount } = await env.REGISTRY.getByName("main").agentPeerInbox(peer.id, limit);
+    return Response.json({ peerId: peer.id, messages, pendingCount }, { headers: NO_STORE_HEADERS });
+  }
+  const ackMatch = /^\/peer\/inbox\/([^/]+)\/ack$/.exec(path);
+  if (ackMatch) {
+    if (request.method !== "POST") return jsonError(405, "method_not_allowed", { Allow: "POST" });
+    let messageId: string;
+    try { messageId = decodeURIComponent(ackMatch[1]!); } catch { return jsonError(400, "invalid"); }
+    try {
+      const result = await env.REGISTRY.getByName("main").agentPeerAck(peer.id, messageId);
+      return Response.json(result, { headers: NO_STORE_HEADERS });
+    } catch (error) {
+      const code = peerErrorCode(error);
+      if (code === "invalid") return jsonError(400, "invalid");
+      if (code === "not_found") return jsonError(404, "not_found");
+      throw error;
+    }
+  }
+  return jsonError(404, "not_found");
+}
+
+const PEER_SEND_ERRORS: Record<string, string> = {
+  not_found: "未找到该 Peer ID，请先调用 peer_list 核对已登记的外部 Agent。",
+  disabled: "该 Peer 当前已停用，无法投递消息。",
+  untrusted: "仅允许向 trust=trusted 的可信己方 Peer 主动投递消息，禁止主动发往 sandboxed 外部 Agent。",
+  invalid: "Peer ID 或消息内容无效（正文需为 1～16000 字符）。",
+};
+
+export function createPeerOutboundExtension(opts: {
+  env: Env;
+  allowed(api: ToolExecutionApi, context: Context): Promise<boolean>;
+  currentTurnId(api: ToolExecutionApi, context: Context): Promise<string | undefined>;
+  audit(detail: object): Promise<unknown>;
+}) {
+  return defineExtension({
+    name: "cs.peer.outbound",
+    namespace: {
+      name: "peer",
+      description: "List registered agent peers and deliver outbound messages to trusted peers",
+    },
+    tools: [
+      defineTool({
+        name: "peer_list",
+        replay: "safe",
+        callers: ["tools"],
+        description: "列出已登记的外部 Agent（Peer），包括 id、name、trust、enabled、online（是否在线监听 /peer/watch）与 pendingCount（待签收消息数）。",
+        parameters: Type.Object({}, { additionalProperties: false }),
+        execute: async (_args, api, context) => {
+          if (!await opts.allowed(api, context)) {
+            return { isError: true, output: [{ type: "text", text: "peer_denied：当前回合无权查看外部 Agent 列表。" }] };
+          }
+          const { peers } = await opts.env.REGISTRY.getByName("main").agentPeersList();
+          return {
+            output: [{
+              type: "text",
+              text: JSON.stringify({
+                peers: peers.map(p => ({
+                  id: p.id,
+                  name: p.name,
+                  trust: p.trust,
+                  enabled: p.enabled,
+                  online: Boolean(p.online),
+                  pendingCount: p.pendingCount ?? 0,
+                })),
+              }),
+            }],
+          };
+        },
+      }),
+      defineTool({
+        name: "peer_send",
+        replay: "unsafe",
+        callers: ["tools"],
+        description: "向指定 trust=trusted 且已启用的外部 Agent（Peer）投递消息。消息会先脱敏并写入离线信箱；若对方正监听 /peer/watch，会立即推送唤醒；若离线则保留至对方下次连接或拉取收件箱。",
+        parameters: Type.Object({
+          peer_id: Type.String({ pattern: AGENT_PEER_ID_PATTERN, description: "目标 Peer 的 ID（可通过 peer_list 查询）。" }),
+          message: Type.String({ minLength: 1, maxLength: MAX_PEER_MESSAGE_CHARS, description: "发送给目标 Peer 的消息正文。" }),
+        }, { additionalProperties: false }),
+        execute: async ({ peer_id, message }, api, context) => {
+          if (!await opts.allowed(api, context)) {
+            return { isError: true, output: [{ type: "text", text: "peer_denied：当前回合无权向外部 Agent 投递消息。" }] };
+          }
+          try {
+            const turnId = await opts.currentTurnId(api, context);
+            const res = await opts.env.REGISTRY.getByName("main").agentPeerSend(peer_id, message, turnId);
+            await opts.audit({ peerId: peer_id, messageId: res.id, delivered: res.delivered, pendingCount: res.pendingCount });
+            return { output: [{ type: "text", text: JSON.stringify(res) }] };
+          } catch (error) {
+            const code = peerErrorCode(error);
+            if (code && Object.hasOwn(PEER_SEND_ERRORS, code)) {
+              return { isError: true, output: [{ type: "text", text: `${code}：${PEER_SEND_ERRORS[code]}` }] };
+            }
+            return { isError: true, output: [{ type: "text", text: "peer_send_failed：投递消息失败，请稍后重试。" }] };
+          }
+        },
+      }),
+    ],
+  });
 }

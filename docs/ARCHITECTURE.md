@@ -4,7 +4,7 @@
 
 ## 1. 请求入口与消息执行
 
-`workers/src/index.ts` 提供公开 Landing 页（`/`、`/landing.<hash>.js`、`/joule.<hash>.png`）、`/healthz`、`/onebot` NapCat 反向 WebSocket、`/cua/join/*` 桌面设备配对、`/mcp/peer` 外部 Agent 无状态 MCP 入口、管理台与管理 API、私有媒体下载、MCP OAuth 与定时任务入口。公开 `/healthz` 仅证明 Worker 存活，不访问 DO；运行详情位于鉴权的 `/admin/health`，管理数据和写操作必须携带 Bearer `ADMIN_TOKEN` 或经 `POST /admin/session` 签发的 `HttpOnly` 会话票据（配合 `X-Joule-Admin: 1` 同源头校验）。Codex 配对入口先校验票据格式，再按实际流字节读取最多 64 KiB JSON，令牌字段最多 16,384 字符，最终由 Registry 校验并消费票据。
+`workers/src/index.ts` 提供公开 Landing 页（`/`、`/landing.<hash>.js`、`/joule.<hash>.png`）、`/healthz`、`/onebot` NapCat 反向 WebSocket、`/cua/join/*` 桌面设备配对、`/mcp/peer` 外部 Agent 无状态 MCP 入口、`/peer/watch` 与 `/peer/inbox`（含 `/peer/inbox/:id/ack`）可信 Peer 下行信箱与实时监听入口、管理台与管理 API、私有媒体下载、MCP OAuth 与定时任务入口。公开 `/healthz` 仅证明 Worker 存活，不访问 DO；运行详情位于鉴权的 `/admin/health`，管理数据和写操作必须携带 Bearer `ADMIN_TOKEN` 或经 `POST /admin/session` 签发的 `HttpOnly` 会话票据（配合 `X-Joule-Admin: 1` 同源头校验）。Codex 配对入口先校验票据格式，再按实际流字节读取最多 64 KiB JSON，令牌字段最多 16,384 字符，最终由 Registry 校验并消费票据。
 
 1. 独立 NapCat（可选）经 `/onebot` 连接 `BridgeDO`；Bridge 校验身份、触发条件和作用域，记录消息并路由到 `ThreadDO`。
 2. 所有消息渠道、Joule 邮箱外部来信、事件分诊与定时自主工作全部路由至单一 `ThreadDO("owner")` 执行（不同渠道共用 11 个固定静态顶层工具以保障提示词前缀缓存，写操作、发信、定时、生图与控制面工具集中在 `codemode` 命名空间内调用，在工具钩子与每轮上下文中按来源域隔离能力与视角；回复按原入站目标投递回对应 QQ 私聊、QQ 群聊、网页或邮箱线程）。
@@ -26,7 +26,7 @@
 | 组件 | 责任 |
 | --- | --- |
 | `MindDO` | 统一大脑单例（`v13` 迁移）：维护 `self_identity`、`owner_profile`、`people`、分级记忆、`external_inbox` 与 Tier 2 `action_proposals` |
-| `BridgeDO` | NapCat 连接、聊天目录、发送规则与投递账本（不运行模型；回执未知保持 `unknown` 不盲目重发） |
+| `BridgeDO` | NapCat 连接、聊天目录、发送规则与投递账本，以及按 Peer 独立的 `PeerWatchHub`（`peer-watch:<id>`）休眠 WebSocket 监听（不运行模型；回执未知保持 `unknown` 不盲目重发） |
 | `RegistryDO` | 运行设置、运维设置、统一告警状态机（含恢复通知与确认/关闭）、模型账号、技能与动态 MCP 服务配置（写操作使用 revision CAS） |
 | `ThreadDO` | 单一 `owner` 会话执行引擎，承接 Web、QQ 全部私聊/群聊、外部邮箱来信与自主定时回合，管理输入准入、per-chat/per-sender `steer`、`beforeTool` 权限门禁、子任务工作区映射表 `subagent_workspaces` 与工具状态（`thread.ts`、`thread/runtime.ts`、`thread/views.ts`、`thread/subagent.ts`；管理 HTTP 路由在 `admin/routes.ts` 与 `admin/cua-mail-routes.ts`） |
 | `RequestsDO` | 集中记录模型请求明细、用量统计、工具执行追踪、回合执行轨迹、分级诊断日志与 `/admin/live` 实时推送中心 |
