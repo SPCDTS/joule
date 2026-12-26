@@ -7,11 +7,12 @@ import { digest, MCP_CONFIG, noEnvironments, type EnvironmentAccess, type McpCon
 import { boundedJson, mcpFailure, validateTool, type Catalog } from "./schema";
 
 export const McpAuthoritySchema = Type.Object({
-  kind: Type.Union([Type.Literal("message"), Type.Literal("schedule"), Type.Literal("event"), Type.Literal("subagent"), Type.Literal("agent")]),
-  scope: Type.String(), actor: Type.String(), owner: Type.Boolean(), generation: Type.Integer({ minimum: 0 }),
+  trust: Type.Literal("trusted"),
+  scope: Type.Literal("owner"), actor: Type.String(), generation: Type.Integer({ minimum: 0 }),
   replyChannel: Type.Union([Type.Literal("web"), Type.Literal("qq")]), subagentId: Type.Optional(Type.String()), continuationInputId: Type.Optional(Type.String()),
 });
 export type McpAuthority = Static<typeof McpAuthoritySchema>;
+export const isTrustedMcpAuthority = (a: McpAuthority) => a.trust === "trusted" && isPrivilegedThread(a.scope);
 export type McpCapabilitySnapshot = {
   cua?: { revision: string; spaces: string[]; native?: 1; caps?: Record<string, Record<string, string>> };
   scope: string; actor: string; generation: number; replyChannel: "web" | "qq"; catalogJson: string; tools: string[];
@@ -47,16 +48,16 @@ export class McpPolicyStore {
   initialize() { return this.ready ??= (async () => { await this.db.exec(MCP_POLICY_SCHEMA); })(); }
   async recoverInterrupted() { await this.initialize(); await this.db.run("UPDATE mcp_invocations SET status='unknown' WHERE status='executing'"); }
   async allows(a: McpAuthority, s: McpServerConfig, tool?: string, uri?: string) {
-    if (!isPrivilegedThread(a.scope) || !a.owner || a.kind === "agent" || a.kind === "event") return false;
+    if (!isTrustedMcpAuthority(a)) return false;
     if (tool !== undefined) return s.tools.allow.includes(tool);
     if (uri !== undefined) return s.resourceAllow.some(p => uri.startsWith(p));
     return s.resourceAllow.length > 0;
   }
   async environments(a: McpAuthority, _s: McpServerConfig): Promise<EnvironmentAccess> {
-    return isPrivilegedThread(a.scope) && a.owner && a.kind !== "agent" && a.kind !== "event" ? { kind: "all" } : noEnvironments();
+    return isTrustedMcpAuthority(a) ? { kind: "all" } : noEnvironments();
   }
   async resourcePrefixes(a: McpAuthority, s: McpServerConfig): Promise<string[]> {
-    return isPrivilegedThread(a.scope) && a.owner && a.kind !== "event" && a.kind !== "agent" ? s.resourceAllow : [];
+    return isTrustedMcpAuthority(a) ? s.resourceAllow : [];
   }
   async claim(call: { authority: McpAuthority; server: string; name: string; contract: string; args: unknown; operationId: string }):
     Promise<{ kind: "execute"; id: string } | { kind: "result"; result: ToolExecutionResult }> {

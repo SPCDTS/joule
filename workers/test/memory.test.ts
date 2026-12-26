@@ -438,6 +438,64 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
     expect(gmailSpy).toHaveBeenCalledTimes(2);
   });
 
+  it("supports direct IM Tier 2 proposal approval by short ID and marks proposal executed in the same turn", async () => {
+    const mind = env.MIND.getByName("main");
+    const mailArgs = { to: "alice@example.test", subject: "IM 审批邮件", text: "hello", idempotencyKey: "im-approve-1" };
+    const prop = await mind.createProposal({ tier: 2, action: "gmail_send", summary: "给 Alice 发确认邮件", payload: mailArgs, sourceThread: "owner" });
+    const shortId = prop.id.slice(0, 8);
+    expect(await mind.getProposal(`#${shortId}`)).toMatchObject({ id: prop.id });
+
+    const gmailSpy = vi.spyOn(EventsDO.prototype, "gmailSend").mockResolvedValue({ ok: true, text: "sent-im" });
+    const faux = fauxProvider({ models: [{ id: "test" }], tokensPerSecond: 0 });
+    const userContexts: string[] = [];
+    let step = 0;
+    const respond: FauxResponseFactory = transcript => {
+      faux.setResponses([respond]);
+      for (const m of transcript.messages) {
+        if (m.role === "user") userContexts.push(typeof m.content === "string" ? m.content : m.content.filter(b => b.type === "text").map(b => b.text).join(""));
+      }
+      step++;
+      if (step === 1) return fauxAssistantMessage(fauxToolCall("codemode", { code: `text(await tools.proposal_decide({ id: "#${shortId}", decision: "approved" }))` }), { stopReason: "toolUse" });
+      if (step === 2) return fauxAssistantMessage(fauxToolCall("codemode", { code: `text(await tools.gmail_send(${JSON.stringify(mailArgs)}))` }), { stopReason: "toolUse" });
+      if (step === 3) return fauxAssistantMessage(fauxToolCall("sendIM", { text: "已批准并发送邮件", final: true }), { stopReason: "toolUse" });
+      return fauxAssistantMessage("done");
+    };
+    faux.setResponses([respond]);
+    vi.spyOn(models, "openModels").mockImplementation((_env, credentials) => {
+      const registry = createModels({ credentials });
+      registry.setProvider(faux.provider);
+      return registry;
+    });
+
+    await owner().submitWeb("owner", `web-approve-${shortId}`, `批准 #${shortId}`);
+    await expect.poll(async () => (await mind.getProposal(prop.id))?.status, { timeout: 8_000 }).toBe("executed");
+    expect(userContexts.join("\n")).toContain("<pending-proposals>");
+    expect(userContexts.join("\n")).toContain(`#${shortId}`);
+    expect(gmailSpy).toHaveBeenCalledTimes(1);
+
+    const collideIdA = "deadbeef-0000-4000-8000-000000000001";
+    const collideIdB = "deadbeef-0000-4000-8000-000000000002";
+    await runInDurableObject(mind, async (_i, state) => {
+      const now = Date.now();
+      state.storage.sql.exec(
+        "INSERT INTO action_proposals(id,tier,action,summary,payload_json,source_thread,status,result_json,created_at,decided_at) VALUES(?,2,'gmail_send','碰撞测试 A','{}','owner','pending',NULL,?,NULL)",
+        collideIdA, now,
+      );
+      state.storage.sql.exec(
+        "INSERT INTO action_proposals(id,tier,action,summary,payload_json,source_thread,status,result_json,created_at,decided_at) VALUES(?,2,'gmail_send','碰撞测试 B','{}','owner','pending',NULL,?,NULL)",
+        collideIdB, now + 1,
+      );
+    });
+    let collideErr = "";
+    try {
+      await mind.decideProposal("#deadbeef", "approved", undefined, { notifyThread: false });
+    } catch (error) {
+      collideErr = String(error);
+    }
+    expect(collideErr).toContain("proposal_id_ambiguous");
+    expect((await mind.decideProposal(collideIdA, "rejected", undefined, { notifyThread: false }))?.status).toBe("rejected");
+  });
+
   it("skips redundant nightly profile synthesis when MindDO memories are unchanged", async () => {
     await owner().stats();
     const mind = env.MIND.getByName("main");
@@ -976,7 +1034,7 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
     });
   });
 
-  it("distinguishes superseded/merged vs manual tombstones, triggers detached profile rebuild, recalls contact names, and diffs multi-turn context append-only", async () => {
+  it("distinguishes superseded/merged/expired vs manual tombstones and triggers detached profile rebuild", async () => {
     await owner().stats();
     const mind = env.MIND.getByName("main");
     const auth = { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" };
@@ -1137,6 +1195,14 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
     });
     expect((await mind.searchMemories({ query: "法兰克福" }))[0]?.text).toBe("备份节点位于法兰克福机房（8 核 32G）");
     expect((await mind.listMemories({ status: "forgotten" })).items.find(i => i.id === mergeA.id)?.forgottenReason).toBe("merged");
+  });
+
+  it("recalls contact names, merges and deduplicates person identities, and guards inbox self-references", async () => {
+    await owner().stats();
+    const mind = env.MIND.getByName("main");
+    const auth = { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" };
+    const req = (path: string, init: RequestInit = {}) =>
+      worker.fetch(new Request(`https://test${path}`, { ...init, headers: auth }), { ...env, ADMIN_TOKEN: TOKEN });
 
     const pMain = await mind.upsertPerson({ displayName: "木木", relationship: "设计搭档", channel: "qq", externalId: "10000003" });
     await mind.linkIdentity(pMain.id, "email", "mumu@example.test");
@@ -1253,6 +1319,32 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
     const mumuSnap = await mind.privacyGuardSnapshot({ channel: "qq", senderId: "10000003", sourceThread: "owner" });
     expect(mumuSnap.inboxSummaries).not.toContain("木木本人此前转达的公开口信内容用于防自引误报");
     expect(mumuSnap.inboxSummaries).toContain("第三方发给主人的机密合作报价单");
+  });
+
+  it("diffs multi-turn context append-only, enforces outbound privacy guards, and applies mind_profile edits", async () => {
+    await owner().stats();
+    const mind = env.MIND.getByName("main");
+    const auth = { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" };
+    const req = (path: string, init: RequestInit = {}) =>
+      worker.fetch(new Request(`https://test${path}`, { ...init, headers: auth }), { ...env, ADMIN_TOKEN: TOKEN });
+
+    await mind.updateSelf({ persona: "我是连续统一的 Joule 初版" });
+    await mind.updateOwnerProfile({ summary: "主人画像：独立全栈工程师" });
+    for (let i = 1; i <= 4; i++) {
+      await mind.remember({ domain: "owner", visibility: "owner_private", trust: "owner_direct", text: `长期稳定背景事实 ${i}`, sourceThread: "owner", author: "owner" });
+    }
+    await mind.remember({ domain: "project", visibility: "owner_private", trust: "joule_verified", text: "备份节点位于法兰克福机房（8 核 32G）", sourceThread: "owner", author: "extractor" });
+    const pMain = await mind.upsertPerson({ displayName: "木木", relationship: "设计搭档", channel: "qq", externalId: "10000003" });
+    await mind.remember({
+      domain: "person",
+      visibility: "shared_with_person",
+      trust: "external_unverified",
+      subject: "设计评审",
+      text: "偏好周五下午评审设计稿",
+      subjectPersonId: pMain.id,
+      sourceThread: "owner",
+      author: "extractor",
+    });
 
     const pubMem = await mind.remember({
       domain: "self",

@@ -1,37 +1,30 @@
 import { Type, type Static } from "typebox";
 import { sha256Hex } from "../shared/hash";
 
-export type ExecutionDomain = "owner" | "autonomous" | "external";
+export type PolicyScope = "background" | "external";
 
-export type DomainMeta = {
-  id: ExecutionDomain;
+export type ScopeMeta = {
+  id: PolicyScope;
   label: string;
   badge: string;
   summary: string;
   isolation: string;
 };
 
-export const EXECUTION_DOMAINS: readonly DomainMeta[] = [
+export const POLICY_SCOPES: readonly ScopeMeta[] = [
   {
-    id: "owner",
-    label: "主人直连",
-    badge: "全能力",
-    summary: "管理台网页与 QQ_OWNER 私聊，拥有完整工作区、记忆与控制面权限。",
-    isolation: "使用主工作区（owner）与私有资产库",
-  },
-  {
-    id: "autonomous",
-    label: "后台自主",
-    badge: "Tier 2 审批",
-    summary: "定时任务与提案续推回合，支持隔离子任务与高危外发挂起审批。",
-    isolation: "Tier 2 邮件外发自动生成待审提案；启用 mcp_tools 后 MCP 与设备可直接执行",
+    id: "background",
+    label: "后台自主能力",
+    badge: "Tier 2 IM 审批",
+    summary: "定时任务、提案续推与可信己方 Agent（/mcp/peer trust=trusted）。",
+    isolation: "Tier 2 邮件外发自动生成待审提案，可直接在 IM 或管理台审批",
   },
   {
     id: "external",
-    label: "外部通道",
+    label: "外部通道能力",
     badge: "沙箱与媒体隔离",
-    summary: "白名单 QQ 私聊与群聊（陌生邮件与事件分诊维持极简只读）。",
-    isolation: "文件/媒体锁定至独立 ext:<scope>，禁触主人私有资产",
+    summary: "白名单 QQ 私聊/群聊与外部隔离 Agent（/mcp/peer trust=sandboxed）。",
+    isolation: "文件与媒体锁定至独立 ext:<scope>，禁触主人私有资产",
   },
 ] as const;
 
@@ -56,14 +49,12 @@ export type ToolCapabilitySpec = {
   description: string;
   tools: readonly string[];
   codemode?: boolean;
-  defaultOwner: boolean;
-  defaultAutonomous: boolean;
+  defaultBackground: boolean;
   defaultExternal: boolean;
-  ownerLocked?: boolean;
-  autonomousLocked?: boolean;
+  backgroundLocked?: boolean;
   externalLocked?: boolean;
   externalIsolated?: boolean;
-  tier2InAutonomous?: boolean;
+  tier2InBackground?: boolean;
   lockReason?: string;
   externalNote?: string;
 };
@@ -75,8 +66,8 @@ export const TOOL_POLICY_CATALOG: readonly ToolCapabilitySpec[] = [
     label: "发送消息与附件",
     description: "向当前对话回复纯文本、图片或文件附件（外部回合锁定原会话并自动脱敏凭据）。",
     tools: ["sendIM"],
-    defaultOwner: true, defaultAutonomous: true, defaultExternal: true,
-    ownerLocked: true, externalIsolated: true,
+    defaultBackground: true, defaultExternal: true,
+    externalIsolated: true,
     externalNote: "锁定原会话且出口凭据脱敏，附件仅限本会话隔离空间（ext:<scope>）",
   },
   {
@@ -85,7 +76,7 @@ export const TOOL_POLICY_CATALOG: readonly ToolCapabilitySpec[] = [
     label: "读取聊天与媒体",
     description: "查询本会话聊天记录，以及取回当前会话的图片、语音与文件附件（保存到 r2://.tmp/...）。",
     tools: ["readIM"],
-    defaultOwner: true, defaultAutonomous: true, defaultExternal: true,
+    defaultBackground: true, defaultExternal: true,
     externalIsolated: true,
     externalNote: "锁定当前会话 scope，附件仅落入 ext:<scope> 隔离空间",
   },
@@ -96,7 +87,7 @@ export const TOOL_POLICY_CATALOG: readonly ToolCapabilitySpec[] = [
     description: "通过 Codex 订阅生成或编辑图片，结果存入本会话隔离媒体空间。",
     tools: ["generate_image"],
     codemode: true,
-    defaultOwner: true, defaultAutonomous: true, defaultExternal: true,
+    defaultBackground: true, defaultExternal: true,
     externalIsolated: true,
     externalNote: "生成资产仅写入 ext:<scope>，不与主人图片混用",
   },
@@ -106,8 +97,8 @@ export const TOOL_POLICY_CATALOG: readonly ToolCapabilitySpec[] = [
     label: "外部观察与转达",
     description: "外部会话记录联系人观察笔记或向主人外部收件箱转达消息。",
     tools: ["external_action"],
-    defaultOwner: true, defaultAutonomous: false, defaultExternal: true,
-    autonomousLocked: true,
+    defaultBackground: false, defaultExternal: true,
+    backgroundLocked: true,
   },
   {
     id: "web_search",
@@ -115,7 +106,7 @@ export const TOOL_POLICY_CATALOG: readonly ToolCapabilitySpec[] = [
     label: "服务端联网搜索",
     description: "使用模型供应商内置联网检索获取公开实时资讯与文档。",
     tools: ["web_search"],
-    defaultOwner: true, defaultAutonomous: true, defaultExternal: true,
+    defaultBackground: true, defaultExternal: true,
   },
   {
     id: "web_page",
@@ -123,7 +114,7 @@ export const TOOL_POLICY_CATALOG: readonly ToolCapabilitySpec[] = [
     label: "读取公开网页",
     description: "抓取并提取指定公开 HTTP/HTTPS 网页与 RSS 正文（内置内网 SSRF 防护）。",
     tools: ["web_page"],
-    defaultOwner: true, defaultAutonomous: true, defaultExternal: true,
+    defaultBackground: true, defaultExternal: true,
   },
   {
     id: "read_skill",
@@ -131,7 +122,7 @@ export const TOOL_POLICY_CATALOG: readonly ToolCapabilitySpec[] = [
     label: "查阅已启用技能",
     description: "只读浏览已启用技能列表与 SKILL.md 正文（不含任何加密登录态）。",
     tools: ["read_skill"],
-    defaultOwner: true, defaultAutonomous: true, defaultExternal: true,
+    defaultBackground: true, defaultExternal: true,
   },
   {
     id: "coding",
@@ -140,7 +131,7 @@ export const TOOL_POLICY_CATALOG: readonly ToolCapabilitySpec[] = [
     description: "在云端 Debian 容器运行脚本命令、读写编辑工作区及 R2 对象。",
     tools: ["codemode", "bash", "read", "write", "edit", "r2_list", "file_copy"],
     codemode: true,
-    defaultOwner: true, defaultAutonomous: true, defaultExternal: true,
+    defaultBackground: true, defaultExternal: true,
     externalIsolated: true,
     externalNote: "绑定独立 SandboxDO(\"ext:<scope>\")，完全隔绝主人工作区与 r2://home/",
   },
@@ -151,8 +142,8 @@ export const TOOL_POLICY_CATALOG: readonly ToolCapabilitySpec[] = [
     description: "列举、创建与销毁 owner 名下的额外隔离沙箱实例。",
     tools: ["sandbox_list", "sandbox_create", "sandbox_delete"],
     codemode: true,
-    defaultOwner: true, defaultAutonomous: false, defaultExternal: false,
-    autonomousLocked: true, externalLocked: true, lockReason: "涉及全局 256 沙箱配额与主人资源目录，仅限主人直连管理",
+    defaultBackground: false, defaultExternal: false,
+    backgroundLocked: true, externalLocked: true, lockReason: "涉及全局 256 沙箱配额与主人资源目录，仅限主人直连管理",
   },
   {
     id: "subagent",
@@ -160,9 +151,9 @@ export const TOOL_POLICY_CATALOG: readonly ToolCapabilitySpec[] = [
     label: "派发异步子任务",
     description: "派出独立 SubagentDO 并行处理耗时任务并自动唤醒父回合汇总。",
     tools: ["subagent"],
-    defaultOwner: true, defaultAutonomous: true, defaultExternal: true,
+    defaultBackground: true, defaultExternal: true,
     externalIsolated: true,
-    externalNote: "冻结 owner=false，绑定 ext:<scope> 隔离沙箱且无 MCP 与私人记忆",
+    externalNote: "冻结 sandboxed 信任级，绑定 ext:<scope> 隔离沙箱且无 MCP 与私人记忆",
   },
   {
     id: "update_steps",
@@ -170,7 +161,7 @@ export const TOOL_POLICY_CATALOG: readonly ToolCapabilitySpec[] = [
     label: "维护任务进度卡",
     description: "更新管理台「与 Joule 对话」中的实时步骤清单状态。",
     tools: ["update_steps"],
-    defaultOwner: true, defaultAutonomous: false, defaultExternal: false,
+    defaultBackground: false, defaultExternal: false,
     externalLocked: true, lockReason: "共享主人会话全局步骤状态，禁止外部会话覆盖主人进度卡",
   },
   {
@@ -179,7 +170,7 @@ export const TOOL_POLICY_CATALOG: readonly ToolCapabilitySpec[] = [
     label: "只读检索记忆",
     description: "从 MindDO 大脑检索相关记忆事实。",
     tools: ["mind_recall"],
-    defaultOwner: true, defaultAutonomous: true, defaultExternal: true,
+    defaultBackground: true, defaultExternal: true,
     externalIsolated: true,
     externalNote: "外部回合在 MindDO 层强制过滤，仅返回 public_self 与当前发送者 shared_with_person",
   },
@@ -190,7 +181,7 @@ export const TOOL_POLICY_CATALOG: readonly ToolCapabilitySpec[] = [
     description: "向 MindDO 写入或遗忘长期记忆、读写自我与主人画像、维护联系人图谱。",
     tools: ["mind_remember", "mind_forget", "mind_profile", "mind_person"],
     codemode: true,
-    defaultOwner: true, defaultAutonomous: true, defaultExternal: false,
+    defaultBackground: true, defaultExternal: false,
     externalLocked: true, lockReason: "防止外部消息篡改主人记忆或联系人图谱",
   },
   {
@@ -200,8 +191,8 @@ export const TOOL_POLICY_CATALOG: readonly ToolCapabilitySpec[] = [
     description: "读写外部收件箱条目，或发起、列举与审批 Tier 2 高风险动作提案。",
     tools: ["mind_inbox", "propose_action", "proposal_list", "proposal_decide"],
     codemode: true,
-    defaultOwner: true, defaultAutonomous: false, defaultExternal: false,
-    externalLocked: true, lockReason: "涉及主人审批决策与跨渠道收件箱管理，仅限主人交互使用",
+    defaultBackground: false, defaultExternal: false,
+    backgroundLocked: true, externalLocked: true, lockReason: "涉及主人审批决策与跨渠道收件箱管理，仅限主人直连交互使用",
   },
   {
     id: "mail_read",
@@ -209,7 +200,7 @@ export const TOOL_POLICY_CATALOG: readonly ToolCapabilitySpec[] = [
     label: "读取主人邮箱",
     description: "检索并阅读主人的 Gmail、Outlook 与 Joule 自有邮箱来信。",
     tools: ["mail_read"],
-    defaultOwner: true, defaultAutonomous: true, defaultExternal: false,
+    defaultBackground: true, defaultExternal: false,
     externalLocked: true, lockReason: "涉及主人私人邮件内容，禁止外部通道查阅",
   },
   {
@@ -219,8 +210,8 @@ export const TOOL_POLICY_CATALOG: readonly ToolCapabilitySpec[] = [
     description: "代表主人通过 Gmail、Outlook 或 Joule 邮箱发送或回复邮件。",
     tools: ["mail_send", "gmail_send", "outlook_send", "outlook_reply"],
     codemode: true,
-    defaultOwner: true, defaultAutonomous: true, defaultExternal: false,
-    externalLocked: true, tier2InAutonomous: true, lockReason: "外部发信身份归属主人，禁止外部通道调用",
+    defaultBackground: true, defaultExternal: false,
+    externalLocked: true, tier2InBackground: true, lockReason: "外部发信身份归属主人，禁止外部通道调用",
   },
   {
     id: "mcp_tools",
@@ -229,7 +220,7 @@ export const TOOL_POLICY_CATALOG: readonly ToolCapabilitySpec[] = [
     description: "调用 Notion、GitHub、Workshop 及 Cua 桌面/手机/Windows 反向设备工具。",
     tools: ["mcp_*"],
     codemode: true,
-    defaultOwner: true, defaultAutonomous: true, defaultExternal: false,
+    defaultBackground: true, defaultExternal: false,
     externalLocked: true, lockReason: "直接连接主人个人设备与外部账号，禁止外部通道触发",
   },
   {
@@ -239,7 +230,7 @@ export const TOOL_POLICY_CATALOG: readonly ToolCapabilitySpec[] = [
     description: "创建修改定时任务（schedule）或在定时执行时暂停/完成自身任务（schedule_control）。",
     tools: ["schedule", "schedule_control"],
     codemode: true,
-    defaultOwner: true, defaultAutonomous: true, defaultExternal: false,
+    defaultBackground: true, defaultExternal: false,
     externalLocked: true, lockReason: "防止外部用户在主人实例留下长期定时任务",
   },
   {
@@ -249,7 +240,7 @@ export const TOOL_POLICY_CATALOG: readonly ToolCapabilitySpec[] = [
     description: "在挂载加密登录态的隔离技能容器列举与执行 skill_list / skill_bash，或管理登录态。",
     tools: ["skill_list", "skill_bash", "skill_state_import", "skill_state_list", "skill_state_clear"],
     codemode: true,
-    defaultOwner: true, defaultAutonomous: true, defaultExternal: false,
+    defaultBackground: true, defaultExternal: false,
     externalLocked: true, lockReason: "技能容器挂载主人加密登录凭据（/opt/skill-state），禁止外部运行",
   },
   {
@@ -259,8 +250,8 @@ export const TOOL_POLICY_CATALOG: readonly ToolCapabilitySpec[] = [
     description: "打包校验并 CAS 发布或更新全局共享技能目录。",
     tools: ["skill_inspect", "skill_publish"],
     codemode: true,
-    defaultOwner: true, defaultAutonomous: false, defaultExternal: false,
-    autonomousLocked: true, externalLocked: true, lockReason: "修改全局技能注册表，仅限主人直接交互",
+    defaultBackground: false, defaultExternal: false,
+    backgroundLocked: true, externalLocked: true, lockReason: "修改全局技能注册表，仅限主人直连交互",
   },
   {
     id: "control_plane",
@@ -272,8 +263,8 @@ export const TOOL_POLICY_CATALOG: readonly ToolCapabilitySpec[] = [
       "cloudflare_inventory", "cloudflare_propose", "mcp_manage", "mcp_refresh_tools", "cua_pair_device", "qq_chats",
     ],
     codemode: true,
-    defaultOwner: true, defaultAutonomous: false, defaultExternal: false,
-    autonomousLocked: true, externalLocked: true, lockReason: "控制面与系统运维能力仅限主人直连交互使用",
+    defaultBackground: false, defaultExternal: false,
+    backgroundLocked: true, externalLocked: true, lockReason: "控制面与系统运维能力仅限主人直连交互使用",
   },
 ] as const;
 
@@ -287,18 +278,18 @@ for (const cap of TOOL_POLICY_CATALOG) {
 }
 
 export const ToolPolicyConfigSchema = Type.Object({
-  owner: Type.Array(Type.String({ minLength: 1, maxLength: 64 }), { maxItems: 100 }),
-  autonomous: Type.Array(Type.String({ minLength: 1, maxLength: 64 }), { maxItems: 100 }),
+  background: Type.Array(Type.String({ minLength: 1, maxLength: 64 }), { maxItems: 100 }),
   external: Type.Array(Type.String({ minLength: 1, maxLength: 64 }), { maxItems: 100 }),
 }, { additionalProperties: false });
 export type ToolPolicyConfig = Static<typeof ToolPolicyConfigSchema>;
+export type RawToolPolicyConfig = Partial<ToolPolicyConfig> & { autonomous?: string[]; owner?: string[] };
 
 export type ToolPolicySnapshot = {
   value: ToolPolicyConfig;
   defaults: ToolPolicyConfig;
   revision: string;
   updatedAt: number | null;
-  domains: readonly DomainMeta[];
+  scopes: readonly ScopeMeta[];
   categories: readonly ToolCategoryMeta[];
   catalog: readonly ToolCapabilitySpec[];
 };
@@ -307,8 +298,7 @@ const sortCaps = (ids: Iterable<string>) =>
   [...new Set(ids)].filter(id => CAPABILITY_BY_ID.has(id)).sort((a, b) => (CATALOG_ORDER.get(a) ?? 999) - (CATALOG_ORDER.get(b) ?? 999));
 
 export const DEFAULT_TOOL_POLICY: ToolPolicyConfig = {
-  owner: sortCaps(TOOL_POLICY_CATALOG.filter(c => c.defaultOwner).map(c => c.id)),
-  autonomous: sortCaps(TOOL_POLICY_CATALOG.filter(c => c.defaultAutonomous).map(c => c.id)),
+  background: sortCaps(TOOL_POLICY_CATALOG.filter(c => c.defaultBackground).map(c => c.id)),
   external: sortCaps(TOOL_POLICY_CATALOG.filter(c => c.defaultExternal).map(c => c.id)),
 };
 
@@ -319,12 +309,11 @@ const LEGACY_CAPABILITY_MAP: Record<string, string> = {
 };
 const mapLegacyCaps = (ids: readonly string[]) => ids.map(id => LEGACY_CAPABILITY_MAP[id] ?? id);
 
-export function normalizeToolPolicy(raw?: Partial<ToolPolicyConfig> | null): ToolPolicyConfig {
-  const autoBase = mapLegacyCaps(raw?.autonomous ?? DEFAULT_TOOL_POLICY.autonomous);
+export function normalizeToolPolicy(raw?: RawToolPolicyConfig | null): ToolPolicyConfig {
+  const bgBase = mapLegacyCaps(raw?.background ?? raw?.autonomous ?? DEFAULT_TOOL_POLICY.background);
   const extBase = mapLegacyCaps(raw?.external ?? DEFAULT_TOOL_POLICY.external);
   return {
-    owner: sortCaps(TOOL_POLICY_CATALOG.map(c => c.id)),
-    autonomous: sortCaps(autoBase.filter(id => !CAPABILITY_BY_ID.get(id)?.autonomousLocked)),
+    background: sortCaps(bgBase.filter(id => !CAPABILITY_BY_ID.get(id)?.backgroundLocked)),
     external: sortCaps(extBase.filter(id => !CAPABILITY_BY_ID.get(id)?.externalLocked)),
   };
 }
@@ -333,11 +322,10 @@ export function toolPolicyRevision(value: ToolPolicyConfig): string {
   return sha256Hex(JSON.stringify(normalizeToolPolicy(value))).slice(0, 16);
 }
 
-export function isCapabilityEnabled(policy: ToolPolicyConfig, domain: ExecutionDomain, capabilityId: string): boolean {
+export function isCapabilityEnabled(policy: ToolPolicyConfig, scope: PolicyScope, capabilityId: string): boolean {
   const cap = CAPABILITY_BY_ID.get(capabilityId);
   if (!cap) return false;
-  if (domain === "owner") return true;
-  if (domain === "autonomous") return !cap.autonomousLocked && policy.autonomous.includes(capabilityId);
+  if (scope === "background") return !cap.backgroundLocked && policy.background.includes(capabilityId);
   return !cap.externalLocked && policy.external.includes(capabilityId);
 }
 
@@ -348,16 +336,14 @@ export function capabilityForToolName(toolName: string): string | undefined {
   return undefined;
 }
 
-export function isToolAllowedInDomain(policy: ToolPolicyConfig, domain: ExecutionDomain, toolName: string): boolean {
-  if (domain === "owner") return true;
-  if (toolName === "codemode") return hasAnyCodemodeCapability(policy, domain);
+export function isToolAllowedInScope(policy: ToolPolicyConfig, scope: PolicyScope, toolName: string): boolean {
+  if (toolName === "codemode") return hasAnyCodemodeCapability(policy, scope);
   const capId = capabilityForToolName(toolName);
-  return capId ? isCapabilityEnabled(policy, domain, capId) : false;
+  return capId ? isCapabilityEnabled(policy, scope, capId) : false;
 }
 
-export function hasAnyCodemodeCapability(policy: ToolPolicyConfig, domain: ExecutionDomain): boolean {
-  if (domain === "owner") return true;
-  return TOOL_POLICY_CATALOG.some(c => c.codemode && isCapabilityEnabled(policy, domain, c.id));
+export function hasAnyCodemodeCapability(policy: ToolPolicyConfig, scope: PolicyScope): boolean {
+  return TOOL_POLICY_CATALOG.some(c => c.codemode && isCapabilityEnabled(policy, scope, c.id));
 }
 
 export function formatExternalTurnCapabilities(policy: ToolPolicyConfig): string {

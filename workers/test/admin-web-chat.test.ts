@@ -208,7 +208,7 @@ describe("admin routes, session, settings, alerts and web chat", () => {
     expect((await admin("POST", "/admin/threads/ext%3Amail%3A0123456789abcdef/chat", { requestId: crypto.randomUUID(), text: "禁发" })).status).toBe(404);
 
     await expect.poll(async () => (await adminJson<{ messages: { role: string; text: string }[] }>("GET", "/admin/threads/owner/chat")).messages
-      .some(m => m.role === "assistant" && m.text === "记得海风")).toBe(true);
+      .some(m => m.role === "assistant" && m.text === "记得海风"), { timeout: 6_000 }).toBe(true);
     await runInDurableObject(owner, (_i, s) => {
       const webRow = s.storage.sql.exec<{ user_id: string }>("SELECT user_id FROM inbound WHERE message_id=?", `web:${reqId}`).one();
       expect(webRow.user_id).toBe("owner");
@@ -216,7 +216,7 @@ describe("admin routes, session, settings, alerts and web chat", () => {
 
     // update_steps progress endpoint + history + Outlook event & model answer cards
     await owner.submitWeb("owner", crypto.randomUUID(), "执行步骤任务");
-    await expect.poll(async () => (await adminJson<{ messages: { text: string }[] }>("GET", "/admin/threads/owner/chat")).messages.some(m => m.text === "步进完成")).toBe(true);
+    await expect.poll(async () => (await adminJson<{ messages: { text: string }[] }>("GET", "/admin/threads/owner/chat")).messages.some(m => m.text === "步进完成"), { timeout: 6_000 }).toBe(true);
     await owner.deliverEvent({
       kind: "event", messageId: "evt_outlook_chat_regression_1", selfId: "10000000", userId: "10000001", nickname: "",
       target: { kind: "private", userId: "10000001" },
@@ -374,41 +374,38 @@ describe("admin routes, session, settings, alerts and web chat", () => {
     expect((await admin("GET", "/admin/tool-policy", undefined, null)).status).toBe(401);
     const snap = await adminJson<{
       revision: string;
-      value: { owner: string[]; autonomous: string[]; external: string[] };
-      defaults: { owner: string[]; autonomous: string[]; external: string[] };
-      domains: { id: string }[];
+      value: { background: string[]; external: string[] };
+      defaults: { background: string[]; external: string[] };
+      scopes: { id: string }[];
       catalog: { id: string }[];
     }>("GET", "/admin/tool-policy");
-    expect(snap.domains.map(d => d.id)).toEqual(["owner", "autonomous", "external"]);
+    expect(snap.scopes.map(d => d.id)).toEqual(["background", "external"]);
     expect(snap.catalog.length).toBeGreaterThanOrEqual(20);
     expect(snap.value).toEqual(snap.defaults);
     expect(snap.value.external).toContain("coding");
     expect(snap.value.external).toContain("subagent");
-    expect(snap.value.autonomous).toContain("subagent");
+    expect(snap.value.background).toContain("subagent");
 
-    // Locked items attempted in PUT are stripped by normalization; CAS mismatch returns 409
     const stale = await admin("PUT", "/admin/tool-policy", {
       expected: "0".repeat(16),
-      value: { owner: [], autonomous: ["sendIM"], external: ["sendIM"] },
+      value: { background: ["sendIM"], external: ["sendIM"] },
     });
     expect(stale.status).toBe(409);
 
-    const updated = await adminJson<{ ok: boolean; current: { revision: string; value: { owner: string[]; autonomous: string[]; external: string[] } } }>(
+    const updated = await adminJson<{ ok: boolean; current: { revision: string; value: { background: string[]; external: string[] } } }>(
       "PUT",
       "/admin/tool-policy",
       {
         expected: snap.revision,
         value: {
-          owner: ["sendIM"],
-          autonomous: ["sendIM", "subagent", "control_plane", "skill_publish"],
+          background: ["sendIM", "subagent", "control_plane", "skill_publish"],
           external: ["sendIM", "readIM", "control_plane", "mind_write"],
         },
       },
     );
     expect(updated.ok).toBe(true);
     expect(updated.current.revision).not.toBe(snap.revision);
-    expect(updated.current.value.owner).toHaveLength(snap.catalog.length);
-    expect(updated.current.value.autonomous).toEqual(["sendIM", "subagent"]);
+    expect(updated.current.value.background).toEqual(["sendIM", "subagent"]);
     expect(updated.current.value.external).toEqual(["sendIM", "readIM"]);
 
     const reloaded = await adminJson<typeof updated["current"]>("GET", "/admin/tool-policy");

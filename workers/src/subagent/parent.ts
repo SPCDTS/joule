@@ -4,7 +4,7 @@ import { Type } from "typebox";
 import { defineTool, type ToolExecutionApi } from "@earendil-works/pi-durable";
 import type { DurableObjectSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import type { AgentReceipt } from "../communication/service";
-import type { ExecutionDomain } from "../auth/tool-policy";
+import type { PrincipalTrust } from "../auth/policy";
 import type { Env } from "../env";
 import { McpToolSelectionSchema, type McpToolSelection } from "../mcp/policy";
 import { LAYERFS_BRANCH_NAME_RE, LAYERFS_COMMIT_REF_RE } from "../sandbox/layerfs-identity";
@@ -99,7 +99,7 @@ export type SubagentWorkspaceInit = {
   reclaimStatus?: SubagentReclaimStatus;
   recovery?: SubagentWorkspaceRecovery;
 };
-export type SubagentOrigin = { sourceInputId?: string; workspaceEpoch?: string; domain?: ExecutionDomain; inboundMail?: true; capabilities?: SubagentCapabilities; model?: ModelSelection; generation?: number; target: Target; selfId: string; scopeName: string; replyChannel?: "web" };
+export type SubagentOrigin = { sourceInputId?: string; workspaceEpoch?: string; trust?: Exclude<PrincipalTrust, "readonly">; mode?: "direct" | "schedule" | "peer"; channel?: "qq" | "peer"; externalScope?: string; domain?: "owner" | "autonomous" | "external"; inboundMail?: true; capabilities?: SubagentCapabilities; model?: ModelSelection; generation?: number; target: Target; selfId: string; scopeName: string; replyChannel?: "web" };
 export type SubagentCaller = { identity: SubagentIdentity; origin: SubagentOrigin; workspaceInit?: SubagentWorkspaceInit };
 export type SubagentCallerSelection = {
   spawn?: boolean;
@@ -460,7 +460,7 @@ export class ParentSubagents {
     }
     let started: SubagentState;
     try {
-      started = await this.child(thread, id).start({ parent: thread, id, task: row.task, summary: row.summary ?? shortSummary(row.task), ...(origin.domain ? { domain: origin.domain } : {}), identity: JSON.parse(row.identity_json) as SubagentIdentity, model, capabilities: (JSON.parse(row.origin_json) as SubagentOrigin).capabilities });
+      started = await this.child(thread, id).start({ parent: thread, id, task: row.task, summary: row.summary ?? shortSummary(row.task), ...(origin.trust ? { trust: origin.trust } : {}), ...(origin.mode ? { mode: origin.mode } : {}), ...(origin.domain ? { domain: origin.domain } : {}), identity: JSON.parse(row.identity_json) as SubagentIdentity, model, capabilities: (JSON.parse(row.origin_json) as SubagentOrigin).capabilities });
     } catch (error) {
       logDiag(this.host.env, this.host.ctx, { event: "subagent_start_failed", thread, actor: id, error });
       let nextOrigin = origin;
@@ -516,7 +516,8 @@ export class ParentSubagents {
   }
   async message(caller: SubagentCaller, id: string, text: string, seed: string, nextModel?: ModelSelection, steer = false): Promise<Reply> {
     if (nextModel && steer) return { text: "mode='steer' 不能与 model 切换同用；需要切换模型请省略 mode。", error: true };
-    if (nextModel && (caller.identity.turn !== "message" || !caller.identity.as?.owner || (caller.origin.domain ?? "owner") !== "owner")) return { text: "只有 owner 权限的非子任务交互回合可以切换子 agent 的模型。", error: true };
+    const directOwner = caller.origin.trust ? caller.origin.trust === "trusted" && caller.origin.mode === "direct" : (caller.origin.domain ?? "owner") === "owner";
+    if (nextModel && (caller.identity.turn !== "message" || !caller.identity.as?.owner || !directOwner)) return { text: "只有 owner 权限的非子任务交互回合可以切换子 agent 的模型。", error: true };
     const row = await this.row(id); if (!row) return { text: `本会话没有子 agent ${id}`, error: true };
     if (row.status === "cancelled" || row.status === "timeout") return { text: `子 agent ${id} ${STATUS_TEXT[row.status]}，不能再发消息；需要的话重新 spawn。`, error: true };
     if (await this.workspaceFenced(id, (JSON.parse(row.origin_json) as SubagentOrigin).capabilities)) {
@@ -556,7 +557,8 @@ export class ParentSubagents {
   }
   async setModel(caller: SubagentCaller, id: string, nextModel: ModelSelection, seed: string): Promise<Reply> {
     const thread = await this.host.thread();
-    if (caller.identity.turn !== "message" || !caller.identity.as?.owner || (caller.origin.domain ?? "owner") !== "owner") return { text: "只有 owner 权限的非子任务交互回合可以切换子 agent 的模型。", error: true };
+    const directOwner = caller.origin.trust ? caller.origin.trust === "trusted" && caller.origin.mode === "direct" : (caller.origin.domain ?? "owner") === "owner";
+    if (caller.identity.turn !== "message" || !caller.identity.as?.owner || !directOwner) return { text: "只有 owner 权限的非子任务交互回合可以切换子 agent 的模型。", error: true };
     const check = await this.host.env.REGISTRY.getByName("main").validateModel(nextModel);
     if (!check.ok) { await this.host.audit("model_change", { target: "subagent_instance", subagentId: id, model: `${nextModel.provider}/${nextModel.id}`, result: "invalid_model" }); return { text: `目标模型不可用（${check.reason}），请先经 codemode 调用 model_manage 查看已就绪模型。`, error: true }; }
     const row = await this.row(id);
@@ -790,13 +792,15 @@ export class ParentSubagents {
       };
     });
   }
-  async access(id: string, completed = false): Promise<{ scope: string; identity: SubagentIdentity; origin: SubagentOrigin; revoked: boolean } | undefined> {
+  async access(id: string, completed = false, includeTimeout = false): Promise<{ scope: string; identity: SubagentIdentity; origin: SubagentOrigin; revoked: boolean } | undefined> {
     if (!completed && this.cancellingTools.has(id)) return;
     const row = await this.row(id);
-    if (!row || row.status !== "running" && !(completed && (row.status === "done" || row.status === "failed"))) return;
+    if (!row || row.status !== "running" && !(completed && (row.status === "done" || row.status === "failed" || (includeTimeout && row.status === "timeout")))) return;
     const origin = JSON.parse(row.origin_json) as SubagentOrigin, revoked = Boolean(row.revoked) || !await this.sourceActive(origin);
-    if (await this.workspaceFenced(id, origin.capabilities)) return;
-    return { scope: scopeOf(origin.target), origin, revoked, identity: confirmedIdentity(JSON.parse(row.identity_json) as SubagentIdentity, ownerIds(this.host.env)) };
+    const fenced = await this.workspaceFenced(id, origin.capabilities);
+    if (fenced && !includeTimeout) return;
+    const safeOrigin = fenced ? { ...origin, capabilities: { coding: false } } : origin;
+    return { scope: scopeOf(safeOrigin.target), origin: safeOrigin, revoked, identity: confirmedIdentity(JSON.parse(row.identity_json) as SubagentIdentity, ownerIds(this.host.env)) };
   }
   async refresh(id: string): Promise<void> {
     const thread = await this.host.thread(), c = await this.child(thread, id).status();
@@ -955,7 +959,8 @@ export class ParentSubagents {
         if (args.action === "message") { const res = await this.message(who, args.id!, args.text!, seed, args.model, args.mode === "steer"); return reply(res.text, res.error, res.dispatch); }
         if (args.action === "cancel") { const res = await this.cancelWithDetails(args.id!); return res ? reply(`子 agent ${args.id}：${STATUS_TEXT[res.status]}（${res.cancellation.message}）`) : reply(`本会话没有子 agent ${args.id}`, true); }
         if (args.action === "diff" || args.action === "merge" || args.action === "reclaim") {
-          if (!who.identity.as?.owner || who.origin.domain === "external") return reply("只有 owner 会话可以操作子任务分支 diff / merge / reclaim。", true);
+          const trusted = who.origin.trust ? who.origin.trust === "trusted" : who.origin.domain !== "external";
+          if (!who.identity.as?.owner || !trusted) return reply("只有 owner 会话可以操作子任务分支 diff / merge / reclaim。", true);
           if (args.action === "diff") {
             const res = this.host.diffWorkspace ? await this.host.diffWorkspace(args.id!) : { text: "当前运行环境不支持分支 diff。", error: true as const };
             return reply(res.text, res.error);

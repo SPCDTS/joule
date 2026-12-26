@@ -106,7 +106,7 @@ describe("schedules, chat tools and maintenance cron", () => {
       const put = (k: string, kind: string, u: string, body: string) => state.storage.sql.exec(
         "INSERT INTO inbound(message_id,platform_message_id,user_id,self_id,text,received_at,status,chat_kind,chat_id,kind,reply_channel,session_generation) VALUES(?,?,?,'10000000',?,?,'queued','private','10000001',?,'qq',(SELECT generation FROM session_state WHERE id=1))",
         k, k, u, body, fireAt, kind);
-      put("run_" + fireKey, "schedule", "admin:web", "暂停本任务");
+      put("run_" + fireKey, "schedule", "10000001", "暂停本任务");
       put("qq-after", "message", "10000001", "列出");
       return state.storage.setAlarm(Date.now() + 60_000);
     });

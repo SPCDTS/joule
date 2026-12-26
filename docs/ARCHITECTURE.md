@@ -13,11 +13,11 @@
 
 ## 2. 统一身份、分级自治与信息墙
 
-系统定位为单主人单会话个人智能体（`workers/src/identity.ts`）：管理台网页账号 `admin:web` 与可选的 `QQ_OWNER` 统一识别为主人（`isOwnerActor`），全部渠道接入 `ThreadDO("owner")` 并通过 `workers/src/auth/policy.ts` 与动态 `toolPolicy`（`workers/src/auth/tool-policy.ts`，经管理台 `GET/PUT /admin/tool-policy` 配置）在每轮工具钩子判定 `PolicyPrincipal.domain`：
+系统定位为单主人单会话个人智能体（`workers/src/identity.ts`）：管理台网页账号 `admin:web` 与可选的 `QQ_OWNER` 统一识别为主人（`isOwnerActor`），全部渠道接入 `ThreadDO("owner")` 并通过 `workers/src/auth/policy.ts`（判别联合类型 `TurnPrincipal`）与两域动态 `toolPolicy`（`workers/src/auth/tool-policy.ts`，经管理台 `GET/PUT /admin/tool-policy` 配置 `background` 与 `external`）在每轮工具钩子判定信任级与执行边界：
 
-- **主人直连（`owner`）**：覆盖管理台网页与 `QQ_OWNER` 私聊以及由其派生的子任务续跑，拥有完整个人工具、持久目录 `r2://home/`、`MindDO` 读写与管理控制面。
-- **后台自主（`autonomous`）**：覆盖 `ScheduleDO` 定时任务与提案审批唤醒，支持在 `owner` 会话内运行 `MindDO`、`SandboxDO`、子任务与只读工具，并可通过 `sendIM` 向指定 QQ 目标投递（跨目标文本先经过凭据脱敏）或使用 `readIM(action="history"|"message", target="qq:...")`；当管理台 `toolPolicy` 的 `autonomous` 域启用 `mcp_tools` 时，主人创建的自主回合及其派出的子任务可直接执行已授权的 MCP 与设备工具；调用 `workers/src/agency/policy.ts` 定义的 Tier 2 邮件外发或控制面动作时，由 `beforeTool` 自动拦截并生成 `action_proposals` 审批单。
-- **外部通道（`external`）**：覆盖白名单 QQ 群聊（含主人在群聊内的发言）、非主人私聊、Joule 邮箱外部来信与只读事件分诊；其中外部来信与事件分诊维持极简只读；白名单 QQ 会话支持在管理台按需开关子任务、独立隔离沙箱（`SandboxDO("ext:<scope>")` 与 `MediaRepository("ext:<scope>")`）、看图读附件、生图、联网检索及分级检索 `MindDO`（仅返回 `public_self` 与对当前发送者 `shared_with_person` 的条目），并强制封锁主人主工作区、`owner_private` 记忆、跨会话目标及系统控制面。开启 `readIM` 时，群聊触发回合还会将本群自上次触发以来的近期未撤回旁白消息增量冻结进 `<group-context>`，不改写历史前缀也不进入后台记忆抽取。
+- **可信直连（`trust: "trusted", mode: "direct"`）**：覆盖管理台网页与 `QQ_OWNER` 私聊以及由其派生的子任务续跑，拥有完整个人工具、持久目录 `r2://home/`、`MindDO` 读写与管理控制面；主人直连回合可在 `<turn-context>` 的 `<pending-proposals>` 看到待审 `#8位短ID` 提案，并在 IM 中直接批准后同轮执行。
+- **可信后台与己方 Agent（`trust: "trusted", mode: "schedule" | "peer"`）**：覆盖 `ScheduleDO` 定时任务、提案审批唤醒与 `/mcp/peer` 的 `trusted` 接入方，受 `toolPolicy.background` 策略控制；支持在 `owner` 会话内运行 `MindDO`、`SandboxDO`、子任务与只读工具，启用 `mcp_tools` 时可直接执行已授权的 MCP 与设备工具；`schedule` 与 `peer` 均可向主人 QQ 私聊通知，跨会话 `readIM` 仅对非委派 `trusted` 回合开放，向第三方群或好友跨会话发消息仅限 `direct` 与 `schedule`（`peer` 禁止）。调用 `workers/src/agency/policy.ts` 定义的 Tier 2 邮件外发时，由 `beforeTool` 自动拦截并生成带 `#8位短ID` 的 `action_proposals` 审批单。
+- **沙箱隔离（`trust: "sandboxed"`）与只读（`trust: "readonly"`）**：`sandboxed` 覆盖白名单 QQ 群聊（含主人在群聊内的发言，标记 `speakerIsOwner: true`）、非主人私聊与 `/mcp/peer` 的 `sandboxed` 接入方，受 `toolPolicy.external` 控制并隔离在 `SandboxDO("ext:<scope>")` 与 `MediaRepository("ext:<scope>")`，`mind_recall` 仅返回 `public_self` 与对当前发送者 `shared_with_person` 的条目，封锁主人主工作区、`owner_private` 记忆、跨会话目标及系统控制面；`readonly` 覆盖 Joule 邮箱外部来信（`source: "mail"`）与外部事件分诊（`source: "event"`），维持极简只读边界（`mcpAuthority` 直接返回 `undefined`）。开启 `readIM` 时，群聊触发回合还会将本群自上次触发以来的近期未撤回旁白消息增量冻结进 `<group-context>`，不改写历史前缀也不进入后台记忆抽取。
 
 子任务保存派出时的身份与执行域快照，执行敏感能力时仍检查当前授权、实时 `toolPolicy` 与会话代次（`session_generation`）。
 
@@ -42,7 +42,7 @@
 
 QQ、网页、定时任务和事件输入先持久化入队，在同一事务里安排按需 alarm；只有 alarm 调用 `ThreadDO` 的 pump 接纳输入、恢复 Pi 任务并启动模型，`SubagentDO` 同理。恢复时不能把结果不确定的写操作当作未执行重放。
 
-主 agent 与子 agent 共用 `ModelAlarm`：在每次模型 HTTP 请求（Codex、DeepSeek、Gemini）由 SDK 准备完成后，安排原执行 DO 的新 alarm；**`ThreadDO.alarm()` 与 `SubagentDO.alarm()` 第一行必须同步调用 `this.modelAlarm.dispatch()`，前面绝不能插入存储读取、配置读取或 RPC 的 `await`**，以隔离入站请求上下文对出站请求的影响。Codex 的 SSE 请求在进入 `ModelAlarm` 前还原 pi-ai 生成的 Zstd 请求体为原始 JSON，并移除压缩标记与旧 `Content-Length`，保留完整上下文、图片、认证、响应流与取消信号，不额外重试模型或工具。对话与切换模型触发的历史压缩在 `capture.ts` 与 `switch-compact.ts` 中收敛摘要提示词（淘汰已解决步骤并将篇幅引导至 5,000 字符内）、在适配时优先路由至已配置的 `backgroundModel`，并在整份输入超过目标压缩模型上下文窗口时保留旧摘要与尾部对话防止超窗；保留原会话推理档位、`pi-durable` 原生 `maxTokens` 与默认 `20,000` 近期保留窗口（切换模型与阈值压缩一致）；切换模型压缩关闭重试并设置 `60` 秒超时与任务中止兜底，超时后立即完成切换并放行排队消息，不再二次阻塞回退模型。
+主 agent 与子 agent 共用 `ModelAlarm`：在每次模型 HTTP 请求（Codex、DeepSeek、Gemini）由 SDK 准备完成后，安排原执行 DO 的新 alarm；请求体上限为 18 MiB，字符串与二进制请求体直接传递、流式请求体按上限读取，超限在安排 alarm 前以 `request_too_large` 快速失败。**`ThreadDO.alarm()` 与 `SubagentDO.alarm()` 第一行必须同步调用 `this.modelAlarm.dispatch()`，前面绝不能插入存储读取、配置读取或 RPC 的 `await`**，以隔离入站请求上下文对出站请求的影响。Codex 的 SSE 请求在进入 `ModelAlarm` 前还原 pi-ai 生成的 Zstd 请求体为原始 JSON，并移除压缩标记与旧 `Content-Length`，保留完整上下文、图片、认证、响应流与取消信号，不额外重试模型或工具。对话与切换模型触发的历史压缩在 `capture.ts` 与 `switch-compact.ts` 中收敛摘要提示词（淘汰已解决步骤并将篇幅引导至 5,000 字符内）、在适配时优先路由至已配置的 `backgroundModel`，并在整份输入超过目标压缩模型上下文窗口时保留旧摘要与尾部对话防止超窗。除默认 `20,000` token 保留窗口外，12 MiB 字节阈值会触发历史压缩并按最近约 4 MiB 内容计算保留 token，确保图片占用也能触发压缩；历史前缀和图片在回合间保持追加式。切换模型压缩关闭重试并设置 `60` 秒超时与任务中止兜底，超时后立即完成切换并放行排队消息，不再二次阻塞回退模型。
 
 `ThreadDO` 将新输入、同批子 agent 完成回报的 2.5 秒合并窗口、模型出站、Pi 恢复时间、记忆抽取、子 agent 截止时间以及运行中子 agent 的 3 分钟静默巡检合并到单个 alarm，选择最早到期项；无待办时删除闹钟。同批次仍有活跃兄弟子任务时，首份完成回报最多等待 2.5 秒以便与后续兄弟回报合并为单次父回合唤醒，最后一份完成、超时、取消或普通入站消息到达时立即提前放行，闲置后按同批次、同执行域与同沙箱权限合并接纳。巡检只读取 `SubagentDO.status()` 实时活动快照，对持续 6 分钟未回报的活跃子任务触发进度巡检唤醒（随后 10 分钟冷却），对超过 5 分钟无模型或工具活动的子任务触发停滞提醒，也会修复终态未同步的记录。
 

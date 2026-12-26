@@ -244,7 +244,7 @@ function buildReaderHTML(
       </div>
       <div class="u-reader-actions">
         ${!item.detailLoaded ? `<button type="button" class="px-btn sm" data-req-load="${escapeHtml(item.id)}">拉取详情</button>` : ""}
-        ${item.turnId ? `<button type="button" class="px-btn sm" data-req-locate="${escapeHtml(item.thread)}:${escapeHtml(item.turnId)}">定位对话 →</button>` : ""}
+        ${item.turnId ? `<button type="button" class="px-btn sm" data-req-locate data-req-locate-thread="${escapeHtml(item.thread)}" data-req-locate-turn="${escapeHtml(item.turnId)}">定位对话 →</button>` : ""}
         <button type="button" class="px-btn sm accent" data-req-otlp="${escapeHtml(item.id)}">↓ OTLP</button>
       </div>
     </div>
@@ -593,8 +593,9 @@ export function renderUsage(
   el.querySelectorAll<HTMLElement>("[data-req-locate]").forEach((locateEl) =>
     locateEl.addEventListener("click", (e) => {
       e.stopPropagation();
-      const [thread, turnId] = locateEl.dataset.reqLocate!.split(":");
-      if (turnId) void ctx.sync.openTurnTrace(turnId);
+      const thread = locateEl.dataset.reqLocateThread || "";
+      const turnId = locateEl.dataset.reqLocateTurn || "";
+      if (turnId) void ctx.sync.openTurnTrace(turnId, thread || undefined);
       ctx.navigate("chat", null, { thread, turnId });
     }),
   );

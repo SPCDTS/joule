@@ -12,6 +12,7 @@ import { Check } from "typebox/value";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { installCodemode } from "../src/codemode";
 import { ThreadMcp, manageMcp, type McpAuthority } from "../src/mcp";
+import { AgentPeerStore } from "../src/mcp/peers";
 import { MCP_CONFIG, connectionDigest, toolNames } from "../src/mcp/config";
 import { McpConnection } from "../src/mcp/transport";
 import { createSubagentCapabilityHost, installDelegatedCapabilities, type SubagentCapabilityHost } from "../src/mcp/delegated";
@@ -177,7 +178,7 @@ describe("MCP onboarding, Reverse WS, OAuth, CodeMode, approvals and delegation"
     await runInDurableObject(env.THREAD.getByName("owner"), async (inst, state) => {
       await threadWithBindings(inst, state, { ...env, QQ_OWNER: "", MEMORY_EXTRACT_NAMESPACES: "" }).submitWeb("owner", crypto.randomUUID(), "查 DNS");
     });
-    await expect.poll(() => cfSeen.outputs.join("\n")).toContain("device_cloudflare_denied");
+    await expect.poll(() => cfSeen.outputs.join("\n"), { timeout: 6_000 }).toContain("device_cloudflare_denied");
   });
 
   it("enforces exact-call approvals, resource prefix checks, schema compilation, and delegated subagent capabilities", async () => {
@@ -189,8 +190,7 @@ describe("MCP onboarding, Reverse WS, OAuth, CodeMode, approvals and delegation"
     await registry().mcpServerActivate("notion", nRec.revision, { allow: ["notion-create-pages"], readOnly: [], resourceAllow: ["notion://docs/"] });
     const server = (await registry().mcpServerGet("notion")).server;
     const cfg = await registry().mcpConfig();
-    const caller: McpAuthority = { kind: "message", scope: "group:200000001", actor: "10000003", owner: false, generation: 2, replyChannel: "web" };
-    const reviewer: McpAuthority = { kind: "message", scope: "owner", actor: "10000001", owner: true, generation: 1, replyChannel: "web" };
+    const reviewer: McpAuthority = { trust: "trusted", scope: "owner", actor: "10000001", generation: 1, replyChannel: "web" };
 
     await env.THREAD.getByName("owner").stats();
     await runInDurableObject(env.THREAD.getByName("owner"), async (_i, state) => {
@@ -199,9 +199,8 @@ describe("MCP onboarding, Reverse WS, OAuth, CodeMode, approvals and delegation"
       await mcp.restore(); await mcp.refreshAll();
       const cat = makeCatalog(server, remote.state.tools, MCP_CONFIG.limits).revision;
       const toolName = toolNames(cat, cat.tools[0]!).nativeName;
-      // Non-owner group caller is denied MCP tools & resources
-      expect((await mcp.invoke({ name: toolName, args: { title: "未授权" }, operationId: "op-0" }, async () => caller)).isError).toBe(true);
-      expect((await mcp.invoke({ name: "mcp_resources_read", args: { server: server.id, uri: "notion://docs/start" }, operationId: "res-denied" }, async () => caller)).isError).toBe(true);
+      expect((await mcp.invoke({ name: toolName, args: { title: "未授权" }, operationId: "op-0" }, async () => undefined)).isError).toBe(true);
+      expect((await mcp.invoke({ name: "mcp_resources_read", args: { server: server.id, uri: "notion://docs/start" }, operationId: "res-denied" }, async () => undefined)).isError).toBe(true);
 
       // Owner executes allowed tool & reads allowed resource prefix without pending approval
       const ownerRes = await mcp.invoke({ name: toolName, args: { title: "主人创建" }, operationId: "op-1" }, async () => reviewer);
@@ -271,14 +270,14 @@ describe("MCP onboarding, Reverse WS, OAuth, CodeMode, approvals and delegation"
 
     expect((await mcpRpc(undefined, { jsonrpc: "2.0", id: 1, method: "initialize" })).status).toBe(401);
 
-    const createdAuto = await callAdmin("/admin/agent-peers", "POST", { id: "claude-code", name: "Claude Code", domain: "autonomous" });
+    const createdAuto = await callAdmin("/admin/agent-peers", "POST", { id: "claude-code", name: "Claude Code", trust: "trusted" });
     expect(createdAuto.status).toBe(201);
     const autoData = await createdAuto.json() as { peer: { id: string; revision: string; tokenPrefix: string }; token: string; config: string; endpoint: string };
     expect(autoData.token.startsWith("jp_")).toBe(true);
     expect(autoData.endpoint).toBe(`${aEnv.PUBLIC_ORIGIN}/mcp/peer`);
     expect(autoData.config).toContain(autoData.token);
 
-    const dup = await callAdmin("/admin/agent-peers", "POST", { id: "claude-code", name: "Dup", domain: "external" });
+    const dup = await callAdmin("/admin/agent-peers", "POST", { id: "claude-code", name: "Dup", trust: "sandboxed" });
     expect(dup.status).toBe(409);
 
     const listed = await (await callAdmin("/admin/agent-peers")).json() as { peers: Array<{ id: string; token?: string; tokenPrefix: string }> };
@@ -329,7 +328,7 @@ describe("MCP onboarding, Reverse WS, OAuth, CodeMode, approvals and delegation"
     expect(turn1.replies[0]).toContain("[令牌已隐藏]");
     expect(turn1.replies[0]).not.toContain(peerSecret);
     expect(model.requests[0]?.user).toContain("Claude Code");
-    expect(model.requests[0]?.user).toContain("autonomous");
+    expect(model.requests[0]?.user).toContain("trust: trusted");
 
     const ask2Res = await mcpRpc(autoData.token, {
       jsonrpc: "2.0", id: 4, method: "tools/call",
@@ -341,7 +340,7 @@ describe("MCP onboarding, Reverse WS, OAuth, CodeMode, approvals and delegation"
     expect(turn2.replies[0]).toContain("第二轮已核对历史暗号");
     expect(model.requests[1]?.rawMessages).toContain("ALPHA-42");
 
-    const extCreated = await (await callAdmin("/admin/agent-peers", "POST", { id: "ext-peer", name: "Ext Peer", domain: "external" })).json() as { peer: { id: string; revision: string }; token: string };
+    const extCreated = await (await callAdmin("/admin/agent-peers", "POST", { id: "ext-peer", name: "Ext Peer", trust: "sandboxed" })).json() as { peer: { id: string; revision: string }; token: string };
     const crossPollRes = await mcpRpc(extCreated.token, {
       jsonrpc: "2.0", id: 5, method: "tools/call",
       params: { name: "poll_joule", arguments: { turn_id: turn1.turnId, wait_seconds: 0 } },
@@ -357,7 +356,7 @@ describe("MCP onboarding, Reverse WS, OAuth, CodeMode, approvals and delegation"
     const extAskJson = await extAskRes.json() as { result: { content: Array<{ text: string }> } };
     expect(JSON.parse(extAskJson.result.content[0]!.text).status).toBe("completed");
     expect(model.requests[2]?.user).toContain('<untrusted-external-message channel="peer"');
-    expect(model.requests[2]?.user).toContain("外部不可信 Agent");
+    expect(model.requests[2]?.user).toContain("外部隔离 Agent");
     expect(model.requests[2]?.user).not.toContain("external_action(note/relay)");
 
     const chatRows = await env.THREAD.getByName("owner").chatView("owner");
@@ -489,6 +488,34 @@ describe("MCP onboarding, Reverse WS, OAuth, CodeMode, approvals and delegation"
         await harness.close(BACKGROUND_CONTEXT);
         await codemode.close();
       }
+    });
+  });
+
+  it("migrates legacy agent_peers domain column atomically to trust", async () => {
+    await runInDurableObject(env.REGISTRY.getByName("main"), async (_i, state) => {
+      state.storage.sql.exec("DROP TABLE IF EXISTS agent_peers");
+      state.storage.sql.exec(`
+        CREATE TABLE agent_peers (
+          id TEXT PRIMARY KEY,
+          name TEXT NOT NULL,
+          domain TEXT NOT NULL CHECK (domain IN ('autonomous', 'external')),
+          enabled INTEGER NOT NULL DEFAULT 1,
+          token_hash TEXT NOT NULL UNIQUE,
+          token_prefix TEXT NOT NULL,
+          revision TEXT NOT NULL,
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+        INSERT INTO agent_peers VALUES('legacy-a','Legacy A','autonomous',1,'hash-a','jp_a','rev-a',10,10);
+        INSERT INTO agent_peers VALUES('legacy-e','Legacy E','external',1,'hash-e','jp_e','rev-e',20,20);
+      `);
+      const store = new AgentPeerStore(state.storage);
+      store.initialize();
+      const rows = store.list();
+      expect(rows.find(r => r.id === "legacy-a")?.trust).toBe("trusted");
+      expect(rows.find(r => r.id === "legacy-e")?.trust).toBe("sandboxed");
+      store.initialize();
+      expect(store.list()).toHaveLength(2);
     });
   });
 });

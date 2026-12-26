@@ -6,7 +6,7 @@ export const EXTERNAL_QQ_TOOLS = new Set(["sendIM", "readIM", "external_action",
 export const EXTERNAL_MAIL_TOOLS = new Set(["external_action", "web_page"]);
 
 export type InboundMailMeta = { mailbox: string; mailId: string; sender: string; senderLabel: string; subject: string };
-export type InboundPeerMeta = { peerId: string; peerName: string; domain: "autonomous" | "external" };
+export type InboundPeerMeta = { peerId: string; peerName: string; trust: "trusted" | "sandboxed" };
 export type InboundRow = {
   agent_from?: string | null; agent_hash?: string | null; agent_files?: string | null; agent_authority?: string | null;
   mission_id?: string | null; workspace_epoch?: string | null; revoked?: number | null; coalesced_into?: string | null;
@@ -44,18 +44,23 @@ export function parseMailMeta(row: Pick<InboundRow, "mail_meta">): InboundMailMe
 export function parsePeerMeta(row: Pick<InboundRow, "peer_meta">): InboundPeerMeta | undefined {
   if (!row.peer_meta) return undefined;
   try {
-    const v = JSON.parse(row.peer_meta) as Partial<InboundPeerMeta>;
+    const v = JSON.parse(row.peer_meta) as { peerId?: unknown; peerName?: unknown; trust?: unknown; domain?: unknown };
+    const trust = v?.trust === "trusted" || v?.trust === "sandboxed"
+      ? v.trust
+      : v?.domain === "autonomous" ? "trusted"
+        : v?.domain === "external" ? "sandboxed"
+          : undefined;
     return v && typeof v.peerId === "string" && /^[a-z][a-z0-9_-]{0,47}$/.test(v.peerId)
       && typeof v.peerName === "string" && v.peerName.length > 0
-      && (v.domain === "autonomous" || v.domain === "external")
-      ? { peerId: v.peerId, peerName: v.peerName, domain: v.domain }
+      && trust !== undefined
+      ? { peerId: v.peerId, peerName: v.peerName, trust }
       : undefined;
   } catch { return undefined; }
 }
 export const isInboundMail = (row: Pick<InboundRow, "mail_meta">) => Boolean(parseMailMeta(row));
 export const isInboundPeer = (row: Pick<InboundRow, "peer_meta">) => Boolean(parsePeerMeta(row));
-export const isAutonomousPeer = (row: Pick<InboundRow, "peer_meta">) => parsePeerMeta(row)?.domain === "autonomous";
-export const isExternalPeer = (row: Pick<InboundRow, "peer_meta">) => parsePeerMeta(row)?.domain === "external";
+export const isTrustedPeer = (row: Pick<InboundRow, "peer_meta">) => parsePeerMeta(row)?.trust === "trusted";
+export const isSandboxedPeer = (row: Pick<InboundRow, "peer_meta">) => parsePeerMeta(row)?.trust === "sandboxed";
 export type TurnResult = { status: "done" | "failed" };
 export type ToolProfile = string;
 export const AGENT_WAKE = "agent_wake", RUNTIME_WAKE = "runtime_wake", RECOVERY_MS = 65_000;
@@ -64,7 +69,7 @@ export const isWebAdmin = (row: Pick<InboundRow, "reply_channel" | "user_id" | "
 export const isOwnerDirectMessage = (env: { QQ_OWNER?: string }, row: Pick<InboundRow, "kind" | "reply_channel" | "user_id" | "chat_kind" | "mail_meta" | "peer_meta">) =>
   row.kind === "message" && !isInboundMail(row) && !isInboundPeer(row) && (isWebAdmin(row) || (row.reply_channel === "qq" && row.chat_kind === "private" && isOwnerActor(env, row.user_id, "qq")));
 export const isExternalUntrustedRow = (env: { QQ_OWNER?: string }, row: Pick<InboundRow, "kind" | "reply_channel" | "user_id" | "chat_kind" | "mail_meta" | "peer_meta">) =>
-  isInboundMail(row) || isExternalPeer(row) || (!isAutonomousPeer(row) && row.kind === "message" && !isOwnerDirectMessage(env, row));
+  isInboundMail(row) || isSandboxedPeer(row) || (!isTrustedPeer(row) && row.kind === "message" && !isOwnerDirectMessage(env, row));
 export const isOwnerRow = (env: { QQ_OWNER?: string }, row: InboundRow, scope: string) =>
   scope === "owner" && !isInboundMail(row) && !isInboundPeer(row) && isOwnerActor(env, row.user_id, row.reply_channel);
 export const targetOf = (row: Pick<InboundRow, "chat_kind" | "chat_id">): Target => row.chat_kind === "group" ? { kind: "group", groupId: row.chat_id } : { kind: "private", userId: row.chat_id };
@@ -78,7 +83,7 @@ export const turnOrigin = (row: Pick<InboundRow, "reply_channel" | "mail_meta">)
   isInboundMail(row) ? "mail" : isWeb(row) ? "web" : "qq";
 export const profileOf = (row: InboundRow, env: { QQ_OWNER?: string }): ToolProfile => {
   const peer = parsePeerMeta(row);
-  if (peer) return peer.domain === "external" ? `ext:peer:${peer.peerId}` : "peer_autonomous";
+  if (peer) return peer.trust === "sandboxed" ? `ext:peer:${peer.peerId}` : "peer_trusted";
   return isInboundMail(row) ? externalScopeOf(row)
     : isExternalUntrustedRow(env, row) ? `ext:${scopeOf(targetOf(row))}`
       : row.kind === "agent" ? "agent"

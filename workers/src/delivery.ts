@@ -3,7 +3,7 @@ import { Check } from "typebox/value";
 import type { DurableObjectSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import type { AdminCursor } from "./shared/pagination";
 import { digest } from "./mcp/config";
-import { canDeliverCrossScope, canDeliverToOwnerDirect, type PolicyPrincipal } from "./auth/policy";
+import { canDeliverCrossScope, canDeliverToOwnerDirect, type TurnPrincipal } from "./auth/policy";
 import { markMessageRecalled, recordMessage } from "./context";
 import type { Env } from "./env";
 import type { AssetRef } from "./media/repository";
@@ -112,7 +112,7 @@ export class DeliveryStore {
   }
 }
 
-export interface ThreadDeliveryDeps { env: Env; ctx: DurableObjectState; database: DurableObjectSqliteDatabase; initialize(): Promise<void>; namespace(): Promise<string>; sessionGeneration(): Promise<number>; resolvePolicyPrincipal(input: InboundRow | undefined, opts?: { readOnly?: boolean }): Promise<PolicyPrincipal | undefined>; }
+export interface ThreadDeliveryDeps { env: Env; ctx: DurableObjectState; database: DurableObjectSqliteDatabase; initialize(): Promise<void>; namespace(): Promise<string>; sessionGeneration(): Promise<number>; resolvePrincipal(input: InboundRow | undefined, opts?: { readOnly?: boolean }): Promise<TurnPrincipal | undefined>; }
 export class ThreadDeliveryHost {
   constructor(private readonly deps: ThreadDeliveryDeps) {}
   targetThread(_target: Target) { return "owner"; }
@@ -126,8 +126,8 @@ export class ThreadDeliveryHost {
         notifyAdmin(this.deps.env, this.deps.ctx, { topics: ["chat"], thread, actor: "thread" });
         return { status: "sent", message_id: outputId };
       }
-      const p = await this.deps.resolvePolicyPrincipal(input);
-      if (!p || !((p.admin && canDeliverCrossScope(p)) || (isOwnerPrivateTarget(this.deps.env, options.target) && canDeliverToOwnerDirect(p)))) {
+      const p = await this.deps.resolvePrincipal(input);
+      if (!p || !((p.trust === "trusted" && p.admin && canDeliverCrossScope(p)) || (isOwnerPrivateTarget(this.deps.env, options.target) && canDeliverToOwnerDirect(p)))) {
         return { status: "rejected", reason: "web_reply_only" };
       }
     }
@@ -150,14 +150,14 @@ export class ThreadDeliveryHost {
     const expectedScope = isWeb(input) ? "owner" : scopeOf(targetOf(input));
     if (source.scope !== expectedScope && source.scope !== scopeOf(targetOf(input))) return false;
     if (isWeb(input)) {
-      const p = await this.deps.resolvePolicyPrincipal(input);
+      const p = await this.deps.resolvePrincipal(input);
       if (!p) return false;
       if (isOwnerPrivateTarget(this.deps.env, target)) return canDeliverToOwnerDirect(p);
-      return !!p.admin && canDeliverCrossScope(p) && (p.owner || scopeOf(target) === source.scope);
+      return p.trust === "trusted" && !!p.admin && canDeliverCrossScope(p);
     }
     if (input.self_id && input.user_id === input.self_id) return false;
     if (scopeOf(target) === scopeOf(targetOf(input))) return true;
-    const p = await this.deps.resolvePolicyPrincipal(input);
+    const p = await this.deps.resolvePrincipal(input);
     return !!p && (canDeliverCrossScope(p) || (isOwnerPrivateTarget(this.deps.env, target) && canDeliverToOwnerDirect(p)));
   }
   async projectDelivery(receipt: Delivery): Promise<void> {

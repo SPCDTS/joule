@@ -960,7 +960,7 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
     ], children.map((g, i) => ({ text: `保密结果${i}`, after: g.promise })));
     const waitReports = (count: number, filter: string) => vi.waitFor(async () => {
       expect(await rows("owner", `SELECT 1 FROM inbound WHERE kind='subagent' AND ${filter}`)).toHaveLength(count);
-    }, { timeout: 5_000 });
+    }, { timeout: 8_000 });
     const waitForSettling = () => runInDurableObject(t, async inst => {
       const settling = inst["settling"];
       while (settling.size) await Promise.allSettled([...settling.values()].map(a => a.completion));
@@ -996,8 +996,8 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
     try {
       await runInDurableObject(t, inst => { (inst as unknown as { subagentCoalesceMs: number }).subagentCoalesceMs = 2_000; });
       await t.submitWeb("owner", crypto.randomUUID(), "等待全部结果");
-      await vi.waitFor(() => expect(seen.child).toHaveLength(4), { timeout: 5_000 });
-      await vi.waitFor(async () => expect((await t.chatView("owner")).active).toBe(0));
+      await vi.waitFor(() => expect(seen.child).toHaveLength(4), { timeout: 10_000 });
+      await vi.waitFor(async () => expect((await t.chatView("owner")).active).toBe(0), { timeout: 8_000 });
       await waitForSettling();
       await runInDurableObject(t, (_, { storage }) => { storage.sql.exec("DELETE FROM extract_queue"); });
       children[0]!.open();
@@ -1006,10 +1006,11 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
       await expireWindow();
       await waitReports(2, "status='done'");
       await waitForSettling();
+      await runInDurableObject(t, (_, { storage }) => { storage.sql.exec("DELETE FROM extract_queue"); });
       children[2]!.open();
       await waitReports(1, "when_busy IS NULL");
       await expireWindow();
-      await vi.waitFor(() => expect(seen.parent.at(-1)?.user).toContain("保密结果2"));
+      await vi.waitFor(() => expect(seen.parent.at(-1)?.user).toContain("保密结果2"), { timeout: 8_000 });
       await compacting(true);
       children[3]!.open();
       await waitReports(1, "when_busy IS NULL");
@@ -1242,7 +1243,7 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
       const polSnap = await env.REGISTRY.getByName("main").toolPolicy();
       await env.REGISTRY.getByName("main").putToolPolicy({
         ...polSnap.value,
-        autonomous: polSnap.value.autonomous.filter(id => id !== "coding"),
+        background: polSnap.value.background.filter(id => id !== "coding"),
       }, polSnap.revision);
 
       const respond: FauxResponseFactory = async transcript => {

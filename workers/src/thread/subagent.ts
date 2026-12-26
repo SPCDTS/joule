@@ -1,6 +1,6 @@
 import type { DurableObjectSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
-import { canOrchestrateSubagents, canUseCoding, canUseSkillRuntime, isExternalIsolated, type PolicyPrincipal } from "../auth/policy";
-import { isCapabilityEnabled, type ExecutionDomain, type ToolPolicyConfig } from "../auth/tool-policy";
+import { canOrchestrateSubagents, canUseCapability, canUseCoding, canUseMcp, canUseSkillRuntime, isTrustedDirect, type TurnPrincipal } from "../auth/policy";
+import { type ToolPolicyConfig } from "../auth/tool-policy";
 import { childAddress, fingerprint, importFiles, incomingText, sendAgent, verifyMessage, type AgentMessage, type AgentReceipt, type AgentSend } from "../communication/service";
 import { recall, turnInboundMessageIds, type RecallOptions } from "../context";
 import type { Env } from "../env";
@@ -23,14 +23,14 @@ import type { SkillCatalog } from "../skills";
 import { confirmedIdentity, isValidMergeTargetBranch, mergeValidationError, ReclaimTimer, subagentName, summarizeSubagentCancellation, type ParentSubagentStatus, type SubagentCancellation, type SubagentCapabilities, type SubagentIdentity, type SubagentReport, type SubagentWorkspacePlacement } from "../subagent/model";
 import type { BatchMergeItem, BatchMergeReply, MergeOptions, ParentSubagents, ReclaimReply, SubagentCaller, SubagentCallerSelection, SubagentOrigin, SubagentReply, SubagentWorkspaceInit } from "../subagent/parent";
 import { notifyAdmin } from "../requests/live-hub";
-import { isInboundMail, isWeb, isWebAdmin, parsePeerMeta, subagentIdOfReport, targetOf, type InboundRow } from "./model";
+import { isInboundMail, isLifecycleSubagentReport, isWeb, isWebAdmin, parsePeerMeta, subagentIdOfReport, targetOf, type InboundRow } from "./model";
 
 export interface ThreadSubagentDeps {
   env: Env; ctx: DurableObjectState; database: DurableObjectSqliteDatabase; subagents: ParentSubagents; skills: SkillCatalog;
   initialize(): Promise<void>; namespace(): Promise<string>; sessionGeneration(): Promise<number>; loadToolPolicy(fresh?: boolean): Promise<ToolPolicyConfig>;
   serial<T>(work: () => Promise<T>): Promise<T>; armPump(): Promise<void>; openMcp(): Promise<ThreadMcp>; audit(kind: string, detail: object): Promise<unknown>;
-  resolvePolicyPrincipal(input: InboundRow | undefined, opts?: { readOnly?: boolean }): Promise<PolicyPrincipal | undefined>;
-  codingPrincipalForInput(input: InboundRow | undefined): Promise<PolicyPrincipal | undefined>; mcpAuthority(input: InboundRow | undefined): Promise<McpAuthority | undefined>;
+  resolvePrincipal(input: InboundRow | undefined, opts?: { readOnly?: boolean }): Promise<TurnPrincipal | undefined>;
+  codingPrincipalForInput(input: InboundRow | undefined): Promise<TurnPrincipal | undefined>; mcpAuthority(input: InboundRow | undefined): Promise<McpAuthority | undefined>;
 }
 const errOut = (text: string) => ({ isError: true as const, output: [{ type: "text" as const, text }] });
 type MergeAudit = Pick<BatchMergeItem, "id" | "from" | "into" | "status" | "commit" | "remountStatus" | "remountError">;
@@ -72,9 +72,9 @@ function batchMergeReply(items: BatchMergeItem[], start: number, invalid?: strin
 
 export class ThreadSubagentRuntime {
   constructor(private readonly deps: ThreadSubagentDeps) {}
-  private async verifiedChild(id: string, completed = false) {
+  private async verifiedChild(id: string, completed = false, includeTimeout = false) {
     await this.deps.initialize();
-    const access = await this.deps.subagents.access(id, completed), as = access?.identity.as, generation = await this.deps.sessionGeneration();
+    const access = await this.deps.subagents.access(id, completed, includeTimeout), as = access?.identity.as, generation = await this.deps.sessionGeneration();
     if (!access || access.revoked || !as || access.origin.generation === undefined || access.origin.generation !== generation || !access.origin.sourceInputId) return;
     const scope = await this.deps.namespace(), replyChannel: "qq" | "web" = access.origin.replyChannel === "web" ? "web" : "qq";
     const source = await this.deps.database.get<InboundRow>("SELECT * FROM inbound WHERE message_id=?", access.origin.sourceInputId);
@@ -82,8 +82,8 @@ export class ThreadSubagentRuntime {
     const peer = parsePeerMeta(source);
     if (peer) {
       if (scope !== "owner" || source.user_id !== `peer:${peer.peerId}` || as.userId !== source.user_id) return;
-      if (as.owner !== (peer.domain === "autonomous")) return;
-      if (peer.domain === "external" && scopeOf(targetOf(source)) !== scopeOf(access.origin.target)) return;
+      if (as.owner !== (peer.trust === "trusted")) return;
+      if (peer.trust === "sandboxed" && scopeOf(targetOf(source)) !== scopeOf(access.origin.target)) return;
     } else if (source.kind === "schedule") {
       const expectedActor = source.user_id || "owner";
       if (scope !== "owner" || !as.owner || access.origin.inboundMail || as.userId !== expectedActor) return;
@@ -94,14 +94,41 @@ export class ThreadSubagentRuntime {
       if (scopeOf(targetOf(source)) !== scopeOf(access.origin.target)) return;
       if (scope !== "owner" && scope !== scopeOf(access.origin.target)) return;
     }
-    const domain: ExecutionDomain = access.origin.domain ?? (peer ? peer.domain : source.kind === "schedule" ? "autonomous" : as.owner ? "owner" : "external");
-    if (domain === "external" && isInboundMail(source)) return;
-    return { access, as, generation, scope, replyChannel, source, domain };
+    if (access.origin.trust === "trusted" && !as.owner) return;
+    const isTrusted = as.owner === true && (access.origin.trust === "trusted"
+      || (access.origin.trust === undefined && (access.origin.domain === "owner" || access.origin.domain === "autonomous" || (access.origin.domain === undefined && (peer ? peer.trust === "trusted" : true)))));
+    if (!isTrusted && isInboundMail(source)) return;
+    const principal: TurnPrincipal = isTrusted && scope === "owner"
+      ? {
+          trust: "trusted",
+          mode: access.origin.mode ?? (access.origin.domain === "autonomous" ? "schedule" : peer ? "peer" : source.kind === "schedule" ? "schedule" : "direct"),
+          scope: "owner",
+          actor: as.userId,
+          ...(as.admin ? { admin: true as const } : {}),
+          delegated: true,
+          generation,
+          replyChannel,
+          sourceInputId: access.origin.sourceInputId,
+          sourceChildId: id,
+        }
+      : {
+          trust: "sandboxed",
+          channel: access.origin.channel ?? (peer ? "peer" : "qq"),
+          scope,
+          externalScope: scopeOf(access.origin.target),
+          actor: as.userId,
+          delegated: true,
+          generation,
+          replyChannel,
+          sourceInputId: access.origin.sourceInputId,
+          sourceChildId: id,
+        };
+    return { access, as, generation, scope, replyChannel, source, principal };
   }
   async subagentContext(id: string, options: RecallOptions): Promise<string> {
     const v = await this.verifiedChild(id); if (!v) throw new Error("subagent_unknown");
-    if (v.domain !== "owner" && !isCapabilityEnabled(await this.deps.loadToolPolicy(), v.domain, "readIM")) throw new Error("permission_denied");
-    const scope = v.domain === "external" ? scopeOf(v.access.origin.target) : v.access.scope;
+    if (!canUseCapability(v.principal, "readIM", await this.deps.loadToolPolicy())) throw new Error("permission_denied");
+    const scope = v.principal.trust === "sandboxed" ? scopeOf(v.access.origin.target) : v.access.scope;
     const excludeMessageIds = v.source.kind === "message" && !isWeb(v.source) && !isInboundMail(v.source) && scope === scopeOf(targetOf(v.source))
       ? await turnInboundMessageIds(this.deps.database, v.source.turn_id, v.source.platform_message_id)
       : [];
@@ -111,9 +138,9 @@ export class ThreadSubagentRuntime {
     const v = await this.verifiedChild(id);
     if (!v || v.scope !== "owner") return { text: "本轮身份未确证，不能访问记忆；本轮请勿重试。", error: true };
     const policy = await this.deps.loadToolPolicy();
-    if (!isCapabilityEnabled(policy, v.domain, "mind_recall")) return { text: "当前执行域未启用大脑记忆检索。", error: true };
+    if (!canUseCapability(v.principal, "mind_recall", policy)) return { text: "当前执行域未启用大脑记忆检索。", error: true };
     try {
-      if (v.domain === "external" || !v.as.owner) {
+      if (v.principal.trust !== "trusted") {
         return { text: JSON.stringify(await this.deps.env.MIND.getByName("main").searchExternalMemories({ channel: "qq", senderId: v.as.userId, query: args.query, domain: args.domain, subject: args.subject, limit: args.limit ?? 20 })) };
       }
       return { text: JSON.stringify(await this.deps.env.MIND.getByName("main").searchMemories({ query: args.query, domain: args.domain, subject: args.subject, limit: args.limit ?? 20 })) };
@@ -132,7 +159,7 @@ export class ThreadSubagentRuntime {
     if (!origin.capabilities?.coding) return "no_sandbox";
     const identity = confirmedIdentity(JSON.parse(row.identity_json) as SubagentIdentity, ownerIds(this.deps.env));
     const ns = await this.deps.namespace();
-    const isExternal = origin.domain === "external" || !identity.as?.owner;
+    const isExternal = !identity.as?.owner || origin.trust === "sandboxed" || (origin.trust === undefined && origin.domain === "external");
     const scope = isExternal ? scopeOf(origin.target) : ns;
     let sandboxName: string | undefined;
     if (isExternal) sandboxName = "ext:" + scope;
@@ -152,26 +179,26 @@ export class ThreadSubagentRuntime {
     return summary;
   }
   validateSubagentAccess(id: string): ReturnType<SubagentCapabilityHost["validateSubagentAccess"]> { return this.subagentAccess(id); }
-  async subagentAccess(id: string, completed = false) {
-    const v = await this.verifiedChild(id, completed); if (!v) return;
+  async subagentAccess(id: string, completed = false, includeTimeout = false) {
+    const v = await this.verifiedChild(id, completed, includeTimeout); if (!v) return;
     const policy = await this.deps.loadToolPolicy();
-    if (!completed && !isCapabilityEnabled(policy, v.domain, "subagent")) return;
-    const { access, as, scope, replyChannel, domain } = v;
+    if (!completed && !canUseCapability(v.principal, "subagent", policy)) return;
+    const { access, as, scope, replyChannel, principal } = v;
     const caps = access.origin.capabilities ?? {};
     const {
       sandboxId, sandboxExplicit, sandboxMode, placement, storeKey, project, branch, branchId,
       mountKey, mountPath, baselineCommit, readOnly, coding, mcp, skillRuntime,
     } = caps;
-    const isExternal = domain === "external" || !as.owner;
+    const isExternal = principal.trust !== "trusted";
     const sandboxName = isExternal ? "ext:" + scopeOf(access.origin.target) : undefined;
     const sandbox = !isExternal && sandboxId !== undefined ? await this.deps.env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner").get(scope, sandboxId) : null;
     const ws = !isExternal && (sandboxMode === "branch" || sandboxMode === "snapshot")
       ? await this.deps.subagents.workspaceOf(id)
       : undefined;
     const reclaimed = ws?.reclaimStatus === "reclaimed" || Boolean(ws?.reclaimPhase && ws.reclaimPhase !== "none");
-    const scopeCoding = canUseCoding({ scope, owner: as.owner, domain, ...(access.origin.inboundMail ? { inboundMail: true as const } : {}) }, policy);
-    const mcpAllowed = !isExternal && !!mcp && (domain === "owner" || isCapabilityEnabled(policy, "autonomous", "mcp_tools"));
-    const skillAllowed = !isExternal && !!skillRuntime && canUseSkillRuntime({ scope, owner: as.owner, domain, delegated: true, generation: access.origin.generation!, replyChannel, actor: as.userId }, policy);
+    const scopeCoding = canUseCoding(principal, policy);
+    const mcpAllowed = !!mcp && canUseMcp(principal, policy);
+    const skillAllowed = !!skillRuntime && canUseSkillRuntime(principal, policy);
     const branchCaps: Partial<SubagentCapabilities> = !isExternal && sandboxId !== undefined ? {
       sandboxId,
       ...(sandboxExplicit ? { sandboxExplicit: true } : {}),
@@ -194,35 +221,37 @@ export class ThreadSubagentRuntime {
     };
     return {
       sourceInputId: access.origin.sourceInputId!, ...(sandbox ? { sandbox } : {}), ...(sandboxName ? { sandboxName } : {}), origin: access.origin, identity: access.identity,
-      authority: { kind: "subagent" as const, scope, actor: as.userId, owner: as.owner, generation: access.origin.generation!, replyChannel, subagentId: id },
+      principal,
+      ...(principal.trust === "trusted" ? { authority: { trust: "trusted" as const, scope: "owner" as const, actor: as.userId, generation: access.origin.generation!, replyChannel, subagentId: id } } : {}),
       capabilities: resolvedCapabilities,
     };
   }
   async subagentMcp(id: string, call: { name: string; args: unknown; operationId: string }): ReturnType<SubagentCapabilityHost["subagentMcp"]> {
     const [v, access, mcp] = await Promise.all([this.verifiedChild(id), this.validateSubagentAccess(id), this.deps.openMcp()]);
-    if (!v || v.domain === "external" || !v.as.owner) return errOut("delegation_denied");
-    return access?.capabilities.mcp ? mcp.invoke({ ...call, operationId: "sub:" + id + ":" + call.operationId, snapshot: access.capabilities.mcp }, async () => { const a = await this.validateSubagentAccess(id); return a?.capabilities.mcp ? a.authority : undefined; }) : errOut("delegation_denied");
+    if (!v || v.principal.trust !== "trusted" || !canUseMcp(v.principal, await this.deps.loadToolPolicy())) return errOut("delegation_denied");
+    return access?.capabilities.mcp && access.authority ? mcp.invoke({ ...call, operationId: "sub:" + id + ":" + call.operationId, snapshot: access.capabilities.mcp }, async () => { const a = await this.validateSubagentAccess(id); return a?.capabilities.mcp && a.authority ? a.authority : undefined; }) : errOut("delegation_denied");
   }
   async subagentSkill(id: string, input: { name: string; path?: string }): ReturnType<SubagentCapabilityHost["subagentSkill"]> {
     const v = await this.verifiedChild(id);
-    if (!v || !isCapabilityEnabled(await this.deps.loadToolPolicy(), v.domain, "read_skill")) return errOut("delegation_denied");
+    if (!v || !canUseCapability(v.principal, "read_skill", await this.deps.loadToolPolicy())) return errOut("delegation_denied");
     return await this.validateSubagentAccess(id) ? this.deps.skills.read(input.name, input.path) : errOut("delegation_denied");
   }
   async subagentSkillList(id: string): ReturnType<SubagentCapabilityHost["subagentSkillList"]> {
-    const access = await this.validateSubagentAccess(id), snapshot = access?.capabilities.skillRuntime;
-    return access && snapshot && snapshot.scope === access.authority.scope ? jsonToolResult({ skills: await this.deps.env.REGISTRY.getByName("main").skillRuntimeListForSnapshot(access.authority.scope, snapshot) }) : errOut("delegation_denied");
+    const access = await this.subagentAccess(id), snapshot = access?.capabilities.skillRuntime;
+    return access && access.principal.trust === "trusted" && snapshot && snapshot.scope === access.principal.scope ? jsonToolResult({ skills: await this.deps.env.REGISTRY.getByName("main").skillRuntimeListForSnapshot(access.principal.scope, snapshot) }) : errOut("delegation_denied");
   }
   async subagentSkillBash(id: string, call: { skill: string; command: string; timeoutSec?: number; operationId: string }): ReturnType<SubagentCapabilityHost["subagentSkillBash"]> {
-    const started = Date.now(), access = await this.validateSubagentAccess(id), snapshot = access?.capabilities.skillRuntime;
-    if (!access || !snapshot || snapshot.scope !== access.authority.scope) return errOut("delegation_denied");
+    const started = Date.now(), access = await this.subagentAccess(id), snapshot = access?.capabilities.skillRuntime;
+    if (!access || access.principal.trust !== "trusted" || !snapshot || snapshot.scope !== access.principal.scope) return errOut("delegation_denied");
+    const targetScope = access.principal.scope;
     let outcome = "error", code: number | null | undefined;
     try {
-      const res = await executeResolvedSkillBash({ scope: access.authority.scope, skill: call.skill, command: call.command, timeoutSec: call.timeoutSec, snapshot, registry: this.deps.env.REGISTRY.getByName("main"),
-        stateSandbox: this.deps.env.SANDBOX.getByName("skill-state:" + call.skill), outputSandbox: this.deps.env.SANDBOX.getByName(access.sandbox?.name ?? access.authority.scope),
-        recheckAccess: async () => { const a = await this.validateSubagentAccess(id); if (!a?.capabilities.skillRuntime || a.capabilities.skillRuntime.scope !== a.authority.scope) throw new Error("delegation_denied"); } });
+      const res = await executeResolvedSkillBash({ scope: targetScope, skill: call.skill, command: call.command, timeoutSec: call.timeoutSec, snapshot, registry: this.deps.env.REGISTRY.getByName("main"),
+        stateSandbox: this.deps.env.SANDBOX.getByName("skill-state:" + call.skill), outputSandbox: this.deps.env.SANDBOX.getByName(access.sandbox?.name ?? targetScope),
+        recheckAccess: async () => { const a = await this.subagentAccess(id); if (!a || a.principal.trust !== "trusted" || !a.capabilities.skillRuntime || a.capabilities.skillRuntime.scope !== a.principal.scope) throw new Error("delegation_denied"); } });
       code = res.code; outcome = skillBashAuditOutcome(res); return skillBashToolResult(res);
     } catch (e) { outcome = skillRuntimeErrorCode(e); return errOut(outcome); }
-    finally { await this.deps.audit("skill_runtime", { op: "subagent_bash", subagentId: id, skill: call.skill, scope: access.authority.scope, result: outcome, ...(code !== undefined ? { code } : {}), ms: Date.now() - started }).catch(() => {}); }
+    finally { await this.deps.audit("skill_runtime", { op: "subagent_bash", subagentId: id, skill: call.skill, scope: targetScope, result: outcome, ...(code !== undefined ? { code } : {}), ms: Date.now() - started }).catch(() => {}); }
   }
   private committedReadResult(file: ReadResult): Awaited<ReturnType<SubagentCapabilityHost["subagentCoding"]>> {
     if ("kind" in file) { const image = { type: "image" as const, data: file.data, mimeType: file.mimeType }; return { output: [image], structuredOutput: { kind: "image", image } }; }
@@ -230,7 +259,7 @@ export class ThreadSubagentRuntime {
   }
   async subagentCoding(id: string, operation: SubagentCodingOperation): ReturnType<SubagentCapabilityHost["subagentCoding"]> {
     const [access, ws] = await Promise.all([
-      this.validateSubagentAccess(id),
+      this.subagentAccess(id),
       this.deps.subagents.workspaceOf(id),
     ]);
     if (ws && (ws.reclaimStatus === "reclaimed" || (ws.reclaimPhase && ws.reclaimPhase !== "none"))) {
@@ -249,7 +278,7 @@ export class ThreadSubagentRuntime {
         : undefined;
       logDiag(this.deps.env, this.deps.ctx, {
         level: code === "workspace_quota" ? "warn" : "error",
-        subsystem: "sandbox", thread: access.authority.scope, actor: id, event: "sandbox_tool_failed",
+        subsystem: "sandbox", thread: access.principal.scope, actor: id, event: "sandbox_tool_failed",
         code: (error !== undefined ? classifyError(error).code : undefined) ?? code,
         ...(error !== undefined ? { error } : {}),
         detail: {
@@ -337,7 +366,7 @@ export class ThreadSubagentRuntime {
   private async subagentWorkspaceFiles(id: string, completed = false) { const a = await this.subagentAccess(id, completed); if (!a?.capabilities.coding) throw new Error("delegation_denied"); return this.deps.env.SANDBOX.getByName(a.sandboxName ?? a.sandbox?.name ?? subagentName(await this.deps.namespace(), id)); }
   private async subagentAttachmentWorkspace(id: string) {
     const v = await this.verifiedChild(id, true); if (!v) throw new Error("delegation_denied");
-    if (v.domain === "external" || !v.as.owner) return this.deps.env.SANDBOX.getByName("ext:" + scopeOf(v.access.origin.target));
+    if (v.principal.trust !== "trusted") return this.deps.env.SANDBOX.getByName("ext:" + scopeOf(v.access.origin.target));
     const resourceId = v.access.origin.capabilities?.sandboxId, resource = resourceId ? await this.deps.env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner").get(v.scope, resourceId) : undefined;
     if (resourceId && !resource) throw new Error("delegation_denied"); return this.deps.env.SANDBOX.getByName(resource?.name ?? subagentName(v.scope, id));
   }
@@ -377,24 +406,25 @@ export class ThreadSubagentRuntime {
   async subagentListObjects(id: string, prefix?: string, limit?: number) { return (await this.subagentWorkspaceFiles(id)).listObjects(prefix, limit); }
   async subagentReportSource(input: InboundRow | undefined) {
     if (input?.kind !== "subagent" || input.revoked || !input.turn_id || (Boolean(input.self_id) && input.user_id === input.self_id) || input.session_generation !== await this.deps.sessionGeneration()) return;
-    const sourceId = subagentIdOfReport(input.message_id), sourceAccess = sourceId ? await this.subagentAccess(sourceId, true) : undefined;
+    const sourceId = subagentIdOfReport(input.message_id), sourceAccess = sourceId ? await this.subagentAccess(sourceId, true, isLifecycleSubagentReport(input.message_id)) : undefined;
     if (!sourceId || !sourceAccess) return;
-    const peerReport = sourceAccess.origin.replyChannel === "web" && sourceAccess.authority.actor.startsWith("peer:");
+    const peerReport = sourceAccess.origin.replyChannel === "web" && sourceAccess.principal.actor.startsWith("peer:");
+    const isTrustedOrigin = sourceAccess.principal.trust === "trusted";
     const owner = peerReport
-      ? sourceAccess.authority.owner && input.reply_channel === "web" && input.user_id === sourceAccess.authority.actor && this.deps.ctx.id.equals(this.deps.env.THREAD.idFromName("owner"))
-      : isWebAdmin(input) ? this.deps.ctx.id.equals(this.deps.env.THREAD.idFromName("owner")) : ownerIds(this.deps.env).includes(input.user_id) || (input.user_id === "owner" && sourceAccess.authority.owner);
-    if (sourceAccess.authority.actor === input.user_id && sourceAccess.authority.generation === input.session_generation && sourceAccess.authority.replyChannel === input.reply_channel && sourceAccess.authority.owner === owner) return { sourceId, sourceAccess, owner };
+      ? isTrustedOrigin && input.reply_channel === "web" && input.user_id === sourceAccess.principal.actor && this.deps.ctx.id.equals(this.deps.env.THREAD.idFromName("owner"))
+      : isWebAdmin(input) ? this.deps.ctx.id.equals(this.deps.env.THREAD.idFromName("owner")) : ownerIds(this.deps.env).includes(input.user_id) || (input.user_id === "owner" && isTrustedOrigin);
+    if (sourceAccess.principal.actor === input.user_id && sourceAccess.principal.generation === input.session_generation && sourceAccess.principal.replyChannel === input.reply_channel && sourceAccess.identity.as?.owner === owner) return { sourceId, sourceAccess, owner };
   }
   async subagentCaller(input: InboundRow | undefined, { spawn = false, subagentId, sandboxId, sandbox, sandboxPlacement, sandboxStorage, sandboxSeed, sandboxLabel, commit, autoCommit, mcpTools }: SubagentCallerSelection): Promise<SubagentCaller | undefined> {
     const policy = await this.deps.loadToolPolicy(true);
-    const principal = await this.deps.resolvePolicyPrincipal(input); if (!principal || !canOrchestrateSubagents(principal, policy)) return;
+    const principal = await this.deps.resolvePrincipal(input); if (!principal || principal.trust === "readonly" || !canOrchestrateSubagents(principal, policy)) return;
     const isBranchMode = sandbox === "branch" || sandbox === "snapshot";
     if (sandboxId && sandbox === "isolated") throw new Error("invalid_request");
     if (sandboxStorage && sandbox !== "isolated") throw new Error("invalid_request");
     if ((sandboxPlacement || commit !== undefined || autoCommit !== undefined) && !isBranchMode) throw new Error("invalid_request");
     if (commit !== undefined && !isValidLayerfsCommitRef(commit)) throw new Error("invalid_request");
     const sourceAccess = principal.sourceChildId ? await this.subagentAccess(principal.sourceChildId, true) : undefined;
-    const isExt = isExternalIsolated(principal);
+    const isExt = principal.trust === "sandboxed";
     let capabilities: SubagentCaller["origin"]["capabilities"] = { coding: false };
     let workspaceInit: SubagentWorkspaceInit | undefined;
     if (spawn) {
@@ -403,14 +433,14 @@ export class ThreadSubagentRuntime {
       const sandboxExplicit = Boolean(sandbox === "isolated" || isBranchMode || sandboxId || sourceAccess?.capabilities.sandboxExplicit);
       const placement: SubagentWorkspacePlacement = sandboxPlacement ?? "shared";
       if (sandbox === "isolated") {
-        if (!coding || isExt || principal.domain !== "owner" || !principal.owner || !isCapabilityEnabled(policy, "owner", "sandbox_manage")) {
+        if (!coding || !isTrustedDirect(principal)) {
           throw new Error("permission_denied");
         }
         if (sandboxStorage === "layerfs" && !layerfsConfigured(this.deps.env)) throw new Error("layerfs_unconfigured");
       } else if (isBranchMode) {
         if (!coding || isExt) throw new Error("permission_denied");
         if (sourceAccess?.capabilities.readOnly && sandbox === "branch") throw new Error("readonly_workspace");
-        if (placement === "isolated" && (principal.domain !== "owner" || !principal.owner || !isCapabilityEnabled(policy, "owner", "sandbox_manage"))) {
+        if (placement === "isolated" && !isTrustedDirect(principal)) {
           throw new Error("permission_denied");
         }
         if (!layerfsConfigured(this.deps.env)) throw new Error("layerfs_unconfigured");
@@ -643,8 +673,26 @@ export class ThreadSubagentRuntime {
       }
     }
     return {
-      identity: { turn: !principal.delegated && (principal.domain === "owner" || principal.domain === "external") ? "message" : "subagent", as: { userId: principal.actor, nickname: input?.nickname ?? "", owner: principal.owner, ...(principal.admin ? { admin: true as const } : {}) } },
-      origin: { ...(principal.sourceInputId ? { sourceInputId: principal.sourceInputId } : {}), domain: principal.domain, ...(principal.inboundMail ? { inboundMail: true as const } : {}), capabilities, generation: principal.generation, target: targetOf(input!), selfId: input!.self_id, scopeName: input!.scope_name, ...(principal.replyChannel === "web" ? { replyChannel: "web" as const } : {}) },
+      identity: {
+        turn: !principal.delegated && (isTrustedDirect(principal) || principal.trust === "sandboxed") ? "message" : "subagent",
+        as: {
+          userId: principal.actor,
+          nickname: input?.nickname ?? "",
+          owner: principal.trust === "trusted",
+          ...(principal.trust === "trusted" && principal.admin ? { admin: true as const } : {}),
+        },
+      },
+      origin: {
+        ...(principal.sourceInputId ? { sourceInputId: principal.sourceInputId } : {}),
+        trust: principal.trust,
+        ...(principal.trust === "trusted" ? { mode: principal.mode } : { channel: principal.channel, externalScope: principal.externalScope }),
+        capabilities,
+        generation: principal.generation,
+        target: targetOf(input!),
+        selfId: input!.self_id,
+        scopeName: input!.scope_name,
+        ...(principal.replyChannel === "web" ? { replyChannel: "web" as const } : {}),
+      },
       ...(workspaceInit ? { workspaceInit } : {}),
     };
   }
@@ -1282,8 +1330,18 @@ export class ThreadSubagentRuntime {
     const child = childAddress(args.to); if (child?.parent !== await this.deps.namespace()) return;
     let identity: SubagentIdentity | undefined = caller;
     if (!identity) {
-      const p = await this.deps.resolvePolicyPrincipal(input), policy = await this.deps.loadToolPolicy();
-      identity = p && canOrchestrateSubagents(p, policy) ? { turn: !p.delegated && (p.domain === "owner" || p.domain === "external") ? "message" : "subagent", as: { userId: p.actor, nickname: input?.nickname ?? "", owner: p.owner, ...(p.admin ? { admin: true as const } : {}) } } : { turn: "agent" };
+      const p = await this.deps.resolvePrincipal(input), policy = await this.deps.loadToolPolicy();
+      identity = p && p.trust !== "readonly" && canOrchestrateSubagents(p, policy)
+        ? {
+            turn: !p.delegated && (isTrustedDirect(p) || p.trust === "sandboxed") ? "message" : "subagent",
+            as: {
+              userId: p.actor,
+              nickname: input?.nickname ?? "",
+              owner: p.trust === "trusted",
+              ...(p.trust === "trusted" && p.admin ? { admin: true as const } : {}),
+            },
+          }
+        : { turn: "agent" };
     }
     await this.deps.subagents.narrow(child.id, identity);
   }
@@ -1299,7 +1357,7 @@ export class ThreadSubagentRuntime {
       readFile: async path => {
         const coding = input && await this.deps.codingPrincipalForInput(input);
         if (!coding) throw new Error("agent_file_access_denied");
-        const sandbox = this.deps.env.SANDBOX.getByName(isExternalIsolated(coding) ? "ext:" + scopeOf(targetOf(input!)) : await this.deps.namespace());
+        const sandbox = this.deps.env.SANDBOX.getByName(coding.trust === "sandboxed" ? "ext:" + coding.externalScope : await this.deps.namespace());
         if (path.startsWith("r2://")) { const n = "r2://" + fileKey(path); return { bytes: await sandbox.readObject(n), mime: "application/octet-stream", name: n.split("/").at(-1) ?? "file" }; }
         return sandbox.readBlob(normalizeToolPath(path));
       },
@@ -1327,7 +1385,8 @@ export class ThreadSubagentRuntime {
       if (!ownAccess) throw new Error("agent_session_revoked");
       const replyChannel: "qq" | "web" = ownAccess.origin.replyChannel ?? "qq", selfId = ownAccess.origin.selfId;
       const chatKind = ownAccess.origin.target.kind, chatId = ownAccess.origin.target.kind === "group" ? ownAccess.origin.target.groupId : ownAccess.origin.target.userId;
-      const sandboxTarget = !ownAccess.authority.owner ? "ext:" + scopeOf(ownAccess.origin.target) : ns;
+      const ownTrusted = ownAccess.principal.trust === "trusted";
+      const sandboxTarget = !ownTrusted ? "ext:" + scopeOf(ownAccess.origin.target) : ns;
       const paths = await importFiles(this.deps.env, message, async (path, bytes) => { await this.deps.env.SANDBOX.getByName(sandboxTarget).writeObject(path, bytes); });
       await this.deps.database.transaction(async tx => {
         await tx.run("INSERT INTO inbound(message_id,platform_message_id,user_id,self_id,text,received_at,status,chat_kind,chat_id,nickname,scope_name,kind,reply_channel,session_generation,when_busy,agent_from,agent_hash,agent_files,agent_authority,workspace_epoch) VALUES(?,?,'',?,?,?,'queued',?,?,?,?,'agent',?,?,NULL,?,?,?,?,?)",

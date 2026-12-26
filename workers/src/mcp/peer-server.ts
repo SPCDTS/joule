@@ -95,7 +95,7 @@ export async function handlePeerMcpRequest(request: Request, env: Env): Promise<
         const res = await thread.peerAsk({
           peerId: peer.id,
           peerName: peer.name,
-          domain: peer.domain,
+          trust: peer.trust,
           message: args.message,
           waitMs,
         });

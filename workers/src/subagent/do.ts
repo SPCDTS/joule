@@ -1,7 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { SqliteExecutor } from "@earendil-works/chord/sqlite";
-import { defineExtension, defineTool, GenerationTask, hook, LiveDoc, section, ToolTask, type Submission } from "@earendil-works/pi-durable";
+import { defineExtension, defineTool, GenerationTask, hook, InboxDoc, LiveDoc, section, ToolTask, type Submission } from "@earendil-works/pi-durable";
 import { DurableObjectSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { agentSendTool, fingerprint, importFiles, redactReport, sendAgent, verifyMessage, type AgentMessage, type AgentReceipt, type AgentSend } from "../communication/service";
 import { SUBAGENT_READ_IM_DESCRIPTION, SUBAGENT_READ_IM_PARAMETERS } from "../context";
@@ -10,7 +10,7 @@ import { DEFAULT_TOOL_POLICY, isCapabilityEnabled, type ToolPolicyConfig } from 
 import { createSubagentCapabilityHost, installDelegatedCapabilities } from "../mcp/delegated";
 import { Type } from "typebox";
 import { formatBeijingTime } from "../memory/types";
-import { ModelAlarm, compactAndSwitchModel, loadProviderCatalogs, modelChange, openModels, remoteCredentials, sameSelection, shouldSwitchCompact, usesDynamicCatalog, type ProviderCatalogs } from "../models";
+import { BYTE_COMPACT_THRESHOLD_BYTES, DEFAULT_SWITCH_COMPACT_TIMEOUT_MS, ModelAlarm, compactAndSwitchModel, compactWithTimeout, estimateMessagesBytes, loadProviderCatalogs, modelChange, openModels, planByteCompaction, remoteCredentials, sameSelection, shouldSwitchCompact, usesDynamicCatalog, type ProviderCatalogs } from "../models";
 import { appendTurnContext, PI_SAFETY_RULE, WEB_RULE } from "../prompt";
 import { withTraceInput } from "../requests/capture";
 import { notifyAdmin } from "../requests/live-hub";
@@ -262,6 +262,17 @@ export class SubagentDO extends DurableObject<Env> {
     await this.database.run("UPDATE inbox SET status='running' WHERE request_id=? AND status='queued'", row.request_id);
     const runtime = await this.open(), currentMeta = await this.meta();
     if (currentMeta && !sameSelection(currentMeta.model, runtime.selection)) await this.switchModel(runtime, currentMeta.model, currentMeta);
+    const [live, inbox] = await Promise.all([runtime.harness.snapshot(LiveDoc, runtime.root.id, context), runtime.harness.snapshot(InboxDoc, runtime.root.id, context)]);
+    if (!live?.run && !live?.compactions?.length && !inbox?.items.length) {
+      const bytePlan = planByteCompaction(await runtime.root.context(context));
+      if (bytePlan.shouldCompact && bytePlan.keepRecentTokens !== undefined) {
+        try {
+          const res = await compactWithTimeout(runtime, { timeoutMs: DEFAULT_SWITCH_COMPACT_TIMEOUT_MS, keepRecentTokens: bytePlan.keepRecentTokens });
+          if (res.status === "compacted" && currentMeta) await this.env.THREAD.getByName(currentMeta.parent).subagentAudit("session_compact", { taskId: res.taskId, status: "terminal", reason: "byte_budget", actor: currentMeta.id });
+          else if (res.status === "failed" || res.status === "timed_out") logDiag(this.env, this.ctx, { level: "warn", event: "subagent_byte_budget_compact_failed", thread: currentMeta?.parent, actor: currentMeta?.id, detail: { taskId: res.taskId, status: res.status, totalBytes: bytePlan.totalBytes } });
+        } catch (error) { logDiag(this.env, this.ctx, { level: "warn", event: "subagent_byte_budget_compact_failed", thread: currentMeta?.parent, actor: currentMeta?.id, error, detail: { totalBytes: bytePlan.totalBytes } }); }
+      }
+    }
     this.toolPolicy = await this.env.REGISTRY.getByName("main").toolPolicy().then(r => r.value, () => DEFAULT_TOOL_POLICY);
     const { harness, root } = runtime, whenBusy = row.when_busy === "steer" ? "steer" : "followUp";
     let settled: Awaited<ReturnType<Submission["wait"]>>;
@@ -318,7 +329,12 @@ export class SubagentDO extends DurableObject<Env> {
     const meta = await this.meta(); if (!meta) throw new Error("subagent_missing");
     if (usesDynamicCatalog(meta.model.provider)) await this.refreshCatalogs();
     this.toolPolicy = await this.env.REGISTRY.getByName("main").toolPolicy().then(r => r.value, () => DEFAULT_TOOL_POLICY);
-    const domain = meta.domain ?? (meta.identity.as?.owner ? "owner" : "external");
+    const policyScope = !meta.identity.as?.owner ? "external"
+      : meta.trust === "sandboxed" ? "external"
+        : meta.trust === "trusted" ? (meta.mode === "direct" ? undefined : "background")
+          : meta.domain === "external" ? "external"
+            : meta.domain === "autonomous" ? "background"
+              : undefined;
     const parent = () => this.env.THREAD.getByName(meta.parent);
     const files = () => ({ readBlob: (p: string) => parent().subagentReadBlob(meta.id, p), writeFile: (p: string, c: string | Uint8Array, op?: string) => parent().subagentWriteFile(meta.id, p, c, op), createOutputPrefix: (prefix?: string) => parent().subagentCreateOutputPrefix(meta.id, prefix), readObject: (k: string) => parent().subagentReadObject(meta.id, k), writeObject: (k: string, c: string | Uint8Array) => parent().subagentWriteObject(meta.id, k, c), listObjects: (prefix?: string, limit?: number) => parent().subagentListObjects(meta.id, prefix, limit) });
     let runtimeRef: SharedHarness | undefined, delegated!: ReturnType<typeof installDelegatedCapabilities>;
@@ -326,7 +342,8 @@ export class SubagentDO extends DurableObject<Env> {
     const shared = await openAgentHarness({
       env: this.env, ctx: this.ctx, storage: this.ctx.storage, thread: meta.parent, actor: meta.id, purpose: "subagent",
       models: openModels(this.env, remoteCredentials(() => this.env.REGISTRY.getByName("main")), this.modelAlarm.fetch, () => this.catalogs), selection: meta.model, switchCompacting: () => Boolean(runtimeRef?.switchCompacting),
-      searchEnabled: () => isCapabilityEnabled(this.toolPolicy, domain, "web_search"),
+      searchEnabled: () => policyScope === undefined || isCapabilityEnabled(this.toolPolicy, policyScope, "web_search"),
+      getByteCompactKeepTokens: () => runtimeRef?.byteCompactKeepTokens,
       resolveTrace: async (harness, api, callContext) => {
         const live = await api.snapshot(LiveDoc, api.conversationId, callContext), first = live?.run?.inputs[0], last = live?.run?.inputs.at(-1);
         if (!first || !last) return;
@@ -342,7 +359,15 @@ export class SubagentDO extends DurableObject<Env> {
           ],
           hooks: [
             hook(GenerationTask, {
-              beforeRequest: async () => {
+              beforeRequest: async ({ messages }, _api, callContext) => {
+                if (runtimeRef) {
+                  if (estimateMessagesBytes(messages) >= BYTE_COMPACT_THRESHOLD_BYTES) {
+                    const plan = planByteCompaction(await runtimeRef.root.context(callContext));
+                    runtimeRef.byteCompactKeepTokens = plan.totalBytes >= BYTE_COMPACT_THRESHOLD_BYTES ? plan.keepRecentTokens : undefined;
+                  } else if (!runtimeRef.switchCompacting) {
+                    runtimeRef.byteCompactKeepTokens = undefined;
+                  }
+                }
                 this.lastEventAt = Date.now();
                 if (this.activeTools.size === 0) this.livePhase = "model";
                 if (!prewarmDispatched && meta.capabilities?.coding) {
@@ -360,7 +385,7 @@ export class SubagentDO extends DurableObject<Env> {
             }),
             hook(ToolTask, {
               beforeTool: async call => {
-                if (call.name === "web_page" && !isCapabilityEnabled(this.toolPolicy, domain, "web_page")) return { block: "tool_policy_denied：当前执行域未启用 web_page。" };
+                if (call.name === "web_page" && policyScope !== undefined && !isCapabilityEnabled(this.toolPolicy, policyScope, "web_page")) return { block: "tool_policy_denied：当前执行域未启用 web_page。" };
                 const now = Date.now(); this.lastEventAt = now; this.activeTools.set(call.id, { name: call.name, startedAt: now }); this.livePhase = "tool";
               },
               afterTool: async call => { const now = Date.now(); this.lastEventAt = now; this.activeTools.delete(call.id); this.livePhase = this.activeTools.size > 0 ? "tool" : "idle"; },
