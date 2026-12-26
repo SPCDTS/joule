@@ -27,7 +27,7 @@ npm run check
 2. 任何测试文件自定义 `afterEach` 必须严格按顺序执行：先关闭客户端 WebSocket 与句柄，再 `await reset()`，如确需显式中止活跃 DO 再调用 `await abortAllDurableObjects()`，最后按需 `vi.restoreAllMocks()`；禁止在 `reset()` 前调用 `abortAllDurableObjects()` 或先还原 mock。
 3. 业务代码中 DO 内延迟异步工作（如遥测聚合、日志与回执同步）必须挂载 `ctx.waitUntil()` 并控制队列与重试有界，避免无界定时循环长期悬停 DO。
 
-`npm run test:ci` 自动执行测试卫生门禁（禁止过程命名文件、禁止超过 12 秒超时、纯逻辑分流至 `NODE_TESTS`、`workers` 池 36 文件上限，以及 `afterEach` 清理顺序校验）与循环依赖检查（`scripts/check-import-cycles.mjs`）；CI 还会输出 Vitest 耗时摘要并校验耗时预算。仅修改 `docs/` 或根目录 4 个说明文档（`README.md`、`AGENTS.md`、`CONTRIBUTING.md`、`SECURITY.md`）时跳过 `workers` 检查与 `deploy-workers`，也不会触发 VPS 发布。修改 `workers/README.md` 会触发完整检查。主干代码合并进入 [10 分钟发布窗口](docs/DEPLOY.md#发布)，候选提交通过完整 CI 和真实 staging 验收后自动发布生产。
+`npm run test:ci` 自动执行测试卫生门禁（禁止过程命名文件、禁止超过 12 秒超时、纯逻辑分流至 `NODE_TESTS`、`workers` 池 36 文件上限，以及 `afterEach` 清理顺序校验）与循环依赖检查（`scripts/check-import-cycles.mjs`）；CI 还会输出 Vitest 耗时摘要并校验耗时预算。仅修改 `docs/` 或根目录 4 个说明文档（`README.md`、`AGENTS.md`、`CONTRIBUTING.md`、`SECURITY.md`）时跳过 `workers` 检查与 `deploy-workers`，也不会触发 VPS 发布。修改 `workers/README.md` 会触发完整检查。主干代码合并由 [发布窗口](docs/DEPLOY.md#发布)调度（空闲时立即派发，有在途发布时按 10 分钟窗口合批），候选提交通过完整 CI 和真实 staging 验收后自动发布生产。
 
 PR 的 `ci` 工作流并行运行静态与单测检查、2 分片 `workers` 测试以及本地 `workerd` 无头浏览器端到端套件（`npm run e2e:local` 与只读守卫自检），共同汇总至合并必需的 `workers check`；「staging e2e」工作流并行运行完整的合成渠道评测，并在改动该工作流、部署脚本或 LayerFS 镜像构建文件时从预构建产物组装测试镜像并检查客户端版本，全程不部署。主干发布在 `staging` 真实验收与生产部署后，自动运行零写副作用的 `npm run e2e:prod` 只读核验。依赖安装见[浏览器端到端验证](docs/EVAL.md#浏览器端到端验证)。
 
@@ -48,7 +48,7 @@ PR 的 `ci` 工作流并行运行静态与单测检查、2 分片 `workers` 测�
 4. 等待 GitHub Actions 的 `workers check` 成功，再由获授权的人通过 GitHub 合并。main 禁止直接推送、强推和删除。
 5. 主工作区使用 `git pull --ff-only` 更新；`scripts/wt.ps1 land` 不再执行本地合并。
 
-合入含代码的 PR 到 main 会进入 10 分钟发布窗口并在通过 staging 验收后自动发布生产，因此合并需要发布授权。不要用跳过 hook、直接更新 Git ref 或其他凭据规避保护。
+合入含代码的 PR 到 main 会在空闲时立即触发发布（有在途发布时进入 10 分钟合批窗口），并在通过 staging 验收后自动发布生产，因此合并需要发布授权。不要用跳过 hook、直接更新 Git ref 或其他凭据规避保护。
 
 ## 修改边界
 
