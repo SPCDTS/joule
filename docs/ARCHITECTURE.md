@@ -4,16 +4,16 @@
 
 ## 1. 请求入口与消息执行
 
-`workers/src/index.ts` 提供公开 Landing 页（`/`、`/landing.<hash>.js`、`/joule.<hash>.png`）、`/healthz`、`/onebot` NapCat 反向 WebSocket、`/cua/join/*` 桌面设备配对、`/mcp/peer` 外部 Agent 无状态 MCP 入口、`/peer/watch` 与 `/peer/inbox`（含 `/peer/inbox/:id/ack`）可信 Peer 下行信箱与实时监听入口、管理台与管理 API、私有媒体下载、MCP OAuth 与定时任务入口。公开 `/healthz` 仅证明 Worker 存活，不访问 DO；运行详情位于鉴权的 `/admin/health`，管理数据和写操作必须携带 Bearer `ADMIN_TOKEN` 或经 `POST /admin/session` 签发的 `HttpOnly` 会话票据（配合 `X-Joule-Admin: 1` 同源头校验）。Codex 配对入口先校验票据格式，再按实际流字节读取最多 64 KiB JSON，令牌字段最多 16,384 字符，最终由 Registry 校验并消费票据。
+公开 Landing 页（`/`、`/landing.<hash>.js`、`/joule.<hash>.png`）与管理台静态分包构建至 `workers/public/`，由 Cloudflare Workers Static Assets（`STATIC_ASSETS`）托管；`workers/src/index.ts` 处理动态入口，包括 `/healthz`、`/onebot` NapCat 反向 WebSocket、`/github/webhook`、`/gmail/pubsub`、`/oauth/client-metadata.json`、`/mcp/oauth/*`、`/mcp/reverse/:id`、`/_internal/layerfs/*`、`/cua/join/*` 桌面设备配对、`/mcp/peer` 外部 Agent 无状态 MCP 入口、`/peer/watch` 与 `/peer/inbox`（含 `/peer/inbox/:id/ack`）可信 Peer 下行信箱与实时监听入口、`/admin/github/*` 回调、管理台与管理 API、私有媒体下载及定时任务入口。公开 `/healthz` 仅证明 Worker 存活，不访问 DO；运行详情位于鉴权的 `/admin/health`，管理数据和写操作必须携带 Bearer `ADMIN_TOKEN` 或经 `POST /admin/session` 签发的 `HttpOnly` 会话票据（配合 `X-Joule-Admin: 1` 同源头校验）。Codex 配对入口先校验票据格式，再按实际流字节读取最多 64 KiB JSON，令牌字段最多 16,384 字符，最终由 Registry 校验并消费票据。
 
 1. 独立 NapCat（可选）经 `/onebot` 连接 `BridgeDO`；Bridge 校验身份、触发条件和作用域，记录消息并路由到 `ThreadDO`。
-2. 所有消息渠道、Joule 邮箱外部来信、事件分诊与定时自主工作全部路由至单一 `ThreadDO("owner")` 执行（不同渠道共用 11 个固定静态顶层工具以保障提示词前缀缓存，写操作、发信、定时、生图与控制面工具集中在 `codemode` 命名空间内调用，在工具钩子与每轮上下文中按来源域隔离能力与视角；回复按原入站目标投递回对应 QQ 私聊、QQ 群聊、网页或邮箱线程）。
+2. 所有消息渠道、Joule 邮箱外部来信、事件分诊与定时自主工作全部路由至单一 `ThreadDO("owner")` 执行（不同渠道共用 10 个固定静态顶层工具以保障提示词前缀缓存，写操作、发信、定时、生图、外部 Agent 下行与控制面工具集中在 `codemode` 命名空间内调用，在工具钩子与每轮上下文中按来源域隔离能力与视角；回复按原入站目标投递回对应 QQ 私聊、QQ 群聊、网页或邮箱线程，同 QQ 会话的 `sendIM` 正文或图片末尾自动附加会话状态行）。
 3. QQ 回复经 Bridge 的发送账本与限速规则投递；管理台网页回复默认留在网页（网页主人在交互回合显式指定 `target` 时可投递到 QQ）；外部邮箱来信回合可通过 `external_action(action="mail_reply")` 原路回信，自主回合触发 Tier 2 动作由 `ActionProposal` 挂起待主人批准。
 4. 子任务在 `SubagentDO` 中运行，定时任务与一次性提醒由 `ScheduleDO` 调度，外部事件由 `EventsDO` 处理，全局大脑由 `MindDO` 管理。
 
 ## 2. 统一身份、分级自治与信息墙
 
-系统定位为单主人单会话个人智能体（`workers/src/identity.ts`）：管理台网页账号 `admin:web` 与可选的 `QQ_OWNER` 统一识别为主人（`isOwnerActor`），全部渠道接入 `ThreadDO("owner")` 并通过 `workers/src/auth/policy.ts`（判别联合类型 `TurnPrincipal`）与两域动态 `toolPolicy`（`workers/src/auth/tool-policy.ts`，经管理台 `GET/PUT /admin/tool-policy` 配置 `background` 与 `external`）在每轮工具钩子判定信任级与执行边界：
+系统定位为单主人单会话 Personal Agent（`workers/src/identity.ts`）：管理台网页账号 `admin:web` 与可选的 `QQ_OWNER` 统一识别为主人（`isOwnerActor`），全部渠道接入 `ThreadDO("owner")` 并通过 `workers/src/auth/policy.ts`（判别联合类型 `TurnPrincipal`）与两域动态 `toolPolicy`（`workers/src/auth/tool-policy.ts`，经管理台 `GET/PUT /admin/tool-policy` 配置 `background` 与 `external`）在每轮工具钩子判定信任级与执行边界：
 
 - **可信直连（`trust: "trusted", mode: "direct"`）**：覆盖管理台网页与 `QQ_OWNER` 私聊以及由其派生的子任务续跑，拥有完整个人工具、持久目录 `r2://home/`、`MindDO` 读写与管理控制面；主人直连回合可在 `<turn-context>` 的 `<pending-proposals>` 看到待审 `#8位短ID` 提案，并在 IM 中直接批准后同轮执行。
 - **可信后台与己方 Agent（`trust: "trusted", mode: "schedule" | "peer"`）**：覆盖 `ScheduleDO` 定时任务、提案审批唤醒与 `/mcp/peer` 的 `trusted` 接入方，受 `toolPolicy.background` 策略控制；支持在 `owner` 会话内运行 `MindDO`、`SandboxDO`、子任务与只读工具，启用 `mcp_tools` 时可直接执行已授权的 MCP 与设备工具；`schedule` 与 `peer` 均可向主人 QQ 私聊通知，跨会话 `readIM` 仅对非委派 `trusted` 回合开放，向第三方群或好友跨会话发消息仅限 `direct` 与 `schedule`（`peer` 禁止）。调用 `workers/src/agency/policy.ts` 定义的 Tier 2 邮件外发时，由 `beforeTool` 自动拦截并生成带 `#8位短ID` 的 `action_proposals` 审批单。
@@ -30,7 +30,7 @@
 | `RegistryDO` | 运行设置、运维设置、统一告警状态机（含恢复通知与确认/关闭）、模型账号、技能与动态 MCP 服务配置（写操作使用 revision CAS） |
 | `ThreadDO` | 单一 `owner` 会话执行引擎，承接 Web、QQ 全部私聊/群聊、外部邮箱来信与自主定时回合，管理输入准入、per-chat/per-sender `steer`、`beforeTool` 权限门禁、子任务工作区映射表 `subagent_workspaces` 与工具状态（`thread.ts`、`thread/runtime.ts`、`thread/views.ts`、`thread/subagent.ts`；管理 HTTP 路由在 `admin/routes.ts` 与 `admin/cua-mail-routes.ts`） |
 | `RequestsDO` | 集中记录模型请求明细、用量统计、工具执行追踪、回合执行轨迹、分级诊断日志与 `/admin/live` 实时推送中心 |
-| `ScheduleDO` / `EventsDO` | `ScheduleDO` 靠自身 DO alarm 调度定时任务；`EventsDO` 管理外部事件来源（GitHub App / Gmail / Outlook / Joule 邮箱）与投递状态；每 5 分钟 Cron 驱动事件/发送/告警/Cua 轮询及每小时临时文件清理，每日 UTC 19:30 由 Worker `scheduled()` 直接触发 `owner` 线程维护（记忆老化与整理、历史保留清理及 `<codemode>` 工具权重夜间结算） |
+| `ScheduleDO` / `EventsDO` | `ScheduleDO` 靠自身 DO alarm 调度定时任务；`EventsDO` 管理外部事件来源（GitHub App / Gmail / Outlook / Joule 邮箱）与投递状态；每 5 分钟 Cron 驱动事件/发送/告警/Cua 轮询及每小时临时文件清理，每日 UTC 19:30 由 Worker `scheduled()` 直接触发 `owner` 线程维护（记忆老化与整理、历史保留清理及 `<codemode>` 工具权重夜间结算，默认 3,000 token 预算、衰减 `0.85`、单日上限见 [云端功能与契约](CLOUD-PARITY.md#33-code-mode-输出文件环境)） |
 | `SubagentDO` | 子任务独立执行（`owner` 非沙箱隔离子任务本地冻结继承 `<codemode>` 权重快照并在汇报时归并工具计数）、心跳与结束 14 天后清理 |
 | `SandboxDO` + R2 | 按需编码容器（默认 `scratch` 模式用 `workers/sandbox/Dockerfile` `lite` 规格，空闲 3 分钟停止，`/scratch` 48 小时压缩备份；可选 `layerfs` 模式用 `workers/sandbox/Dockerfile.layerfs` `basic` 规格将 LayerFS FUSE 挂载于 `/workspace` 及按子分支隔离的 `/workspaces/m/<hash>` 多挂载点，经 `/_internal/layerfs/*` 与 `LAYERFS_STORE` Service Binding 永久持久化，无 48 小时过期）、`/out` 自动导出与 `r2://` 持久对象 |
 | `LayerfsQuotaDO` | 按 `storeKey` 隔离的 LayerFS 配额账本（`v14` 迁移）：维护 `store_state`、`reservations` 与存储请求计数耗时，执行同键串行与原子预留结算，处理列表截断、写入结果未知与定期对账 |
@@ -77,7 +77,7 @@ QQ、网页、定时任务和事件输入先持久化入队，在同一事务里
 ## 6. 外部服务与构建边界
 
 - **外部连接**：模型和 Gmail 由 Worker 直接请求；MCP 支持远程 HTTPS 与节点主动注册的反向 WebSocket；CS2 Workshop 与 NapCat 独立运行。原生 coding 工具使用 Cloudflare 容器（`workers/sandbox/Dockerfile`），其他远程环境通过标准 MCP 接入。个人电脑、持久 VM 与 Android 设备见 [Cua 设备接入](DEVICE-MCP.md) 与 [Android ARC 配置](android-arc-setup.md)，临时 WSB 使用 [宿主机 MCP](WINDOWS-MCP.md)。
-- **管理台构建**：浏览器逻辑位于 `workers/browser/`（通过 `tsconfig.browser.json` 严格检查，接口响应经运行时类型守卫校验），静态页面模板与内联基础样式位于 `workers/browser/index.html`、`admin.css`，模块化样式位于 `modules.css` 与 `modules/*.css`，Landing 页位于 `landing.html` / `landing.css`。`node workers/scripts/build-admin.mjs` 使用 esbuild 代码分割生成 `workers/src/admin/app.generated.ts`（导出 `ADMIN_PAGE_HTML`、`ADMIN_MODULES_CSS_PATH`、`ADMIN_ASSETS`、Landing 资源及 Cua `device/join.{sh,ps1}`），生成文件不提交 Git。
+- **管理台构建**：浏览器逻辑位于 `workers/browser/`（通过 `tsconfig.browser.json` 严格检查，接口响应经运行时类型守卫校验），静态页面模板与内联基础样式位于 `workers/browser/index.html`、`admin.css`，模块化样式位于 `modules.css` 与 `modules/*.css`，Landing 页位于 `site/index.html`、`site/landing.ts`、`site/landing.css` 与 `site/joule.png`。`node workers/scripts/build-admin.mjs` 使用 esbuild 代码分割将静态资源输出至 `workers/public/`（由 `STATIC_ASSETS` 托管），并生成 `workers/src/admin/app.generated.ts`（导出 `ADMIN_PAGE_HTML`、`ADMIN_ENTRY_PATH`、`ADMIN_MODULES_CSS_PATH`、`ADMIN_PRELOAD_PATHS`、`ADMIN_ASSET_PATHS`、`JOULE_PNG_PATH`、`LANDING_JS_PATH` 及 Cua `device/join.{sh,ps1}`），生成物不提交 Git。
 - **迁移历史**：`workers/wrangler.jsonc` 的 DO migrations 属于线上 schema 历史，即使旧类已删除也必须完整保留。
 
 相关文档：[云端功能与契约](CLOUD-PARITY.md)、[管理台](ADMIN-CONSOLE.md)、[记忆系统](MEMORY-SYSTEM.md)、[GitHub 事件](GITHUB-EVENTS.md)、[部署与验证](DEPLOY.md)。

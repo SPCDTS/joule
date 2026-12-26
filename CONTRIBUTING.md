@@ -13,11 +13,11 @@ npm run check
 
 根目录命令检查 `workers/` 和 `runner/`，各自依赖由各自的 lockfile 固定；`e2e/` 同样拥有独立 lockfile，按需执行 `npm --prefix e2e ci`。每个 worktree 独立安装依赖，Windows 上可用 `scripts/wt.ps1 rm <名称>` 清理 worktree；清理老 worktree 前请先手动检查并断开指向主工作区的 `node_modules` 目录链接，避免递归误删共享依赖。
 
-日常单模块改动先运行 `npm run typecheck` 和相关测试，例如 `npm run test:related -- src/github/app.ts`；路径相对 `workers/`。也可直接指定测试文件：`npm test -- test/github-user-auth.test.ts`。相关测试根据静态 import 关系选择，涉及共享入口、DO 生命周期、配置或跨模块行为时运行完整 `npm run check`。纯说明文档无需运行代码测试。
+日常单模块改动先运行 `npm run typecheck` 和相关测试，例如 `npm run test:related -- src/github/app.ts`；路径相对 `workers/`。也可直接指定测试文件：`npm test -- test/github.test.ts`。相关测试根据静态 import 关系选择，涉及共享入口、DO 生命周期、配置或跨模块行为时运行完整 `npm run check`。纯说明文档无需运行代码测试。
 
 `npm run check` 由 `scripts/run-check.mjs` 分两阶段并行编排，先构建管理台静态资源与 `runner` 产物，再并行执行类型检查、测试卫生与循环依赖门禁、测试以及打包检查。测试拆分为轻量 `node` 池（`workers/test/projects.mjs` 中的 `NODE_TESTS`）与按文件隔离（`isolate: true`）的 `workers` 池，本机按 CPU 自适应 2～6 并发（可用 `VITEST_MAX_WORKERS` 覆盖），CI 3 并发；排查时可以用 `npm test -- --maxWorkers=1` 或 `--sequence.shuffle` 验证隔离。
 
-管理台的 Web Components 使用项目锁定的 UI SDK。组件接口见安装包内的 `workers/node_modules/@ui-sdk/web/docs/llms.txt`。修改导航、标签、弹出菜单或管理台交互后，运行 `npm --prefix workers run test:admin-ui`（或完整 `npm run e2e:local`），通过本地真实 `workerd` 与 Chromium Headless Shell 验证 11 个模块、键盘焦点、窄屏零横向溢出与实时 WebSocket 推送。
+修改导航、标签、弹出菜单或管理台交互后，运行 `npm --prefix workers run test:admin-ui`（或完整 `npm run e2e:local`），通过本地真实 `workerd` 与 Chromium Headless Shell 验证 11 个模块、键盘焦点、窄屏零横向溢出与实时 WebSocket 推送。
 
 #### DO 后台任务与跨用例竞态规避
 
