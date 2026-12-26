@@ -287,6 +287,11 @@ function revSuffixToNum(rev: string | undefined): number {
 function describeError(err: unknown): string {
   if (err instanceof ApiError) {
     const code = err.body?.error ?? "";
+    if (code === "tools_rejected" && Array.isArray(err.body?.rejectedTools) && err.body.rejectedTools.length) {
+      const items = err.body.rejectedTools.slice(0, 5).map((t) => `${t.name}: ${t.reason}`);
+      const more = err.body.rejectedTools.length > 5 ? ` 等 ${err.body.rejectedTools.length} 项` : "";
+      return `工具定义不受支持：${items.join("；")}${more}`;
+    }
     if (code && ERROR_TEXT[code]) return ERROR_TEXT[code];
     return `${code || "请求失败"} (HTTP ${err.status})`;
   }
@@ -3971,13 +3976,32 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         return false;
       }
       try {
-        await api("PUT", "/admin/cua/setup", { token: trimmed });
+        const isInitial = state.mcp.cua.setupState === "new" || !state.mcp.cua.configured;
+        let rotated = false;
+        if (isInitial) {
+          await api("PUT", "/admin/cua/setup", { token: trimmed });
+        } else {
+          let cuaServer = state.mcp.servers.find((s) => s.id === "cua");
+          if (!cuaServer) {
+            await loadMcp();
+            cuaServer = state.mcp.servers.find((s) => s.id === "cua");
+          }
+          if (cuaServer) {
+            await api("PUT", "/admin/mcp/servers/cua/credentials", {
+              expectedRevision: cuaServer.revision,
+              headers: { Authorization: `Bearer ${trimmed}` },
+            });
+            rotated = true;
+          } else {
+            await api("PUT", "/admin/cua/setup", { token: trimmed });
+          }
+        }
         state.mcp.cua.editingArcId = null;
         await loadMcp();
         cb.flashCore();
         cb.syncHudAndTopology();
         cb.renderOpenModule("mcp");
-        cb.showToast("Cua 桥令牌已保存");
+        cb.showToast(rotated ? "Cua 桥令牌已轮换，请同步更新控制机凭据并重新探测" : "Cua 桥令牌已保存");
         return true;
       } catch (err) {
         notifyError(err);
@@ -4033,7 +4057,21 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       }
       try {
         const r = await readApi(G.anyRec, "POST", `/admin/cua/android/devices/${encodeURIComponent(id)}/test`);
-        cb.showToast(r.ok ? `ARC 连通（${r.totalTools ?? 0} 工具）` : `测试失败：${String(r.code ?? "error")}`, !r.ok);
+        if (!r.ok) {
+          cb.showToast(`测试失败：${String(r.code ?? "error")}`, true);
+          return;
+        }
+        const total = typeof r.totalTools === "number" ? r.totalTools : 0;
+        const supported = typeof r.supportedTools === "number" ? r.supportedTools : total;
+        const byCap = isRec(r.byCap) ? r.byCap : null;
+        if (byCap) {
+          const screen = typeof byCap.screen === "number" ? byCap.screen : 0;
+          const interaction = typeof byCap.interaction === "number" ? byCap.interaction : 0;
+          const sensitive = typeof byCap.sensitive === "number" ? byCap.sensitive : 0;
+          cb.showToast(`ARC 连通（受管 ${supported}/${total}：读屏 ${screen} / 交互 ${interaction} / 敏感 ${sensitive}）`);
+          return;
+        }
+        cb.showToast(`ARC 连通（${total} 工具）`);
       } catch (err) {
         notifyError(err);
       }

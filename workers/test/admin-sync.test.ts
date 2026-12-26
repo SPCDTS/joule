@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ADMIN_CSRF_HEADER, api, writeToken } from "../browser/api";
-import { createInitialState, type ChatMessageItem, type D7State } from "../browser/d7-state";
+import { createInitialState, type ChatMessageItem, type D7State, type McpServerView } from "../browser/d7-state";
 import { createD7Sync } from "../browser/d7-sync";
+import { renderMcp } from "../browser/modules/mcp";
+import type { ModCtx } from "../browser/modules/shared";
 import {
   formatChatProse,
   parseChatCard,
@@ -1290,6 +1292,168 @@ describe("admin d7-sync and api session state machine", () => {
     } finally {
       await sync.performLogout();
     }
+  });
+
+  it("renderMcp 为 managed HTTP 与反向 WS 服务渲染凭据表单并允许 ARC 别名留空", () => {
+    const fakeModCtx = (sync: ReturnType<typeof createD7Sync>): ModCtx => ({
+      replies: {},
+      sync,
+      refresh: () => {},
+      rehydrate: () => {},
+      refreshIfActive: () => {},
+      isModuleActive: () => true,
+      setSubtab: () => {},
+      navigate: () => {},
+      sendOwnerMessage: () => {},
+      setQQHealth: () => {},
+      syncHub: () => {},
+      pulseCore: () => {},
+      burst: () => {},
+      toast: () => {},
+      springNum: () => {},
+    });
+    const renderHtml = (state: D7State, sync: ReturnType<typeof createD7Sync>) => {
+      const prevElement = (globalThis as Record<string, unknown>).Element;
+      (globalThis as Record<string, unknown>).Element = class {};
+      try {
+        let captured = "";
+        const el = {
+          dataset: {},
+          firstChild: null,
+          addEventListener: () => {},
+          removeEventListener: () => {},
+          replaceChildren: () => {},
+          querySelector: () => null,
+          querySelectorAll: () => [],
+          ownerDocument: {
+            addEventListener: () => {},
+            createRange: () => ({
+              createContextualFragment: (html: string) => {
+                captured = html;
+                return { childNodes: [], querySelectorAll: () => [] };
+              },
+            }),
+          },
+        } as unknown as HTMLElement;
+        renderMcp(el, state, fakeModCtx(sync));
+        return captured;
+      } finally {
+        if (prevElement === undefined) delete (globalThis as Record<string, unknown>).Element;
+        else (globalThis as Record<string, unknown>).Element = prevElement;
+      }
+    };
+    const { state, sync } = setupHarness("mcp", () => undefined);
+    const makeSrv = (id: string, transport: string, auth: string): McpServerView => ({
+      id,
+      transport,
+      url: transport === "reverse-websocket" ? "(reverse-websocket)" : "https://mcp.example.test/mcp",
+      auth,
+      credentialKind: auth,
+      credentialSet: false,
+      enabled: false,
+      online: true,
+      status: "已停用",
+      tone: "ok",
+      revision: "rev-1",
+      tools: [],
+      resourceAllow: "",
+    });
+
+    state.mcp.subtab = "servers";
+    state.mcp.selectedServerId = "http-managed";
+    state.mcp.servers = [makeSrv("http-managed", "streamable-http", "managed")];
+    const httpHtml = renderHtml(state, sync);
+    expect(httpHtml).toContain('id="mcp-secret-form"');
+    expect(httpHtml).not.toContain('id="mcp-secret-hdr" value="Authorization" placeholder="Header" readonly');
+
+    state.mcp.selectedServerId = "rev-managed";
+    state.mcp.servers = [makeSrv("rev-managed", "reverse-websocket", "managed")];
+    const revHtml = renderHtml(state, sync);
+    expect(revHtml).toContain('id="mcp-secret-form"');
+    expect(revHtml).toContain('id="mcp-secret-hdr" value="Authorization" placeholder="Header" readonly');
+    expect(revHtml).toContain("输入 32~256 位 Bearer 令牌…");
+
+    state.mcp.selectedServerId = "srv-none";
+    state.mcp.servers = [makeSrv("srv-none", "streamable-http", "none")];
+    expect(renderHtml(state, sync)).not.toContain('id="mcp-secret-form"');
+
+    state.mcp.selectedServerId = "srv-oauth";
+    state.mcp.servers = [makeSrv("srv-oauth", "streamable-http", "oauth")];
+    expect(renderHtml(state, sync)).not.toContain('id="mcp-secret-form"');
+
+    state.mcp.subtab = "cua";
+    const cuaHtml = renderHtml(state, sync);
+    const arcNameInput = /<input[^>]*id="arc-in-name"[^>]*>/.exec(cuaHtml)?.[0] ?? "";
+    expect(arcNameInput).not.toBe("");
+    expect(arcNameInput).not.toMatch(/\brequired\b/);
+  });
+
+  it("cuaSetup 区分首次启用与令牌轮换，并展示 tools_rejected 与 ARC 能力明细", async () => {
+    const requests: Array<{ key: string; body: unknown }> = [];
+    const { state, sync, toasts } = setupHarness("mcp", (key, init) => {
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+      requests.push({ key, body });
+      if (key === "GET /admin/mcp/servers") return Response.json({ servers: [] });
+      if (key === "GET /admin/cua/devices") return Response.json({ configured: true, setupState: "managed", devices: [], tools: [], revision: "cua-dir-1" });
+      if (key === "GET /admin/agent-peers") return Response.json({ peers: [] });
+      if (key === "GET /admin/cloudflare") return Response.json({ authorized: false });
+      if (key === "GET /admin/cloudflare/changes") return Response.json({ changes: [] });
+      if (key === "PUT /admin/cua/setup") return Response.json({ saved: true });
+      if (key === "PUT /admin/mcp/servers/cua/credentials") return Response.json({ saved: true });
+      if (key === "POST /admin/mcp/manage") {
+        return Response.json(
+          { error: "tools_rejected", rejectedTools: [{ name: "bad_tool", reason: "unknown_keyword" }] },
+          { status: 400 },
+        );
+      }
+      if (key === "POST /admin/cua/android/devices/android%3Apixel/test") {
+        return Response.json({ ok: true, totalTools: 9, supportedTools: 7, byCap: { screen: 2, interaction: 4, sensitive: 1 } });
+      }
+      return undefined;
+    });
+
+    const token = "t".repeat(32);
+    state.mcp.cua.setupState = "new";
+    state.mcp.cua.configured = false;
+    expect(await sync.cuaSetup(token)).toBe(true);
+    expect(requests.find((r) => r.key === "PUT /admin/cua/setup")?.body).toEqual({ token });
+    expect(toasts.at(-1)?.msg).toBe("Cua 桥令牌已保存");
+
+    requests.length = 0;
+    state.mcp.cua.setupState = "managed";
+    state.mcp.cua.configured = true;
+    state.mcp.servers = [{
+      id: "cua",
+      transport: "reverse-websocket",
+      url: "(reverse-websocket)",
+      auth: "managed",
+      credentialKind: "managed",
+      credentialSet: true,
+      enabled: true,
+      online: true,
+      status: "已启用",
+      tone: "ok",
+      revision: "rev-cua-42",
+      tools: [],
+      resourceAllow: "",
+    }];
+    expect(await sync.cuaSetup(token)).toBe(true);
+    expect(requests.some((r) => r.key === "PUT /admin/cua/setup")).toBe(false);
+    expect(requests.find((r) => r.key === "PUT /admin/mcp/servers/cua/credentials")?.body).toEqual({
+      expectedRevision: "rev-cua-42",
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    expect(toasts.at(-1)?.msg).toContain("已轮换");
+
+    await sync.mcpManageAction("activate", { id: "demo", expectedRevision: "r1", allow: ["bad_tool"] });
+    expect(toasts.at(-1)).toMatchObject({ isErr: true });
+    expect(toasts.at(-1)?.msg).toContain("bad_tool: unknown_keyword");
+
+    await sync.cuaTestDevice("android:pixel");
+    expect(toasts.at(-1)).toEqual({
+      msg: "ARC 连通（受管 7/9：读屏 2 / 交互 4 / 敏感 1）",
+      isErr: false,
+    });
   });
 });
 
