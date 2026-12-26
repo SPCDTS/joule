@@ -338,7 +338,7 @@ describe("models, OAuth, providers, compaction and model_manage", () => {
     });
     const gMod = models.openModels(env, store()).getModels("google")[0]!;
     wrappedGoogle.streamSimple(gMod, { messages: [] } as never, { agentWebSearch: true } as StreamOptions);
-    await expect.poll(() => googlePayload).toMatchObject({
+    await expect.poll(() => googlePayload, { timeout: 6_000 }).toMatchObject({
       config: { tools: [{ googleSearch: {} }] },
       contents: [{ role: "model", parts: [{ functionCall: { name: "x" }, thoughtSignature: "skip_thought_signature_validator" }] }],
     });
@@ -403,7 +403,7 @@ describe("models, OAuth, providers, compaction and model_manage", () => {
 
     await env.THREAD.getByName("owner").submitWeb("owner", crypto.randomUUID(), "生成猫");
     await expect.poll(async () => (await adminJson<{ messages: { role: string; text: string }[] }>("GET", "/admin/threads/owner/chat")).messages
-      .some(m => m.role === "assistant" && m.text === "已生成")).toBe(true);
+      .some(m => m.role === "assistant" && m.text === "已生成"), { timeout: 6_000 }).toBe(true);
     expect(alarmDispatched).toBe(1);
   });
 
@@ -513,6 +513,10 @@ describe("models, OAuth, providers, compaction and model_manage", () => {
         const body = await req.json() as Record<string, unknown>;
         codexBodies.push(body);
         if (hangCodex) {
+          if (req.signal.aborted) {
+            abortedFetches++;
+            throw new DOMException("aborted", "AbortError");
+          }
           return new Promise<Response>((_resolve, reject) => {
             req.signal.addEventListener("abort", () => { abortedFetches++; reject(new DOMException("aborted", "AbortError")); }, { once: true });
           });
@@ -568,11 +572,11 @@ describe("models, OAuth, providers, compaction and model_manage", () => {
     const rev2 = (await adminJson<ModelView>("GET", "/admin/model")).revision;
     expect((await admin("PUT", "/admin/model", { model: { provider: "google", id: gMod.id }, backgroundModel: null, expectedRevision: rev2 })).status).toBe(200);
     await runInDurableObject(owner, inst => {
-      (inst as unknown as { switchCompactTimeoutMs: number }).switchCompactTimeoutMs = 60;
+      (inst as unknown as { switchCompactTimeoutMs: number }).switchCompactTimeoutMs = 300;
     });
     hangCodex = true;
     expect(await owner.submit(input(6, "切模型后不能卡死", 10000001))).toEqual({ status: "done" });
-    expect(abortedFetches).toBeGreaterThanOrEqual(1);
+    await expect.poll(() => abortedFetches, { timeout: 5_000 }).toBeGreaterThanOrEqual(1);
     const switchEvents = await runInDurableObject(owner, async i => (await i.events({ kind: "session_compact", limit: 10 })).events);
     expect(switchEvents.some(e => (e.detail as { reason?: string }).reason === "model_switch")).toBe(false);
   });

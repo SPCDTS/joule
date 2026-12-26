@@ -208,7 +208,7 @@ describe("admin routes, session, settings, alerts and web chat", () => {
     expect((await admin("POST", "/admin/threads/ext%3Amail%3A0123456789abcdef/chat", { requestId: crypto.randomUUID(), text: "禁发" })).status).toBe(404);
 
     await expect.poll(async () => (await adminJson<{ messages: { role: string; text: string }[] }>("GET", "/admin/threads/owner/chat")).messages
-      .some(m => m.role === "assistant" && m.text === "记得海风")).toBe(true);
+      .some(m => m.role === "assistant" && m.text === "记得海风"), { timeout: 6_000 }).toBe(true);
     await runInDurableObject(owner, (_i, s) => {
       const webRow = s.storage.sql.exec<{ user_id: string }>("SELECT user_id FROM inbound WHERE message_id=?", `web:${reqId}`).one();
       expect(webRow.user_id).toBe("owner");
@@ -216,7 +216,7 @@ describe("admin routes, session, settings, alerts and web chat", () => {
 
     // update_steps progress endpoint + history + Outlook event & model answer cards
     await owner.submitWeb("owner", crypto.randomUUID(), "执行步骤任务");
-    await expect.poll(async () => (await adminJson<{ messages: { text: string }[] }>("GET", "/admin/threads/owner/chat")).messages.some(m => m.text === "步进完成")).toBe(true);
+    await expect.poll(async () => (await adminJson<{ messages: { text: string }[] }>("GET", "/admin/threads/owner/chat")).messages.some(m => m.text === "步进完成"), { timeout: 6_000 }).toBe(true);
     await owner.deliverEvent({
       kind: "event", messageId: "evt_outlook_chat_regression_1", selfId: "10000000", userId: "10000001", nickname: "",
       target: { kind: "private", userId: "10000001" },

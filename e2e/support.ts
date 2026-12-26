@@ -189,6 +189,11 @@ export const clickWait = async (browser: Browser, sel: string, method: string, u
 export const submitWait = async (browser: Browser, sel: string, method: string, url: string | RegExp) =>
   (await Promise.all([browser.waitForResponse({ method, url }), submitForm(browser, sel)]))[0];
 
+export async function clearRoutes(app: { open(path: string): Promise<unknown> }, browser: Browser) {
+  await app.open('/healthz').catch(() => {});
+  await browser.unrouteAll();
+}
+
 export const controlVal = (browser: Browser, id: string) =>
   browser.evaluate((elId: string) => {
     const el = document.getElementById(elId);

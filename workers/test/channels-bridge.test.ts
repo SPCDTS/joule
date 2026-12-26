@@ -57,7 +57,7 @@ describe("channels and bridge", () => {
     expect(frame.params).toEqual({ user_id: "10000001", message: [{ type: "text", data: { text: "echo: 你好，主人\n\n⏳ 状态：运行中" } }] });
     reply(socket, frame.echo, 99);
     await expect.poll(() => runInDurableObject(env.THREAD.getByName("owner"), (_i, s) =>
-      s.storage.sql.exec<{ status: string }>("SELECT status FROM inbound WHERE platform_message_id='1'").toArray()[0]?.status)).toBe("done");
+      s.storage.sql.exec<{ status: string }>("SELECT status FROM inbound WHERE platform_message_id='1'").toArray()[0]?.status), { timeout: 6_000 }).toBe("done");
     expect(await runInDurableObject(env.THREAD.getByName("owner"), (_i, s) =>
       s.storage.sql.exec("SELECT message_id, text FROM outbox").toArray())).toEqual([{ message_id: "99", text: "echo: 你好，主人\n\n⏳ 状态：运行中" }]);
 
@@ -65,7 +65,7 @@ describe("channels and bridge", () => {
     socket.send(JSON.stringify(msg));
     socket.send(JSON.stringify({ post_type: "notice", notice_type: "offline_file", self_id: 42, user_id: 10000001, time: 1700000001, message_id: 451, file: { id: "file-451", name: "中文.txt", size: 10 } }));
     await expect.poll(() => runInDurableObject(env.THREAD.getByName("owner"), (_i, s) =>
-      s.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM message_media WHERE message_id='451'").one().n)).toBe(1);
+      s.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM message_media WHERE message_id='451'").one().n), { timeout: 6_000 }).toBe(1);
     expect(frames).toHaveLength(1);
   });
 

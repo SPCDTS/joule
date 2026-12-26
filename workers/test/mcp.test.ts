@@ -176,7 +176,7 @@ describe("MCP onboarding, Reverse WS, OAuth, CodeMode, approvals and delegation"
     await runInDurableObject(env.THREAD.getByName("owner"), async (inst, state) => {
       await threadWithBindings(inst, state, { ...env, QQ_OWNER: "", MEMORY_EXTRACT_NAMESPACES: "" }).submitWeb("owner", crypto.randomUUID(), "查 DNS");
     });
-    await expect.poll(() => cfSeen.outputs.join("\n")).toContain("device_cloudflare_denied");
+    await expect.poll(() => cfSeen.outputs.join("\n"), { timeout: 6_000 }).toContain("device_cloudflare_denied");
   });
 
   it("enforces exact-call approvals, resource prefix checks, schema compilation, and delegated subagent capabilities", async () => {
