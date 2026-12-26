@@ -2,6 +2,7 @@ import { defineExtension, defineTool, section, type Registry, type ToolExecution
 import { Type } from "typebox";
 import { Check } from "typebox/value";
 import { installCodemode } from "../codemode";
+import type { GuardedCodemodeOptions } from "../codemode-guard";
 import { cuaOutput, CuaSnapshot } from "../cua/discovery";
 import { CLOUDFLARE_DELEGATED_INSTRUCTIONS, EXEC_MAX_TIMEOUT_MS } from "../sandbox/client";
 import { SandboxResourceSchema, type SandboxResource } from "../sandbox/resources";
@@ -28,7 +29,13 @@ export interface SubagentCapabilityHost {
 }
 const strict = { additionalProperties: false } as const, str = (minLength: number, maxLength: number) => Type.String({ minLength, maxLength });
 
-export function installDelegatedCapabilities(registry: Registry, host: SubagentCapabilityHost, id: string, capabilities: SubagentCapabilities) {
+export function installDelegatedCapabilities(
+  registry: Registry,
+  host: SubagentCapabilityHost,
+  id: string,
+  capabilities: SubagentCapabilities,
+  codemodeOptions?: Pick<GuardedCodemodeOptions, "inlineBudget" | "getWeights" | "onToolExecuted">,
+) {
   const snapshot = capabilities.mcp, catalogs = snapshot ? snapshotCatalogs(snapshot) : [];
   registry.install(defineExtension({ name: "cs.subagent.skills", tools: [defineTool({ name: "read_skill", description: "读取父线程当前已启用技能的 SKILL.md 或附件（已知路径时可在同轮并行读取）；不授予发布技能权限。", parameters: Type.Object({ name: str(1, 64), path: Type.Optional(str(1, 200)) }, strict), replay: "safe", execute: args => host.subagentSkill(id, args) })] }));
   const defaultRoot = capabilities.mountPath ?? "/scratch";
@@ -66,7 +73,10 @@ export function installDelegatedCapabilities(registry: Registry, host: SubagentC
     defineTool({ name: "skill_list", description: "List skills authorized for skill_bash in this subagent.", parameters: Type.Object({}, strict), structuredOutputSchema: Type.Record(Type.String(), Type.Unknown()), replay: "safe", execute: () => host.subagentSkillList(id), callers: ["tools"] }),
     defineTool({ name: "skill_bash", description: "Run a bash command in an authorized skill's encrypted state sandbox; report outputs[].path (r2://.tmp/...) back to the parent thread for reading or sendIM.", parameters: Type.Object({ skill: SkillNameSchema, command: str(1, 16384), timeoutSec: Type.Optional(Type.Integer({ minimum: 1, maximum: 120 })) }, strict), structuredOutputSchema: Type.Record(Type.String(), Type.Unknown()), replay: "unsafe", callers: ["tools"], execute: (args, api) => host.subagentSkillBash(id, { ...args, operationId: String(api.taskId) }) }),
   ] }));
-  return installCodemode(registry, { allowed: async () => !!(await host.validateSubagentAccess(id)) });
+  return installCodemode(registry, {
+    allowed: async () => !!(await host.validateSubagentAccess(id)),
+    ...codemodeOptions,
+  });
 }
 const disposeRpc = (v: unknown) => { if ((typeof v === "object" && v !== null) || typeof v === "function") { const d = (v as { [Symbol.dispose]?: unknown })[Symbol.dispose]; if (typeof d === "function") try { d.call(v); } catch {} } };
 export function createSubagentCapabilityHost(stub: object | (() => object)): SubagentCapabilityHost {

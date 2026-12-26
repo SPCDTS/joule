@@ -20,15 +20,19 @@ import {
   computeCodemodeRankSettlement,
   declarationOfTool,
   declaredNamespacesOf,
+  dynamicMcpNamespacesOf,
   normalizeCodemodeToolKey,
   parseCodemodeWeightsJson,
   recordCodemodeToolUsage,
+  recordCodemodeToolUsageBatch,
   renderRankedCodemodeForAgent,
+  sanitizeCodemodeWeights,
   selectRankedCodemodeTools,
   settleCodemodeRank,
   type CodemodeRankDbTx,
   type CodemodeUsageRow,
 } from "../src/codemode-rank";
+import { isOwnerTrustedSubagent } from "../src/subagent/model";
 import { ANDROID_CAPABILITIES, androidCapability, arcServerConfig, arcServerId, arcSpaceFromServerId, CUA_ANDROID_BASE_TOOLS, normalizeAndroidSpace, virtualCuaServer } from "../src/cua/android";
 import { DEFAULT_MCP_LIMITS, MCP_CONFIG, parseMcpConfig, toolNames } from "../src/mcp/config";
 import { compileMcpSchema, convertMcpResult, cuaMcpInstructions, makeCatalog } from "../src/mcp/schema";
@@ -818,5 +822,87 @@ describe("codemode nightly ranking", () => {
       { name: "mcp_cua_list_tools_0c65854e870f", now: 123_456 },
       { name: "throw_hook", now: 123_456 },
     ]);
+  });
+
+  it("gates SubagentDO ranking strictly to owner non-sandboxed subagents, detects delegated MCP namespaces, and merges usage batches", async () => {
+    expect(isOwnerTrustedSubagent({
+      parent: "owner",
+      trust: "trusted",
+      identity: { turn: "message", as: { userId: "owner", nickname: "主人", owner: true } },
+    })).toBe(true);
+    expect(isOwnerTrustedSubagent({
+      parent: "owner",
+      domain: "autonomous",
+      identity: { turn: "subagent", as: { userId: "owner", nickname: "定时", owner: true } },
+    })).toBe(true);
+    expect(isOwnerTrustedSubagent({
+      parent: "owner",
+      trust: "sandboxed",
+      identity: { turn: "message", as: { userId: "10000001", nickname: "主人群聊", owner: true } },
+    })).toBe(false);
+    expect(isOwnerTrustedSubagent({
+      parent: "owner",
+      trust: "trusted",
+      identity: { turn: "message", as: { userId: "10000003", nickname: "访客", owner: false } },
+    })).toBe(false);
+    expect(isOwnerTrustedSubagent({
+      parent: "owner",
+      domain: "external",
+      identity: { turn: "message", as: { userId: "10000003", nickname: "访客", owner: true } },
+    })).toBe(false);
+    expect(isOwnerTrustedSubagent({
+      parent: "group:200000001",
+      trust: "trusted",
+      identity: { turn: "message", as: { userId: "10000001", nickname: "主人", owner: true } },
+    })).toBe(false);
+
+    const subagentExtensions: Extension[] = [
+      defineExtension({ name: "cs.subagent.mcp" }),
+      defineExtension({ name: "cs.subagent.mcp.resources", tools: [makeTool("mcp_resources_list", 40, true)] }),
+      defineExtension({
+        name: "cs.subagent.mcp.tickets",
+        namespace: { name: "tickets", description: "" },
+        tools: [makeTool("mcp_tickets_ticket_lookup_abcdef012345", 40, true)],
+      }),
+    ];
+    expect([...dynamicMcpNamespacesOf(subagentExtensions)]).toEqual(["tickets"]);
+
+    expect(sanitizeCodemodeWeights({
+      "mcp_cua_call_tool_0c65854e870f": 12.5,
+      read: 8,
+      zero: 0,
+      neg: -3,
+      nan: Number.NaN,
+    })).toEqual({
+      mcp_cua_call_tool: 12.5,
+      read: 8,
+    });
+
+    const rows = new Map<string, { calls: number; lastUsedAt: number; updatedAt: number }>();
+    const db = {
+      run: async (_sql: string, ...params: unknown[]) => {
+        const [key, calls, lastUsed, updated] = params as [string, number, number, number];
+        const cur = rows.get(key);
+        if (cur) {
+          cur.calls += calls;
+          cur.lastUsedAt = Math.max(cur.lastUsedAt, lastUsed);
+          cur.updatedAt = Math.max(cur.updatedAt, updated);
+        } else {
+          rows.set(key, { calls, lastUsedAt: lastUsed, updatedAt: updated });
+        }
+      },
+    };
+    await recordCodemodeToolUsageBatch(db, [
+      { toolKey: "mcp_cua_call_tool_0c65854e870f", calls: 3, lastUsedAt: 100 },
+      { toolKey: "mcp_cua_call_tool_998877665544", calls: 2, lastUsedAt: 250 },
+      { toolKey: "r2_list", calls: 4, lastUsedAt: 180 },
+      { toolKey: "", calls: 5, lastUsedAt: 100 },
+      { toolKey: "bad_zero", calls: 0, lastUsedAt: 100 },
+      { toolKey: "bad_neg", calls: -2, lastUsedAt: 100 },
+    ], 500);
+    expect(rows.get("mcp_cua_call_tool")).toEqual({ calls: 5, lastUsedAt: 250, updatedAt: 500 });
+    expect(rows.get("r2_list")).toEqual({ calls: 4, lastUsedAt: 180, updatedAt: 500 });
+    expect(rows.has("bad_zero")).toBe(false);
+    expect(rows.has("bad_neg")).toBe(false);
   });
 });

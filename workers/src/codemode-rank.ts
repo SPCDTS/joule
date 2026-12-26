@@ -53,6 +53,12 @@ export type CodemodeRankReport = {
   settledAt: number;
 };
 
+export type CodemodeUsageDelta = {
+  toolKey: string;
+  calls: number;
+  lastUsedAt: number;
+};
+
 export type CodemodeRankDbTx = Pick<SqliteExecutor, "all" | "run">;
 
 export type CodemodeRankDb = {
@@ -61,13 +67,73 @@ export type CodemodeRankDb = {
 
 const DYNAMIC_MCP_SUFFIX = /^(mcp_.+)_[0-9a-f]{12}$/;
 const DYNAMIC_MCP_EXT_PREFIX = "cs.mcp.server.";
+const SUBAGENT_DYNAMIC_MCP_EXT_PREFIX = "cs.subagent.mcp.";
+const SUBAGENT_MCP_RESOURCES_EXT = "cs.subagent.mcp.resources";
 const CODEMODE_INTERNAL_PREFIX = "pi.codemode.";
 const CHARS_PER_TOKEN = 4;
 const TEXT_OUTPUT_SCHEMA = { type: "string" } as const;
+const MAX_USAGE_BATCH_ENTRIES = 128;
+const MAX_USAGE_KEY_CHARS = 200;
+const MAX_USAGE_BATCH_CALLS = 1000;
 
 export function normalizeCodemodeToolKey(name: string): string {
   const match = DYNAMIC_MCP_SUFFIX.exec(name);
   return match ? match[1]! : name;
+}
+
+export function sanitizeCodemodeWeights(weights: CodemodeWeights | undefined | null): Record<string, number> {
+  if (!weights || typeof weights !== "object" || Array.isArray(weights)) return {};
+  const out: Record<string, number> = {};
+  for (const key of Object.keys(weights).sort()) {
+    const value = weights[key];
+    if (typeof value === "number" && Number.isFinite(value) && value > 0) {
+      out[normalizeCodemodeToolKey(key)] = value;
+    }
+  }
+  return out;
+}
+
+export async function recordCodemodeToolUsageBatch(
+  db: Pick<CodemodeRankDbTx, "run">,
+  entries: readonly CodemodeUsageDelta[],
+  now: number,
+): Promise<void> {
+  const merged = new Map<string, { calls: number; lastUsedAt: number }>();
+  for (const entry of entries) {
+    if (!entry || typeof entry.toolKey !== "string") continue;
+    const trimmed = entry.toolKey.trim();
+    if (!trimmed || trimmed.length > MAX_USAGE_KEY_CHARS) continue;
+    if (typeof entry.calls !== "number" || !Number.isFinite(entry.calls)) continue;
+    const calls = Math.min(MAX_USAGE_BATCH_CALLS, Math.trunc(entry.calls));
+    if (calls <= 0) continue;
+    const lastUsedAt =
+      typeof entry.lastUsedAt === "number" && Number.isFinite(entry.lastUsedAt) && entry.lastUsedAt >= 0
+        ? Math.trunc(entry.lastUsedAt)
+        : now;
+    const key = normalizeCodemodeToolKey(trimmed);
+    const prev = merged.get(key);
+    if (prev) {
+      prev.calls = Math.min(MAX_USAGE_BATCH_CALLS, prev.calls + calls);
+      prev.lastUsedAt = Math.max(prev.lastUsedAt, lastUsedAt);
+    } else {
+      if (merged.size >= MAX_USAGE_BATCH_ENTRIES) continue;
+      merged.set(key, { calls, lastUsedAt });
+    }
+  }
+  for (const [toolKey, item] of merged) {
+    await db.run(
+      `INSERT INTO codemode_tool_usage (tool_key, score, pending_calls, last_used_at, updated_at)
+       VALUES (?, 0, ?, ?, ?)
+       ON CONFLICT(tool_key) DO UPDATE SET
+         pending_calls = codemode_tool_usage.pending_calls + excluded.pending_calls,
+         last_used_at = MAX(codemode_tool_usage.last_used_at, excluded.last_used_at),
+         updated_at = MAX(codemode_tool_usage.updated_at, excluded.updated_at)`,
+      toolKey,
+      item.calls,
+      item.lastUsedAt,
+      now,
+    );
+  }
 }
 
 export async function recordCodemodeToolUsage(
@@ -75,18 +141,7 @@ export async function recordCodemodeToolUsage(
   toolName: string,
   now: number,
 ): Promise<void> {
-  const toolKey = normalizeCodemodeToolKey(toolName);
-  await db.run(
-    `INSERT INTO codemode_tool_usage (tool_key, score, pending_calls, last_used_at, updated_at)
-     VALUES (?, 0, 1, ?, ?)
-     ON CONFLICT(tool_key) DO UPDATE SET
-       pending_calls = codemode_tool_usage.pending_calls + 1,
-       last_used_at = excluded.last_used_at,
-       updated_at = excluded.updated_at`,
-    toolKey,
-    now,
-    now,
-  );
+  await recordCodemodeToolUsageBatch(db, [{ toolKey: toolName, calls: 1, lastUsedAt: now }], now);
 }
 
 export function parseCodemodeWeightsJson(raw: string | undefined | null): Record<string, number> {
@@ -200,10 +255,17 @@ export function declaredNamespacesOf(extensions: readonly Extension[]): ToolName
   return [...byName.values()].sort((a, b) => a.name.localeCompare(b.name));
 }
 
+function isDynamicMcpExtensionName(name: string): boolean {
+  return (
+    name.startsWith(DYNAMIC_MCP_EXT_PREFIX) ||
+    (name.startsWith(SUBAGENT_DYNAMIC_MCP_EXT_PREFIX) && name !== SUBAGENT_MCP_RESOURCES_EXT)
+  );
+}
+
 export function dynamicMcpNamespacesOf(extensions: readonly Extension[]): Set<string> {
   const names = new Set<string>();
   for (const ext of extensions) {
-    if (ext.name.startsWith(DYNAMIC_MCP_EXT_PREFIX)) {
+    if (isDynamicMcpExtensionName(ext.name)) {
       if (ext.namespace !== undefined) names.add(ext.namespace.name);
       for (const ns of ext.namespaces ?? []) names.add(ns.name);
       for (const tool of ext.tools ?? []) {

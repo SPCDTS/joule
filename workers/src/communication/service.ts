@@ -12,9 +12,9 @@ import { sha256Hex } from "../shared/hash";
 import { containsSecret, redactInPlace } from "../shared/redact";
 
 export const SESSION_PATTERN = "^(?:owner|sub:owner:[0-9a-f-]{36})$";
-export type AgentMessage = { id: string; from: string; to: string; text: string; files: AssetRef[]; targetGeneration?: number; childModel?: ModelSelection; childSteer?: true; report?: SubagentReport };
+export type AgentMessage = { id: string; from: string; to: string; text: string; files: AssetRef[]; targetGeneration?: number; childModel?: ModelSelection; childSteer?: true; codemodeWeights?: Record<string, number>; report?: SubagentReport };
 export type AgentReceipt = { messageId: string; status: "accepted" | "duplicate"; files: string[] };
-export type AgentSend = { to: string; text?: string; files?: string[]; childModel?: ModelSelection; childSteer?: true };
+export type AgentSend = { to: string; text?: string; files?: string[]; childModel?: ModelSelection; childSteer?: true; codemodeWeights?: Record<string, number> };
 export function sessionId(value: string): string { if (!new RegExp(SESSION_PATTERN).test(value)) throw new Error("agent_invalid_session"); return value; }
 export function childAddress(value: string) { const m = /^sub:(.+):([0-9a-f-]{36})$/.exec(value); return m ? { parent: m[1]!, id: m[2]! } : undefined; }
 export const fingerprint = (message: AgentMessage) => sha256Hex(JSON.stringify(message));
@@ -43,7 +43,7 @@ export async function sendAgent(host: CommunicationHost, input: AgentSend, seed:
   const from = sessionId(host.agentSessionId);
   if (!await allowed(host.env, from, input.to)) throw new Error("agent_session_denied");
   const id = messageId(from, host.generation + ":" + seed), targetGeneration = await endpoint(host.env, input.to).agentGeneration();
-  const message: AgentMessage = { id, from, to: input.to, text: input.text ?? "", files: [], targetGeneration, ...(input.childModel ? { childModel: input.childModel } : {}), ...(input.childSteer ? { childSteer: true } : {}), ...(report ? { report } : {}) };
+  const message: AgentMessage = { id, from, to: input.to, text: input.text ?? "", files: [], targetGeneration, ...(input.childModel ? { childModel: input.childModel } : {}), ...(input.childSteer ? { childSteer: true } : {}), ...(input.codemodeWeights ? { codemodeWeights: input.codemodeWeights } : {}), ...(report ? { report } : {}) };
   if (input.files?.length) {
     const repo = new MediaRepository({ bucket: host.env.ASSETS, scope: from });
     for (let total = 0, i = 0; i < input.files.length; i++) {
@@ -65,7 +65,7 @@ export async function sendAgent(host: CommunicationHost, input: AgentSend, seed:
 }
 export async function verifyMessage(env: Env, to: string, message: AgentMessage, generation?: number): Promise<void> {
   if (message.targetGeneration !== undefined && message.targetGeneration !== generation) throw new Error("agent_session_revoked");
-  if (((message.childModel || message.childSteer) && (childAddress(to)?.parent !== message.from || message.report)) || (message.childModel && message.childSteer) || message.to !== to || !/^agent:[0-9a-f]{64}$/.test(message.id)) throw new Error("agent_invalid_message");
+  if (((message.childModel || message.childSteer || message.codemodeWeights) && (childAddress(to)?.parent !== message.from || message.report)) || (message.childModel && message.childSteer) || message.to !== to || !/^agent:[0-9a-f]{64}$/.test(message.id)) throw new Error("agent_invalid_message");
   validateSend({ to, text: message.text, files: message.files.map(f => f.name) });
   if (!await allowed(env, message.from, to)) throw new Error("agent_session_denied");
 }

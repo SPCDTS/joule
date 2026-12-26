@@ -101,6 +101,7 @@ export class ThreadDO extends DurableObject<Env> {
   private readonly skills = new SkillCatalog(() => this.env.REGISTRY.getByName("main"));
   private readonly subagents = new ParentSubagents({
     db: this.database, env: this.env, ctx: this.ctx, thread: () => this.namespace(), wake: i => this.queueInput(i), wakeBy: at => this.wakeBy(at), audit: (k, d) => this.audit(k, d),
+    codemodeWeights: async () => (await this.namespace()) === "owner" ? this.loadCodemodeWeights() : {},
     communicate: (to, text, seed, id, childModel, childSteer) => this.subagentHost.sendAgentMessage({ to, text, ...(childModel ? { childModel } : {}), ...(childSteer ? { childSteer: true as const } : {}) }, seed, undefined, id),
     cancelWorkspace: (id, confirmTimeoutMs) => this.subagentHost.cancelSubagentOperations(id, confirmTimeoutMs),
     cleanupWorkspaceOnFailedSpawn: (id, caps, init) => this.subagentHost.cleanupWorkspaceOnFailedSpawn(id, caps, init),
@@ -115,6 +116,7 @@ export class ThreadDO extends DurableObject<Env> {
     env: this.env, ctx: this.ctx, database: this.database, subagents: this.subagents, skills: this.skills, initialize: () => this.initialize(), namespace: () => this.namespace(), sessionGeneration: () => this.sessionGeneration(), loadToolPolicy: f => this.loadToolPolicy(f),
     serial: w => this.serial(w), armPump: () => this.armPump(), openMcp: async () => (await this.open()).mcp, audit: (k, d) => this.audit(k, d),
     resolvePrincipal: (i, o) => this.policy.resolvePrincipal(i, o), codingPrincipalForInput: i => this.policy.codingPrincipalForInput(i), mcpAuthority: i => this.policy.mcpAuthority(i),
+    codemodeWeights: async () => (await this.namespace()) === "owner" ? this.loadCodemodeWeights() : {},
   });
   private readonly mcpAdmin = new McpAdmin({ env: this.env, initialize: () => this.initialize(), open: async () => (await this.open()).mcp, publish: async () => {}, audit: (k, d) => this.audit(k, d) });
   private turnContextDeps(): TurnContextDeps { return { env: this.env, ctx: this.ctx, database: this.database, namespace: () => this.namespace(), sessionGeneration: () => this.sessionGeneration(), resolvePrincipal: (i, o) => this.policy.resolvePrincipal(i, o), loadSettings: () => this.loadSettings(), loadToolPolicy: f => this.loadToolPolicy(f), onSearchAllowed: allowed => { this.currentSearchAllowed = allowed; } }; }
@@ -224,6 +226,7 @@ export class ThreadDO extends DurableObject<Env> {
   private models(): MutableModels { return this.modelsCache ??= openModels(this.env, remoteCredentials(() => this.env.REGISTRY.getByName("main")), this.modelAlarm.fetch, () => this.catalogs); }
   private async loadCodemodeWeights(): Promise<CodemodeWeights> {
     if (this.codemodeWeightsLoaded) return this.codemodeWeightsCache;
+    await this.initialize();
     const row = await this.database.get<{ weights_json: string }>("SELECT weights_json FROM codemode_rank_snapshot WHERE id = 1");
     this.codemodeWeightsCache = parseCodemodeWeightsJson(row?.weights_json);
     this.codemodeWeightsLoaded = true;

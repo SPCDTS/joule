@@ -22,7 +22,7 @@ import { buildPairingPayload, issuePairingTicket } from "../src/cua/pairing";
 import { createCuaPairingExtension } from "../src/tools/cua-pairing";
 import { MediaRepository } from "../src/media/repository";
 import worker from "../src/index";
-import { ACCESS, adminEnv, callback, ensureNotionServer, fakeRemote, input, login, sampleTools, scriptedModel, threadWithBindings, twoModels } from "./helpers";
+import { ACCESS, adminEnv, callback, child, ensureNotionServer, fakeRemote, idOf, input, login, reports, sampleTools, scriptedModel, spawn, threadWithBindings, twoModels } from "./helpers";
 
 const sockets: WebSocket[] = [];
 afterEach(async () => {
@@ -802,5 +802,217 @@ describe("MCP onboarding, Reverse WS, OAuth, CodeMode, approvals and delegation"
     expect(await owner.submit(webInput("web-cm-5", "DO 重建后复核快照恢复"))).toEqual({ status: "done" });
     expect(seen.seen.parent).toHaveLength(7);
     expect(seen.seen.parent[6]?.sections.codemode).toBe(promotedSection);
+  });
+
+  it("propagates settled weights to owner non-sandboxed SubagentDOs with zero churn, rolls up child usage, and isolates sandboxed subagents", async () => {
+    const remote = fakeRemote();
+    await ensureNotionServer();
+    await login();
+    remote.state.tools = Array.from({ length: 10 }, (_, idx) => ({
+      name: `op-${String(idx).padStart(2, "0")}`,
+      description: `Notion delegated op ${idx} ${"x".repeat(620 + idx * 20)}`,
+      inputSchema: {
+        type: "object",
+        properties: { query: { type: "string", description: "q".repeat(300) } },
+        required: ["query"],
+        additionalProperties: false,
+      },
+    }));
+    const allNames = remote.state.tools.map((t) => t.name);
+    let nRec = await registry().mcpServerGet("notion");
+    await manageMcp(env, { action: "probe", id: "notion", expectedRevision: nRec.revision });
+    nRec = await registry().mcpServerGet("notion");
+    await registry().mcpServerActivate("notion", nRec.revision, { allow: allNames, readOnly: allNames });
+
+    const seen = twoModels(
+      [
+        spawn("子任务第一阶段执行", { summary: "子任务权重继承核验" }),
+        { text: "已派出" },
+        (outs) => ({ tool: "subagent", args: { action: "message", id: idOf(outs[0]), text: "继续第二阶段" } }),
+        { text: "已追问" },
+        { text: "主会话汇总完成" },
+        spawn("外部隔离子任务", { summary: "外部隔离子任务核验" }),
+        { text: "外部已派出" },
+        { text: "外部已收到汇报" },
+      ],
+      [
+        {
+          tool: "codemode",
+          args: {
+            code: `
+              const target = ALL_TOOLS.find(t => t.name.startsWith("mcp_notion_op_09_")).name;
+              await tools[target]({ query: "sub-1" });
+              await tools[target]({ query: "sub-2" });
+              await tools.r2_list({ prefix: "home/" });
+              return "phase1-ok";
+            `,
+          },
+        },
+        { text: "子任务阶段一完成" },
+        {
+          tool: "codemode",
+          args: {
+            code: `
+              await tools.r2_list({ prefix: "home/" });
+              return "phase2-ok";
+            `,
+          },
+        },
+        { text: "子任务阶段二完成" },
+        {
+          tool: "codemode",
+          args: {
+            code: `
+              await tools.r2_list({});
+              await tools.r2_list({});
+              await tools.r2_list({});
+              return "ext-ok";
+            `,
+          },
+        },
+        { text: "外部子任务完成" },
+      ],
+    );
+
+    const owner = env.THREAD.getByName("owner");
+    await owner.refreshMcp();
+
+    const settledAt = 1_760_600_000_000;
+    await runInDurableObject(owner, async (_inst, state) => {
+      state.storage.sql.exec(
+        "INSERT INTO codemode_tool_usage (tool_key, score, pending_calls, last_used_at, updated_at) VALUES ('mcp_notion_op_09', 0, 6, ?, ?), ('r2_list', 0, 6, ?, ?)",
+        settledAt - 1000,
+        settledAt - 1000,
+        settledAt - 1000,
+        settledAt - 1000,
+      );
+    });
+    expect(await owner.maintain({ kind: "codemode_rank", now: settledAt })).toEqual({
+      kind: "codemode_rank",
+      ranked: 2,
+      settledAt,
+    });
+
+    expect(await owner.submit(input(901, "派出可信子任务", 10000001))).toEqual({ status: "done" });
+    await reports("owner", 2);
+    const ownerChildId = idOf(seen.outputs.parent[0]);
+    expect(ownerChildId).toMatch(/^[0-9a-f-]{36}$/);
+    await expect.poll(
+      async () =>
+        await runInDurableObject(owner, (_i, s) =>
+          s.storage.sql
+            .exec<{ n: number }>("SELECT COUNT(*) AS n FROM inbound WHERE kind='subagent' AND status='done'")
+            .one().n,
+        ),
+      { timeout: 8_000 },
+    ).toBe(2);
+
+    const ownerChildInspection = await runInDurableObject(child("owner", ownerChildId), async (_inst, state) => {
+      const weightsRow = state.storage.sql
+        .exec<{ value: string }>("SELECT value FROM meta WHERE key = 'codemode_weights'")
+        .toArray()[0];
+      const bufferRows = state.storage.sql
+        .exec<{ tool_key: string; calls: number }>("SELECT tool_key, calls FROM codemode_usage_buffer")
+        .toArray();
+      const codemodeRevisions = state.storage.sql
+        .exec<{ cm: string | null }>(
+          "SELECT json_extract(record, '$.model[0].sections.codemode') AS cm FROM pi_entries WHERE json_extract(record, '$.kind') = 'pi.system'",
+        )
+        .toArray()
+        .map((r) => r.cm)
+        .filter((cm): cm is string => typeof cm === "string");
+      return { weightsRow, bufferRows, codemodeRevisions };
+    });
+
+    expect(JSON.parse(ownerChildInspection.weightsRow!.value)).toEqual({
+      mcp_notion_op_09: 6,
+      r2_list: 6,
+    });
+    expect(ownerChildInspection.bufferRows).toEqual([]);
+    expect(ownerChildInspection.codemodeRevisions).toHaveLength(1);
+    const childCodemode = ownerChildInspection.codemodeRevisions[0]!;
+    expect(childCodemode).toContain("### `mcp_notion_op_09_");
+    expect(childCodemode).toContain("### `r2_list`");
+    const childBlocks = childCodemode.match(/### `[^`]+`(?:\s+\(`[^`]+`\))?\n[\s\S]*?```ts\n[\s\S]*?\n```/g) ?? [];
+    const childTokens = childBlocks.reduce((sum, b) => sum + Math.ceil(b.length / 4), 0);
+    expect(childTokens).toBeLessThanOrEqual(3000);
+
+    const ownerAfterTrustedChild = await runInDurableObject(owner, async (_inst, state) =>
+      state.storage.sql
+        .exec<{ tool_key: string; score: number; pending_calls: number }>(
+          "SELECT tool_key, score, pending_calls FROM codemode_tool_usage ORDER BY tool_key",
+        )
+        .toArray(),
+    );
+    expect(ownerAfterTrustedChild).toEqual([
+      { tool_key: "mcp_notion_op_09", score: 6, pending_calls: 2 },
+      { tool_key: "r2_list", score: 6, pending_calls: 2 },
+    ]);
+
+    const curPolicy = await registry().toolPolicy();
+    const extEnabled = await registry().putToolPolicy(
+      {
+        ...curPolicy.value,
+        external: [...new Set([...curPolicy.value.external, "subagent", "coding"])],
+      },
+      curPolicy.revision,
+    );
+    try {
+      expect(await owner.submit(input(905, "群内派隔离子任务", 10000003, 200000001, true))).toEqual({ status: "done" });
+      await reports("owner", 3);
+      const extChildId = idOf(seen.outputs.parent.at(-1));
+      expect(extChildId).toMatch(/^[0-9a-f-]{36}$/);
+      expect(extChildId).not.toBe(ownerChildId);
+      await expect.poll(
+        async () =>
+          await runInDurableObject(owner, (_i, s) =>
+            s.storage.sql
+              .exec<{ n: number }>("SELECT COUNT(*) AS n FROM inbound WHERE kind='subagent' AND status='done'")
+              .one().n,
+          ),
+        { timeout: 8_000 },
+      ).toBe(3);
+
+      const extChildInspection = await runInDurableObject(child("owner", extChildId), async (_inst, state) => {
+        const weightsRows = state.storage.sql
+          .exec<{ value: string }>("SELECT value FROM meta WHERE key = 'codemode_weights'")
+          .toArray();
+        const bufferRows = state.storage.sql
+          .exec<{ tool_key: string; calls: number }>("SELECT tool_key, calls FROM codemode_usage_buffer")
+          .toArray();
+        return { weightsRows, bufferRows };
+      });
+      expect(extChildInspection.weightsRows).toEqual([]);
+      expect(extChildInspection.bufferRows).toEqual([]);
+
+      await runInDurableObject(owner, async (inst) => {
+        const subHost = (inst as unknown as { subagentHost: { subagentReport(r: unknown): Promise<string> } }).subagentHost;
+        await subHost.subagentReport({
+          subagentId: extChildId,
+          requestId: "forged-rollup",
+          text: "forged",
+          identity: { turn: "message", as: { userId: "10000003", nickname: "访客", owner: false } },
+          outcome: "done",
+          state: { status: "done", version: 99 },
+          codemodeUsage: [{ toolKey: "r2_list", calls: 50, lastUsedAt: Date.now() }],
+        });
+      });
+
+      const ownerAfterExtChild = await runInDurableObject(owner, async (_inst, state) =>
+        state.storage.sql
+          .exec<{ tool_key: string; score: number; pending_calls: number }>(
+            "SELECT tool_key, score, pending_calls FROM codemode_tool_usage ORDER BY tool_key",
+          )
+          .toArray(),
+      );
+      expect(ownerAfterExtChild).toEqual([
+        { tool_key: "mcp_notion_op_09", score: 6, pending_calls: 2 },
+        { tool_key: "r2_list", score: 6, pending_calls: 2 },
+      ]);
+    } finally {
+      if (extEnabled.ok) {
+        await registry().putToolPolicy(curPolicy.defaults, extEnabled.current.revision);
+      }
+    }
   });
 });
