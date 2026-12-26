@@ -12,8 +12,22 @@ import { ensureCloudflareClient } from "../scripts/cloudflare-client.mjs";
 import { deploymentConfig, stagingLayerfsSecrets } from "../scripts/deploy.mjs";
 import { bundleModule } from "./browser-harness.mjs";
 
-const { CHATGPT_HELPER, MCP_CONFIG } = await bundleModule(
-  { contents: 'export { CHATGPT_HELPER } from "./src/admin/routes.ts"; export { MCP_CONFIG } from "./src/mcp/config.ts";' },
+const {
+  CHATGPT_HELPER,
+  MCP_CONFIG,
+  ADMIN_PAGE_HTML,
+  ADMIN_ENTRY_PATH,
+  ADMIN_PRELOAD_PATHS,
+  ADMIN_AUTH_PRELOAD_PATHS,
+  ADMIN_ASSET_PATHS,
+} = await bundleModule(
+  {
+    contents: [
+      'export { CHATGPT_HELPER } from "./src/admin/routes.ts";',
+      'export { MCP_CONFIG } from "./src/mcp/config.ts";',
+      'export { ADMIN_PAGE_HTML, ADMIN_ENTRY_PATH, ADMIN_PRELOAD_PATHS, ADMIN_AUTH_PRELOAD_PATHS, ADMIN_ASSET_PATHS } from "./src/admin/app.generated.ts";',
+    ].join(" "),
+  },
   { "cloudflare:workers": "export class DurableObject {}; export class WorkerEntrypoint {};", "cloudflare:email": "export class EmailMessage {};" },
 );
 
@@ -501,4 +515,43 @@ test("E2E 三环境配置解析隔离 local/staging/prod 并对 prod 启用强�
   assert.throws(() => assertAllowedE2ERequest("GET", "https://evil.example/admin/health", { readOnly: true, origin: "https://agent.spcdts.dev" }), /生产只读验收禁止写请求/);
   assert.throws(() => assertAllowedE2ERequest("POST", "/admin/threads/owner/chat", { readOnly: true }), /生产只读验收禁止写请求/);
   assert.throws(() => assertAllowedE2ERequest("PUT", "/admin/settings", { readOnly: true }), /生产只读验收禁止写请求/);
+});
+
+test("管理台预加载清单覆盖首屏与已认证启动静态闭包且排除按需加载模块分块", async () => {
+  assert.equal(ADMIN_PRELOAD_PATHS[0], ADMIN_ENTRY_PATH);
+  assert.ok(ADMIN_PRELOAD_PATHS.some(p => /^\/admin\/chunks\/d7-pixel-[A-Z0-9]+\.js$/.test(p)));
+  assert.ok(ADMIN_AUTH_PRELOAD_PATHS.some(p => /^\/admin\/chunks\/d7-app-[A-Z0-9]+\.js$/.test(p)));
+  for (const p of ADMIN_AUTH_PRELOAD_PATHS) {
+    assert.equal(ADMIN_PRELOAD_PATHS.includes(p), false);
+  }
+
+  const htmlPreloads = [...ADMIN_PAGE_HTML.matchAll(/<link rel="modulepreload" href="([^"]+)">/g)].map(m => m[1]);
+  assert.deepEqual(htmlPreloads, ADMIN_PRELOAD_PATHS);
+
+  let unauthBytes = 0;
+  for (const p of ADMIN_PRELOAD_PATHS) {
+    const code = await readFile(new URL(`../public${p}`, import.meta.url));
+    unauthBytes += code.byteLength;
+  }
+  assert.ok(unauthBytes < 80 * 1024);
+
+  const combined = new Set([...ADMIN_PRELOAD_PATHS, ...ADMIN_AUTH_PRELOAD_PATHS]);
+  const lazyPrefixes = ["chat-", "model-", "usage-", "qq-", "memory-", "events-", "cron-", "sandbox-", "mcp-", "proposals-", "diag-"];
+  for (const prefix of lazyPrefixes) {
+    assert.ok(ADMIN_ASSET_PATHS.some(p => p.startsWith(`/admin/chunks/${prefix}`)));
+    assert.equal([...combined].some(p => p.startsWith(`/admin/chunks/${prefix}`)), false);
+  }
+
+  const resolvePublicImport = (fromPath, relSpec) => new URL(relSpec, `https://joule.local${fromPath}`).pathname;
+  for (const preloadPath of combined) {
+    const js = await readFile(new URL(`../public${preloadPath}`, import.meta.url), "utf8");
+    const staticImports = [
+      ...[...js.matchAll(/\bfrom\s*["'](\.[^"']+)["']/g)].map(m => m[1]),
+      ...[...js.matchAll(/(?:^|[;{}])\s*import\s*["'](\.[^"']+)["']/g)].map(m => m[1]),
+    ];
+    for (const spec of staticImports) {
+      const target = resolvePublicImport(preloadPath, spec);
+      assert.ok(combined.has(target), `${preloadPath} 的静态依赖 ${target} 未纳入预加载闭包`);
+    }
+  }
 });

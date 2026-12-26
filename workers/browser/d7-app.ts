@@ -33,6 +33,151 @@ interface PolylineSampler {
   atDist(dist: number): Point;
 }
 
+export interface ScreenRect {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+  width: number;
+  height: number;
+}
+
+export interface PortalSvgPool {
+  glow: SVGPathElement;
+  path: SVGPathElement;
+  padStart: SVGRectElement;
+  padEnd: SVGRectElement;
+  vias: SVGRectElement[];
+  visible: boolean;
+  tone: string;
+  d: string;
+}
+
+export function rectFromCenter(cx: number, cy: number, width: number, height: number): ScreenRect {
+  const hw = width * 0.5;
+  const hh = height * 0.5;
+  return { left: cx - hw, right: cx + hw, top: cy - hh, bottom: cy + hh, width, height };
+}
+
+export function computeJouleDockBadgePlacement(
+  jRect: ScreenRect,
+  badgeW: number,
+  badgeH: number,
+  activeModule: string,
+  port: DockPort,
+  viewW: number,
+  viewH: number,
+): Point {
+  const jcy = jRect.top + jRect.height * 0.5;
+  let bx: number;
+  if (activeModule === "chat" && port === "top-right") {
+    bx = Math.max(2, Math.round(jRect.left - badgeW - 2));
+  } else if (port.includes("left")) {
+    bx = Math.max(2, Math.round(jRect.left - badgeW + 2));
+  } else if (port.includes("right")) {
+    bx = Math.min(viewW - badgeW - 2, Math.round(jRect.right - 2));
+  } else {
+    bx = Math.min(viewW - badgeW - 4, Math.round(jRect.right + 2));
+  }
+  const by = Math.round(Math.max(4, Math.min(viewH - badgeH - 4, jcy - badgeH * 0.5)));
+  return { x: bx, y: by };
+}
+
+export function hidePortalSvgPool(svg: SVGSVGElement, pool: PortalSvgPool | null): void {
+  if (pool) {
+    if (pool.visible) {
+      svg.style.opacity = "0";
+      pool.visible = false;
+    }
+  } else if (svg.style.opacity !== "0") {
+    svg.style.opacity = "0";
+  }
+}
+
+export function syncPortalSvgPool(
+  svg: SVGSVGElement,
+  pool: PortalSvgPool | null,
+  pts: Point[],
+  d: string,
+  toneCls: string,
+  createSvgEl: <K extends "path" | "rect">(tag: K) => SVGElementTagNameMap[K],
+): PortalSvgPool {
+  let cur = pool;
+  if (!cur) {
+    const glow = createSvgEl("path");
+    glow.setAttribute("class", "tether-glow");
+    const path = createSvgEl("path");
+    path.setAttribute("class", "tether-path");
+    const via0 = createSvgEl("rect");
+    via0.setAttribute("width", "3");
+    via0.setAttribute("height", "3");
+    via0.setAttribute("class", "tether-via");
+    via0.style.display = "none";
+    const via1 = createSvgEl("rect");
+    via1.setAttribute("width", "3");
+    via1.setAttribute("height", "3");
+    via1.setAttribute("class", "tether-via");
+    via1.style.display = "none";
+    const padStart = createSvgEl("rect");
+    padStart.setAttribute("width", "5");
+    padStart.setAttribute("height", "5");
+    padStart.setAttribute("class", "tether-pad");
+    const padEnd = createSvgEl("rect");
+    padEnd.setAttribute("width", "5");
+    padEnd.setAttribute("height", "5");
+    padEnd.setAttribute("class", "tether-pad");
+    svg.replaceChildren(glow, path, via0, via1, padStart, padEnd);
+    cur = { glow, path, padStart, padEnd, vias: [via0, via1], visible: false, tone: "", d: "" };
+  }
+  if (!cur.visible) {
+    svg.style.opacity = "1";
+    cur.visible = true;
+  }
+  const viaCount = Math.max(0, pts.length - 2);
+  while (cur.vias.length < viaCount) {
+    const via = createSvgEl("rect");
+    via.setAttribute("width", "3");
+    via.setAttribute("height", "3");
+    via.setAttribute("class", cur.tone ? `tether-via ${cur.tone}` : "tether-via");
+    svg.insertBefore(via, cur.padStart);
+    cur.vias.push(via);
+  }
+  if (cur.tone !== toneCls) {
+    const applyTone = (el: SVGElement, baseCls: string) => {
+      el.setAttribute("class", toneCls ? `${baseCls} ${toneCls}` : baseCls);
+    };
+    applyTone(cur.glow, "tether-glow");
+    applyTone(cur.path, "tether-path");
+    applyTone(cur.padStart, "tether-pad");
+    applyTone(cur.padEnd, "tether-pad");
+    for (let i = 0; i < cur.vias.length; i++) applyTone(cur.vias[i]!, "tether-via");
+    cur.tone = toneCls;
+  }
+  if (cur.d !== d) {
+    cur.glow.setAttribute("d", d);
+    cur.path.setAttribute("d", d);
+    cur.d = d;
+  }
+  for (let i = 0; i < cur.vias.length; i++) {
+    const via = cur.vias[i]!;
+    if (i < viaCount) {
+      const pt = pts[i + 1]!;
+      if (via.style.display === "none") via.style.display = "";
+      via.setAttribute("x", (pt.x - 1.5).toFixed(1));
+      via.setAttribute("y", (pt.y - 1.5).toFixed(1));
+    } else if (via.style.display !== "none") {
+      via.style.display = "none";
+    }
+  }
+  const pStart = pts[0]!;
+  const pEnd = pts[pts.length - 1]!;
+  cur.padStart.setAttribute("x", (pStart.x - 2.5).toFixed(1));
+  cur.padStart.setAttribute("y", (pStart.y - 2.5).toFixed(1));
+  cur.padEnd.setAttribute("x", (pEnd.x - 2.5).toFixed(1));
+  cur.padEnd.setAttribute("y", (pEnd.y - 2.5).toFixed(1));
+  return cur;
+}
+
 interface EdgeRecord {
   id: string;
   group: SVGGElement;
@@ -44,6 +189,7 @@ interface EdgeRecord {
   sampler: PolylineSampler | null;
   totalLen: number;
   objW: number;
+  objOffsetY: number;
   brightTimer: number;
   sweepT: number;
 }
@@ -129,8 +275,10 @@ interface StageRigMetrics {
   shiftY: number;
   restStageCenter: Point;
   restPortCenter: Point;
+  restPortSize: { width: number; height: number };
   restPortOffset: Point;
   hubStartScreen: Point;
+  settled: boolean;
 }
 
 interface MobileHubSnapshot {
@@ -568,7 +716,10 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
   let cronInterval: ReturnType<typeof setInterval> | null = null;
   let stageSpriteScreenAnchor: Point | null = null;
   let stageRigMetrics: StageRigMetrics | null = null;
+  let stageMiniSpriteEl: HTMLElement | null = null;
   let mobileHubSnapshot: MobileHubSnapshot | null = null;
+  let dockBadgeSize: { width: number; height: number } | null = null;
+  let dockBadgeSizeKey = "";
   const moduleReplies: Record<string, string> = {};
 
   const state = createInitialState();
@@ -1082,6 +1233,7 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
   const requestPulses: RequestPulse[] = [];
   const portalPulses: PortalPulse[] = [];
   let portalTraceSampler: PolylineSampler | null = null;
+  let portalSvgPool: PortalSvgPool | null = null;
   let qqShakeMag = 0;
   const morphEffects: {
     particles: MorphParticle[];
@@ -1219,6 +1371,7 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
       if (!node) continue;
       const objEl = nodeEls.get(rec.id)?.querySelector<HTMLElement>(".pixel-obj") || null;
       rec.objW = objEl?.offsetWidth || 88;
+      rec.objOffsetY = 48 - (objEl?.offsetHeight || 131) * 0.5;
       rec.sampler = computePcbTrace(node, objEl, zones);
       const pts = rec.sampler.pts;
       const d = pointsToPathD(pts);
@@ -1267,7 +1420,7 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
       socketNode.setAttribute("height", "4");
       g.append(base, glow, vias, socketCore, socketNode);
       edgesSvg.appendChild(g);
-      edgeRecords.push({ id: node.id, group: g, base, glow, vias, socketCore, socketNode, sampler: null, totalLen: 1, objW: 0, brightTimer: 0, sweepT: -1 });
+      edgeRecords.push({ id: node.id, group: g, base, glow, vias, socketCore, socketNode, sampler: null, totalLen: 1, objW: 0, objOffsetY: -17.5, brightTimer: 0, sweepT: -1 });
     }
     updateEdgeGeometry();
   }
@@ -1800,6 +1953,18 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
     return worldToScreen(wp.x, wp.y);
   }
 
+  function getJouleScreenRect(cs = getCoreScreenState()): ScreenRect {
+    if (viewW <= 820 && !document.body.classList.contains("in-module")) {
+      const hub = mobileHubSnapshot && mobileHubSnapshot.id === diveFocusId
+        ? mobileHubSnapshot.joule
+        : { x: viewW * 0.5, y: 142, scale: 168 / 260 };
+      const w = 260 * hub.scale;
+      const h = w * (112 / 168);
+      return rectFromCenter(hub.x, hub.y, w, h);
+    }
+    return rectFromCenter(cs.x, cs.y, 260 * cs.scale, 175 * cs.scale);
+  }
+
   function measureStageRestRig(id = diveFocusId, captureHubOrigin = false): void {
     if (!id || !moduleStage.hasChildNodes()) return;
     const prevTransform = moduleStage.style.transform;
@@ -1812,19 +1977,26 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
       const restPortCenter = { x: pRect.left + pRect.width * 0.5, y: pRect.top + pRect.height * 0.5 };
       let hubStartScreen = stageRigMetrics && stageRigMetrics.id === id ? stageRigMetrics.hubStartScreen : null;
       if (captureHubOrigin || !hubStartScreen) {
-        const anchorEl = id === "diag" ? coreStatusPill : id === "chat" ? jouleWrap : nodeEls.get(id)?.querySelector(".obj-stage");
-        const aRect = anchorEl ? anchorEl.getBoundingClientRect() : null;
-        hubStartScreen = aRect && aRect.width > 4
-          ? { x: aRect.left + aRect.width * 0.5, y: aRect.top + aRect.height * 0.5 }
-          : getHubAnchorScreenPoint(id);
+        if (viewW <= 820 && mobileHubSnapshot && mobileHubSnapshot.id === id) {
+          hubStartScreen = mobileHubSnapshot.icon;
+        } else {
+          const anchorEl = id === "diag" ? coreStatusPill : id === "chat" ? jouleWrap : nodeEls.get(id)?.querySelector(".obj-stage");
+          const aRect = diveClock < 0.02 && anchorEl ? anchorEl.getBoundingClientRect() : null;
+          hubStartScreen = aRect && aRect.width > 4
+            ? { x: aRect.left + aRect.width * 0.5, y: aRect.top + aRect.height * 0.5 }
+            : getHubAnchorScreenPoint(id);
+        }
       }
+      const isSettled = activeModule === id && diveClock >= 0.999 && Math.abs(diveTarget - diveClock) <= 0.0005;
       stageRigMetrics = {
         id,
         shiftY: 0,
         restStageCenter,
         restPortCenter,
+        restPortSize: { width: pRect.width, height: pRect.height },
         restPortOffset: { x: restPortCenter.x - restStageCenter.x, y: restPortCenter.y - restStageCenter.y },
         hubStartScreen,
+        settled: isSettled,
       };
       stageSpriteScreenAnchor = restPortCenter;
     }
@@ -1834,6 +2006,28 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
   function syncCoreAndChoreography(): void {
     const { retractPhase, panPhase, easePan } = getDivePhases();
     const cs = getCoreScreenState();
+    if (diveFocusId && moduleStage.hasChildNodes()) {
+      if (!stageRigMetrics || stageRigMetrics.id !== diveFocusId) {
+        measureStageRestRig(diveFocusId, true);
+      } else if (activeModule === diveFocusId && panPhase >= 0.999 && Math.abs(diveTarget - diveClock) <= 0.0005 && !stageRigMetrics.settled) {
+        measureStageRestRig(activeModule, false);
+      }
+    }
+    const showDockBadge = Boolean(activeModule && cs.dock && diveClock > 0.76);
+    if (showDockBadge && cs.dock) {
+      const badgeKey = `${viewW <= 820 ? "m" : "d"}:${cs.dock.arrow}`;
+      if (jouleDockBadge.hidden) jouleDockBadge.hidden = false;
+      if (jouleDockArrow.textContent !== cs.dock.arrow) jouleDockArrow.textContent = cs.dock.arrow;
+      if (!dockBadgeSize || dockBadgeSizeKey !== badgeKey) {
+        const bw = jouleDockBadge.offsetWidth;
+        const bh = jouleDockBadge.offsetHeight;
+        if (bw > 0 && bh > 0) {
+          dockBadgeSize = { width: bw, height: bh };
+          dockBadgeSizeKey = badgeKey;
+        }
+      }
+    }
+
     if (viewW <= 820 && !diveFocusId && diveClock <= 0.001) {
       coreAnchor.style.transform = "";
     } else {
@@ -1869,7 +2063,9 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
           moduleStage.style.transform = `translate3d(${tx.toFixed(2)}px, ${dy.toFixed(2)}px, 0) scale(${sc.toFixed(4)})`;
         }
       }
-      const miniSp = moduleStage.querySelector<HTMLElement>("[data-mini-sprite]");
+      const miniSp = stageMiniSpriteEl && stageMiniSpriteEl.isConnected
+        ? stageMiniSpriteEl
+        : (stageMiniSpriteEl = moduleStage.querySelector<HTMLElement>("[data-mini-sprite]"));
       if (miniSp) miniSp.style.opacity = (NODES.some((n) => n.id === diveFocusId) && viewW > 820 ? handoff : 1).toFixed(3);
     } else {
       moduleBackdrop.style.opacity = "";
@@ -1889,6 +2085,7 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
       moduleStage.style.transform = "";
       stageSpriteScreenAnchor = null;
       stageRigMetrics = null;
+      stageMiniSpriteEl = null;
     }
 
     for (let i = 0; i < NODES.length; i++) {
@@ -1983,38 +2180,24 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
       }
     }
 
-    if (activeModule && cs.dock && diveClock > 0.76) {
-      jouleDockBadge.hidden = false;
-      jouleDockArrow.textContent = cs.dock.arrow;
-      const jRect = jouleWrap.getBoundingClientRect();
-      const bw = jouleDockBadge.offsetWidth || 24;
-      const bh = jouleDockBadge.offsetHeight || 20;
-      const jcy = jRect.top + jRect.height * 0.5;
+    if (showDockBadge && activeModule && cs.dock) {
+      const jRect = getJouleScreenRect(cs);
+      const bw = dockBadgeSize?.width || 24;
+      const bh = dockBadgeSize?.height || 20;
       const port = cs.dock.port || (moduleStage.dataset.port as DockPort) || computeStagePort(activeModule);
-      let bx: number;
-      if (activeModule === "chat" && port === "top-right") {
-        bx = Math.max(2, Math.round(jRect.left - bw - 2));
-      } else if (port.includes("left")) {
-        bx = Math.max(2, Math.round(jRect.left - bw + 2));
-      } else if (port.includes("right")) {
-        bx = Math.min(viewW - bw - 2, Math.round(jRect.right - 2));
-      } else {
-        bx = Math.min(viewW - bw - 4, Math.round(jRect.right + 2));
-      }
-      const by = Math.round(Math.max(4, Math.min(viewH - bh - 4, jcy - bh * 0.5)));
-      jouleDockBadge.style.left = `${bx}px`;
-      jouleDockBadge.style.top = `${by}px`;
+      const pos = computeJouleDockBadgePlacement(jRect, bw, bh, activeModule, port, viewW, viewH);
+      jouleDockBadge.style.left = `${pos.x}px`;
+      jouleDockBadge.style.top = `${pos.y}px`;
       jouleDockBadge.classList.add("is-visible");
     } else {
       jouleDockBadge.classList.remove("is-visible");
       if (diveClock < 0.65) jouleDockBadge.hidden = true;
     }
 
-    measureStageRestRig(activeModule, false);
-    syncPortalGeometry();
+    syncPortalGeometry(cs);
   }
 
-  function lerpRect(a: DOMRect, b: DOMRect, t: number) {
+  function lerpRect(a: ScreenRect, b: ScreenRect, t: number): ScreenRect {
     const k = Math.max(0, Math.min(1, t));
     const left = a.left + (b.left - a.left) * k;
     const top = a.top + (b.top - a.top) * k;
@@ -2154,7 +2337,7 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
     }
   }
 
-  function buildPortToJoulePoints(portRect: { left: number; right: number; top: number; bottom: number; width: number; height: number }, jRect: DOMRect): Point[] {
+  function buildPortToJoulePoints(portRect: ScreenRect, jRect: ScreenRect): Point[] {
     const pcx = portRect.left + portRect.width * 0.5;
     const pcy = portRect.top + portRect.height * 0.5;
     const jcx = jRect.left + jRect.width * 0.5;
@@ -2166,24 +2349,84 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
     return routeOrthogonal45(rectEdgePoint(pBox, jcx, jcy), rectEdgePoint(jBox, pcx, pcy));
   }
 
-  function syncPortalGeometry(): void {
-    portalTraceSvg.replaceChildren();
-    portalTraceSampler = null;
-    if (!diveFocusId || diveClock < 0.38) { portalTraceSvg.style.opacity = "0"; return; }
-    portalTraceSvg.style.opacity = "1";
-    const jRect = jouleWrap.getBoundingClientRect();
-    if (!jRect.width) return;
+  function computeAnimatedNodeStageRect(nodeId: string, easePan: number, panPhase: number): ScreenRect | null {
+    const node = NODES.find((n) => n.id === nodeId);
+    if (!node) return null;
+    const rec = edgeRecords.find((r) => r.id === nodeId);
+    const objOffsetY = rec ? rec.objOffsetY : -17.5;
+    if (panPhase <= 0.001) {
+      const c = worldToScreen(node.x, node.y + objOffsetY);
+      const sz = 88 * cam.scale;
+      return rectFromCenter(c.x, c.y, sz, sz);
+    }
+    const miniPx = viewW <= 820 ? 32 : 40;
+    const targetScale = miniPx / (88 * Math.max(0.4, cam.scale));
+    const curScale = 1 + (targetScale - 1) * easePan;
+    let wx = node.x;
+    let wy = node.y;
+    if (stageSpriteScreenAnchor) {
+      const dstWx = (stageSpriteScreenAnchor.x - viewW * 0.5) / cam.scale + cam.x;
+      const dstWy = (stageSpriteScreenAnchor.y - viewH * 0.5) / cam.scale + cam.y;
+      wx = node.x + (dstWx - node.x) * easePan;
+      wy = node.y + (dstWy + 17.5 * targetScale - node.y) * easePan;
+    }
+    const c = worldToScreen(wx, wy + objOffsetY * curScale);
+    const sz = 88 * curScale * cam.scale;
+    return rectFromCenter(c.x, c.y, sz, sz);
+  }
 
-    const portEl = moduleStage.querySelector("[data-port-dock]") || moduleStage.querySelector("[data-mini-sprite]");
-    const portRect = portEl ? portEl.getBoundingClientRect() : null;
-    const mapObj = diveFocusId === "diag" ? coreStatusPill : diveFocusId === "chat" ? jouleWrap : nodeEls.get(diveFocusId)?.querySelector(".obj-stage");
-    const mapRect = mapObj ? mapObj.getBoundingClientRect() : null;
+  function computeAnimatedPortRect(id: string, easePan: number, panPhase: number): ScreenRect | null {
+    if (!stageRigMetrics || stageRigMetrics.id !== id) return null;
+    if (panPhase >= 0.999) {
+      return rectFromCenter(
+        stageRigMetrics.restPortCenter.x,
+        stageRigMetrics.restPortCenter.y,
+        stageRigMetrics.restPortSize.width,
+        stageRigMetrics.restPortSize.height,
+      );
+    }
+    const hubPt = viewW <= 820 ? stageRigMetrics.hubStartScreen : getHubAnchorScreenPoint(id);
+    const s0 = 0.24;
+    const sc = s0 + (1 - s0) * easePan;
+    const cx = hubPt.x + (stageRigMetrics.restPortCenter.x - hubPt.x) * easePan;
+    const cy = hubPt.y + (stageRigMetrics.restPortCenter.y - hubPt.y) * easePan;
+    return rectFromCenter(cx, cy, stageRigMetrics.restPortSize.width * sc, stageRigMetrics.restPortSize.height * sc);
+  }
+
+  function syncPortalGeometry(cs = getCoreScreenState()): void {
+    if (!diveFocusId || diveClock < 0.38) {
+      portalTraceSampler = null;
+      hidePortalSvgPool(portalTraceSvg, portalSvgPool);
+      return;
+    }
+    const jRect = getJouleScreenRect(cs);
+    if (jRect.width <= 0) {
+      portalTraceSampler = null;
+      hidePortalSvgPool(portalTraceSvg, portalSvgPool);
+      return;
+    }
+
+    const { panPhase, easePan } = getDivePhases();
+    const isAtRest = diveClock >= 0.999 && Math.abs(diveTarget - diveClock) <= 0.0005;
+    let portRect = computeAnimatedPortRect(diveFocusId, easePan, panPhase);
+    if (!portRect && isAtRest) {
+      const portEl = moduleStage.querySelector("[data-port-dock]") || moduleStage.querySelector("[data-mini-sprite]");
+      const r = portEl ? portEl.getBoundingClientRect() : null;
+      if (r && r.width > 4) portRect = { left: r.left, right: r.right, top: r.top, bottom: r.bottom, width: r.width, height: r.height };
+    }
+    const isDesktopNode = viewW > 820 && NODES.some((n) => n.id === diveFocusId);
+    const handoff = Math.max(0, Math.min(1, (diveClock - 0.8) / 0.16));
+    let mapRect: ScreenRect | null = null;
+    if (isDesktopNode && (!portRect || handoff < 0.99)) {
+      mapRect = computeAnimatedNodeStageRect(diveFocusId, easePan, panPhase);
+    } else if (!portRect && diveFocusId === "chat") {
+      mapRect = jRect;
+    }
     const hasPort = Boolean(portRect && portRect.width > 4);
     const hasMap = Boolean(mapRect && mapRect.width > 4);
 
-    let iconRect: { left: number; right: number; top: number; bottom: number; width: number; height: number } | null = null;
-    if (NODES.some((n) => n.id === diveFocusId) && viewW > 820) {
-      const handoff = Math.max(0, Math.min(1, (diveClock - 0.8) / 0.16));
+    let iconRect: ScreenRect | null = null;
+    if (isDesktopNode) {
       if (hasPort && hasMap && portRect && mapRect) {
         iconRect = handoff >= 0.99 ? portRect : handoff <= 0.01 ? mapRect : lerpRect(mapRect, portRect, handoff);
       } else {
@@ -2192,60 +2435,32 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
     } else {
       iconRect = hasPort ? portRect : hasMap ? mapRect : null;
     }
-    if (!iconRect) return;
+    if (!iconRect) {
+      portalTraceSampler = null;
+      hidePortalSvgPool(portalTraceSvg, portalSvgPool);
+      return;
+    }
 
     const pts = buildPortToJoulePoints(iconRect, jRect);
-    if (pts.length < 2) return;
+    if (pts.length < 2) {
+      portalTraceSampler = null;
+      hidePortalSvgPool(portalTraceSvg, portalSvgPool);
+      return;
+    }
 
     portalTraceSampler = buildPolylineSampler(pts);
     const d = pointsToPathD(pts);
     const faulty = (diveFocusId === "qq" || diveFocusId === "diag") && isFault();
     const unconf = !faulty && diveFocusId === "qq" && state.qqHealth === "unconfigured";
     const toneCls = faulty ? "is-fault" : unconf ? "is-unconfigured" : "";
-
-    const glow = document.createElementNS(SVG_NS, "path");
-    glow.setAttribute("d", d);
-    glow.classList.add("tether-glow");
-    if (toneCls) glow.classList.add(toneCls);
-
-    const path = document.createElementNS(SVG_NS, "path");
-    path.setAttribute("d", d);
-    path.classList.add("tether-path");
-    if (toneCls) path.classList.add(toneCls);
-
-    const els: SVGElement[] = [glow, path];
-    for (let i = 1; i < pts.length - 1; i++) {
-      const pt = pts[i]!;
-      const via = document.createElementNS(SVG_NS, "rect");
-      via.setAttribute("x", (pt.x - 1.5).toFixed(1));
-      via.setAttribute("y", (pt.y - 1.5).toFixed(1));
-      via.setAttribute("width", "3");
-      via.setAttribute("height", "3");
-      via.classList.add("tether-via");
-      if (toneCls) via.classList.add(toneCls);
-      els.push(via);
-    }
-
-    const pStart = pts[0]!;
-    const pEnd = pts[pts.length - 1]!;
-    const sq1 = document.createElementNS(SVG_NS, "rect");
-    sq1.setAttribute("x", (pStart.x - 2.5).toFixed(1));
-    sq1.setAttribute("y", (pStart.y - 2.5).toFixed(1));
-    sq1.setAttribute("width", "5");
-    sq1.setAttribute("height", "5");
-    sq1.classList.add("tether-pad");
-    if (toneCls) sq1.classList.add(toneCls);
-
-    const sq2 = document.createElementNS(SVG_NS, "rect");
-    sq2.setAttribute("x", (pEnd.x - 2.5).toFixed(1));
-    sq2.setAttribute("y", (pEnd.y - 2.5).toFixed(1));
-    sq2.setAttribute("width", "5");
-    sq2.setAttribute("height", "5");
-    sq2.classList.add("tether-pad");
-    if (toneCls) sq2.classList.add(toneCls);
-
-    els.push(sq1, sq2);
-    portalTraceSvg.append(...els);
+    portalSvgPool = syncPortalSvgPool(
+      portalTraceSvg,
+      portalSvgPool,
+      pts,
+      d,
+      toneCls,
+      (tag) => document.createElementNS(SVG_NS, tag),
+    );
   }
 
   function pulseAnchor(id: string): void {
@@ -2334,6 +2549,7 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
     hideSuggestions();
     bubbleHost.replaceChildren();
     moduleStage.replaceChildren();
+    stageMiniSpriteEl = null;
     activeCounters.clear();
     requestPulses.length = 0;
     toastEl.classList.remove("show");
@@ -2494,6 +2710,7 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
       moduleStage.style.transform = "";
       stageSpriteScreenAnchor = null;
       stageRigMetrics = null;
+      stageMiniSpriteEl = null;
       cam.x = cam.tx;
       cam.y = cam.ty;
       cam.scale = cam.tScale;
@@ -2649,6 +2866,7 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
       dockEl.addEventListener("click", (e) => { e.stopPropagation(); returnToHub(); });
     }
     const mini = el.querySelector<HTMLCanvasElement>("[data-mini-sprite]");
+    if (el === moduleStage) stageMiniSpriteEl = mini;
     if (mini) {
       const miniSize = viewW <= 820 ? 32 : 40;
       const miniVariant = id === "qq" ? state.qqHealth : id === "proposals" ? getNodeSpriteVariant("proposals") : id === "diag" && isFault() ? "f" : "n";
@@ -2784,7 +3002,13 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
     replies: moduleReplies,
     get sync() { return sync; },
     refresh: (opts) => scheduleActiveRefresh(Boolean(opts?.sync)),
-    rehydrate: (id) => hydrateModuleCommon(id, moduleStage, currentModuleMutator),
+    rehydrate: (id) => {
+      hydrateModuleCommon(id, moduleStage, currentModuleMutator);
+      if (activeModule === id && diveClock >= 0.999) {
+        measureStageRestRig(id, false);
+        syncPortalGeometry();
+      }
+    },
     refreshIfActive: (id, opts) => { if (activeModule === id) scheduleActiveRefresh(Boolean(opts?.sync)); },
     isModuleActive: (id) => activeModule === id,
     setSubtab: (id, subtab) => {
@@ -2816,8 +3040,7 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
           renderModuleStage(id);
           if (id === "chat") state.chat._justScrolledBottom = false;
           measureStageRestRig(id, !stageRigMetrics || stageRigMetrics.id !== id);
-          if (!reducedMotion) syncCoreAndChoreography();
-          syncPortalGeometry();
+          syncCoreAndChoreography();
         }
       });
       return;
@@ -3006,7 +3229,7 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
   function positionChatBubble(): void {
     const bubble = bubbleHost.querySelector<HTMLElement>(".chat-bubble");
     if (!bubble) return;
-    const jRect = jouleWrap.getBoundingClientRect();
+    const jRect = getJouleScreenRect();
     if (!jRect.width) return;
     const bw = bubble.offsetWidth || 300;
     const bh = bubble.offsetHeight || 56;
@@ -3451,6 +3674,8 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
   );
 
   window.addEventListener("resize", () => {
+    dockBadgeSize = null;
+    dockBadgeSizeKey = "";
     resizeCanvases();
     updateEdgeGeometry();
     positionSuggestPop();
@@ -3649,6 +3874,8 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
   buildEdges();
   refreshDynamicUI();
   document.fonts?.ready.then(() => {
+    dockBadgeSize = null;
+    dockBadgeSizeKey = "";
     updateEdgeGeometry();
     syncCameraDOM();
     if (activeModule === "chat") {

@@ -25,7 +25,7 @@ import { BodyLimitError, readBoundedBytes } from "../shared/http-body";
 import { ADMIN_PAGE_SIZE, nextAdminCursor, readAdminCursor } from "../shared/pagination";
 import { parseSkill, SkillError } from "../skills";
 import { SUBAGENT_ID } from "../subagent/model";
-import { ADMIN_HTML_ETAG, ADMIN_PAGE_HTML, ADMIN_PRELOAD_PATHS, JOULE_PNG_PATH } from "./app.generated";
+import { ADMIN_AUTH_PRELOAD_PATHS, ADMIN_HTML_ETAG, ADMIN_PAGE_HTML, ADMIN_PRELOAD_PATHS } from "./app.generated";
 import { CUA_MAIL_ROUTES } from "./cua-mail-routes";
 import { healthReport, withTimeout as overviewCall } from "./health";
 import { threadView, workspaceView, type AdminContext, type AdminRoute } from "./read-views";
@@ -377,10 +377,13 @@ const ADMIN_ROUTES: AdminRoute[] = [
   { method: "GET", path: "/admin", public: true, handle: async () => new Response(null, { status: 308, headers: { ...API_HEADERS, Location: "/admin/" } }) },
   { method: "GET", path: "/admin/", public: true, handle: async ({ env, request }) => {
     const authed = verifyAdminSessionPageHint(request, env.ADMIN_TOKEN), etag = `W/"${ADMIN_HTML_ETAG}-${authed ? "a" : "u"}"`;
+    const preloads = authed ? [...ADMIN_PRELOAD_PATHS, ...ADMIN_AUTH_PRELOAD_PATHS] : ADMIN_PRELOAD_PATHS;
     const headers = { "Cache-Control": "private, no-cache", Vary: "Cookie", ETag: etag, "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff", "Content-Security-Policy": CSP,
-      Link: [...ADMIN_PRELOAD_PATHS.map(p => `<${p}>; rel=modulepreload; as=script`), `<${JOULE_PNG_PATH}>; rel=preload; as=image`].join(", ") };
+      Link: preloads.map(p => `<${p}>; rel=modulepreload; as=script`).join(", ") };
     if (etagMatches(request.headers.get("If-None-Match"), etag)) return new Response(null, { status: 304, headers });
-    const html = authed ? ADMIN_PAGE_HTML.replace('<body class="dark">', '<body class="dark" data-session-hint="1">').replace('<div id="app" hidden>', '<div id="app">')
+    const authLinks = ADMIN_AUTH_PRELOAD_PATHS.map(p => `<link rel="modulepreload" href="${p}">`).join("\n");
+    const html = authed
+      ? (authLinks ? ADMIN_PAGE_HTML.replace("<style>", () => `${authLinks}\n<style>`) : ADMIN_PAGE_HTML).replace('<body class="dark">', '<body class="dark" data-session-hint="1">').replace('<div id="app" hidden>', '<div id="app">')
       : ADMIN_PAGE_HTML.replace('<div id="login" class="login" hidden>', '<div id="login" class="login">');
     return new Response(html, { headers: { ...headers, "Content-Type": "text/html; charset=utf-8" } });
   } },
