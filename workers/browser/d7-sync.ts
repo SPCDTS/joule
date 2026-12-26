@@ -353,10 +353,12 @@ function wsPath(suffix: string, sandboxId: string, extra?: Record<string, string
 export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncController {
   let ws: WebSocket | null = null;
   let wsWanted = false;
+  let wsHadGap = false;
   let wsPingTimer: ReturnType<typeof setInterval> | null = null;
   let wsRetryTimer: ReturnType<typeof setTimeout> | null = null;
   let healthPollTimer: ReturnType<typeof setInterval> | null = null;
   let fallbackPollTimer: ReturnType<typeof setTimeout> | null = null;
+  let activeChatPollTimer: ReturnType<typeof setTimeout> | null = null;
   let wsBackoff = 1200;
   let fallbackBackoff = 2500;
   let epoch = sessionSignal();
@@ -392,8 +394,10 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
   const liveRefreshTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   const MODULE_FRESH_TTL_MS = 15_000;
+  const ACTIVE_CHAT_POLL_MS = 10_000;
   const topicFreshAt = new Map<string, number>();
   const dirtyTopics = new Set<string>();
+  const topicGeneration = new Map<string, number>();
   const inFlightModuleLoad = new Map<string, Promise<void>>();
   const inFlightOptimisticIds = new Set<string>();
   const MAX_TRACE_SPAN_DETAILS = 32;
@@ -414,6 +418,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
 
   const markTopicDirty = (id: string) => {
     dirtyTopics.add(id);
+    topicGeneration.set(id, (topicGeneration.get(id) ?? 0) + 1);
   };
 
   const abortChannel = (channel: string) => {
@@ -465,12 +470,52 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     }
   };
 
+  const clearActiveChatPoll = () => {
+    if (activeChatPollTimer) {
+      clearTimeout(activeChatPollTimer);
+      activeChatPollTimer = null;
+    }
+  };
+
+  const syncActiveChatPoll = () => {
+    const shouldPoll =
+      wsWanted &&
+      state.authenticated &&
+      isPageVisible() &&
+      cb.getOpenModule?.() === "chat" &&
+      (state.chat.turnRunning || state.chat.compacting || inFlightOptimisticIds.size > 0);
+    if (!shouldPoll) {
+      clearActiveChatPoll();
+      return;
+    }
+    if (activeChatPollTimer) return;
+    const myEpoch = epoch;
+    activeChatPollTimer = setTimeout(() => {
+      activeChatPollTimer = null;
+      if (
+        !wsWanted ||
+        !state.authenticated ||
+        myEpoch !== epoch ||
+        !isPageVisible() ||
+        cb.getOpenModule?.() !== "chat" ||
+        (!state.chat.turnRunning && !state.chat.compacting && inFlightOptimisticIds.size === 0)
+      ) {
+        return;
+      }
+      markTopicDirty("chat");
+      void loadModuleData("chat").finally(() => {
+        if (myEpoch === epoch) syncActiveChatPoll();
+      });
+    }, ACTIVE_CHAT_POLL_MS);
+  };
+
   const clearPollTimers = () => {
     if (healthPollTimer) {
       clearInterval(healthPollTimer);
       healthPollTimer = null;
     }
     clearFallbackTimer();
+    clearActiveChatPoll();
     if (wsRetryTimer) {
       clearTimeout(wsRetryTimer);
       wsRetryTimer = null;
@@ -514,6 +559,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
 
   const onVisibilityChange = () => {
     if (!isPageVisible()) {
+      wsHadGap = true;
       clearPollTimers();
       return;
     }
@@ -523,7 +569,15 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     if (!ws || (ws.readyState !== WebSocket.OPEN && ws.readyState !== WebSocket.CONNECTING)) {
       void connectLiveSocket();
       scheduleFallbackPoll();
+    } else if (wsHadGap) {
+      wsHadGap = false;
+      const openId = cb.getOpenModule?.();
+      if (openId) {
+        markTopicDirty(openId);
+        void loadModuleData(openId).catch(() => {});
+      }
     }
+    syncActiveChatPoll();
   };
 
   let visibilityBound = false;
@@ -540,6 +594,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
 
   const stopLive = () => {
     wsWanted = false;
+    wsHadGap = false;
     for (const timer of liveRefreshTimers.values()) clearTimeout(timer);
     liveRefreshTimers.clear();
     if (wsPingTimer) {
@@ -585,6 +640,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         markTopicDirty("chat");
         markTopicDirty("memory");
         abortChannel("chatThread");
+        abortChannel("chatProgress");
         cb.pulseEdge(state.qqHealth === "ready" ? "qq" : "events", { dir: "toCore", color: "#07bbd1" });
         scheduleTopicRefresh("chat", async () => {
           void loadOverview().catch(() => {});
@@ -641,6 +697,8 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
           sock.close();
           return;
         }
+        const hadGap = wsHadGap;
+        wsHadGap = false;
         wsBackoff = 1200;
         fallbackBackoff = 2500;
         clearFallbackTimer();
@@ -650,12 +708,22 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         wsPingTimer = setInterval(() => {
           if (sock.readyState === WebSocket.OPEN) sock.send("ping");
         }, 25_000);
+        const openId = cb.getOpenModule?.();
+        if (
+          openId &&
+          (hadGap || (openId === "chat" && (state.chat.turnRunning || state.chat.compacting || inFlightOptimisticIds.size > 0)))
+        ) {
+          markTopicDirty(openId);
+          void loadModuleData(openId).catch(() => {});
+        }
+        syncActiveChatPoll();
       };
       sock.onmessage = (ev) => {
         if (sock === ws && myEpoch === epoch && typeof ev.data === "string") handleLiveNotice(ev.data);
       };
       sock.onerror = () => {
         if (sock === ws) {
+          wsHadGap = true;
           state.liveConnected = false;
           cb.setLiveState(false);
           scheduleFallbackPoll();
@@ -663,6 +731,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       };
       sock.onclose = () => {
         if (sock !== ws || myEpoch !== epoch) return;
+        wsHadGap = true;
         if (wsPingTimer) {
           clearInterval(wsPingTimer);
           wsPingTimer = null;
@@ -682,6 +751,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       };
     } catch {
       if (myEpoch !== epoch || !wsWanted) return;
+      wsHadGap = true;
       state.liveConnected = false;
       cb.setLiveState(false);
       if (wsWanted && myEpoch === epoch && isPageVisible()) {
@@ -954,6 +1024,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         state.chat.switchCompacting = Boolean(view.switchCompacting);
         state.chat.compacting = Boolean(view.compacting || view.switchCompacting);
         state.memory.activeTurnRunning = view.active > 0;
+        syncActiveChatPoll();
       }
       if (statusOnly) return;
       state.chat.loadedThreads[tKey] = true;
@@ -2402,18 +2473,38 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
   const loadModuleData = async (id: string) => {
     const load = moduleLoaders[id];
     if (!Object.hasOwn(moduleLoaders, id) || !load || !readToken()) return;
-    const freshAt = topicFreshAt.get(id) ?? 0;
-    if (!dirtyTopics.has(id) && freshAt > 0 && Date.now() - freshAt < MODULE_FRESH_TTL_MS) return;
-    const pending = inFlightModuleLoad.get(id);
-    if (pending) return pending;
-    const myEpoch = epoch;
-    const task = loadParts(id, load()).then(() => {
-      if (myEpoch === epoch) markModuleFresh(id);
-    }).catch(notifyError).finally(() => {
-      if (inFlightModuleLoad.get(id) === task) inFlightModuleLoad.delete(id);
-    });
-    inFlightModuleLoad.set(id, task);
-    return task;
+    while (true) {
+      const pending = inFlightModuleLoad.get(id);
+      if (pending) {
+        await pending;
+        if (!dirtyTopics.has(id) || !readToken()) return;
+        continue;
+      }
+      const freshAt = topicFreshAt.get(id) ?? 0;
+      if (!dirtyTopics.has(id) && freshAt > 0 && Date.now() - freshAt < MODULE_FRESH_TTL_MS) return;
+      const myEpoch = epoch;
+      const task = (async () => {
+        while (myEpoch === epoch && readToken()) {
+          const gen = topicGeneration.get(id) ?? 0;
+          try {
+            await loadParts(id, load());
+          } catch (err) {
+            notifyError(err);
+            if (myEpoch !== epoch || (topicGeneration.get(id) ?? 0) === gen) break;
+            continue;
+          }
+          if (myEpoch !== epoch) break;
+          if ((topicGeneration.get(id) ?? 0) === gen) {
+            markModuleFresh(id);
+            break;
+          }
+        }
+      })().finally(() => {
+        if (inFlightModuleLoad.get(id) === task) inFlightModuleLoad.delete(id);
+      });
+      inFlightModuleLoad.set(id, task);
+      return task;
+    }
   };
 
   const resetSession = () => {
@@ -2421,6 +2512,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     abortAllChannels();
     topicFreshAt.clear();
     dirtyTopics.clear();
+    topicGeneration.clear();
     inFlightModuleLoad.clear();
     inFlightOptimisticIds.clear();
     traceSpanDetailOrder.length = 0;
@@ -2642,6 +2734,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       state.chat._followBottom = true;
       state.chat.messagesByThread.owner = [...(state.chat.messagesByThread.owner ?? []), optimisticMsg];
       inFlightOptimisticIds.add(optId);
+      syncActiveChatPoll();
       cb.renderOpenModule("chat");
       let postSucceeded = false;
       try {
@@ -2662,7 +2755,10 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
           if (myEpoch !== epoch) return;
           markTopicDirty("usage");
           void loadOverview().catch(notifyError);
-          if (cb.getOpenModule?.() === "chat") void loadParts("chat", chatParts()).catch(notifyError);
+          if (cb.getOpenModule?.() === "chat") {
+            markTopicDirty("chat");
+            void loadModuleData("chat").catch(notifyError);
+          }
         }, 650);
       } catch (err) {
         inFlightOptimisticIds.delete(optId);
@@ -2681,6 +2777,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       } finally {
         if (myEpoch === epoch) {
           state.chat.sending = false;
+          syncActiveChatPoll();
           cb.renderOpenModule("chat");
         }
       }
@@ -2690,7 +2787,10 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       const tKey = threadKey || "owner";
       try {
         await api("POST", `/admin/threads/${encodeURIComponent(tKey)}/compact`, {});
-        if (tKey === (state.chat.activeThread || "owner")) state.chat.compacting = true;
+        if (tKey === (state.chat.activeThread || "owner")) {
+          state.chat.compacting = true;
+          syncActiveChatPoll();
+        }
         abortChannel("chatThread");
         cb.flashCore();
         cb.showToast("已发起上下文压缩");

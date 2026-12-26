@@ -1139,6 +1139,158 @@ describe("admin d7-sync and api session state machine", () => {
     expect(state.chat.traceDetailExpanded).toBe(false);
     expect(state.chat.historyOpen).toBe(false);
   });
+
+  it("在 chatProgress 在途期间收到 WebSocket invalidate 时中止旧进度并重拉最新回复与附件", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+    const progressGate = Promise.withResolvers<Response>();
+    let chatWave = 0;
+    let progressCalls = 0;
+    let firstProgressSignal: AbortSignal | undefined;
+    const { sync, state } = setupHarness("chat", (key, init) => {
+      if (key === "GET /admin/overview") return overviewJson("a".repeat(40), null);
+      if (key === "GET /admin/health") return healthJson("a".repeat(40));
+      if (key.startsWith("GET /admin/threads/owner/chat")) {
+        chatWave++;
+        if (chatWave === 1) {
+          return Response.json({
+            active: 1,
+            delta: false,
+            messages: [{ id: "web:u1", source: "web", role: "user", text: "导出文件", at: 1000, assets: [], status: "queued", turnId: "t1" }],
+          });
+        }
+        return Response.json({
+          active: 0,
+          delta: false,
+          messages: [
+            { id: "web:u1", source: "web", role: "user", text: "导出文件", at: 1000, assets: [], status: "done", turnId: "t1" },
+            { id: "web:a1", source: "web", role: "assistant", text: "已导出", at: 2000, assets: [{ scope: "owner", id: "asset-1", name: "report.txt", bytes: 42 }], status: "done", turnId: "t1" },
+          ],
+        });
+      }
+      if (key.includes("/admin/threads/owner/progress")) {
+        progressCalls++;
+        if (progressCalls === 1) {
+          firstProgressSignal = init?.signal ?? undefined;
+          return new Promise<Response>((resolve, reject) => {
+            init?.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")), { once: true });
+            void progressGate.promise.then(resolve, reject);
+          });
+        }
+        return Response.json([]);
+      }
+    });
+    try {
+      await sync.bootSession();
+      await flushAsync();
+      expect(chatWave).toBe(1);
+      expect(progressCalls).toBe(1);
+      expect(firstProgressSignal?.aborted).toBe(false);
+      MockWebSocket.instances[0]!.open();
+
+      MockWebSocket.instances[0]!.emitMessage(JSON.stringify({ type: "invalidate", topics: ["chat"], thread: "owner", at: Date.now() }));
+      expect(firstProgressSignal?.aborted).toBe(true);
+      await vi.advanceTimersByTimeAsync(150);
+      await flushAsync();
+
+      expect(chatWave).toBeGreaterThanOrEqual(2);
+      expect(state.chat.turnRunning).toBe(false);
+      expect(state.chat.messagesByThread.owner?.some(m => m.assets?.some(a => a.name === "report.txt"))).toBe(true);
+    } finally {
+      progressGate.resolve(Response.json([]));
+      await sync.performLogout();
+    }
+  });
+
+  it("WebSocket 断线重连后立即补拉当前已打开对话模块以追平离线期间错过的回复", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+    let replyReady = false;
+    let chatCalls = 0;
+    const { sync, state } = setupHarness("chat", key => {
+      if (key === "GET /admin/overview") return overviewJson("a".repeat(40), null);
+      if (key === "GET /admin/health") return healthJson("a".repeat(40));
+      if (key.startsWith("GET /admin/threads/owner/chat")) {
+        chatCalls++;
+        return Response.json({
+          active: replyReady ? 0 : 1,
+          delta: false,
+          messages: replyReady
+            ? [
+                { id: "web:u1", source: "web", role: "user", text: "问候", at: 1000, assets: [], status: "done", turnId: "t1" },
+                { id: "web:a1", source: "web", role: "assistant", text: "断线期间送达", at: 2000, assets: [], status: "done", turnId: "t1" },
+              ]
+            : [{ id: "web:u1", source: "web", role: "user", text: "问候", at: 1000, assets: [], status: "queued", turnId: "t1" }],
+        });
+      }
+    });
+    try {
+      await sync.bootSession();
+      await flushAsync();
+      MockWebSocket.instances[0]!.open();
+      expect(state.liveConnected).toBe(true);
+
+      MockWebSocket.instances[0]!.close();
+      expect(state.liveConnected).toBe(false);
+      replyReady = true;
+      await vi.advanceTimersByTimeAsync(1_300);
+      await flushAsync();
+      const beforeOpenCalls = chatCalls;
+      MockWebSocket.instances.at(-1)!.open();
+      await flushAsync();
+
+      expect(chatCalls).toBeGreaterThan(beforeOpenCalls);
+      expect(state.chat.messagesByThread.owner?.some(m => m.text === "断线期间送达")).toBe(true);
+      expect(state.chat.turnRunning).toBe(false);
+    } finally {
+      await sync.performLogout();
+    }
+  });
+
+  it("WS 在线但回合持续运行时启用活跃回合低频保底刷新，并在回合结束后自动停止", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+    let finished = false;
+    let chatCalls = 0;
+    const { sync, state } = setupHarness("chat", key => {
+      if (key === "GET /admin/overview") return overviewJson("a".repeat(40), null);
+      if (key === "GET /admin/health") return healthJson("a".repeat(40));
+      if (key.startsWith("GET /admin/threads/owner/chat")) {
+        chatCalls++;
+        return Response.json({
+          active: finished ? 0 : 1,
+          delta: false,
+          messages: finished
+            ? [
+                { id: "web:u1", source: "web", role: "user", text: "长任务", at: 1000, assets: [], status: "done", turnId: "t1" },
+                { id: "web:a1", source: "web", role: "assistant", text: "保底拉回", at: 2000, assets: [], status: "done", turnId: "t1" },
+              ]
+            : [{ id: "web:u1", source: "web", role: "user", text: "长任务", at: 1000, assets: [], status: "queued", turnId: "t1" }],
+        });
+      }
+    });
+    try {
+      await sync.bootSession();
+      await flushAsync();
+      MockWebSocket.instances[0]!.open();
+      await flushAsync();
+      expect(state.liveConnected).toBe(true);
+      expect(state.chat.turnRunning).toBe(true);
+
+      finished = true;
+      const beforeWatchdog = chatCalls;
+      await vi.advanceTimersByTimeAsync(10_500);
+      await flushAsync();
+
+      expect(chatCalls).toBe(beforeWatchdog + 1);
+      expect(state.chat.turnRunning).toBe(false);
+      expect(state.chat.messagesByThread.owner?.some(m => m.text === "保底拉回")).toBe(true);
+
+      const afterDoneCalls = chatCalls;
+      await vi.advanceTimersByTimeAsync(30_000);
+      await flushAsync();
+      expect(chatCalls).toBe(afterDoneCalls);
+    } finally {
+      await sync.performLogout();
+    }
+  });
 });
 
 describe("chat-cards parsers, prose formatter, and archive summarizer", () => {

@@ -238,3 +238,14 @@ jobs:
             e2e/.e2e/summary.md
           include-hidden-files: true
           retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: staging-e2e-failure-evidence
+          path: |
+            e2e/.e2e/results/*/trace.md
+            e2e/.e2e/results/*/attempt-*/screen-at-failure.txt
+            e2e/.e2e/results/*/attempt-*/screenshots/*.png
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 7
