@@ -10,6 +10,7 @@ import { canManageControlPlane, canManageSkillState, canReadCrossScope, canUseCa
 import { isToolAllowedInScope, type ToolPolicyConfig } from "../auth/tool-policy";
 import { createAccessExtension } from "../auth/tools";
 import { installCodemode } from "../codemode";
+import { recordCodemodeToolUsage, type CodemodeWeights } from "../codemode-rank";
 import { recall, turnInboundMessageIds } from "../context";
 import { issuePairingTicket } from "../cua/pairing";
 import type { Env } from "../env";
@@ -143,6 +144,7 @@ interface ThreadRuntimeHost {
   env: Env; ctx: DurableObjectState; database: DurableObjectSqliteDatabase; skills: SkillCatalog; subagents: ParentSubagents;
   namespace(): Promise<string>; models(): MutableModels; modelFetch: typeof globalThis.fetch; loadSettings(fresh?: boolean): Promise<Settings>;
   loadToolPolicy(fresh?: boolean): Promise<ToolPolicyConfig>; searchAllowed(): boolean;
+  codemodeWeights(): CodemodeWeights | Promise<CodemodeWeights>;
   currentInput(harness: Harness, read: Pick<Harness, "snapshot">, conversationId: Conversation["id"], context: Context): Promise<InboundRow | undefined>;
   currentRunInputId(harness: Harness, read: Pick<Harness, "snapshot">, conversationId: Conversation["id"], context: Context): Promise<string | undefined>;
   prepareTurnContexts(harness: Harness, read: Pick<Harness, "snapshot">, conversationId: Conversation["id"], context: Context, activeMessages?: readonly Message[]): Promise<PreparedTurnContext | undefined>;
@@ -795,6 +797,12 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
           const i = await curInput(api, c), [p, policy] = await Promise.all([i ? host.policyPrincipal(i) : Promise.resolve(undefined), host.loadToolPolicy()]);
           return Boolean(p?.trust === "sandboxed" && canUseCapability(p, "generate_image", policy));
         },
+        ...(ns === "owner"
+          ? {
+              getWeights: () => host.codemodeWeights(),
+              onToolExecuted: (toolName, now) => recordCodemodeToolUsage(host.database, toolName, now),
+            }
+          : {}),
       });
       let confirmedBaselineHeadId: number | undefined;
       const mindSectionPass = new WeakMap<object, Promise<{ selfText?: string; ownerText?: string }>>();

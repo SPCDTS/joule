@@ -1,4 +1,4 @@
-import { abortAllDurableObjects, env, reset, runInDurableObject } from "cloudflare:test";
+import { abortAllDurableObjects, env, evictDurableObject, reset, runInDurableObject } from "cloudflare:test";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
@@ -640,5 +640,167 @@ describe("MCP onboarding, Reverse WS, OAuth, CodeMode, approvals and delegation"
     expect((await callAdmin("/admin/agent-peers/antigravity", "DELETE")).status).toBe(200);
     expect((await callAdmin("/admin/agent-peers/other-trusted", "DELETE")).status).toBe(200);
     expect((await callAdmin("/admin/agent-peers/ext-watch", "DELETE")).status).toBe(200);
+  });
+
+  it("records daytime codemode usage without <codemode> prompt churn and promotes hot tools on nightly maintain", async () => {
+    fakeRemote();
+    await ensureNotionServer();
+    await login();
+    const owner = env.THREAD.getByName("owner");
+    const webInput = (id: string, text: string) => ({
+      messageId: id,
+      selfId: "",
+      userId: "owner",
+      nickname: "主人",
+      target: { kind: "private" as const, userId: "owner" },
+      text,
+      routeText: text,
+      time: Math.floor(Date.now() / 1000),
+      mentionedSelf: false,
+      replyToId: null,
+      imageCount: 0,
+      kind: "message" as const,
+      replyChannel: "web" as const,
+    });
+
+    const seen = twoModels([
+      {
+        tool: "codemode",
+        args: {
+          code: `
+            await tools.mcp_refresh_tools({});
+            const searchName = ALL_TOOLS.find(t => t.name.startsWith("mcp_notion_notion_search_")).name;
+            await tools[searchName]({ query: "day1" });
+            await tools.write({ path: "r2://home/rank-note.txt", content: "v1" });
+            await tools.edit({ path: "r2://home/rank-note.txt", edits: [{ oldText: "v1", newText: "v2" }] });
+            return await tools.r2_list({ prefix: "home/" });
+          `,
+        },
+      },
+      { tool: "sendIM", args: { text: "turn1-ok", final: true } },
+      {
+        tool: "codemode",
+        args: {
+          code: `
+            const searchName = ALL_TOOLS.find(t => t.name.startsWith("mcp_notion_notion_search_")).name;
+            await tools[searchName]({ query: "day1-b" });
+            await tools.edit({ path: "r2://home/rank-note.txt", edits: [{ oldText: "v2", newText: "v3" }] });
+            return await tools.r2_list({ prefix: "home/" });
+          `,
+        },
+      },
+      { tool: "sendIM", args: { text: "turn2-ok", final: true } },
+      { tool: "sendIM", args: { text: "turn3-ok", final: true } },
+      { tool: "sendIM", args: { text: "turn4-after-settle", final: true } },
+      { tool: "sendIM", args: { text: "turn5-after-evict", final: true } },
+    ], []);
+
+    expect(await owner.submit(webInput("web-cm-1", "第一轮日间工具调用"))).toEqual({ status: "done" });
+    expect(await owner.submit(webInput("web-cm-2", "第二轮日间工具调用"))).toEqual({ status: "done" });
+
+    const daytimeInspection = await runInDurableObject(owner, async (_inst, state) => {
+      const usageRows = state.storage.sql
+        .exec<{ tool_key: string; score: number; pending_calls: number }>(
+          "SELECT tool_key, score, pending_calls FROM codemode_tool_usage ORDER BY tool_key",
+        )
+        .toArray();
+      const snapshots = state.storage.sql
+        .exec<{ id: number; weights_json: string; settled_at: number }>(
+          "SELECT id, weights_json, settled_at FROM codemode_rank_snapshot",
+        )
+        .toArray();
+      const codemodeRevisions = state.storage.sql
+        .exec<{ cm: string | null }>(
+          "SELECT json_extract(record, '$.model[0].sections.codemode') AS cm FROM pi_entries WHERE json_extract(record, '$.kind') = 'pi.system'",
+        )
+        .toArray()
+        .map((r) => r.cm)
+        .filter((cm): cm is string => typeof cm === "string");
+      return { usageRows, snapshots, codemodeRevisions };
+    });
+
+    expect(daytimeInspection.snapshots).toEqual([]);
+    const byKey = new Map(daytimeInspection.usageRows.map((r) => [r.tool_key, r]));
+    expect(byKey.get("r2_list")).toMatchObject({ score: 0, pending_calls: 2 });
+    expect(byKey.get("edit")).toMatchObject({ score: 0, pending_calls: 2 });
+    expect(byKey.get("write")).toMatchObject({ score: 0, pending_calls: 1 });
+    expect(byKey.get("mcp_notion_notion_search")).toMatchObject({ score: 0, pending_calls: 2 });
+
+    expect(seen.seen.parent).toHaveLength(4);
+    expect(daytimeInspection.codemodeRevisions).toHaveLength(2);
+    const afterRefreshCodemode = daytimeInspection.codemodeRevisions[1]!;
+    expect(afterRefreshCodemode).not.toContain("### `edit`");
+    expect(seen.seen.parent[1]?.sections.codemode).toBe(afterRefreshCodemode);
+    expect(seen.seen.parent[2]?.sections.codemode).toBe(afterRefreshCodemode);
+    expect(seen.seen.parent[3]?.sections.codemode).toBe(afterRefreshCodemode);
+
+    expect(await owner.submit(webInput("web-cm-3", "第三轮日间无目录变更调用"))).toEqual({ status: "done" });
+    expect(seen.seen.parent).toHaveLength(5);
+    expect(seen.seen.parent[4]?.sections.codemode).toBe(afterRefreshCodemode);
+    const afterTurn3Daytime = await runInDurableObject(owner, async (_inst, state) =>
+      state.storage.sql
+        .exec<{ cm: string | null }>(
+          "SELECT json_extract(record, '$.model[0].sections.codemode') AS cm FROM pi_entries WHERE json_extract(record, '$.kind') = 'pi.system'",
+        )
+        .toArray()
+        .map((r) => r.cm)
+        .filter((cm): cm is string => typeof cm === "string"),
+    );
+    expect(afterTurn3Daytime).toHaveLength(2);
+
+    const settledAt = 1_760_500_000_000;
+    const report = await owner.maintain({ kind: "codemode_rank", now: settledAt });
+    expect(report).toEqual({
+      kind: "codemode_rank",
+      ranked: daytimeInspection.usageRows.length,
+      settledAt,
+    });
+
+    expect(await owner.submit(webInput("web-cm-4", "次日早上新回合"))).toEqual({ status: "done" });
+    expect(seen.seen.parent).toHaveLength(6);
+
+    const settledInspection = await runInDurableObject(owner, async (_inst, state) => {
+      const usageRows = state.storage.sql
+        .exec<{ tool_key: string; score: number; pending_calls: number }>(
+          "SELECT tool_key, score, pending_calls FROM codemode_tool_usage ORDER BY tool_key",
+        )
+        .toArray();
+      const snapshot = state.storage.sql
+        .exec<{ id: number; weights_json: string; settled_at: number }>(
+          "SELECT id, weights_json, settled_at FROM codemode_rank_snapshot WHERE id = 1",
+        )
+        .toArray()[0];
+      const codemodeRevisions = state.storage.sql
+        .exec<{ cm: string | null }>(
+          "SELECT json_extract(record, '$.model[0].sections.codemode') AS cm FROM pi_entries WHERE json_extract(record, '$.kind') = 'pi.system'",
+        )
+        .toArray()
+        .map((r) => r.cm)
+        .filter((cm): cm is string => typeof cm === "string");
+      return { usageRows, snapshot, codemodeRevisions };
+    });
+
+    expect(settledInspection.snapshot?.settled_at).toBe(settledAt);
+    const weights = JSON.parse(settledInspection.snapshot!.weights_json) as Record<string, number>;
+    expect(weights.edit).toBe(2);
+    expect(weights.r2_list).toBe(2);
+    expect(weights.mcp_notion_notion_search).toBe(2);
+    expect(settledInspection.usageRows.every((r) => r.pending_calls === 0 && r.score > 0)).toBe(true);
+
+    expect(settledInspection.codemodeRevisions).toHaveLength(3);
+    const promotedSection = settledInspection.codemodeRevisions[2]!;
+    expect(seen.seen.parent[5]?.sections.codemode).toBe(promotedSection);
+    expect(promotedSection).toContain("### `edit`");
+    expect(promotedSection).toContain("### `r2_list`");
+    expect(promotedSection).toContain("### `write`");
+    expect(promotedSection).toContain("### `mcp_notion_notion_search_");
+    const blocks = promotedSection.match(/### `[^`]+`(?:\s+\(`[^`]+`\))?\n[\s\S]*?```ts\n[\s\S]*?\n```/g) ?? [];
+    const totalTokens = blocks.reduce((sum, b) => sum + Math.ceil(b.length / 4), 0);
+    expect(totalTokens).toBeLessThanOrEqual(3000);
+
+    await evictDurableObject(owner);
+    expect(await owner.submit(webInput("web-cm-5", "DO 重建后复核快照恢复"))).toEqual({ status: "done" });
+    expect(seen.seen.parent).toHaveLength(7);
+    expect(seen.seen.parent[6]?.sections.codemode).toBe(promotedSection);
   });
 });

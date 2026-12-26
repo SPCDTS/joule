@@ -3,6 +3,7 @@ import type { MutableModels } from "@earendil-works/pi-ai/models";
 import { InboxDoc, LiveDoc, type Conversation, type Harness, type Submission } from "@earendil-works/pi-durable";
 import { DurableObjectSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
 import { DurableObject } from "cloudflare:workers";
+import { CODEMODE_RANK_SCHEMA, parseCodemodeWeightsJson, settleCodemodeRank, type CodemodeWeights } from "./codemode-rank";
 import { assertNoCredentials, type AgentMessage } from "./communication/service";
 import { MESSAGE_SCHEMA, recall, recordMessage, withReplyContext, type RecallOptions } from "./context";
 import { ThreadDeliveryHost, type DeliverySource } from "./delivery";
@@ -87,6 +88,8 @@ export class ThreadDO extends DurableObject<Env> {
   private initialized?: Promise<void>; private modelsCache?: MutableModels; private catalogs: ProviderCatalogs = {};
   private settingsCache?: { at: number; load: Promise<Settings> };
   private toolPolicyCache?: { at: number; load: Promise<ToolPolicyConfig> };
+  private codemodeWeightsCache: CodemodeWeights = {};
+  private codemodeWeightsLoaded = false;
   private currentSearchAllowed = true;
   private runtime?: Promise<Runtime>; private admissions: Promise<void> = Promise.resolve();
   private readonly waiters = new Map<string, (admission: Admission | undefined) => void>(); private readonly settling = new Map<string, Admission>(); private readonly alarmCommands: (() => Promise<void>)[] = [];
@@ -120,7 +123,7 @@ export class ThreadDO extends DurableObject<Env> {
       await tx.exec(`
         CREATE TABLE IF NOT EXISTS inbound (message_id TEXT PRIMARY KEY, user_id TEXT NOT NULL, text TEXT NOT NULL, received_at INTEGER NOT NULL, status TEXT NOT NULL CHECK (status IN ('queued', 'done', 'failed')));
         CREATE TABLE IF NOT EXISTS outbox (id INTEGER PRIMARY KEY, message_id TEXT NOT NULL, text TEXT NOT NULL, sent_at INTEGER NOT NULL);
-        ${MESSAGE_SCHEMA} ${EXTRACT_SCHEMA} ${MCP_CATALOG_SCHEMA} ${MCP_POLICY_SCHEMA} ${SUBAGENT_SCHEMA}
+        ${MESSAGE_SCHEMA} ${EXTRACT_SCHEMA} ${MCP_CATALOG_SCHEMA} ${MCP_POLICY_SCHEMA} ${SUBAGENT_SCHEMA} ${CODEMODE_RANK_SCHEMA}
         CREATE TABLE IF NOT EXISTS session_state (id INTEGER PRIMARY KEY CHECK(id=1), generation INTEGER NOT NULL); INSERT OR IGNORE INTO session_state VALUES (1,0);
         CREATE TABLE IF NOT EXISTS session_resets (request_id TEXT PRIMARY KEY, generation INTEGER NOT NULL, label TEXT NOT NULL, at INTEGER NOT NULL, status TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS outgoing_intents(id TEXT PRIMARY KEY,input_id TEXT NOT NULL,target_json TEXT NOT NULL,text TEXT NOT NULL,assets_json TEXT NOT NULL,state TEXT NOT NULL,created_at INTEGER NOT NULL);
@@ -219,10 +222,19 @@ export class ThreadDO extends DurableObject<Env> {
     return (await (firstId ? await harness.submission(firstId, callContext) : undefined)?.status(callContext))?.requestId;
   }
   private models(): MutableModels { return this.modelsCache ??= openModels(this.env, remoteCredentials(() => this.env.REGISTRY.getByName("main")), this.modelAlarm.fetch, () => this.catalogs); }
+  private async loadCodemodeWeights(): Promise<CodemodeWeights> {
+    if (this.codemodeWeightsLoaded) return this.codemodeWeightsCache;
+    const row = await this.database.get<{ weights_json: string }>("SELECT weights_json FROM codemode_rank_snapshot WHERE id = 1");
+    this.codemodeWeightsCache = parseCodemodeWeightsJson(row?.weights_json);
+    this.codemodeWeightsLoaded = true;
+    return this.codemodeWeightsCache;
+  }
   private async openRuntime(): Promise<Runtime> {
     await this.initialize();
+    if ((await this.namespace()) === "owner") await this.loadCodemodeWeights();
     return openThreadRuntime({
       env: this.env, ctx: this.ctx, database: this.database, skills: this.skills, subagents: this.subagents, namespace: () => this.namespace(), models: () => this.models(), modelFetch: this.modelAlarm.fetch, loadSettings: f => this.loadSettings(f), loadToolPolicy: f => this.loadToolPolicy(f), searchAllowed: () => this.currentSearchAllowed,
+      codemodeWeights: () => this.loadCodemodeWeights(),
       currentInput: (h, r, id, c) => this.currentInput(h, r, id, c), currentRunInputId: (h, r, id, c) => this.currentRunInputId(h, r, id, c),
       prepareTurnContexts: (h, r, id, c, msgs) => prepareTurnContexts(this.turnContextDeps(), h, r, id, c, msgs), injectTurnContexts: (id, msgs) => injectTurnContexts(this.database, id, msgs, this.env),
       schedulePrewarm: t => this.schedulePrewarm(t),
@@ -1086,7 +1098,14 @@ export class ThreadDO extends DurableObject<Env> {
     return runConsolidate({ db: this.database, kv: this.ctx.storage, mind: this.env.MIND.getByName("main"), complete: this.complete, now: Date.now() }, { force: true });
   }
   async maintain(job: MaintenanceJob): Promise<MaintenanceReport> {
-    await this.initialize(); await this.deliveryHost.syncDeliveries(); if (job.kind === "retention") await this.collectAssets();
+    await this.initialize();
+    if (job.kind === "codemode_rank") {
+      const settled = await settleCodemodeRank(this.database, job.now);
+      this.codemodeWeightsCache = settled.weights;
+      this.codemodeWeightsLoaded = true;
+      return settled.report;
+    }
+    await this.deliveryHost.syncDeliveries(); if (job.kind === "retention") await this.collectAssets();
     const config = threadOpsSettings((await this.env.REGISTRY.getByName("main").opsSettings()).value, await this.namespace());
     if (job.kind === "consolidate" && !config.consolidate) return { kind: "consolidate", status: "skipped" };
     return runMaintenanceJob(job.kind, { db: this.database, kv: this.ctx.storage, mind: this.env.MIND.getByName("main"), complete: this.complete, config, now: job.now });

@@ -1,3 +1,4 @@
+import { settleCodemodeRank } from "../codemode-rank";
 import type { Env } from "../env";
 import { logDiag } from "../shared/diagnostics";
 import { RETENTION_MS } from "../subagent/model";
@@ -20,10 +21,14 @@ export async function runRetention({ db, config, now }: MaintenanceContext) {
   });
 }
 
+export async function runCodemodeRank({ db, now }: Pick<MaintenanceContext, "db" | "now">) {
+  return (await settleCodemodeRank(db, now)).report;
+}
+
 export const MAINTENANCE_CRON = "30 19 * * *";
-const MAINTENANCE_KINDS = ["aging", "consolidate", "retention"] as const;
+export const MAINTENANCE_KINDS = ["aging", "consolidate", "retention", "codemode_rank"] as const;
 export type MaintenanceJob = { kind: typeof MAINTENANCE_KINDS[number]; now: number };
-const JOBS = { aging: runAging, consolidate: runConsolidate, retention: runRetention } satisfies Record<MaintenanceJob["kind"], (context: MaintenanceContext) => Promise<object>>;
+const JOBS = { aging: runAging, consolidate: runConsolidate, retention: runRetention, codemode_rank: runCodemodeRank } satisfies Record<MaintenanceJob["kind"], (context: MaintenanceContext) => Promise<object>>;
 export type MaintenanceReport = Awaited<ReturnType<typeof JOBS[MaintenanceJob["kind"]]>> | { kind: "consolidate"; status: "skipped" };
 export const runMaintenanceJob = (kind: MaintenanceJob["kind"], context: MaintenanceContext): Promise<MaintenanceReport> => JOBS[kind](context);
 

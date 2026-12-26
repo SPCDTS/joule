@@ -182,7 +182,7 @@ describe("schedules, chat tools and maintenance cron", () => {
     const cronNow = bj("2026-10-24 03:30"), ctx = createExecutionContext();
     await worker.scheduled(createScheduledController({ cron: MAINTENANCE_CRON, scheduledTime: cronNow }), env, ctx);
     await waitOnExecutionContext(ctx);
-    expect(maintainSpy.mock.calls.map(([job]: [MaintenanceJob]) => job.kind)).toEqual(["aging", "consolidate", "retention"]);
+    expect(maintainSpy.mock.calls.map(([job]: [MaintenanceJob]) => job.kind)).toEqual(["aging", "consolidate", "retention", "codemode_rank"]);
     expect((await threadView(env, "owner").stats()).maintenance.agingLastRun).toBeNull();
   });
 
