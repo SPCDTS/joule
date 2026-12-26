@@ -309,8 +309,8 @@ const SEMANTIC_PROMPT_HEADER = [
   "3. supersede（同一实体同一属性的新事实明确替代旧事实，如搬家、切换默认模型、配置变更）：仅当新事实明确替代旧事实且 keepId 更新时间不早于被替代条目时使用，将旧条目放入 dropIds。绝不遗忘 source=\"explicit\" 条目。",
   "4. coexist（保留共存）：凡涉及不同样本/对象/编号用例（如样本甲 vs 样本乙、A01 vs A02）、不同归属主体（subject）或不同有效期区间（validFrom/validUntil）、独立正负或对比读数（如 +5 ℃ 与 -5 ℃）、或不同独立事项，一律保留共存。",
   "输出严格 JSON 对象 {\"actions\":[...]}：",
-  "- 保留共存的簇可省略，或输出 {\"clusterId\":\"...\",\"op\":\"coexist\"}；",
-  "- duplicate 或 supersede 输出 {\"clusterId\":\"...\",\"op\":\"duplicate\"|\"supersede\",\"keepId\":\"<id>\",\"dropIds\":[\"<id>\"],\"reason\":\"<简短中文原因>\"}；",
+  "- 保留共存的簇可省略，或输出 {\"clusterId\":\"...\",\"op\":\"coexist\"}（不要附带 mergedText）；",
+  "- duplicate 或 supersede 输出 {\"clusterId\":\"...\",\"op\":\"duplicate\"|\"supersede\",\"keepId\":\"<id>\",\"dropIds\":[\"<id>\"],\"reason\":\"<简短中文原因>\"}（不要附带 mergedText）；",
   "- merge 输出 {\"clusterId\":\"...\",\"op\":\"merge\",\"keepId\":\"<id>\",\"dropIds\":[\"<id>\"],\"mergedText\":\"<合并后完整事实>\",\"reason\":\"<简短中文原因>\"}；",
   "- 严禁编造或跨簇引用 id，keepId 与 dropIds 必须同属对应 clusterId。",
 ].join("\n");
@@ -400,6 +400,18 @@ export function buildSemanticConsolidationPlan(
   return { clusters: selected, prompt, promptBytes };
 }
 
+function normalizeSemanticAction(raw: unknown): unknown {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return raw;
+  const out: Record<string, unknown> = { ...(raw as Record<string, unknown>) };
+  if (out.reason === null || out.reason === "") delete out.reason;
+  if (out.op !== "merge" && (out.mergedText === null || out.mergedText === "")) delete out.mergedText;
+  if (out.op === "coexist") {
+    if (out.keepId === null || out.keepId === "") delete out.keepId;
+    if (out.dropIds === null || (Array.isArray(out.dropIds) && out.dropIds.length === 0)) delete out.dropIds;
+  }
+  return out;
+}
+
 export function parseSemanticReply(raw: string): SemanticReply | undefined {
   const fenced = /^```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n?```$/i.exec(raw.trim());
   let v: unknown;
@@ -407,6 +419,9 @@ export function parseSemanticReply(raw: string): SemanticReply | undefined {
     v = JSON.parse(fenced ? fenced[1]! : raw);
   } catch {
     return undefined;
+  }
+  if (v && typeof v === "object" && !Array.isArray(v) && Array.isArray((v as { actions?: unknown }).actions)) {
+    v = { ...(v as Record<string, unknown>), actions: (v as { actions: unknown[] }).actions.map(normalizeSemanticAction) };
   }
   return Check(SemanticReplySchema, v) ? v : undefined;
 }
