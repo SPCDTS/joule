@@ -948,29 +948,37 @@ export function renderChat(el: HTMLElement, state: D7State, ctx: ModCtx): void {
   }
   const usedIcons = new Set<SourceIconKind>();
   activeUsedIcons = usedIcons;
+  let stageMainHtml = "";
+  let rightHTML = "";
+  let modelLabel = "";
+  let trace: D7State["chat"]["turnTraces"][string] | null = null;
+  let traceExpanded = false;
+  let streamStayedMounted = false;
+  let wasNearBottom = true;
+  let iconDefsHtml = "";
   const activeThread = ch.threads.find((t) => t.key === ch.activeThread) || ch.threads[0]!;
   const isOwnerThread = activeThread.kind === "owner" || activeThread.key === "owner";
   const msgs = ch.messagesByThread[activeThread.key] || [];
   const allSubs = activeThread.subagents;
-  const trace = ch.activeTraceTurnId ? ch.turnTraces[ch.activeTraceTurnId] ?? null : null;
-  const traceExpanded = Boolean(trace && ch.traceDetailExpanded);
-  const historyState = ch.historyByThread[activeThread.key];
   const chatBusyLabel = ch.switchCompacting ? "切换模型压缩中" : ch.compacting ? "压缩中" : ch.turnRunning ? "回复中" : "";
   const chatBusy = Boolean(chatBusyLabel);
   const nowMs = Date.now();
   const isResetArmed = ch.resetArmedAt !== null && nowMs - ch.resetArmedAt < 4500;
   const isBrbFiring = Boolean(ch.brbFiringUntil && nowMs < ch.brbFiringUntil);
-  const isThreadLoaded = Boolean(ch.loadedThreads?.[activeThread.key]);
-  const enteringIds = collectEnteringIds(activeThread.key, msgs, isThreadLoaded);
+  try {
+    trace = ch.activeTraceTurnId ? ch.turnTraces[ch.activeTraceTurnId] ?? null : null;
+    traceExpanded = Boolean(trace && ch.traceDetailExpanded);
+    const historyState = ch.historyByThread[activeThread.key];
+    const isThreadLoaded = Boolean(ch.loadedThreads?.[activeThread.key]);
+    const enteringIds = collectEnteringIds(activeThread.key, msgs, isThreadLoaded);
 
-  const rightHTML = `
+    rightHTML = `
     <button type="button" class="px-btn sm ${ch.historyOpen ? "accent" : ""}" id="chat-history-btn">归档历史</button>
     <button type="button" class="px-btn sm" id="chat-compact"${ch.compacting || ch.switchCompacting ? " disabled" : ""}>${ch.switchCompacting ? "切模型压缩中" : ch.compacting ? "压缩中…" : "压缩"}</button>
     ${ch.turnRunning ? `<button type="button" class="px-btn sm danger" id="chat-stop">停止</button>` : ""}
     ${ch.viewingSubagentId ? `<button type="button" class="px-btn sm accent" id="chat-back-parent">返回父会话</button>` : ""}`;
 
-  const stageMainCls = `chat-stage-main${isBrbFiring ? " is-brb-firing" : ""}`;
-  let stageMainHtml = "";
+    const stageMainCls = `chat-stage-main${isBrbFiring ? " is-brb-firing" : ""}`;
   if (ch.historyOpen) {
     const entries = historyState?.entries ?? [];
     stageMainHtml = `
@@ -1088,22 +1096,23 @@ export function renderChat(el: HTMLElement, state: D7State, ctx: ModCtx): void {
       </div>`;
   }
 
-  const modelLabel = state.model.current.effort
-    ? `${state.model.current.id} · ${state.model.current.effort}`
-    : state.model.current.id;
+    modelLabel = state.model.current.effort
+      ? `${state.model.current.id} · ${state.model.current.effort}`
+      : state.model.current.id;
 
-  const existingStream = el.querySelector<HTMLElement>("#chat-stream-box");
-  const streamStayedMounted = Boolean(existingStream);
-  const hasScrollableExisting = Boolean(
-    existingStream && existingStream.scrollHeight > existingStream.clientHeight + 2,
-  );
-  if (!ch._scrollToBottom && hasScrollableExisting && existingStream && !isChatStreamNearBottom(existingStream)) {
-    ch._followBottom = false;
+    const existingStream = el.querySelector<HTMLElement>("#chat-stream-box");
+    streamStayedMounted = Boolean(existingStream);
+    const hasScrollableExisting = Boolean(
+      existingStream && existingStream.scrollHeight > existingStream.clientHeight + 2,
+    );
+    if (!ch._scrollToBottom && hasScrollableExisting && existingStream && !isChatStreamNearBottom(existingStream)) {
+      ch._followBottom = false;
+    }
+    wasNearBottom = existingStream ? isChatStreamNearBottom(existingStream) : true;
+    iconDefsHtml = renderSourceIconDefs(usedIcons);
+  } finally {
+    activeUsedIcons = null;
   }
-  const wasNearBottom = existingStream ? isChatStreamNearBottom(existingStream) : true;
-
-  activeUsedIcons = null;
-  const iconDefsHtml = renderSourceIconDefs(usedIcons);
 
   setHtml(
     el,

@@ -298,7 +298,7 @@ function startPixelEngine(cells: PixelCell[]) {
 
   const loop = (now: number) => {
     const pulseActive = !reducedMotion && now - pulseTime >= 0 && now - pulseTime < 850;
-    if (pointerActive || pulseActive || springActive || now - lastRenderAt >= 32) {
+    if (pointerActive || pulseActive || springActive || now - lastRenderAt >= 28) {
       renderFrame(now);
     }
     if (!reducedMotion && heroVisible && pageVisible) {
