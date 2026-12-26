@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
 <link rel="icon" type="image/png" href="__JOULE_PNG__">
-<title>Joule · 你的云端个人智能体</title>
+<title>Joule · 你的云端 Personal Agent</title>
 <link rel="preload" as="script" href="__LANDING_JS__">
 <link rel="preload" as="image" href="__JOULE_PNG__">
 <style>/*__LANDING_CSS__*/</style>
@@ -212,11 +212,13 @@
           <path class="dep-internal-edge" d="M480 183 V243 H494"/>
 
           <!-- Monochrome Network Flow Connectors -->
-          <path class="dep-wire dep-wire-dash" d="M347 54 V98" marker-end="url(#dep-arr)"/>
-          <text x="337" y="74" text-anchor="end" class="dep-edge-lbl">WSS 443 · NAT</text>
-          <path class="dep-wire" d="M465 54 V98" marker-end="url(#dep-arr)"/>
-          <path class="dep-wire" d="M583 54 V98" marker-end="url(#dep-arr)"/>
-          <path class="dep-wire" d="M710 54 V98" marker-end="url(#dep-arr)"/>
+          <path class="dep-wire dep-wire-dash" d="M337 54 V98" marker-end="url(#dep-arr)"/>
+          <text x="329" y="74" text-anchor="end" class="dep-edge-lbl">WSS 443 · NAT</text>
+          <path class="dep-wire" d="M431 54 V98" marker-end="url(#dep-arr)"/>
+          <path class="dep-wire" d="M520 54 V98" marker-end="url(#dep-arr)"/>
+          <path class="dep-wire" d="M622 54 V98" marker-end="url(#dep-arr)"/>
+          <path class="dep-wire dep-wire-dash" d="M729 54 V98" marker-end="url(#dep-arr)"/>
+          <text x="737" y="74" text-anchor="start" class="dep-edge-lbl">MCP · WS</text>
 
           <path class="dep-wire dep-wire-dash" d="M304 183 H188" marker-end="url(#dep-arr)"/>
           <text x="239" y="174" text-anchor="middle" class="dep-edge-lbl">SSE</text>
@@ -241,29 +243,35 @@
             <text x="546" y="326" class="dep-edge-lbl">CF Tunnel</text>
           </g>
 
-          <!-- Top Row: 4 Separate Entry Channels -->
+          <!-- Top Row: 5 Separate Entry Channels -->
           <g class="dep-node">
-            <rect class="box" x="294" y="14" width="106" height="40" rx="10"/>
-            <use href="#chat-logo-qq" x="312" y="26" width="16" height="16" style="fill:#38bdf8"/>
-            <text x="334" y="39" class="dep-title">NapCat</text>
+            <rect class="box" x="294" y="14" width="86" height="40" rx="10"/>
+            <use href="#chat-logo-qq" x="303" y="26" width="15" height="15" style="fill:#38bdf8"/>
+            <text x="323" y="39" class="dep-title">NapCat</text>
           </g>
 
           <g class="dep-node">
-            <rect class="box" x="412" y="14" width="106" height="40" rx="10"/>
-            <use href="#chat-logo-github" x="430" y="26" width="16" height="16" style="fill:var(--ink)"/>
-            <text x="453" y="39" class="dep-title">GitHub</text>
+            <rect class="box" x="388" y="14" width="86" height="40" rx="10"/>
+            <use href="#chat-logo-github" x="398" y="26" width="15" height="15" style="fill:var(--ink)"/>
+            <text x="418" y="39" class="dep-title">GitHub</text>
           </g>
 
           <g class="dep-node">
-            <rect class="box" x="530" y="14" width="106" height="40" rx="10"/>
-            <use href="#chat-logo-gmail" x="555" y="26" width="16" height="16"/>
-            <text x="578" y="39" class="dep-title">Mail</text>
+            <rect class="box" x="482" y="14" width="76" height="40" rx="10"/>
+            <use href="#chat-logo-gmail" x="494" y="26" width="15" height="15"/>
+            <text x="514" y="39" class="dep-title">Mail</text>
           </g>
 
           <g class="dep-node">
-            <rect class="box" x="648" y="14" width="124" height="40" rx="10"/>
-            <use href="#ico-browser" x="661" y="26" width="16" height="16" style="color:#38bdf8"/>
-            <text x="683" y="39" class="dep-title">Web Console</text>
+            <rect class="box" x="566" y="14" width="112" height="40" rx="10"/>
+            <use href="#ico-browser" x="576" y="26" width="15" height="15" style="color:#38bdf8"/>
+            <text x="596" y="39" class="dep-title">Web Console</text>
+          </g>
+
+          <g class="dep-node">
+            <rect class="box" x="686" y="14" width="86" height="40" rx="10"/>
+            <use href="#ico-tunnel" x="694" y="26" width="14" height="14" style="color:var(--accent)"/>
+            <text x="712" y="39" class="dep-title">Peer MCP</text>
           </g>
 
           <!-- Column 1: LLM APIs Vertical Stack -->
@@ -779,8 +787,8 @@
             </g>
           </g>
           <text x="396" y="65" class="t-title" fill="var(--ink)">自我与主人画像 · MindDO</text>
-          <rect x="614" y="49" width="102" height="22" rx="11" fill="var(--accent-soft)" />
-          <text x="665" y="64" text-anchor="middle" class="t-mono" fill="var(--accent)">2500 字预算</text>
+          <rect x="588" y="49" width="128" height="22" rx="11" fill="var(--accent-soft)" />
+          <text x="652" y="64" text-anchor="middle" class="t-mono" fill="var(--accent)">自我 3.2k · 画像 2.5k</text>
           <line x1="364" y1="80" x2="716" y2="80" stroke="var(--line)" stroke-width="1" />
           <text x="368" y="102" class="t-sans" fill="var(--ink)">他常驻北京，日常使用 M4 Mac，平时直接说事即可。</text>
           <text x="368" y="124" class="t-sans" fill="var(--muted)">协作时希望先自行排查推进，汇报先给结论，不附多余链接；</text>
@@ -896,7 +904,7 @@
         <!-- Card 1: Full-width Three-Directory Sandbox & ObjectFiles Lifecycle -->
         <article class="ctx-card ctx-card-span">
           <div class="ctx-card-head">
-            <span class="ctx-kicker">01 / WORKSPACE · 轻量沙箱（/scratch · /out · /tmp）与 r2:// 长期对象持久化</span>
+            <span class="ctx-kicker">01 / WORKSPACE · 轻量沙箱（/scratch · /out · /tmp）、可选 LayerFS（/workspace）与 r2:// 持久对象</span>
             <div class="ctx-badges">
               <span class="ctx-badge is-amber"><i class="ctx-swatch"></i>/scratch 归档 / GC</span>
               <span class="ctx-badge is-in"><i class="ctx-swatch"></i>/out 导出</span>
@@ -1019,13 +1027,13 @@
 
               <rect x="16" y="158" width="518" height="68" rx="10" class="per-err-pill"/>
               <text x="32" y="184" class="ctx-t-title ctx-fill-joule">超限标 failed · 失联标 unknown 禁重放</text>
-              <text x="32" y="206" class="ctx-t-sub">立即销毁容器并回滚未提交备份；命令超时仅跳过同步，不毁容器</text>
+              <text x="32" y="206" class="ctx-t-sub">立即销毁容器并回滚未提交备份；命令超时或信号终止同样重置容器并跳过提交</text>
 
               <!-- Bottom Right: Expiry Cleanup & On-Demand GC -->
               <rect x="564" y="158" width="540" height="68" rx="10" class="ctx-seg-dyn"/>
-              <text x="580" y="184" class="ctx-t-title ctx-fill-amber">自动到期清理与按需 GC · 24h 孤儿宽限</text>
+              <text x="580" y="184" class="ctx-t-title ctx-fill-amber">自动到期清理、按需 GC 与可选 LayerFS</text>
               <text x="1088" y="184" text-anchor="end" class="ctx-t-mono">无状态分页扫描</text>
-              <text x="580" y="206" class="ctx-t-sub">/scratch 48h DO 闹钟清理 · r2://.tmp/ 超 7 天按前缀回收</text>
+              <text x="580" y="206" class="ctx-t-sub">/scratch 48h 清理 · .tmp 超 7d 回收 · layerfs /workspace 永久留存</text>
             </svg>
           </div>
         </article>
@@ -1144,7 +1152,7 @@
               </marker>
             </defs>
 
-            <text x="16" y="20" class="ctx-t-axis">权威状态（每会话独立 SQLite）</text>
+            <text x="16" y="20" class="ctx-t-axis">权威状态（单一主会话与大脑 SQLite）</text>
             <text x="312" y="20" class="ctx-t-axis">观测遥测与协作 DO</text>
 
             <!-- Left: ThreadDO Authoritative Store -->
@@ -1157,8 +1165,8 @@
             <text x="210" y="112" text-anchor="end" class="ctx-t-sub">pi_* · 事务续跑</text>
 
             <rect x="26" y="136" width="194" height="40" rx="6" class="per-node"/>
-            <text x="36" y="160" class="ctx-t-mono">记忆与画像</text>
-            <text x="210" y="160" text-anchor="end" class="ctx-t-sub">去重 · CAS · 墓碑</text>
+            <text x="36" y="160" class="ctx-t-mono">权限与委派</text>
+            <text x="210" y="160" text-anchor="end" class="ctx-t-sub">TurnPrincipal · 子任务</text>
 
             <rect x="26" y="184" width="194" height="40" rx="6" class="ctx-seg-prefix"/>
             <text x="36" y="208" class="ctx-t-mono ctx-fill-accent">管理台直读写</text>
@@ -1183,11 +1191,11 @@
             <circle class="loop-dot" r="2.8" fill="var(--accent)">
               <animateMotion dur="2.2s" begin="-1.1s" repeatCount="indefinite" path="M 230 196 H 308"/>
             </circle>
-            <text x="269" y="186" text-anchor="middle" class="ctx-t-mono ctx-fill-accent">派发 / 投递</text>
+            <text x="269" y="186" text-anchor="middle" class="ctx-t-mono ctx-fill-accent">读写 / 派发</text>
 
             <rect x="312" y="158" width="212" height="76" rx="8" class="per-panel"/>
             <text x="418" y="181" text-anchor="middle" class="ctx-t-title">MindDO · Bridge · Subagent</text>
-            <text x="418" y="201" text-anchor="middle" class="ctx-t-sub">信息墙投影 · 外部收件箱 · Tier 2 审批</text>
+            <text x="418" y="201" text-anchor="middle" class="ctx-t-sub">记忆与画像（去重·CAS·墓碑）· 审批</text>
             <text x="418" y="219" text-anchor="middle" class="ctx-t-axis">投递防重放 · 子任务 14d 清理</text>
 
             <text x="270" y="266" text-anchor="middle" class="ctx-t-axis">管理台读写直达权威 DO 保证强一致 · 遥测异步写入不阻塞主对话</text>
@@ -1291,13 +1299,13 @@
               <g class="ctx-seg">
                 <rect x="852" y="56" width="160" height="54" rx="6" class="ctx-seg-dyn"/>
                 <text x="932" y="79" text-anchor="middle" class="ctx-t-title">&lt;turn-context&gt;</text>
-                <text x="932" y="97" text-anchor="middle" class="ctx-t-sub">身份·时间·待办·步骤</text>
+                <text x="932" y="97" text-anchor="middle" class="ctx-t-sub">身份·时间·提案·步骤</text>
               </g>
               <rect x="1014" y="56" width="82" height="54" rx="6" fill="url(#ctx-hatch)" class="ctx-seg-free"/>
               <text x="1055" y="87" text-anchor="middle" class="ctx-t-axis">空闲余量</text>
 
               <!-- Annotations -->
-              <text x="24" y="150" text-anchor="start" class="ctx-t-axis">事件回合由 beforeTool 只读拦截，其余权限在工具内校验</text>
+              <text x="24" y="150" text-anchor="start" class="ctx-t-axis">beforeTool 按 TurnPrincipal 拦截只读、外部隔离与 Tier 2 提案，工具内复核细粒度边界</text>
               <text x="1096" y="150" text-anchor="end" class="ctx-t-axis">每轮上下文首轮持久化后只读复用，不改写历史原文</text>
 
               <!-- Bottom Precision Ruler -->
@@ -1358,7 +1366,7 @@
             <!-- Model Switch Vertical Cut -->
             <line x1="354" y1="28" x2="354" y2="176" class="ctx-thresh-exec"/>
             <rect x="296" y="8" width="116" height="17" rx="8.5" class="ctx-pill-exec"/>
-            <text x="354" y="20" text-anchor="middle" class="ctx-t-pill ctx-fill-exec">切模预压 · 2k</text>
+            <text x="354" y="20" text-anchor="middle" class="ctx-t-pill ctx-fill-exec">切模预压 · 20k</text>
 
             <!-- Sawtooth Area & Curve -->
             <path d="M 46 164 L 154 102 L 166 146 L 266 68 L 278 146 L 354 110 L 366 156 L 408 134 L 408 176 L 46 176 Z" fill="url(#ctx-wave-grad)"/>
@@ -1375,7 +1383,7 @@
             <text x="260" y="58" text-anchor="end" class="ctx-t-mono ctx-fill-amber">阻塞压缩</text>
 
             <circle cx="354" cy="110" r="4" class="ctx-dot-exec"/>
-            <text x="362" y="124" text-anchor="start" class="ctx-t-axis ctx-fill-exec">中英分权估算</text>
+            <text x="362" y="124" text-anchor="start" class="ctx-t-axis ctx-fill-exec">12 MiB 字节阈值 · backgroundModel</text>
 
             <!-- Non-Destructive Append-Only Tape -->
             <text x="22" y="210" class="ctx-t-axis">SQLITE 只追加日志</text>
@@ -1441,7 +1449,7 @@
               <animateMotion dur="2.0s" begin="-1.1s" repeatCount="indefinite" path="M 272 68 V 82 H 316"/>
             </circle>
             <rect x="318" y="70" width="110" height="22" rx="5" class="ctx-spill-box"/>
-            <text x="373" y="85" text-anchor="middle" class="ctx-t-mono">超 10k 存 R2</text>
+            <text x="373" y="85" text-anchor="middle" class="ctx-t-mono">超 10k token 存 R2</text>
 
             <!-- Lane 2: Pull-Only Metered Valve -->
             <rect x="16" y="110" width="100" height="17" rx="4" class="ctx-chip"/>
@@ -1459,7 +1467,7 @@
             <text x="200" y="122" class="ctx-t-mono">readIM (history/msg)</text>
             <text x="332" y="122" text-anchor="end" class="ctx-t-mono ctx-fill-in">2,480 字</text>
             <text x="200" y="143" class="ctx-t-mono">mind_recall</text>
-            <text x="332" y="143" text-anchor="end" class="ctx-t-mono ctx-fill-in">2,500 字</text>
+            <text x="332" y="143" text-anchor="end" class="ctx-t-mono ctx-fill-in">≤50 条</text>
             <text x="200" y="164" class="ctx-t-mono">read_skill</text>
             <text x="332" y="164" text-anchor="end" class="ctx-t-mono ctx-fill-in">20k 字</text>
             <text x="200" y="185" class="ctx-t-mono">readIM (media)</text>

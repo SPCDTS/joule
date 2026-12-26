@@ -157,11 +157,13 @@
           <path class="dep-internal-edge" d="M480 183 V243 H494"/>
 
           <!-- Monochrome Network Flow Connectors -->
-          <path class="dep-wire dep-wire-dash" d="M347 54 V98" marker-end="url(#dep-arr)"/>
-          <text x="337" y="74" text-anchor="end" class="dep-edge-lbl">WSS 443 · NAT</text>
-          <path class="dep-wire" d="M465 54 V98" marker-end="url(#dep-arr)"/>
-          <path class="dep-wire" d="M583 54 V98" marker-end="url(#dep-arr)"/>
-          <path class="dep-wire" d="M710 54 V98" marker-end="url(#dep-arr)"/>
+          <path class="dep-wire dep-wire-dash" d="M337 54 V98" marker-end="url(#dep-arr)"/>
+          <text x="329" y="74" text-anchor="end" class="dep-edge-lbl">WSS 443 · NAT</text>
+          <path class="dep-wire" d="M431 54 V98" marker-end="url(#dep-arr)"/>
+          <path class="dep-wire" d="M520 54 V98" marker-end="url(#dep-arr)"/>
+          <path class="dep-wire" d="M622 54 V98" marker-end="url(#dep-arr)"/>
+          <path class="dep-wire dep-wire-dash" d="M729 54 V98" marker-end="url(#dep-arr)"/>
+          <text x="737" y="74" text-anchor="start" class="dep-edge-lbl">MCP · WS</text>
 
           <path class="dep-wire dep-wire-dash" d="M304 183 H188" marker-end="url(#dep-arr)"/>
           <text x="239" y="174" text-anchor="middle" class="dep-edge-lbl">SSE</text>
@@ -186,29 +188,35 @@
             <text x="546" y="326" class="dep-edge-lbl">CF Tunnel</text>
           </g>
 
-          <!-- Top Row: 4 Separate Entry Channels -->
+          <!-- Top Row: 5 Separate Entry Channels -->
           <g class="dep-node">
-            <rect class="box" x="294" y="14" width="106" height="40" rx="10"/>
-            <use href="#chat-logo-qq" x="312" y="26" width="16" height="16" style="fill:#38bdf8"/>
-            <text x="334" y="39" class="dep-title">NapCat</text>
+            <rect class="box" x="294" y="14" width="86" height="40" rx="10"/>
+            <use href="#chat-logo-qq" x="303" y="26" width="15" height="15" style="fill:#38bdf8"/>
+            <text x="323" y="39" class="dep-title">NapCat</text>
           </g>
 
           <g class="dep-node">
-            <rect class="box" x="412" y="14" width="106" height="40" rx="10"/>
-            <use href="#chat-logo-github" x="430" y="26" width="16" height="16" style="fill:#e6edf3"/>
-            <text x="453" y="39" class="dep-title">GitHub</text>
+            <rect class="box" x="388" y="14" width="86" height="40" rx="10"/>
+            <use href="#chat-logo-github" x="398" y="26" width="15" height="15" style="fill:#e6edf3"/>
+            <text x="418" y="39" class="dep-title">GitHub</text>
           </g>
 
           <g class="dep-node">
-            <rect class="box" x="530" y="14" width="106" height="40" rx="10"/>
-            <use href="#chat-logo-gmail" x="555" y="26" width="16" height="16"/>
-            <text x="578" y="39" class="dep-title">Mail</text>
+            <rect class="box" x="482" y="14" width="76" height="40" rx="10"/>
+            <use href="#chat-logo-gmail" x="494" y="26" width="15" height="15"/>
+            <text x="514" y="39" class="dep-title">Mail</text>
           </g>
 
           <g class="dep-node">
-            <rect class="box" x="648" y="14" width="124" height="40" rx="10"/>
-            <use href="#ico-browser" x="661" y="26" width="16" height="16" style="color:#38bdf8"/>
-            <text x="683" y="39" class="dep-title">Web Console</text>
+            <rect class="box" x="566" y="14" width="112" height="40" rx="10"/>
+            <use href="#ico-browser" x="576" y="26" width="15" height="15" style="color:#38bdf8"/>
+            <text x="596" y="39" class="dep-title">Web Console</text>
+          </g>
+
+          <g class="dep-node">
+            <rect class="box" x="686" y="14" width="86" height="40" rx="10"/>
+            <use href="#ico-tunnel" x="694" y="26" width="14" height="14" style="color:#6fe0a0"/>
+            <text x="712" y="39" class="dep-title">Peer MCP</text>
           </g>
 
           <!-- Column 1: LLM APIs Vertical Stack -->

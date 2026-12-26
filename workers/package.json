@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Joule on Cloudflare Workers: one Durable Object per conversation (docs/ARCHITECTURE.md)",
+  "description": "Joule Personal Agent on Cloudflare Workers & Durable Objects (docs/ARCHITECTURE.md)",
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "node scripts/deploy.mjs",
