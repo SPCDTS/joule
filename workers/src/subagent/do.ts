@@ -252,9 +252,9 @@ export class SubagentDO extends DurableObject<Env> {
   }
   private async hasLiveTasks(): Promise<boolean> {
     if (this.runtime) return true;
-    const hasTable = await this.database.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='tasks'");
+    const hasTable = await this.database.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pi_tasks'");
     if (!hasTable) return false;
-    return Boolean(await this.database.get("SELECT 1 FROM tasks WHERE status!='terminal' LIMIT 1"));
+    return Boolean(await this.database.get("SELECT 1 FROM pi_tasks WHERE status!='terminal' LIMIT 1"));
   }
   async cancel(options?: { propagateWorkspace?: boolean; confirmTimeoutMs?: number }): Promise<SubagentState> {
     await this.initialize(); let changed = false;
@@ -267,7 +267,10 @@ export class SubagentDO extends DurableObject<Env> {
     });
     if (changed) {
       this.activeTools.clear(); this.livePhase = "idle";
-      await this.database.transaction(() => wakeAlarmBy(this.ctx.storage, Date.now()));
+      await this.database.transaction(async () => {
+        await this.ctx.storage.delete(RUNTIME_WAKE);
+        await wakeAlarmBy(this.ctx.storage, Date.now());
+      });
       if (this.runtime) {
         this.ctx.waitUntil(this.runtime.then(r => r.root.abort(context)).catch(() => {}));
         await this.runtime.then(r => { r.clearTraceBinding(); return r.flushTelemetry(); }).catch(() => {});
@@ -307,11 +310,24 @@ export class SubagentDO extends DurableObject<Env> {
     if (meta && meta.status !== "cancelled" && Date.now() >= (meta.endedAt ?? Infinity) + RETENTION_MS && await this.database.get("SELECT 1 FROM inbox WHERE status='answered' LIMIT 1") && await this.env.THREAD.getByName(meta.parent).agentChildAllowed(meta.id)) { await this.ctx.storage.setAlarm(Date.now() + HEARTBEAT_MS); this.kick(); return; }
     if (meta && Date.now() < (meta.endedAt ?? Infinity) + RETENTION_MS) {
       await this.update(async () => false);
-      if (meta.status === "cancelled") { if (await this.hasLiveTasks()) await (await this.open()).root.abort(context); return; }
+      if (meta.status === "cancelled") {
+        await this.ctx.storage.delete(RUNTIME_WAKE);
+        if (await this.hasLiveTasks()) await (await this.open()).root.abort(context);
+        return;
+      }
       const wakeAt = await this.ctx.storage.get<number>(RUNTIME_WAKE);
       if (this.runtime || wakeAt !== undefined) {
-        const runtime = await this.open().catch(() => undefined);
+        const runtime = await this.open().catch(error => {
+          logDiag(this.env, this.ctx, { level: "warn", event: "subagent_alarm_open_failed", thread: meta.parent, actor: meta.id, error });
+          return undefined;
+        });
         if (runtime) {
+          const latest = await this.meta();
+          if (latest?.status === "cancelled") {
+            await this.ctx.storage.delete(RUNTIME_WAKE);
+            await runtime.root.abort(context).catch(() => {});
+            return;
+          }
           runtime.harness.resume();
           await this.runtimeWake(runtime.harness.wake());
         }
@@ -324,8 +340,10 @@ export class SubagentDO extends DurableObject<Env> {
     this.liveStatsLoaded = false; this.liveStats = { modelCalls: 0, toolCalls: 0 }; this.codemodeInnerSeq = 0;
   }
   private async runtimeWake(wake: ReturnType<SharedHarness["harness"]["wake"]>): Promise<void> {
-    await this.database.transaction(async () => {
-      const at = wake.at;
+    await this.database.transaction(async tx => {
+      const row = await tx.get<{ value: string }>("SELECT value FROM meta WHERE key='subagent'");
+      const cancelled = row ? (JSON.parse(row.value) as SubagentMeta).status === "cancelled" : false;
+      const at = cancelled ? undefined : wake.at;
       if (at === undefined) {
         await this.ctx.storage.delete(RUNTIME_WAKE);
       } else {

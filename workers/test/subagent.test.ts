@@ -22,6 +22,7 @@ import {
   twoModels,
   fakeRemote,
 } from "./helpers";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createRegistry } from "@earendil-works/pi-durable";
 import { Check } from "typebox/value";
 import { installDelegatedCapabilities } from "../src/mcp/delegated";
@@ -993,6 +994,66 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
     expect(parsed.sleptMs).toBeLessThan(5_000);
     expect(parsed.until).toBeGreaterThan(0);
     expect(execSpy).not.toHaveBeenCalled();
+  });
+
+  it("detects live pi_tasks after eviction and clears runtime_wake when a cancelled subagent handles alarm", async () => {
+    twoModels([
+      spawn("在 codemode 内调用长休眠以便测试取消清理"),
+      { text: "已派出长休眠子任务" },
+      { text: "收到取消" },
+    ], [
+      { tool: "codemode", args: { code: "const r = await tools.sleep({ ms: 30000 }); text(JSON.stringify(r));" } },
+      outs => ({ text: `child-long-slept:${outs[0] ?? ""}` }),
+    ]);
+
+    expect(await thread("owner").submit(input(12, "子任务取消清理 pi_tasks 测试", 10000001))).toEqual({ status: "done" });
+    const sub = await onlySubagent("owner");
+
+    await expect.poll(async () => runInDurableObject(child("owner", sub.id), async (_inst, s) => {
+      const hasTable = s.storage.sql.exec("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pi_tasks'").toArray().length > 0;
+      const liveCount = hasTable
+        ? s.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM pi_tasks WHERE status!='terminal'").one().n
+        : 0;
+      const wakeAt = await s.storage.get<number>("runtime_wake");
+      return liveCount > 0 && wakeAt !== undefined;
+    }), { timeout: 5_000 }).toBe(true);
+
+    const detectedAfterEviction = await runInDurableObject(child("owner", sub.id), async inst => {
+      const s = inst as unknown as {
+        runtime?: Promise<{ harness: { close(c: typeof BACKGROUND_CONTEXT): Promise<void> } }>;
+        hasLiveTasks(): Promise<boolean>;
+      };
+      if (s.runtime) await (await s.runtime).harness.close(BACKGROUND_CONTEXT);
+      s.runtime = undefined;
+      return s.hasLiveTasks();
+    });
+    expect(detectedAfterEviction).toBe(true);
+
+    const cancelled = await child("owner", sub.id).cancel({ propagateWorkspace: false });
+    expect(cancelled.status).toBe("cancelled");
+    expect(await runInDurableObject(child("owner", sub.id), (_inst, s) => s.storage.get<number>("runtime_wake"))).toBeUndefined();
+
+    await runDurableObjectAlarm(child("owner", sub.id));
+
+    await expect.poll(async () => runInDurableObject(child("owner", sub.id), (_inst, s) =>
+      s.storage.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM pi_tasks WHERE status!='terminal'").one().n
+    ), { timeout: 5_000 }).toBe(0);
+
+    const afterAlarm = await runInDurableObject(child("owner", sub.id), async (inst, s) => {
+      const target = inst as unknown as {
+        runtime?: Promise<{ harness: { close(c: typeof BACKGROUND_CONTEXT): Promise<void> } }>;
+        hasLiveTasks(): Promise<boolean>;
+        runtimeWake(wake: { active: boolean; at?: number }): Promise<void>;
+      };
+      if (target.runtime) await (await target.runtime).harness.close(BACKGROUND_CONTEXT);
+      target.runtime = undefined;
+      const liveAfterClose = await target.hasLiveTasks();
+      await target.runtimeWake({ active: false, at: Date.now() + 5_000 });
+      const wakeAfterCancelled = await s.storage.get<number>("runtime_wake");
+      return { liveAfterClose, wakeAfterCancelled };
+    });
+    expect(afterAlarm.liveAfterClose).toBe(false);
+    expect(afterAlarm.wakeAfterCancelled).toBeUndefined();
   });
 
 });
