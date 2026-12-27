@@ -12,7 +12,7 @@ import { SandboxDO, createWorkspaceAdminApi } from "../src/sandbox/do";
 import { isRetainedClose, isRetainedCommit, WorkspaceManager } from "../src/sandbox/workspace";
 import { resetDiagRateLimiterForTest } from "../src/shared/diagnostics";
 import { sha256Hex } from "../src/shared/hash";
-import { scopePrefix } from "../src/media/repository";
+import { MediaRepository, scopePrefix } from "../src/media/repository";
 import { defaultSandboxId, SANDBOX_RESOURCE_LIMIT } from "../src/sandbox/resources";
 import { createCodingExtension, sandboxResourceTools } from "../src/tools/coding";
 import { createMediaExtension } from "../src/tools/media";
@@ -1936,6 +1936,22 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
       state.storage.sql.exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type='table' AND name='workspace_scratch'").toArray().length,
     );
     expect(purgeHasTable).toBe(0);
+  });
+
+  it("preserves original /out filename without UUID prefix when exportAsset omits name", async () => {
+    const sbx = fixtureSandbox();
+    const payload = encoder.encode("joule-out-content");
+    const out = await runInDurableObject(sbx, async inst => {
+      const ws = (inst as unknown as { workspace: { deps: { exportOutput(rel: string, bytes: Uint8Array): Promise<{ path: string; name: string; bytes: number }> } } }).workspace;
+      return ws.deps.exportOutput("nested/joule-file-abc.txt", payload);
+    });
+    expect(out.path).toMatch(/^r2:\/\/\.tmp\/\d+\/out\/[0-9a-f-]{36}\/joule-file-abc\.txt$/);
+    expect(out.bytes).toBe(payload.byteLength);
+    const exported = await sbx.exportAsset(out.path, "owner");
+    expect(exported.name).toBe("joule-file-abc.txt");
+    const stored = await new MediaRepository({ bucket: env.ASSETS, scope: "owner" }).get(exported.id);
+    expect(stored.ref.name).toBe("joule-file-abc.txt");
+    expect(stored.bytes).toEqual(payload);
   });
 
 });

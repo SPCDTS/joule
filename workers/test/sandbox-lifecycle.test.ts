@@ -22,6 +22,7 @@ import {
   settleEpisodeOnStop,
 } from "../src/sandbox/lifecycle";
 import { MountProfile } from "../src/sandbox/mount-profile";
+import { fileKey, temporaryOutFileRef } from "../src/sandbox/object-files";
 
 it("LayerFS 新项目冷挂载的 8 步计时通过校验，最多允许 16 步", () => {
   const cold = ["home", "machine", "connect", "attach", "project", "project", "branch", "mount"];
@@ -399,5 +400,25 @@ describe("sandbox lifecycle policy, keepalive, prewarm, and intent resolution", 
     const snap = buildLifecycleSnapshot(state, policy, { containerAvailable: true, containerRunning: true, now: t0 + 27_000 });
     expect(snap.firstOpCount).toBe(2);
     expect(snap.lastFirstOpMs).toBe(400);
+  });
+});
+
+describe("temporaryOutFileRef", () => {
+  const uuidPattern = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+
+  it("isolates UUID in a directory segment and preserves the leaf filename", () => {
+    const now = 1_700_000_000_000;
+    for (const [rel, expectedLeaf] of [
+      ["joule-file-abc.txt", "joule-file-abc.txt"],
+      ["dir/sub/report.txt", "report.txt"],
+      [".", "attachment"],
+      ["..", "attachment"],
+      ["dir/..", "attachment"],
+    ] as const) {
+      const ref = temporaryOutFileRef(rel, now);
+      expect(ref).toMatch(new RegExp(`^r2://\\.tmp/${now}/out/${uuidPattern}/${expectedLeaf.replace(/\./g, "\\.")}$`));
+      expect(ref.split("/").at(-1)).toBe(expectedLeaf);
+      expect(() => fileKey(ref)).not.toThrow();
+    }
   });
 });

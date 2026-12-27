@@ -1,4 +1,4 @@
-import { ASSET_PREFIX, FILE_MAX_BYTES } from "../media/model";
+import { ASSET_PREFIX, cleanFileName, FILE_MAX_BYTES } from "../media/model";
 import { applyTextEdits, type FileEdit } from "./client";
 
 const encoder = new TextEncoder(), decoder = new TextDecoder("utf-8", { ignoreBOM: true, fatal: false }), TEMP = ".tmp/", TEMP_ROOT = `${ASSET_PREFIX}/temporary-files/`, OUTPUT_LIFETIME = 7 * 86400_000;
@@ -14,6 +14,11 @@ export function persistentFileKey(value: string): string {
   return key;
 }
 export const temporaryFileRef = (suffix: string, now = Date.now()): string => `r2://${TEMP}${now}/${suffix}`;
+export function temporaryOutFileRef(rel: string, now = Date.now()): string {
+  const leaf = cleanFileName(rel.split("/").at(-1) ?? rel);
+  const safeLeaf = leaf === "." || leaf === ".." ? "attachment" : leaf;
+  return temporaryFileRef(`out/${crypto.randomUUID()}/${safeLeaf}`, now);
+}
 
 export async function cleanupTemporaryObjects(bucket: R2Bucket, now: number): Promise<void> {
   const cutoff = TEMP_ROOT + String(now - OUTPUT_LIFETIME) + "/", page = await bucket.list({ prefix: TEMP_ROOT, limit: 1000 });
