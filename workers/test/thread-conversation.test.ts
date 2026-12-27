@@ -1917,4 +1917,75 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
     expect(deliveredLong.length).toBeLessThanOrEqual(4000);
     expect(deliveredLong.endsWith("…\n\n✓ 状态：已结束")).toBe(true);
   });
+
+  it("honors chat limit bounds, serves inverted pi_submissions queries across delta/reset, and creates chat and backfill partial indexes", async () => {
+    const { socket, frames } = await connect(sockets);
+    twoModels([
+      { tool: "sendIM", args: { text: "第一轮回复", final: true } },
+      { text: "第二轮模型直出答案" },
+      { tool: "sendIM", args: { text: "归档后回复", final: true } },
+    ], []);
+
+    const t = thread("owner");
+    const run1 = t.submit(input(901, "第一轮私聊", 10000001));
+    const f1 = await action(frames, 0, "send_private_msg");
+    reply(socket, f1.echo);
+    expect(await run1).toEqual({ status: "done" });
+
+    const webId1 = crypto.randomUUID();
+    await t.submitWeb("owner", webId1, "第二轮网页提问");
+    await expect.poll(async () => (await threadView("owner").chatView("owner")).active, { timeout: 8_000 }).toBe(0);
+
+    for (const bad of ["0", "101", "abc", "-1"]) {
+      expect((await admin("GET", `/admin/threads/owner/chat?limit=${bad}`)).status).toBe(400);
+    }
+
+    const fullRes = await admin("GET", "/admin/threads/owner/chat?limit=10");
+    expect(fullRes.status).toBe(200);
+    const full = await fullRes.json<{ messages: { id: string; source: string; text: string; at: number }[]; limit: number; revision: number; delta: boolean }>();
+    expect(full.limit).toBe(10);
+    expect(full.delta).toBe(false);
+    expect(full.messages.some(m => m.source === "qq" && m.text.includes("第一轮私聊"))).toBe(true);
+    expect(full.messages.some(m => m.source === "qq" && m.text.includes("第一轮回复"))).toBe(true);
+    expect(full.messages.some(m => m.source === "web" && m.text === "第二轮网页提问")).toBe(true);
+    expect(full.messages.some(m => m.source === "model" && m.text.includes("第二轮模型直出答案"))).toBe(true);
+
+    const limitedRes = await admin("GET", "/admin/threads/owner/chat?limit=2");
+    expect(limitedRes.status).toBe(200);
+    const limited = await limitedRes.json<{ messages: { id: string; at: number }[]; limit: number }>();
+    expect(limited.limit).toBe(2);
+    expect(limited.messages).toHaveLength(2);
+    expect(limited.messages.map(m => m.id)).toEqual(full.messages.slice(-2).map(m => m.id));
+
+    const lastAt = full.messages.at(-1)!.at;
+    const deltaRes = await admin("GET", `/admin/threads/owner/chat?limit=10&after=${lastAt}&revision=${full.revision}&pending=${encodeURIComponent(`web:${webId1}`)}`);
+    expect(deltaRes.status).toBe(200);
+    const deltaView = await deltaRes.json<{ messages: { id: string }[]; delta: boolean; limit: number }>();
+    expect(deltaView.delta).toBe(true);
+    expect(deltaView.limit).toBe(10);
+    expect(deltaView.messages.some(m => m.id === `web:${webId1}`)).toBe(true);
+
+    const schemaInfo = await runInDurableObject(t, (_i, s) => ({
+      indexCount: s.storage.sql.exec<{ n: number }>("SELECT count(*) n FROM sqlite_master WHERE type='index' AND name IN ('chat_pi_sub_entry','chat_pi_sub_answer','chat_pi_entry_kind_id','chat_pi_entry_kind_time','chat_pi_entry_agent_send','inbound_empty_chat_id','inbound_empty_platform_id','subagents_unrevoked')").one().n,
+    }));
+    expect(schemaInfo).toEqual({ indexCount: 8 });
+
+    await evictDurableObject(t);
+    const afterEvict = await threadView("owner").chatView("owner", undefined, 10);
+    expect(afterEvict.messages.map(m => m.id)).toEqual(full.messages.map(m => m.id));
+    expect(await threadView("owner").subagentList()).toEqual([]);
+
+    vi.spyOn(BridgeDO.prototype, "cancelQueued").mockResolvedValue({ cancelled: 0 });
+    expect(await t.resetSession("owner", crypto.randomUUID(), "限额归档")).toMatchObject({ status: "reset", generation: 1 });
+    const postResetRun = t.submit(input(902, "归档后新提问", 10000001));
+    const f2 = await action(frames, 1, "send_private_msg");
+    reply(socket, f2.echo, 90000002);
+    expect(await postResetRun).toEqual({ status: "done" });
+
+    const resetView = await threadView("owner").chatView("owner", undefined, 10);
+    expect(resetView.messages.some(m => m.text.includes("归档后新提问"))).toBe(true);
+    expect(resetView.messages.some(m => m.text.includes("归档后回复"))).toBe(true);
+    expect(resetView.messages.some(m => m.text.includes("第一轮私聊"))).toBe(false);
+    expect(resetView.messages.some(m => m.text.includes("第二轮模型直出答案"))).toBe(false);
+  });
 });

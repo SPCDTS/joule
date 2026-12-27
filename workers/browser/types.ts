@@ -76,7 +76,7 @@ export interface Usage {
 export interface Asset { scope: string; id: string; name: string; bytes: number }
 export interface ChatMessage { id: string; role: string; source: string; name: string; text: string; at: number; status: string | null; turnId: string | null; assets: Asset[] }
 export interface ChatResetMeta { label: string; at: number; generation: number }
-export interface ChatView { messages: ChatMessage[]; revision?: number; delta: boolean; active: number; compacting?: boolean; switchCompacting?: boolean; lastReset?: ChatResetMeta | null; syncedAt?: number }
+export interface ChatView { messages: ChatMessage[]; revision?: number; limit?: number; delta: boolean; active: number; compacting?: boolean; switchCompacting?: boolean; lastReset?: ChatResetMeta | null; syncedAt?: number }
 export interface StepItem { title: string; status: "pending" | "in_progress" | "done" | "failed" | "skipped" }
 export interface TurnProgress { turnId: string; active: boolean; steps: StepItem[] }
 export interface ToolCancellationInfo {
@@ -393,6 +393,8 @@ export const G = {
     isArr(r.messages) &&
     isBool(r.delta) &&
     isNum(r.active) &&
+    (r.revision === undefined || isNum(r.revision)) &&
+    (r.limit === undefined || isNum(r.limit)) &&
     (r.compacting === undefined || isBool(r.compacting)) &&
     (r.switchCompacting === undefined || isBool(r.switchCompacting)) &&
     (r.lastReset === undefined ||

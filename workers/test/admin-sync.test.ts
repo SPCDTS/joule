@@ -1874,6 +1874,117 @@ describe("admin d7-sync and api session state machine", () => {
       proc?.off("unhandledRejection", onUnhandled);
     }
   });
+
+  it("chat 增量同步复用 revision/after/pending，跳过无变更 progress 请求，并在服务端回退全量或归档重置后正确刷新", async () => {
+    const chatUrls: string[] = [];
+    const progressUrls: string[] = [];
+    let round = 0;
+
+    const { state, sync } = setupHarness("chat", (key) => {
+      if (key.startsWith("GET /admin/threads/owner/chat")) {
+        chatUrls.push(key);
+        round += 1;
+        if (round === 1) {
+          return Response.json({
+            active: 0,
+            revision: 3,
+            limit: 40,
+            delta: false,
+            messages: [
+              { id: "qq:1", source: "qq", role: "user", name: "主人", text: "旧提问", at: 10_000, assets: [], status: "done", turnId: "turn:1" },
+              { id: "qq:2", source: "qq", role: "assistant", name: "Joule", text: "旧回复", at: 12_000, assets: [], status: "done", turnId: "turn:1" },
+              { id: `web:${"a".repeat(8)}`, source: "web", role: "user", name: "主人", text: "排队中消息", at: 15_000, assets: [], status: "queued", turnId: "turn:2" },
+            ],
+          });
+        }
+        if (round === 2) {
+          return Response.json({
+            active: 0,
+            revision: 3,
+            limit: 40,
+            delta: true,
+            messages: [],
+          });
+        }
+        if (round === 3) {
+          return Response.json({
+            active: 0,
+            revision: 3,
+            limit: 40,
+            delta: true,
+            messages: [
+              { id: `web:${"a".repeat(8)}`, source: "web", role: "user", name: "主人", text: "排队中消息", at: 15_000, assets: [], status: "done", turnId: "turn:2" },
+              { id: "qq:3", source: "qq", role: "assistant", name: "Joule", text: "增量新回复", at: 16_000, assets: [], status: "done", turnId: "turn:2" },
+            ],
+          });
+        }
+        if (round === 4) {
+          return Response.json({
+            active: 0,
+            revision: 4,
+            limit: 40,
+            delta: false,
+            messages: [
+              { id: "qq:9", source: "qq", role: "user", name: "主人", text: "远端重置后消息", at: 20_000, assets: [], status: "done", turnId: "turn:9" },
+            ],
+          });
+        }
+        return Response.json({
+          active: 0,
+          revision: 5,
+          limit: 40,
+          delta: false,
+          messages: [],
+        });
+      }
+      if (key === "GET /admin/threads/owner/subagents") return Response.json([]);
+      if (key.startsWith("GET /admin/threads/owner/progress")) {
+        progressUrls.push(key);
+        const u = new URL(key.slice(4), "https://test");
+        const turns = u.searchParams.getAll("turn");
+        return Response.json(turns.map((turnId) => ({ turnId, active: false, steps: [{ title: `步骤:${turnId}`, status: "done" }] })));
+      }
+      if (key === "POST /admin/threads/owner/reset") return Response.json({ status: "reset", generation: 5 });
+      if (key === "GET /admin/mind/memories?status=active&page=1&limit=10") return Response.json({ items: [], total: 0, page: 1, limit: 10 });
+      if (key === "GET /admin/mind/overview") return Response.json({ counts: { memories: 0, people: 0, inboxUnread: 0 }, owner: { summary: "", revision: "r1" }, self: { summary: "", revision: "r1" }, domainCounts: {}, visibilityCounts: {} });
+      if (key === "GET /admin/mind/people") return Response.json({ items: [] });
+      return undefined;
+    });
+
+    await sync.loadChatThread("owner");
+    await flushAsync();
+    expect(chatUrls[0]).toBe("GET /admin/threads/owner/chat?limit=40");
+    expect(progressUrls).toHaveLength(1);
+    expect(state.chat.messagesByThread.owner?.find((m) => m.id === "qq:2")?.steps).toEqual([{ title: "步骤:turn:1", status: "done" }]);
+
+    await sync.loadChatThread("owner");
+    await flushAsync();
+    expect(chatUrls[1]).toContain("limit=40");
+    expect(chatUrls[1]).toContain("after=13000");
+    expect(chatUrls[1]).toContain("revision=3");
+    expect(chatUrls[1]).toContain(`pending=web%3A${"a".repeat(8)}`);
+    expect(progressUrls).toHaveLength(1);
+    expect(state.chat.messagesByThread.owner?.map((m) => m.id)).toEqual(["qq:1", "qq:2", `web:${"a".repeat(8)}`]);
+
+    await sync.loadChatThread("owner");
+    await flushAsync();
+    expect(state.chat.messagesByThread.owner?.map((m) => m.id)).toEqual(["qq:1", "qq:2", `web:${"a".repeat(8)}`, "qq:3"]);
+    expect(state.chat.messagesByThread.owner?.find((m) => m.id === `web:${"a".repeat(8)}`)?.status).toBe("done");
+    expect(state.chat.messagesByThread.owner?.find((m) => m.id === "qq:2")?.steps).toEqual([{ title: "步骤:turn:1", status: "done" }]);
+    expect(progressUrls).toHaveLength(2);
+    expect(progressUrls[1]).toBe("GET /admin/threads/owner/progress?turn=turn%3A2");
+
+    await sync.loadChatThread("owner");
+    await flushAsync();
+    expect(state.chat.messagesByThread.owner?.map((m) => m.id)).toEqual(["qq:9"]);
+
+    await sync.loadMemoryThreads();
+    expect(chatUrls[4]).toBe("GET /admin/threads/owner/chat?limit=1");
+
+    await sync.resetChat("owner");
+    expect(chatUrls[5]).toBe("GET /admin/threads/owner/chat?limit=40");
+    expect(state.chat.messagesByThread.owner).toEqual([]);
+  });
 });
 
 describe("chat-cards parsers, prose formatter, and archive summarizer", () => {

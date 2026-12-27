@@ -1,6 +1,7 @@
 import { isCommit, type AdminSession } from "./api";
 import {
   alignChatStreamAfterResize,
+  ensureModuleAssetsLoaded,
   escapeHtml,
   fmtSec,
   loadModuleRenderer,
@@ -2521,6 +2522,23 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
     else history.replaceState(null, "", url);
   }
 
+  let idleWarmupScheduled = false;
+  function scheduleIdleModuleAssetWarmup(): void {
+    if (idleWarmupScheduled || !state.authenticated) return;
+    idleWarmupScheduled = true;
+    const run = () => {
+      if (!state.authenticated || document.hidden) return;
+      void ensureModuleAssetsLoaded();
+      prefetchModule("chat");
+    };
+    const ric = (window as Window & { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number }).requestIdleCallback;
+    if (typeof ric === "function") {
+      ric(run, { timeout: 1500 });
+    } else {
+      setTimeout(run, 300);
+    }
+  }
+
   function applyLockState(): void {
     const locked = !state.authenticated;
     document.body.classList.toggle("is-locked", locked);
@@ -2529,10 +2547,12 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
     logoutBtn.hidden = locked;
     if (locked) {
       commandInput.value = "";
+      idleWarmupScheduled = false;
     } else {
       loginToken.value = "";
       commandInput.value = "";
       state.loginError = "";
+      scheduleIdleModuleAssetWarmup();
     }
     loginMessageEl.textContent = state.loginError || "";
     loginMessageEl.classList.toggle("is-visible", Boolean(state.loginError));

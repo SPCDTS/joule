@@ -154,16 +154,19 @@ export class ThreadDO extends DurableObject<Env> {
       for (const [n, d] of [["turn_id", "TEXT"], ["delivery_id", "TEXT"], ["input_id", "TEXT"]] as const) if (!outCols.has(n)) await tx.exec(`ALTER TABLE outbox ADD COLUMN ${n} ${d}`);
       if (!(await cols("web_outputs")).has("assets_json")) await tx.exec("ALTER TABLE web_outputs ADD COLUMN assets_json TEXT NOT NULL DEFAULT '[]'");
       if (!(await cols("session_resets")).has("message_id_floor")) await tx.exec("ALTER TABLE session_resets ADD COLUMN message_id_floor INTEGER");
-      await tx.exec(`CREATE UNIQUE INDEX IF NOT EXISTS outbox_delivery ON outbox(delivery_id); CREATE INDEX IF NOT EXISTS outgoing_intents_input ON outgoing_intents(input_id); CREATE INDEX IF NOT EXISTS inbound_turn ON inbound(turn_id); CREATE INDEX IF NOT EXISTS outbox_turn ON outbox(turn_id); CREATE INDEX IF NOT EXISTS inbound_platform ON inbound(platform_message_id,user_id,chat_kind,chat_id); CREATE INDEX IF NOT EXISTS outbox_message ON outbox(message_id); CREATE INDEX IF NOT EXISTS events_kind_at ON events(kind, at DESC); CREATE INDEX IF NOT EXISTS inbound_status_channel ON inbound(status, reply_channel); CREATE INDEX IF NOT EXISTS inbound_web_recent ON inbound(received_at DESC, message_id DESC) WHERE reply_channel='web' AND kind='message'; CREATE INDEX IF NOT EXISTS web_outputs_at ON web_outputs(at DESC, id DESC);`);
+      await tx.exec(`CREATE UNIQUE INDEX IF NOT EXISTS outbox_delivery ON outbox(delivery_id); CREATE INDEX IF NOT EXISTS outgoing_intents_input ON outgoing_intents(input_id); CREATE INDEX IF NOT EXISTS inbound_turn ON inbound(turn_id); CREATE INDEX IF NOT EXISTS outbox_turn ON outbox(turn_id); CREATE INDEX IF NOT EXISTS inbound_platform ON inbound(platform_message_id,user_id,chat_kind,chat_id); CREATE INDEX IF NOT EXISTS outbox_message ON outbox(message_id); CREATE INDEX IF NOT EXISTS events_kind_at ON events(kind, at DESC); CREATE INDEX IF NOT EXISTS inbound_status_channel ON inbound(status, reply_channel); CREATE INDEX IF NOT EXISTS inbound_web_recent ON inbound(received_at DESC, message_id DESC) WHERE reply_channel='web' AND kind='message'; CREATE INDEX IF NOT EXISTS web_outputs_at ON web_outputs(at DESC, id DESC); CREATE INDEX IF NOT EXISTS inbound_empty_chat_id ON inbound(message_id) WHERE chat_id=''; CREATE INDEX IF NOT EXISTS inbound_empty_platform_id ON inbound(message_id) WHERE platform_message_id=''; CREATE INDEX IF NOT EXISTS subagents_unrevoked ON subagents(id) WHERE revoked=0;`);
       await dropLegacyProjections(tx);
       await tx.run("UPDATE subagents SET revoked=1 WHERE revoked=0 AND COALESCE(json_extract(origin_json,'$.sourceInputId'),'')=''");
       await tx.run("UPDATE inbound SET chat_id=user_id WHERE chat_id=''"); await tx.run("UPDATE inbound SET platform_message_id=message_id WHERE platform_message_id=''");
+    }).catch(err => {
+      this.initialized = undefined;
+      throw err;
     });
   }
   async invalidateMindSystemPrompt(): Promise<void> {
     await this.ctx.storage.delete(MIND_SYSTEM_ACTIVE_AT_KEY);
   }
-  async chatView(thread: string, delta?: { after: number; pending: string[]; revision?: number }) { await this.initialize(); await this.bindNamespace(thread); return queryChatView(this.database, await this.sessionGeneration(), delta, { switchCompacting: Boolean(this.switchCompacting) }); }
+  async chatView(thread: string, delta?: { after: number; pending: string[]; revision?: number }, limit?: number) { await this.initialize(); await this.bindNamespace(thread); return queryChatView(this.database, await this.sessionGeneration(), delta, { switchCompacting: Boolean(this.switchCompacting), ...(limit !== undefined ? { limit } : {}) }); }
   async stats() {
     await this.initialize();
     const inbound = { queued: 0, done: 0, failed: 0 }, summaries = { day: 0, week: 0 };
