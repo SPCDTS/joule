@@ -15,7 +15,7 @@
 | --- | --- |
 | `src/` | Worker 入口、Durable Objects、模型传输层、记忆、事件源与管理台后端路由 |
 | `browser/` | 管理台前端 TypeScript 源码（`tsconfig.browser.json` 严格检查，由 `scripts/build-admin.mjs` 打包至 `public/`） |
-| `sandbox/` | 编码沙箱容器镜像（`Dockerfile` 与 `Dockerfile.layerfs`）与运行时脚本（`runtime.mjs` / `workspace.mjs`） |
+| `sandbox/` | 编码沙箱容器镜像（`Dockerfile.layerfs`）与运行时脚本（`runtime.mjs` / `workspace.mjs`） |
 | `device/` | 桌面端 Cua 一键配对脚本（`join.sh` / `join.ps1`） |
 | `evals/` | 本地 Agent 评测驱动与离线 HTML 报告生成器（见 [EVAL.md](../docs/EVAL.md)） |
 | `tail-consumer/` | 独立日志 Worker（`cs-agent-tail`） |

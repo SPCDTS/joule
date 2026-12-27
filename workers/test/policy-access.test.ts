@@ -63,12 +63,14 @@ describe("personal agent policy boundaries & ordinary QQ chat isolation", () => 
       await runInDurableObject(env.SANDBOX.getByName(name), instance => {
         const host = sandboxRuntimeFixture();
         Object.assign((instance as unknown as { workspace: { deps: Record<string, unknown> } }).workspace.deps, {
-          runtime: host.client, runtimeReady: host.ready, resetRuntime: host.reset,
+          runtime: host.client,
+          runtimeReady: host.ready,
+          resetRuntime: host.reset,
+          layerfsConfig: async () => ({ storeKey: "0".repeat(32), endpoint: "https://test", token: "tok", project: "workspace", branch: "work", expiresAt: Date.now() + 3_600_000 }),
         });
       });
     }
-    // Seed a private file in owner sandbox that external turns must NOT be able to read
-    await env.SANDBOX.getByName("owner").writeFile("/scratch/owner-only.txt", "TOP_SECRET_OWNER_FILE");
+    await env.SANDBOX.getByName("owner").writeFile("/workspace/owner-only.txt", "TOP_SECRET_OWNER_FILE");
 
     const seen = scriptedModel([
       { name: "codemode", args: { code: 'let r = ""; try { r += await tools.read({ path: "owner-only.txt" }); } catch (e) { r += String(e); } try { r += "|" + await tools.write({ path: "ext-note.txt", content: "hello-ext" }); } catch (e) { r += "|werr:" + String(e); } try { r += "|" + await tools.sandbox_list({}); } catch (e) { r += "|serr:" + String(e); } text(r);' } },
@@ -80,10 +82,9 @@ describe("personal agent policy boundaries & ordinary QQ chat isolation", () => 
     expect(publishSpy).not.toHaveBeenCalled();
     expect(execSpy).not.toHaveBeenCalled();
 
-    // Verify file written by external QQ turn landed strictly in ext:group:200000001, never in owner
-    const extBytes = (await env.SANDBOX.getByName(`ext:${TEST_GROUP}`).readBlob("/scratch/ext-note.txt")).bytes;
+    const extBytes = (await env.SANDBOX.getByName(`ext:${TEST_GROUP}`).readBlob("/workspace/ext-note.txt")).bytes;
     expect(new TextDecoder().decode(extBytes)).toBe("hello-ext");
-    const ownerReadExt = await env.SANDBOX.getByName("owner").run({ operationId: "verify-no-leak-1", operation: { kind: "read", path: "/scratch/ext-note.txt" } });
+    const ownerReadExt = await env.SANDBOX.getByName("owner").run({ operationId: "verify-no-leak-1", operation: { kind: "read", path: "/workspace/ext-note.txt" } });
     expect(JSON.stringify(ownerReadExt)).not.toContain("hello-ext");
 
     // Mid-turn generation bump on owner blocks nested coding & send_file (evict cached DO runtime so genSeen provider takes effect)

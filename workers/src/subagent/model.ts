@@ -199,7 +199,6 @@ export type SubagentWorkspaceInfo = {
   parentSandboxId: string;
   mode: SubagentWorkspaceMode;
   placement: SubagentWorkspacePlacement;
-  storageKind: "scratch" | "layerfs";
   storeKey?: string;
   project: string;
   parentBranch?: string;

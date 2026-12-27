@@ -15,7 +15,7 @@ import { sandboxFailure } from "../sandbox/client";
 import { layerfsConfigured } from "../sandbox/layerfs-gateway";
 import { layerfsMountProbeEnabled } from "../sandbox/startup";
 import { sandboxIssueDiagDetail } from "../sandbox/workspace";
-import { CreateResourceSchema, defaultSandboxId, ResourceIdSchema, SANDBOX_RESOURCE_LIMIT, WorkspaceStorageSchema } from "../sandbox/resources";
+import { CreateResourceSchema, defaultSandboxId, ResourceIdSchema, SANDBOX_RESOURCE_LIMIT } from "../sandbox/resources";
 import { CreateSchema as ScheduleCreateSchema, UpdateSchema as ScheduleUpdateSchema } from "../schedule/model";
 import { ToolPolicyConfigSchema } from "../auth/tool-policy";
 import { effectiveSandboxLifecyclePolicy, ModelSelectionSchema, OpsSettingsSchema, QQ_ID, SettingsSchema, type Settings } from "../settings";
@@ -306,13 +306,13 @@ const ADMIN_ROUTES: AdminRoute[] = [
   { method: "POST", path: new RegExp(`^/admin/threads/(?<thread>${THREAD_KEY})/workspace/resources$`), handle: async ({ env, params, request, url }) => {
     const input = await body(request, CreateResourceSchema, 4096);
     const probe = url.searchParams.get("layerfsProbe");
-    if (probe !== null && (probe !== "invalid-branch" || !layerfsMountProbeEnabled(env) || params.thread !== "owner" || input.storage !== "layerfs")) {
+    if (probe !== null && (probe !== "invalid-branch" || !layerfsMountProbeEnabled(env) || params.thread !== "owner")) {
       return json({ error: "invalid_request" }, 400);
     }
     try {
-      if (input.storage === "layerfs" && !layerfsConfigured(env)) return json({ error: "layerfs_unconfigured" }, 400);
+      if (!layerfsConfigured(env)) return json({ error: "layerfs_unconfigured" }, 400);
       const r = await env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner").create(params.thread!, "admin-" + crypto.randomUUID(), input);
-      if (r.storage === "layerfs") await env.SANDBOX.getByName(r.name).setStorageMode("layerfs", probe === "invalid-branch");
+      if (probe === "invalid-branch") await env.SANDBOX.getByName(r.name).armLayerfsMountProbe();
       return json({ ...r, isDefault: false, runningSubagents: 0 }, 201);
     } catch (error) {
       const code = adminWorkspaceErrorCode(error);
@@ -355,23 +355,12 @@ const ADMIN_ROUTES: AdminRoute[] = [
   }),
   wsRoute("DELETE", "/file", async (api, c) => json(await api.remove({ key: c.url.searchParams.get("key") ?? "" }))),
   wsRoute("POST", "/reset-runtime", async api => json(await api.resetRuntime())),
-  wsRoute("POST", "/clear-scratch", async api => json(await api.clearScratch())),
   wsRoute("POST", "/gc", async api => json(await api.gc({ dryRun: false }))),
   wsRoute("POST", "/reset-layerfs", async (api, c) => {
     const t = c.params.thread!;
     const resourceId = c.url.searchParams.get("sandboxId") ?? defaultSandboxId(t);
     if (await threadView(c.env, t).hasActiveSandboxRef(resourceId)) throw new Error("sandbox_in_use");
     return json(await api.resetLayerfs());
-  }),
-  wsRoute("PUT", "/storage", async (api, c) => {
-    const { storage } = await body(c.request, Type.Object({ storage: WorkspaceStorageSchema }, strict), 1024);
-    if (storage === "layerfs" && !layerfsConfigured(c.env)) throw new Error("layerfs_unconfigured");
-    const t = c.params.thread!;
-    const resourceId = c.url.searchParams.get("sandboxId") ?? defaultSandboxId(t);
-    if (await threadView(c.env, t).hasActiveSandboxRef(resourceId)) throw new Error("sandbox_in_use");
-    const res = await api.setStorage(storage);
-    await c.env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner").setStorage(t, resourceId, storage);
-    return json(res);
   }),
 
   { method: "GET", path: "/admin", public: true, handle: async () => new Response(null, { status: 308, headers: { ...API_HEADERS, Location: "/admin/" } }) },

@@ -32,7 +32,7 @@
 | `RequestsDO` | 集中记录模型请求明细、用量统计、工具执行追踪、回合执行轨迹、分级诊断日志与 `/admin/live` 实时推送中心 |
 | `ScheduleDO` / `EventsDO` | `ScheduleDO` 靠自身 DO alarm 调度定时任务；`EventsDO` 管理外部事件来源（GitHub App / Gmail / Outlook / Joule 邮箱）与投递状态；每 5 分钟 Cron 驱动事件/发送/告警/Cua 轮询及每小时临时文件清理，每日 UTC 19:30 由 Worker `scheduled()` 直接触发 `owner` 线程维护（记忆老化与整理、历史保留清理及 `<codemode>` 工具权重夜间结算，默认 3,000 token 预算、衰减 `0.85`、单日上限见 [云端功能与契约](CLOUD-PARITY.md#33-code-mode-输出文件环境)） |
 | `SubagentDO` | 子任务独立执行（`owner` 非沙箱隔离子任务本地冻结继承 `<codemode>` 权重快照并在汇报时归并工具计数）、心跳与结束 14 天后清理 |
-| `SandboxDO` + R2 | 按需编码容器（默认 `scratch` 模式用 `workers/sandbox/Dockerfile` `lite` 规格，空闲 3 分钟停止，`/scratch` 48 小时压缩备份；可选 `layerfs` 模式用 `workers/sandbox/Dockerfile.layerfs` `basic` 规格将 LayerFS FUSE 挂载于 `/workspace` 及按子分支隔离的 `/workspaces/m/<hash>` 多挂载点，经 `/_internal/layerfs/*` 与 `LAYERFS_STORE` Service Binding 永久持久化，无 48 小时过期）、`/out` 自动导出与 `r2://` 持久对象 |
+| `SandboxDO` + R2 | 按需编码容器（使用 `workers/sandbox/Dockerfile.layerfs` `basic` 规格，空闲 3 分钟停止，将 LayerFS FUSE 挂载于 `/workspace` 及按子分支隔离的 `/workspaces/m/<hash>` 多挂载点，经 `/_internal/layerfs/*` 与 `LAYERFS_STORE` Service Binding 永久持久化，无 48 小时过期）、`/out` 自动导出与 `r2://` 持久对象 |
 | `LayerfsQuotaDO` | 按 `storeKey` 隔离的 LayerFS 配额账本（`v14` 迁移）：维护 `store_state`、`reservations` 与存储请求计数耗时，执行同键串行与原子预留结算，处理列表截断、写入结果未知与定期对账 |
 | `CloudflareWorkspaceResourcesDO` | 显式 Cloudflare 工作区资源登记与分配 |
 
@@ -76,7 +76,7 @@ QQ、网页、定时任务和事件输入先持久化入队，在同一事务里
 
 ## 6. 外部服务与构建边界
 
-- **外部连接**：模型和 Gmail 由 Worker 直接请求；MCP 支持远程 HTTPS 与节点主动注册的反向 WebSocket；NapCat 独立运行。原生 coding 工具使用 Cloudflare 容器（`workers/sandbox/Dockerfile`），其他远程环境通过标准 MCP 接入。个人电脑、持久 VM 与 Android 设备见 [设备与 Android ARC 接入](DEVICE-MCP.md)，临时 WSB 使用 [宿主机 MCP](WINDOWS-MCP.md)。
+- **外部连接**：模型和 Gmail 由 Worker 直接请求；MCP 支持远程 HTTPS 与节点主动注册的反向 WebSocket；NapCat 独立运行。原生 coding 工具使用 Cloudflare 容器（`workers/sandbox/Dockerfile.layerfs`），其他远程环境通过标准 MCP 接入。个人电脑、持久 VM 与 Android 设备见 [设备与 Android ARC 接入](DEVICE-MCP.md)，临时 WSB 使用 [宿主机 MCP](WINDOWS-MCP.md)。
 - **管理台构建**：浏览器逻辑位于 `workers/browser/`（通过 `tsconfig.browser.json` 严格检查，接口响应经运行时类型守卫校验），静态页面模板与内联基础样式位于 `workers/browser/index.html`、`admin.css`，模块化样式位于 `modules.css` 与 `modules/*.css`，Landing 页位于 `site/index.html`、`site/landing.ts`、`site/landing.css` 与 `site/joule.png`。`node workers/scripts/build-admin.mjs` 使用 esbuild 代码分割将静态资源输出至 `workers/public/`（由 `STATIC_ASSETS` 托管），并生成 `workers/src/admin/app.generated.ts`（导出 `ADMIN_PAGE_HTML`、`ADMIN_ENTRY_PATH`、`ADMIN_MODULES_CSS_PATH`、`ADMIN_PRELOAD_PATHS`、`ADMIN_ASSET_PATHS`、`ADMIN_HTML_ETAG`、`JOULE_PNG_PATH`、`LANDING_JS_PATH` 及 Cua `device/join.{sh,ps1}`），生成物不提交 Git。
 - **迁移历史**：`workers/wrangler.jsonc` 的 DO migrations 属于线上 schema 历史，即使旧类已删除也必须完整保留。
 

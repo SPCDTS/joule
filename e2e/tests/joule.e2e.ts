@@ -135,12 +135,12 @@ test.describe('管理员操作', () => {
   test('沙箱导出文件，用户从当前网页回合下载原始字节', { session: 'joule-admin' }, async ({ browser }) => {
     test.setTimeout(180_000);
     await requireModel();
-    await inSandbox(admin, 'scratch', async (id: string) => {
+    await inSandbox(admin, async (id: string) => {
       const marker = 'joule-file-' + randomUUID();
       const name = marker + '.txt';
       await openChatAndSend(
         browser,
-        '请在指定的 Scratch 沙箱执行。bash 和 sendIM 的 attachments 均须指定 sandboxId="' + id + '"。用 bash 在 /out 写入文件 ' + name + '，文件内容只有 ' + marker
+        '请在指定的沙箱执行。bash 和 sendIM 的 attachments 均须指定 sandboxId="' + id + '"。用 bash 在 /out 写入文件 ' + name + '，文件内容只有 ' + marker
         + '，没有换行。请用 sendIM({ attachments: [{ path, sandboxId: "' + id + '" }], final: true }) 将导出的文件发到当前网页对话。',
       );
       const attachment = browser.locator('.chat-message[data-source="web"] button[aria-label="下载 ' + name + '"]');

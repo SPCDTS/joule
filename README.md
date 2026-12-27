@@ -60,7 +60,7 @@ Joule 面向单人自托管部署，是一个以独立个体运行的 Personal A
 
 - **单一主会话与分级权限控制**：系统以单一 `owner` 会话连续运行并保持静态工具列表以稳定前置缓存；运行时通过 `TurnPrincipal`（`trusted` / `sandboxed` / `readonly`）与双范围动态 `toolPolicy`（`background` / `external`）在每轮工具钩子判定权限，支持在管理台「诊断 → 权限」动态开关后台自主与外部通道能力，同时对白名单 QQ 与 `sandboxed` Peer 的沙箱、子任务与媒体强制绑定独立 `ext:<scope>` 隔离，并对外部来信、个人设备、MCP 与 `owner_private` 记忆执行硬边界防线。
 - **统一大脑（MindDO）与分级自治**：全局单例 `MindDO` 保存 Joule 自我认知、主人画像、联系人图谱、分级记忆（`owner_private` / `shared_with_person` / `public_self`）、外部收件箱以及 Tier 2 高风险动作提案（`ActionProposal`）。定时任务与一次性提醒统一由 `ScheduleDO` 触发 `owner` 会话的自主工作回合推进；自主回合调用 Tier 2 高风险外发动作时自动挂起生成带 `#8位短ID` 的提案（通过 `<pending-proposals>` 投影给主人直连回合），待主人在管理台或 IM 对话中批准。
-- **虚拟 Actor 休眠与持久工作区**：每个会话对应一个 `ThreadDO`，每个子任务对应一个 `SubagentDO`。个人电脑休眠时，QQ 消息、邮件、GitHub 事件、定时任务与工作流仍在云端按需唤醒推进；持久笔记与项目产物保存在 `r2://home/` 中，`/scratch` 仅作临时容器工作台。需要重执行时再按需拉起 Cloudflare 编码容器，或经反向连接连回你自己的 Mac、Linux、Windows 与 Android 设备。
+- **虚拟 Actor 休眠与持久工作区**：每个会话对应一个 `ThreadDO`，每个子任务对应一个 `SubagentDO`。个人电脑休眠时，QQ 消息、邮件、GitHub 事件、定时任务与工作流仍在云端按需唤醒推进；持久笔记与项目产物保存在 `r2://home/` 中，容器工作区 `/workspace` 由 LayerFS 永久持久化。需要重执行时再按需拉起 Cloudflare 编码容器，或经反向连接连回你自己的 Mac、Linux、Windows 与 Android 设备。
 - **直连权威 DO 与集中遥测**：管理台会话、大脑、配置与写操作直接访问权威业务 DO（`ThreadDO`、`SubagentDO`、`MindDO`、`ScheduleDO`、`EventsDO`、`RegistryDO`、`BridgeDO`、`SandboxDO`）；请求明细、用量统计、工具轨迹、分级诊断日志与 `/admin/live` 实时推送由单例 `RequestsDO` 集中承载。
 - **复用个人账号与外部服务**：支持绑定个人 ChatGPT 订阅账号（经 Codex 原生 OAuth 配对，共享推理与 `gpt-image-2` 生图额度）、DeepSeek API Key 和 Google Gemini API Key，并接入个人 Gmail、Outlook、Joule 邮箱与 GitHub App 事件，统一沉淀到 `MindDO` 长期记忆与各会话上下文中。
 
@@ -113,7 +113,7 @@ Joule 面向单人自托管部署，是一个以独立个体运行的 Personal A
 - **QQ、网页、自有邮箱与多渠道协同**：独立运行的 NapCat（可选）通过 `/onebot` 反向 WebSocket 连接 `BridgeDO`；所有入站消息、外部来信与自主任务统一接入 `ThreadDO("owner")`，回复按原入口目标投递（QQ 回对应群/私聊且同会话末尾自动附加会话状态行 `⏳ 状态：运行中` / `⏳ 状态：后台运行中` / `✓ 状态：已结束`；网页留管理台；自有邮箱来信通过 `external_action(action="mail_reply")` 原路回信并附带 `X-Joule-Loop: 1`，入站触发受每发件人每小时 5 次频控保护）。所有 QQ 出站消息写入持久化投递账本并受限速保护，网络中断后保留 `unknown` 状态供只读对账。
 - **外部 Agent 双向接入（Peer MCP Server）**：外部编码 Agent 可通过无状态 `POST /mcp/peer` 调用 `ask_joule` / `poll_joule` 与 Joule 多轮交互，并借助同一把 `jp_` 令牌连接 `GET /peer/watch`（`BridgeDO("peer-watch:<id>")` 休眠 WebSocket）实时接收或通过 `/peer/inbox` 拉取签收主动下行消息；配套零依赖 Skill 与 CLI 位于 `skills/joule-peer/`。
 - **多模型推理、联网搜索与生图**：支持 DeepSeek、Google Gemini 与 ChatGPT 订阅账号。ChatGPT 凭据由 `RegistryDO` 串行租约续期。主线程与子任务均支持对应供应商的服务端联网搜索（`web_search`、`deepseek_web_search`、`googleSearch`）与网页抓取，并通过 Codex 接口调用 `gpt-image-2` 生成或编辑图片，产物存入会话私有 R2。
-- **Cloudflare 云端编码容器与持久存储**：`SandboxDO` 支持默认 `scratch`（`lite` 容器，空闲 3 分钟停止，`/scratch` 48 小时 TTL 的 `DirectoryBackup` 压缩备份，非缓存上限 32 MiB / 5,000 文件）与可选 `layerfs`（`basic` 容器，`/workspace` 永久持久化，由 `LayerfsQuotaDO` 执行原子配额记账与对账）两种存储模式。`r2://home/` 作为 Joule 跨回合持久存储保存长期笔记、草稿与项目交付物；`/out` 产物在命令退出后自动导出至 7 天 `r2://.tmp/...`，支持为子任务分配独立工作区或共享分支/快照挂载。
+- **Cloudflare 云端编码容器与持久存储**：`SandboxDO` 使用 `basic` 容器与 LayerFS 将 `/workspace` 永久持久化，由 `LayerfsQuotaDO` 执行原子配额记账与对账，空闲 3 分钟停止。`r2://home/` 作为 Joule 跨回合持久存储保存长期笔记、草稿与项目交付物；`/out` 产物在命令退出后自动导出至 7 天 `r2://.tmp/...`，支持为子任务分配独立工作区或共享分支/快照挂载。
 - **个人设备与持久 VM（Cua / Android ARC）**：通过自托管 Cua 反向 MCP 将个人电脑、持久 VM 与 Android 手机接入主人工作线程，开放目录查询（`list_spaces` / `list_tools`）、Shell（`space_bash`）、Linux/macOS 后台任务（`space_job`）、写文件（`space_write`）以及桌面或手机操作（`call_tool`）。详见 [设备与 Android ARC 接入](docs/DEVICE-MCP.md)。
 - **Windows Sandbox（WSB）**：由 Windows 宿主机 `runner/` 创建与回收临时环境实例，支持单 session 连续执行、幂等收据查询与到期自动清理。
 
@@ -137,7 +137,7 @@ Joule 面向单人自托管部署，是一个以独立个体运行的 Personal A
 | `RegistryDO` | 全局设置、模型账号与 OAuth 加密凭据（`OAUTH_STORE_KEY`）、技能（双版本 CAS）与动态 MCP 服务配置 |
 | `RequestsDO` | 集中保存有界模型请求快照、Token 用量、Code Mode 工具树、Pi 原生遥测与 `/admin/live` 实时推送中心 |
 | `ScheduleDO` / `EventsDO` | `ScheduleDO` 负责定时规则调度；Worker 每日 UTC 19:30 Cron 直接触发 `owner` 线程维护（含记忆整理、保留清理与 `<codemode>` 权重夜间结算）；`EventsDO` 负责 Gmail / Outlook / Joule 邮箱 / GitHub App 事件的验签、去重与向 owner 的投递 |
-| `SandboxDO` / `LayerfsQuotaDO` / `CloudflareWorkspaceResourcesDO` | 按需启动 Cloudflare 编码容器，管理 `scratch`（`/scratch` 48 小时备份）与可选 `layerfs`（`/workspace` 永久持久化及 `LayerfsQuotaDO` 原子配额账本）、`/out` 导出及 `r2://` 持久对象，登记分配独立工作区并执行有界 GC |
+| `SandboxDO` / `LayerfsQuotaDO` / `CloudflareWorkspaceResourcesDO` | 按需启动 Cloudflare 编码容器，管理 LayerFS（`/workspace` 永久持久化及 `LayerfsQuotaDO` 原子配额账本）、`/out` 导出及 `r2://` 持久对象，登记分配独立工作区并执行有界 GC |
 
 <details>
 <summary>展开查看完整仓库目录结构与说明</summary>
@@ -149,7 +149,7 @@ Joule 面向单人自托管部署，是一个以独立个体运行的 Personal A
 | `workers/src/` | Cloudflare Worker 入口、Durable Objects、模型传输层、记忆系统、GitHub/邮件事件与管理台后端路由 |
 | `workers/browser/` | 管理台前端 TypeScript 源码（独立严格 DOM 类型检查，通过 esbuild 代码分割构建） |
 | `site/` | 公开 Landing Page 源码（`index.html`、`landing.ts`、`landing.css`、`joule.png`），由 `build-admin.mjs` 与管理台一并打包至 `workers/public/` |
-| `workers/sandbox/` | Cloudflare 按需编码沙箱容器镜像（`Dockerfile` 与 `Dockerfile.layerfs`）及由 `container.exec` 调用的运行时脚本（`runtime.mjs` / `workspace.mjs`） |
+| `workers/sandbox/` | Cloudflare 按需编码沙箱容器镜像（`Dockerfile.layerfs`）及由 `container.exec` 调用的运行时脚本（`runtime.mjs` / `workspace.mjs`） |
 | `workers/test/` | 运行在 `workerd` 中的业务与权限测试，以及独立 Node 测试（管理台 UI、部署配置、采集器、沙箱脚本、登录助手、技能导入等） |
 | `workers/scripts/` | 管理台构建与 Chrome UI 校验、部署配置合并、Cloudflare OAuth 客户端登记、Secret 上传、技能导入与早报采集脚本 |
 | `workers/deployments/` | 部署档案目录（`example.json` 模板与生产环境配置） |

@@ -412,7 +412,7 @@ describe("workspace setup failure schema & formatting", () => {
     expect(extractCommitFailure(new Error(`workspace_quota:${JSON.stringify({ ...validQuota, extra: "leak" })}`))).toBeUndefined();
     expect(classifyError(quotaErr).code).toBe("workspace_quota");
     expect(isLoggableSandboxFailure("workspace_quota", quotaErr)).toBe(true);
-    expect(isLoggableSandboxFailure("workspace_quota", new SandboxError("workspace_quota", [{ path: "/scratch", code: "scratch_too_large" }]))).toBe(false);
+    expect(isLoggableSandboxFailure("workspace_quota", new SandboxError("workspace_quota", [{ path: "/workspace", code: "quota_exceeded" }]))).toBe(false);
     expect(commitFailureDiagDetail(validQuota)).toEqual({
       commitStage: "commit_cli",
       commitErrorClass: "quota_exceeded",
@@ -433,8 +433,8 @@ describe("workspace setup failure schema & formatting", () => {
     expect(quotaMsg).toContain("CLI码=Capacity");
     expect(quotaMsg).toContain("配额拒绝=2");
 
-    const scratchQuotaMsg = formatSandboxFailure("workspace_quota", new SandboxError("workspace_quota", [{ path: "/scratch", code: "scratch_too_large" }]));
-    expect(scratchQuotaMsg).toContain("/scratch 归档单次非缓存内容最多 32MiB");
+    const fallbackQuotaMsg = formatSandboxFailure("workspace_quota", new SandboxError("workspace_quota", [{ path: "/workspace", code: "quota_exceeded" }]));
+    expect(fallbackQuotaMsg).toContain("工作区配额或单文件大小超限");
 
     const unknownCommit: CommitFailure = {
       stage: "commit_timeout",

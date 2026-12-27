@@ -145,7 +145,7 @@ export function skillRuntimeExtension(host: SkillRuntimeHost) {
     name: "cs.skill-runtime", namespace: { name: "skills", description: "Encrypted skill state sandbox execution for owner" },
     tools: [
       ...(ownerOnly ? [
-        defineTool({ name: "skill_state_import", description: "Owner interactive turns only. Import a login state file from owner sandbox (/scratch/..., /workspace/..., or relative path) or private R2 (r2://...) directly into a skill's encrypted state directory without passing file contents through model context.", replay: "unsafe", structuredOutputSchema: resultSchema,
+        defineTool({ name: "skill_state_import", description: "Owner interactive turns only. Import a login state file from owner sandbox (/workspace/... or relative path) or private R2 (r2://...) directly into a skill's encrypted state directory without passing file contents through model context.", replay: "unsafe", structuredOutputSchema: resultSchema,
           parameters: Type.Object({ skill: SkillNameSchema, fromPath: Type.String({ minLength: 1, maxLength: 1024 }), toPath: Type.String({ minLength: 1, maxLength: 1024 }) }, strict),
           execute: ({ skill, fromPath, toPath }, api, context) => run(api, context, "state_import", skill, async caller => {
             await host.registry.skillRuntimeResolve("owner", skill);

@@ -2,7 +2,6 @@ import { Type, type Static } from "typebox";
 import {
   defaultSandboxLifecyclePolicy,
   effectiveSandboxInlineCommit,
-  effectiveSandboxScratchInstance,
   SandboxLifecyclePolicySchema,
   type SandboxLifecyclePolicy,
   type SandboxPolicyEnv,
@@ -61,6 +60,26 @@ export function defaultOpsSettings(env: { HISTORY_RAW_DAYS?: string; HISTORY_RAW
     defaults: { rawDays: days(env.HISTORY_RAW_DAYS, 30), rawHardMaxDays: days(env.HISTORY_RAW_HARD_MAX_DAYS, 90), summaryDays: days(env.HISTORY_SUMMARY_DAYS, 365), eventsDays: days(env.EVENTS_RETENTION_DAYS, 30), consolidate: true }, threads: {},
     sandbox: defaultSandboxLifecyclePolicy(env) };
 }
+export function normalizeStoredOpsSettings(raw: unknown): unknown {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return raw;
+  const copy: Record<string, unknown> = { ...(raw as Record<string, unknown>) };
+  if (copy.sandbox && typeof copy.sandbox === "object" && !Array.isArray(copy.sandbox)) {
+    const sandbox: Record<string, unknown> = { ...(copy.sandbox as Record<string, unknown>) };
+    delete sandbox.scratchInstance;
+    if (sandbox.keepalive && typeof sandbox.keepalive === "object" && !Array.isArray(sandbox.keepalive)) {
+      const keepalive: Record<string, unknown> = { ...(sandbox.keepalive as Record<string, unknown>) };
+      delete keepalive.storageScope;
+      sandbox.keepalive = keepalive;
+    }
+    if (sandbox.prewarm && typeof sandbox.prewarm === "object" && !Array.isArray(sandbox.prewarm)) {
+      const prewarm: Record<string, unknown> = { ...(sandbox.prewarm as Record<string, unknown>) };
+      delete prewarm.storageScope;
+      sandbox.prewarm = prewarm;
+    }
+    copy.sandbox = sandbox;
+  }
+  return copy;
+}
 export function effectiveSandboxLifecyclePolicy(
   value: Pick<OpsSettings, "sandbox"> | undefined,
   env?: SandboxPolicyEnv,
@@ -71,7 +90,6 @@ export function effectiveSandboxLifecyclePolicy(
     keepalive: stored.keepalive,
     prewarm: stored.prewarm,
     inlineCommit: effectiveSandboxInlineCommit(stored, env),
-    scratchInstance: effectiveSandboxScratchInstance(stored, env),
   };
 }
 export const threadOpsSettings = (value: OpsSettings, thread: string): OpsSettings["defaults"] => ({ ...value.defaults, ...value.threads[thread] });

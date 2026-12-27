@@ -177,7 +177,7 @@ test("staging 沙箱保留验收和清理错误", async () => {
     assert.equal(method, "DELETE");
     if (failCleanup) throw cleanup;
     return { deleted: true };
-  }, "layerfs", async () => { if (failRun) throw primary; });
+  }, async () => { if (failRun) throw primary; });
   await assert.rejects(exercise(true, true), error => {
     assert.equal(error.cause, primary);
     assert.deepEqual(error.errors, [primary, cleanup]);
@@ -216,7 +216,7 @@ test("staging 沙箱清理遇 409 时仅取消绑定本沙箱的运行中子任�
       return { id: targetChild, status: "cancelled" };
     }
     assert.fail(`${method} ${path}`);
-  }, "layerfs", async () => { throw primary; }, async () => {});
+  }, async () => { throw primary; }, async () => {});
 
   await assert.rejects(runCase(true, true), error => error === primary);
   assert.deepEqual(cancelled, [`/admin/subagents/${targetChild}/cancel?thread=owner`]);
@@ -269,7 +269,7 @@ test("staging 沙箱清理遇 409 时仅取消绑定本沙箱的运行中子任�
       return { status: "cancelled" };
     }
     assert.fail(`${method} ${path}`);
-  }, "layerfs", async () => { throw primary; }, async () => {});
+  }, async () => { throw primary; }, async () => {});
 
   await assert.rejects(runWorkspaceCase(false), error => error === primary);
   assert.deepEqual(wsCancelled, [

@@ -11,7 +11,7 @@ import type { SubagentCapabilityHost, SubagentCodingOperation } from "../mcp/del
 import type { MindDomain } from "../mind/types";
 import { isOwnerActor } from "../identity";
 import { ownerIds, scopeOf } from "../policy";
-import { assertSharedSubmountCapacity, commitFailureDiagDetail, decodeFileRead, extractCommitFailure, extractLayerfsCliFailure, extractWorkspaceSetupFailure, formatSandboxFailure, isLoggableSandboxFailure, normalizeToolPath, sandboxFailure, WORKSPACE_ROOT, workspaceRootFor, workspaceSetupDiagDetail, type ReadResult, type SandboxFailure, type WorkspaceCancelSummary } from "../sandbox/client";
+import { assertSharedSubmountCapacity, commitFailureDiagDetail, decodeFileRead, extractCommitFailure, extractLayerfsCliFailure, extractWorkspaceSetupFailure, formatSandboxFailure, isLoggableSandboxFailure, normalizeToolPath, sandboxFailure, WORKSPACE_ROOT, workspaceSetupDiagDetail, type ReadResult, type SandboxFailure, type WorkspaceCancelSummary } from "../sandbox/client";
 import { layerfsConfigured } from "../sandbox/layerfs-gateway";
 import { isValidLayerfsCommitRef, snapshotBranchName, subagentBranchName } from "../sandbox/layerfs-identity";
 import { resourceSandboxName } from "../sandbox/resources";
@@ -417,12 +417,11 @@ export class ThreadSubagentRuntime {
       : isWebAdmin(input) ? this.deps.ctx.id.equals(this.deps.env.THREAD.idFromName("owner")) : ownerIds(this.deps.env).includes(input.user_id) || (input.user_id === "owner" && isTrustedOrigin);
     if (sourceAccess.principal.actor === input.user_id && sourceAccess.principal.generation === input.session_generation && sourceAccess.principal.replyChannel === input.reply_channel && sourceAccess.identity.as?.owner === owner) return { sourceId, sourceAccess, owner };
   }
-  async subagentCaller(input: InboundRow | undefined, { spawn = false, subagentId, sandboxId, sandbox, sandboxPlacement, sandboxStorage, sandboxSeed, sandboxLabel, commit, autoCommit, mcpTools }: SubagentCallerSelection): Promise<SubagentCaller | undefined> {
+  async subagentCaller(input: InboundRow | undefined, { spawn = false, subagentId, sandboxId, sandbox, sandboxPlacement, sandboxSeed, sandboxLabel, commit, autoCommit, mcpTools }: SubagentCallerSelection): Promise<SubagentCaller | undefined> {
     const policy = await this.deps.loadToolPolicy(true);
     const principal = await this.deps.resolvePrincipal(input); if (!principal || principal.trust === "readonly" || !canOrchestrateSubagents(principal, policy)) return;
     const isBranchMode = sandbox === "branch" || sandbox === "snapshot";
     if (sandboxId && sandbox === "isolated") throw new Error("invalid_request");
-    if (sandboxStorage && sandbox !== "isolated") throw new Error("invalid_request");
     if ((sandboxPlacement || commit !== undefined || autoCommit !== undefined) && !isBranchMode) throw new Error("invalid_request");
     if (commit !== undefined && !isValidLayerfsCommitRef(commit)) throw new Error("invalid_request");
     const includeLifecycle = input?.kind === "subagent" && isLifecycleSubagentReport(input.message_id);
@@ -439,7 +438,7 @@ export class ThreadSubagentRuntime {
         if (!coding || !isTrustedDirect(principal)) {
           throw new Error("permission_denied");
         }
-        if (sandboxStorage === "layerfs" && !layerfsConfigured(this.deps.env)) throw new Error("layerfs_unconfigured");
+        if (!layerfsConfigured(this.deps.env)) throw new Error("layerfs_unconfigured");
       } else if (isBranchMode) {
         if (!coding || isExt) throw new Error("permission_denied");
         if (sourceAccess?.capabilities.readOnly && sandbox === "branch") throw new Error("readonly_workspace");
@@ -448,7 +447,7 @@ export class ThreadSubagentRuntime {
         }
         if (!layerfsConfigured(this.deps.env)) throw new Error("layerfs_unconfigured");
       } else if (!coding || isExt) {
-        if (sandboxId || sandboxStorage) throw new Error("permission_denied");
+        if (sandboxId) throw new Error("permission_denied");
       }
       const freshMcp = authority && mcp ? await mcp.captureCapabilities(authority, mcpTools) : undefined, skillRuntime = !isExt && canUseSkillRuntime(principal, policy) ? await this.deps.env.REGISTRY.getByName("main").skillRuntimeSnapshot(scope) : undefined;
       const sharedCapExtras = {
@@ -460,27 +459,14 @@ export class ThreadSubagentRuntime {
         const opId = "sub-" + sha256Hex(`${scope}:${sandboxSeed ?? crypto.randomUUID()}`).slice(0, 48);
         const trimmedLabel = sandboxLabel?.trim();
         const label = trimmedLabel ? trimmedLabel.slice(0, 80) : undefined;
-        const { resource, created } = await resources.allocate(scope, opId, { ...(label ? { label } : {}), ...(sandboxStorage ? { storage: sandboxStorage } : {}) });
-        if (resource.storage === "layerfs") {
-          try {
-            await this.deps.env.SANDBOX.getByName(resource.name).setStorageMode("layerfs");
-          } catch (error) {
-            if (created) {
-              await this.deps.env.SANDBOX.getByName(resource.name).purge({ discard: false });
-              await resources.delete(scope, resource.id);
-            }
-            throw error;
-          }
-        }
-        const storageKind = resource.storage ?? "scratch";
-        const mountPath = workspaceRootFor(storageKind);
+        const { resource, created } = await resources.allocate(scope, opId, { ...(label ? { label } : {}) });
+        const mountPath = WORKSPACE_ROOT;
         capabilities = { coding, sandboxId: resource.id, sandboxExplicit: true, sandboxMode: "isolated", placement: "isolated", mountPath, ...sharedCapExtras };
         workspaceInit = {
           allocated: { branch: false, resource: created },
           parentSandboxId: resource.id,
           mode: "isolated",
           placement: "isolated",
-          storageKind,
           project: "workspace",
           sandboxId: resource.id,
           mountPath,
@@ -492,7 +478,6 @@ export class ThreadSubagentRuntime {
         const parentSandboxId = sandboxId ?? sourceAccess?.capabilities.sandboxId ?? (await resources.list(scope)).assignedSandboxId;
         const parentResource = await resources.get(scope, parentSandboxId);
         if (!parentResource) throw new Error("sandbox_not_assigned");
-        if (parentResource.storage !== "layerfs") throw new Error("layerfs_required");
         if (placement === "shared") {
           const usage = await this.deps.database.get<{ count: number }>(
             `SELECT COUNT(*) AS count FROM subagent_workspaces
@@ -549,7 +534,6 @@ export class ThreadSubagentRuntime {
             parentSandboxId: parentResource.id,
             mode: sandbox,
             placement: "shared",
-            storageKind: "layerfs",
             storeKey: forkRes.storeKey,
             project: forkRes.project,
             parentBranch: baseline.branch,
@@ -573,7 +557,6 @@ export class ThreadSubagentRuntime {
           try {
             const allocation = await resources.allocate(scope, opId, {
               ...(label ? { label } : {}),
-              storage: "layerfs",
               parentSandboxId: parentResource.id,
               branch: childBranch,
               readOnly,
@@ -634,7 +617,6 @@ export class ThreadSubagentRuntime {
             parentSandboxId: parentResource.id,
             mode: sandbox,
             placement: "isolated",
-            storageKind: "layerfs",
             storeKey: forkRes.storeKey,
             project: forkRes.project,
             parentBranch: baseline.branch,
@@ -666,7 +648,7 @@ export class ThreadSubagentRuntime {
           ...(inheritCallerMount && sourceAccess.capabilities.branch ? { branch: sourceAccess.capabilities.branch } : {}),
           ...(inheritCallerMount && sourceAccess.capabilities.branchId ? { branchId: sourceAccess.capabilities.branchId } : {}),
           ...(inheritCallerMount && sourceAccess.capabilities.mountKey ? { mountKey: sourceAccess.capabilities.mountKey } : {}),
-          mountPath: (inheritCallerMount && sourceAccess.capabilities.mountPath) || workspaceRootFor(resource.storage ?? "scratch"),
+          mountPath: (inheritCallerMount && sourceAccess.capabilities.mountPath) || WORKSPACE_ROOT,
           ...(inheritCallerMount && sourceAccess.capabilities.baselineCommit ? { baselineCommit: sourceAccess.capabilities.baselineCommit } : {}),
           ...(inheritCallerMount && sourceAccess.capabilities.readOnly ? { readOnly: true } : {}),
           ...sharedCapExtras,

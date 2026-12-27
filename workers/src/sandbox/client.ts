@@ -1,4 +1,3 @@
-import type { DirectoryBackupRecord } from "@cloudflare/sandbox";
 import { Buffer } from "node:buffer";
 import { Type, type Static } from "typebox";
 import { Check } from "typebox/value";
@@ -7,13 +6,12 @@ import { imageMime } from "../media/model";
 import { classifyError } from "../shared/diagnostics";
 import { containsSecret } from "../shared/redact";
 
-export const SCRATCH_ROOT = "/scratch", WORKSPACE_ROOT = "/workspace", SUBMOUNT_ROOT_PREFIX = "/workspaces/m", OUT_ROOT = "/out", SKILL_STATE_ROOT = "/opt/skill-state", SKILL_OUT_ROOT = "/opt/skill-out", EXEC_MAX_TIMEOUT_MS = 120_000, BASH_OUTPUT_MAX_BYTES = 48 * 1024;
+export const WORKSPACE_ROOT = "/workspace", SUBMOUNT_ROOT_PREFIX = "/workspaces/m", OUT_ROOT = "/out", SKILL_STATE_ROOT = "/opt/skill-state", SKILL_OUT_ROOT = "/opt/skill-out", EXEC_MAX_TIMEOUT_MS = 120_000, BASH_OUTPUT_MAX_BYTES = 48 * 1024;
 export const LAYERFS_MAX_SHARED_SUBMOUNTS = 16;
 export const LAYERFS_HOST_MAX_WORKSPACES = 17;
 export const LAYERFS_SUBMOUNT_ROOT_RE = /^\/workspaces\/m\/[a-z0-9][a-z0-9._-]{0,63}$/;
 export const LAYERFS_SUBMOUNT_PATH_RE = /^\/workspaces\/m\/[a-z0-9][a-z0-9._-]{0,63}(?:\/|$)/;
 export const isLayerfsWorkspaceRoot = (root: string): boolean => root === WORKSPACE_ROOT || LAYERFS_SUBMOUNT_ROOT_RE.test(root);
-export type WorkspaceStorageKind = "scratch" | "layerfs";
 export type LayerfsMountConfig = LayerfsStoreConfig & {
   timing?: boolean;
   invalidMountBranch?: boolean;
@@ -238,7 +236,6 @@ export type LayerfsSnapshotReadResult =
 export type InlineLayerfsCommit =
   | { kind: "ok"; status: Extract<LayerfsCommitStatus, "committed" | "unchanged" | "unknown">; committed: boolean; commit: string | null; timing?: LayerfsCommitTiming }
   | { kind: "error"; status: Extract<LayerfsCommitStatus, "failed" | "unknown">; error: "persistence_failed" | "sandbox_unavailable" | "workspace_quota" | "operation_unknown"; issues?: CommitFailure; timing?: LayerfsCommitTiming };
-export const workspaceRootFor = (storage: WorkspaceStorageKind): string => storage === "layerfs" ? WORKSPACE_ROOT : SCRATCH_ROOT;
 export const SANDBOX_FAILURES = [
   "sandbox_unavailable", "path_denied", "not_found", "is_directory", "not_a_directory", "binary_file", "too_large", "output_limit",
   "skill_deps_install_failed", "skill_markdown_missing", "skill_too_many_files", "skill_too_large", "file_too_large", "files_too_large", "skill_binary_file",
@@ -553,7 +550,7 @@ const SHARED_SUBMOUNT_RECOVERY = '请用 subagent(action="reclaim", id="…") �
 
 export const SANDBOX_FAILURE_MESSAGES: Record<SandboxFailure, string> = {
   shared_submount_capacity: `当前容器的 LayerFS 共享子挂载已达上限，未创建分支或子任务。${SHARED_SUBMOUNT_RECOVERY}`,
-  workspace_quota: "操作被拒绝：/scratch 归档单次非缓存内容最多 32MiB / 5000 个文件且禁符号链接（写入单文件上限 10MiB）；临时大文件、下载或含软链目录请放 /tmp，大交付物放 /out 或 r2://；容器已重置，未提交变更已丢弃。",
+  workspace_quota: "操作被拒绝：工作区配额或单文件大小超限（写入单文件上限 10MiB）；临时大文件或下载请放 /tmp，大交付物放 /out 或 r2://。",
   workspace_setup_failed: "工作区准备或挂载失败，命令尚未执行；未产生命令执行副作用，可稍后重试或检查工作区存储状态。",
   persistence_failed: "命令已执行，但持久化失败；文件变更未确认，不能当作成功，也不要盲目重跑有副作用的命令。",
   operation_unknown: "命令执行状态未知，系统不会自动重新运行；请先检查外部副作用与已提交文件，不要盲目重试有副作用的命令。",
@@ -563,7 +560,7 @@ export const SANDBOX_FAILURE_MESSAGES: Record<SandboxFailure, string> = {
   workspace_conflict: "工作区状态冲突，请重试。",
   blob_corrupt: "文件校验失败，操作未提交。",
   sandbox_unavailable: "沙箱容器暂时起不来，请稍后再试；一直不行就告诉主人。",
-  path_denied: `路径只能在 ${SCRATCH_ROOT}、${WORKSPACE_ROOT} 或 ${OUT_ROOT} 下，也不能经符号链接指到外面。`,
+  path_denied: `路径只能在 ${WORKSPACE_ROOT} 或 ${OUT_ROOT} 下，也不能经符号链接指到外面。`,
   not_found: "文件或目录不存在；若是目录或不确定文件名，请先用 r2_list（r2://）或 bash 的 ls（容器路径）列出目录，禁止反复猜测文件名。",
   is_directory: "这是目录；容器路径用 bash 的 ls 查看，r2:// 持久目录用 r2_list({prefix}) 列出内容。",
   not_a_directory: "工作目录不存在或不是目录。",
@@ -700,8 +697,7 @@ export type WorkspaceCancelSummary = {
 };
 export type AbortExecResult = { status: "killed" | "exited" | "not_started" | "not_found" | "still_running"; confirmed: boolean };
 export type ExportedOutput = { path: string; name: string; bytes: number };
-export type ScratchStamp = { empty: boolean; signature: string; totalBytes?: number; fileCount?: number; overLimit?: boolean };
-export type ExecResult = { stdout: string; stderr: string; code: number | null; timedOut: boolean; aborted?: boolean; truncated: boolean; oomKilled?: boolean; outputs?: ExportedOutput[]; outFiles?: SkillOutputMeta[]; outError?: string; scratch?: ScratchStamp };
+export type ExecResult = { stdout: string; stderr: string; code: number | null; timedOut: boolean; aborted?: boolean; truncated: boolean; oomKilled?: boolean; outputs?: ExportedOutput[]; outFiles?: SkillOutputMeta[]; outError?: string };
 export type ReadResult = { text: string; startLine: number; endLine: number; totalLines: number } | { kind: "image"; data: string; mimeType: string };
 type RuntimeFile = { path: string; sha256: string; bytes: number; mode: number };
 export type RuntimeSnapshot = { files: RuntimeFile[]; directories: string[]; totalBytes: number };
@@ -719,17 +715,15 @@ export function submountRootOf(raw: string): string | undefined {
 }
 export function relativeSandboxPath(raw: string): string {
   const subRoot = submountRootOf(raw);
-  const relative = raw.startsWith(`${SCRATCH_ROOT}/`)
-    ? raw.slice(SCRATCH_ROOT.length + 1)
-    : raw.startsWith(`${WORKSPACE_ROOT}/`)
-      ? raw.slice(WORKSPACE_ROOT.length + 1)
-      : subRoot && raw.startsWith(`${subRoot}/`)
-        ? raw.slice(subRoot.length + 1)
-        : raw;
+  const relative = raw.startsWith(`${WORKSPACE_ROOT}/`)
+    ? raw.slice(WORKSPACE_ROOT.length + 1)
+    : subRoot && raw.startsWith(`${subRoot}/`)
+      ? raw.slice(subRoot.length + 1)
+      : raw;
   if (!relative || relative.length > 1024 || relative.includes("\\") || relative.includes("\0") || relative.startsWith("/") || relative.split("/").some(p => !p || p === "." || p === "..")) throw new Error("path_denied");
   return relative;
 }
-export function sandboxPath(raw: string, root: string = SCRATCH_ROOT, allowedRoots: readonly string[] = [root, OUT_ROOT]): string {
+export function sandboxPath(raw: string, root: string = WORKSPACE_ROOT, allowedRoots: readonly string[] = [root, OUT_ROOT]): string {
   if (raw.includes("\0")) throw new Error("invalid_request");
   const parts: string[] = [];
   for (const part of (raw.startsWith("/") ? raw : `${root}/${raw}`).split("/")) {
@@ -804,7 +798,7 @@ export function normalizeToolPath(raw: string): string {
   if (raw.includes("\0") || !raw.trim()) throw new Error("invalid_request");
   if (raw.startsWith("/")) {
     const subRoot = submountRootOf(raw);
-    return sandboxPath(raw, SCRATCH_ROOT, [SCRATCH_ROOT, WORKSPACE_ROOT, OUT_ROOT, ...(subRoot ? [subRoot] : [])]);
+    return sandboxPath(raw, WORKSPACE_ROOT, [WORKSPACE_ROOT, OUT_ROOT, ...(subRoot ? [subRoot] : [])]);
   }
   const parts: string[] = [];
   for (const part of raw.split("/")) {
@@ -819,9 +813,6 @@ export interface SandboxClient {
   readBlob(path: string): Promise<Uint8Array>;
   readSkillDir?(path: string): Promise<SkillDirPackage>;
   readSkillStateBlob?(relPath: string): Promise<Uint8Array>;
-  backupScratch?(): Promise<DirectoryBackupRecord>;
-  restoreScratch?(backup: DirectoryBackupRecord): Promise<void>;
-  scratchFingerprint?(): Promise<ScratchStamp>;
   readOutBlob?(path: string): Promise<Uint8Array>;
   clearOut?(): Promise<void>;
   restoreCachedDir?(cacheKey: string, targetDir: string): Promise<boolean>;
@@ -947,18 +938,17 @@ export function classifyContainerExit(error: unknown, context: { active?: boolea
 }
 
 export const CLOUDFLARE_INSTRUCTIONS =
-  `沙箱工具 read / write / edit / bash 仅经 Code Mode 的 await tools.<名称>(参数) 调用，默认作用于本会话轻量 Debian 沙箱（256MiB 内存，内置 python3/uv 及 httpx/bs4/lxml/pypdf/openpyxl/pillow/pyyaml、node、git、curl、中文字体；单命令最长 ${EXEC_MAX_TIMEOUT_MS / 1000} 秒，不起常驻服务或装大包；指定其他已授权工作区传 sandboxId）。` +
+  `沙箱工具 read / write / edit / bash 仅经 Code Mode 的 await tools.<名称>(参数) 调用，默认作用于本会话 Debian 沙箱（basic 1GiB 内存，内置 python3/uv 及 httpx/bs4/lxml/pypdf/openpyxl/pillow/pyyaml、node、git、curl、中文字体；单命令最长 ${EXEC_MAX_TIMEOUT_MS / 1000} 秒，不起常驻服务或装大包；指定其他已授权工作区传 sandboxId）。` +
   `若已接入并在线自有 Cua 设备，大仓库克隆与完整开发、重型 pip/npm 依赖、大文件及长耗时任务优先派往 Cua 设备，不在云端沙箱硬跑。\n容器空闲 3 分钟停机；路径与存储契约（禁止经软链逃逸）：\n` +
-  `- ${SCRATCH_ROOT}（默认 scratch 工作区 cwd）：停机后自动恢复，空闲 48 小时清空，遵循 .gitignore（不含 .git/node_modules/__pycache__/.venv 等缓存）；同 sandboxId 的容器读写与命令串行互斥，防止读取未提交半写入或受回滚波及。\n` +
-  `- ${WORKSPACE_ROOT}（LayerFS 持久化工作区 cwd）：当工作区切换或创建为 storage="layerfs" 时挂载于此，每次写操作或 bash 后自动提交至持久化存储，无 48 小时过期限制；同 sandboxId 的容器读写与命令串行互斥。\n` +
+  `- ${WORKSPACE_ROOT}（LayerFS 持久化工作区 cwd）：每次写操作或 bash 后自动提交至持久化存储，无 48 小时过期限制；同 sandboxId 的容器读写与命令串行互斥。\n` +
   `- r2://：显式持久化存储（不进容器串行队列、不唤醒容器，可与同 sandboxId 长 bash 并发只读）。用 r2_list({prefix?,limit?,sandboxId?,workspace?}) 列出目录，直接用 read / write / edit 操作 r2://home/... 路径（写入与编辑拒绝保留前缀 r2://.tmp/），用 file_copy({from,to,fromSandboxId?,sandboxId?}) 在 r2:// 与容器路径之间无损复制二进制文件（主人私聊可用 r2_list({workspace:"qq:group:群号",prefix?}) 与 read({workspace:"qq:group:群号",path:"r2://..."}) 零唤醒只读群对象）。\n` +
   `- ${OUT_ROOT}：交付物出口；bash 正常退出后自动将其中文件转存 7 天 r2://.tmp/... 并清空，返回的 r2:// 引用可直接传 sendIM({attachments:[{path,sandboxId?}]}) 发送（最多 10 文件 / 总计 20MiB）。\n` +
-  `- /tmp：纯临时缓存（默认 scratch 模式下 UV_CACHE_DIR 在此，LayerFS 模式下缓存保留在 ${WORKSPACE_ROOT}）。\n` +
+  `- /tmp：纯临时目录（UV_CACHE_DIR 等缓存保留在 ${WORKSPACE_ROOT}）。\n` +
   `Code Mode 无内置 fetch/fs，请写脚本经 bash 执行；bash / write / edit 直接返回纯文本字符串（非 {content:[...]}，直接 text(out) 输出），而 read 返回 {kind:"text",text} 或 {kind:"image",image}（分别用 text(result.text) / image(result.image) 输出）。清点工作区或只提供目录时，先用 r2_list（r2://）或 bash 的 ls（容器目录）列出有权读取的内容，严禁反复猜测不存在的文件名；若当前工具或路径仅支持按精确文件名读取而无法列目录，尽早说明并请用户提供文件清单。遇 workspace_setup_failed 时工作区准备未完成、命令尚未执行，可按返回步骤排查或重试；遇 workspace_quota / persistence_failed / operation_unknown 时容器已重置回滚，不得宣称成功，也不可盲目重跑有副作用命令。`;
-export const CLOUDFLARE_RESOURCE_INSTRUCTIONS = " 用 sandbox_list 查看可用工作区；主人可用 sandbox_create({label?,storage?}) 创建独立工作区（scratch 为 48h 暂存 /scratch，layerfs 为持久化 /workspace），不用时用 sandbox_delete({sandboxId}) 释放配额；子任务工作区派生（branch/snapshot/isolated）与回收参数见 subagent 工具说明。";
+export const CLOUDFLARE_RESOURCE_INSTRUCTIONS = " 用 sandbox_list 查看可用工作区；主人可用 sandbox_create({label?}) 创建独立持久化工作区，不用时用 sandbox_delete({sandboxId}) 释放配额；子任务工作区派生（branch/snapshot/isolated）与回收参数见 subagent 工具说明。";
 export const CLOUDFLARE_DELEGATED_INSTRUCTIONS =
-  `沙箱工具 read / write / edit / bash 仅经 Code Mode 调用，路由至父 agent 分配的工作区（轻量 Debian 沙箱，单条命令最长 ${EXEC_MAX_TIMEOUT_MS / 1000} 秒，勿安装大型工具链如 typescript/@types 或克隆整库；超时应拆步或改轻量检查，不反复重跑）：\n` +
-  `- ${SCRATCH_ROOT} 或 ${WORKSPACE_ROOT}（默认 cwd）：取决于工作区存储模式（scratch 为停机恢复/48h 过期，layerfs 为永久持久化）；同 sandboxId 的 agent 共享此目录且容器读写/命令按工作区串行互斥（避免读到未提交半成品或受超时回滚影响）。\n` +
+  `沙箱工具 read / write / edit / bash 仅经 Code Mode 调用，路由至父 agent 分配的工作区（Debian 沙箱，basic 1GiB 内存，单条命令最长 ${EXEC_MAX_TIMEOUT_MS / 1000} 秒，勿安装大型工具链如 typescript/@types 或克隆整库；超时应拆步或改轻量检查，不反复重跑）：\n` +
+  `- ${WORKSPACE_ROOT}（默认 cwd）：LayerFS 持久化工作区；同 sandboxId 的 agent 共享此目录且容器读写/命令按工作区串行互斥（避免读到未提交半成品或受超时回滚影响）。\n` +
   `- ${OUT_ROOT}：交付物出口，bash 正常退出后自动转存 7 天 r2://.tmp/... 并清空。\n` +
   `- /tmp：临时缓存与大下载；r2://：长期文件，不进容器串行队列（可与同 sandboxId 长 bash 并发读取），用 r2_list({prefix?,limit?}) 列出目录，直接用 read / write / edit 读写 r2://home/...，用 file_copy({from,to}) 在 r2:// 与容器路径之间无损复制；清点或先列目录再读文件时可在同一次 codemode 脚本内顺序 await tools.r2_list 与 tools.read，严禁反复猜测不存在的文件名，若无法列目录则尽早汇报并请求清单。\n` +
   `- bash / write / edit 直接返回纯文本字符串（非 {content:[...]}），read 返回 {kind:"text",text} 或 {kind:"image",image}，分别用 text(result.text) / image(result.image) 输出；遇 workspace_setup_failed 时工作区准备未完成、命令尚未执行，遇 workspace_quota / persistence_failed / operation_unknown 时不得宣称成功，也不可盲目重跑有副作用命令；汇报产物时附上 sandboxId 与路径或 r2:// 引用。`;

@@ -271,8 +271,15 @@ export async function seedPublishSkill(workspace = "owner") {
   await sandbox.writeObject("r2://skills/example/sources.md", sourcesBytes);
   await runInDurableObject(sandbox, instance => {
     const deps = (instance as unknown as { workspace: { deps: Record<string, unknown> } }).workspace.deps;
-    Object.assign(deps, { runtimeReady: () => true, resetRuntime: async () => false });
-    (deps.runtime as { readSkillDir: () => Promise<unknown> }).readSkillDir = async () => ({ packageHash, files });
+    Object.assign(deps, {
+      runtimeReady: () => true,
+      resetRuntime: async () => false,
+      layerfsConfig: async () => ({ storeKey: "0".repeat(32), endpoint: "https://test", token: "tok", project: "workspace", branch: "work", expiresAt: Date.now() + 3_600_000 }),
+    });
+    const rt = deps.runtime as Record<string, unknown>;
+    rt.readSkillDir = async () => ({ packageHash, files });
+    rt.layerfsMount = async () => ({ mounted: true, path: "/workspace" });
+    rt.layerfsUnmount = async () => ({ unmounted: true });
   });
   return { packageHash, files };
 }
@@ -488,6 +495,9 @@ export function sandboxRuntimeFixture() {
   let files = new Map<string, Uint8Array>(), ready = false, executions = 0, failExec = false;
   const key = (path: string) => relativeSandboxPath(path);
   const client: SandboxClient = {
+    async layerfsMount() { ready = true; return { mounted: true, path: "/workspace" }; },
+    async layerfsCommit() { return { status: "committed", committed: true, commit: "a".repeat(66) }; },
+    async layerfsUnmount() { return { unmounted: true }; },
     async writeFile(path, text) { ready = true; const value = typeof text === "string" ? new TextEncoder().encode(text) : text; files.set(key(path), value); return { bytes: value.length }; },
     async readFile(path) { return { text: new TextDecoder().decode(files.get(key(path))), startLine: 1, endLine: 1, totalLines: 1 }; },
     async exec() { executions++; ready = true; if (failExec) { failExec = false; throw new Error("sandbox_unavailable"); } files.set("binary.bin", new Uint8Array([0, 255, 1])); return { stdout: "ok", stderr: "", code: 0, timedOut: false, truncated: false }; },

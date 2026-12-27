@@ -6,7 +6,7 @@ import { recallMedia } from "../context";
 import { id, isRecord, normalizeMedia, scopeOf, type InboundMedia, type Target } from "../policy";
 import { FILE_MAX_BYTES, cleanFileName, imageMime, validScope } from "../media/model";
 import { MediaRepository, downloadMedia, mediaErrorDetail, mediaStage, MediaTrace, type MediaLog } from "../media/repository";
-import { normalizeToolPath, OUT_ROOT, SCRATCH_ROOT, WORKSPACE_ROOT } from "../sandbox/client";
+import { normalizeToolPath, OUT_ROOT, WORKSPACE_ROOT } from "../sandbox/client";
 import { temporaryFileRef } from "../sandbox/object-files";
 import { sha256Hex } from "../shared/hash";
 
@@ -78,7 +78,7 @@ const ReadImParameters = Type.Object({
   target: Type.Optional(Type.String({ pattern: "^qq:(group|private):[1-9][0-9]{0,19}$", description: "仅 action='history'|'message' 且主人直接消息或定时任务回合可指定其他会话（qq:group:ID 或 qq:private:ID）。" })),
   kind: Type.Optional(Type.Union([Type.Literal("all"), Type.Literal("image"), Type.Literal("file"), Type.Literal("audio"), Type.Literal("video")], { description: "仅 action='media'：按媒体类型过滤（默认 all）。" })),
   ordinal: Type.Optional(Type.Integer({ minimum: 1, maximum: 5, description: "仅 action='media'：指定第几个附件（最多 5 个）。" })),
-  saveTo: Type.Optional(Type.String({ minLength: 1, maxLength: 1024, description: "仅 action='media' 且有工作区权限时可选：同时复制到 /scratch、/workspace 或相对路径。" })),
+  saveTo: Type.Optional(Type.String({ minLength: 1, maxLength: 1024, description: "仅 action='media' 且有工作区权限时可选：同时复制到 /workspace 或相对路径。" })),
 }, { additionalProperties: false });
 type ReadImArgs = Static<typeof ReadImParameters>;
 type ParsedReadIm =
@@ -136,14 +136,12 @@ const pathEncoder = new TextEncoder();
 const attachmentPath = (raw: string) => {
   if (raw.startsWith("r2://")) throw new Error("path_denied");
   const normalized = normalizeToolPath(raw);
-  if (raw.endsWith("/") || normalized === "." || normalized === SCRATCH_ROOT || normalized === WORKSPACE_ROOT || normalized === OUT_ROOT || normalized.startsWith(`${OUT_ROOT}/`)) {
+  if (raw.endsWith("/") || normalized === "." || normalized === WORKSPACE_ROOT || normalized === OUT_ROOT || normalized.startsWith(`${OUT_ROOT}/`)) {
     throw new Error("path_denied");
   }
-  const rel = normalized.startsWith(`${SCRATCH_ROOT}/`)
-    ? normalized.slice(SCRATCH_ROOT.length + 1)
-    : normalized.startsWith(`${WORKSPACE_ROOT}/`)
-      ? normalized.slice(WORKSPACE_ROOT.length + 1)
-      : normalized;
+  const rel = normalized.startsWith(`${WORKSPACE_ROOT}/`)
+    ? normalized.slice(WORKSPACE_ROOT.length + 1)
+    : normalized;
   if (!rel || rel.length > 1024 || rel.includes("\\") || rel.startsWith("/") || rel.split("/").some(p => !p || p === "." || p === ".." || pathEncoder.encode(p).length > 255)) {
     throw new Error("path_denied");
   }

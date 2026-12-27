@@ -20,9 +20,6 @@ const MAX_RECENT_OPS = 64;
 const MAX_BUDGET_ENTRIES = 64;
 const MAX_FIRST_OP_SAMPLES = 128;
 
-export const SandboxStorageScopeSchema = Type.Union([Type.Literal("all"), Type.Literal("layerfs")]);
-export type SandboxStorageScope = Static<typeof SandboxStorageScopeSchema>;
-
 export const SandboxKeepalivePolicySchema = Type.Object({
   enabled: Type.Boolean(),
   idleMs: Type.Integer({ minimum: SANDBOX_BASE_IDLE_MS, maximum: 1_800_000 }),
@@ -30,7 +27,6 @@ export const SandboxKeepalivePolicySchema = Type.Object({
   minRecentOps: Type.Integer({ minimum: 1, maximum: 20 }),
   maxConsecutiveExtensions: Type.Integer({ minimum: 1, maximum: 20 }),
   maxExtraRuntimeMs: Type.Integer({ minimum: 60_000, maximum: 7_200_000 }),
-  storageScope: SandboxStorageScopeSchema,
 }, { additionalProperties: false });
 export type SandboxKeepalivePolicy = Static<typeof SandboxKeepalivePolicySchema>;
 
@@ -42,18 +38,13 @@ export const SandboxPrewarmPolicySchema = Type.Object({
   cooldownMs: Type.Integer({ minimum: 5_000, maximum: 900_000 }),
   maxExtraRuntimeMs: Type.Integer({ minimum: 60_000, maximum: 3_600_000 }),
   recentWindowMs: Type.Integer({ minimum: 60_000, maximum: 3_600_000 }),
-  storageScope: SandboxStorageScopeSchema,
 }, { additionalProperties: false });
 export type SandboxPrewarmPolicy = Static<typeof SandboxPrewarmPolicySchema>;
-
-export const SandboxScratchInstanceSchema = Type.Union([Type.Literal("lite"), Type.Literal("basic")]);
-export type SandboxScratchInstance = Static<typeof SandboxScratchInstanceSchema>;
 
 export const SandboxLifecyclePolicySchema = Type.Object({
   keepalive: SandboxKeepalivePolicySchema,
   prewarm: SandboxPrewarmPolicySchema,
   inlineCommit: Type.Optional(Type.Boolean()),
-  scratchInstance: Type.Optional(SandboxScratchInstanceSchema),
 }, { additionalProperties: false });
 export type SandboxLifecyclePolicy = Static<typeof SandboxLifecyclePolicySchema>;
 
@@ -61,15 +52,10 @@ export type SandboxPolicyEnv = {
   SANDBOX_KEEPALIVE_ENABLED?: string;
   SANDBOX_PREWARM_ENABLED?: string;
   SANDBOX_INLINE_COMMIT?: string;
-  SANDBOX_SCRATCH_INSTANCE?: string;
 };
 
 export function defaultSandboxInlineCommit(env: Pick<SandboxPolicyEnv, "SANDBOX_INLINE_COMMIT"> = {}): boolean {
   return env.SANDBOX_INLINE_COMMIT !== "0" && env.SANDBOX_INLINE_COMMIT !== "false";
-}
-
-export function defaultSandboxScratchInstance(env: Pick<SandboxPolicyEnv, "SANDBOX_SCRATCH_INSTANCE"> = {}): SandboxScratchInstance {
-  return env.SANDBOX_SCRATCH_INSTANCE === "basic" ? "basic" : "lite";
 }
 
 export function effectiveSandboxInlineCommit(
@@ -77,13 +63,6 @@ export function effectiveSandboxInlineCommit(
   env?: Pick<SandboxPolicyEnv, "SANDBOX_INLINE_COMMIT">,
 ): boolean {
   return policy?.inlineCommit ?? defaultSandboxInlineCommit(env);
-}
-
-export function effectiveSandboxScratchInstance(
-  policy: Pick<SandboxLifecyclePolicy, "scratchInstance"> | undefined,
-  env?: Pick<SandboxPolicyEnv, "SANDBOX_SCRATCH_INSTANCE">,
-): SandboxScratchInstance {
-  return policy?.scratchInstance ?? defaultSandboxScratchInstance(env);
 }
 
 export function defaultSandboxLifecyclePolicy(
@@ -97,7 +76,6 @@ export function defaultSandboxLifecyclePolicy(
       minRecentOps: DEFAULT_KEEPALIVE_MIN_RECENT_OPS,
       maxConsecutiveExtensions: DEFAULT_KEEPALIVE_MAX_CONSECUTIVE_EXTENSIONS,
       maxExtraRuntimeMs: DEFAULT_KEEPALIVE_MAX_EXTRA_RUNTIME_MS,
-      storageScope: "all",
     },
     prewarm: {
       enabled: env.SANDBOX_PREWARM_ENABLED === "true" || env.SANDBOX_PREWARM_ENABLED === "1",
@@ -107,10 +85,8 @@ export function defaultSandboxLifecyclePolicy(
       cooldownMs: DEFAULT_PREWARM_COOLDOWN_MS,
       maxExtraRuntimeMs: DEFAULT_PREWARM_MAX_EXTRA_RUNTIME_MS,
       recentWindowMs: DEFAULT_PREWARM_RECENT_WINDOW_MS,
-      storageScope: "all",
     },
     inlineCommit: defaultSandboxInlineCommit(env),
-    scratchInstance: defaultSandboxScratchInstance(env),
   };
 }
 
@@ -292,20 +268,16 @@ export function settleEpisodeOnStop(
 export type KeepaliveDecision = {
   idleMs: number;
   extended: boolean;
-  reason: "disabled" | "storage_scope" | "not_active" | "capped_extensions" | "capped_extra_runtime" | "active";
+  reason: "disabled" | "not_active" | "capped_extensions" | "capped_extra_runtime" | "active";
 };
 
 export function evaluateKeepalive(
   state: SandboxLifecycleState,
   policy: SandboxLifecyclePolicy,
-  storageMode: "scratch" | "layerfs",
   now: number,
 ): KeepaliveDecision {
   const ka = policy.keepalive;
   if (!ka.enabled) return { idleMs: SANDBOX_BASE_IDLE_MS, extended: false, reason: "disabled" };
-  if (ka.storageScope === "layerfs" && storageMode !== "layerfs") {
-    return { idleMs: SANDBOX_BASE_IDLE_MS, extended: false, reason: "storage_scope" };
-  }
   const windowFloor = now - ka.activeWindowMs;
   const recentOpsIncludingCurrent = state.recentOpAt.filter(t => t >= windowFloor && t <= now).length + 1;
   if (recentOpsIncludingCurrent < ka.minRecentOps) {
@@ -338,19 +310,15 @@ export function evaluateKeepalive(
 
 export type PrewarmEligibility =
   | { allowed: true; idleMs: number; credentialTtlMs: number }
-  | { allowed: false; reason: "disabled" | "storage_scope" | "cooldown" | "budget" };
+  | { allowed: false; reason: "disabled" | "cooldown" | "budget" };
 
 export function evaluatePrewarmEligibility(
   state: SandboxLifecycleState,
   policy: SandboxLifecyclePolicy,
-  storageMode: "scratch" | "layerfs",
   now: number,
 ): PrewarmEligibility {
   const pw = policy.prewarm;
   if (!pw.enabled) return { allowed: false, reason: "disabled" };
-  if (pw.storageScope === "layerfs" && storageMode !== "layerfs") {
-    return { allowed: false, reason: "storage_scope" };
-  }
   const latestNegativeAt = Math.max(state.lastPrewarmFailedAt ?? 0, state.lastPrewarmWastedAt ?? 0);
   if (latestNegativeAt > 0 && now - latestNegativeAt < pw.cooldownMs) {
     return { allowed: false, reason: "cooldown" };
@@ -706,7 +674,7 @@ export type PrewarmTarget =
   | { kind: "default"; reason: "explicit_workspace_path" | "explicit_workspace_command" };
 
 const SANDBOX_ID_IN_TEXT_RE = /\bsbx:[a-f0-9-]{36,64}\b/;
-const EXPLICIT_PATH_RE = /(?:^|[\s`"'(:：])\/(?:workspace|scratch|out)(?:\/[^\s`"'）)]*|(?=[\s`"'),.;:!?，。；：！？]|$))/i;
+const EXPLICIT_PATH_RE = /(?:^|[\s`"'(:：])\/(?:workspace|out)(?:\/[^\s`"'）)]*|(?=[\s`"'),.;:!?，。；：！？]|$))/i;
 const EXPLICIT_TOOL_RE = /\b(?:bash|layerfs)\b/i;
 const R2_ONLY_RE = /\br2:\/\/|\br2_(?:list|read|write)\b/i;
 const WORKSPACE_NOUN_RE = /(?:沙箱|工作区|sandbox)/i;

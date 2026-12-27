@@ -11,23 +11,23 @@ import { classifyLayerfsCommit, classifyLayerfsCommitFailure, collectDaemonProcS
 import { workspaceControl } from "../sandbox/workspace.mjs";
 
 const base = realpathSync(mkdtempSync(path.join(tmpdir(), "sandbox-node-")));
-const scratchRoot = path.join(base, "scratch"), exportOutRoot = path.join(base, "out");
+const workspaceRoot = path.join(base, "workspace"), exportOutRoot = path.join(base, "out");
 const stateRoot = path.join(base, "skill-state"), skillOutRoot = path.join(base, "skill-out"), outside = path.join(base, "outside");
 const shell = process.platform === "win32" ? path.join(process.env.ProgramFiles ?? "C:\\Program Files", "Git", "usr", "bin", "bash.exe") : "/bin/bash";
 const digest = bytes => createHash("sha256").update(bytes).digest("hex");
 let runtime;
 
 before(() => {
-  for (const d of [scratchRoot, exportOutRoot, stateRoot, skillOutRoot, outside]) mkdirSync(d);
+  for (const d of [workspaceRoot, exportOutRoot, stateRoot, skillOutRoot, outside]) mkdirSync(d);
   writeFileSync(path.join(outside, "secret.txt"), "outside");
-  symlinkSync(outside, path.join(scratchRoot, "escape"), "junction");
-  runtime = createSandboxRuntime({ scratchRoot, exportOutRoot, stateRoot, skillOutRoot, shell, env: process.platform === "win32" ? { PATH: "/usr/bin:/bin" } : {} });
+  symlinkSync(outside, path.join(workspaceRoot, "escape"), "junction");
+  runtime = createSandboxRuntime({ workspaceRoot, exportOutRoot, stateRoot, skillOutRoot, shell, env: process.platform === "win32" ? { PATH: "/usr/bin:/bin" } : {} });
 });
 after(() => { rmSync(base, { recursive: true, force: true }); });
 
 test("native CLI 执行、超时终止后台进程、截断尾部并拦截路径逃逸", async () => {
-  mkdirSync(path.join(scratchRoot, "sub"));
-  const r = await runtime.exec({ command: "echo hi; echo oops >&2; pwd; exit 3", cwd: path.join(scratchRoot, "sub"), timeoutMs: 10000 });
+  mkdirSync(path.join(workspaceRoot, "sub"));
+  const r = await runtime.exec({ command: "echo hi; echo oops >&2; pwd; exit 3", cwd: path.join(workspaceRoot, "sub"), timeoutMs: 10000 });
   assert.equal(r.code, 3); assert.equal(r.stderr, "oops\n"); assert.match(r.stdout, /sub\n$/);
 
   const timed = await runtime.exec({ command: "echo begin; sleep 20", timeoutMs: 300 });
@@ -43,10 +43,10 @@ test("native CLI 执行、超时终止后台进程、截断尾部并拦截路径
   const cut = tailCollector(4); cut.push(Buffer.from("ab中文"));
   assert.equal(cut.result().text, "[前 5 字节已省略]\n文");
 
-  for (const p of [path.join(scratchRoot, "../outside/secret.txt"), path.join(outside, "secret.txt"), path.join(scratchRoot, "escape/secret.txt")]) {
-    await assert.rejects(resolveInside(scratchRoot, p), /path_denied/);
+  for (const p of [path.join(workspaceRoot, "../outside/secret.txt"), path.join(outside, "secret.txt"), path.join(workspaceRoot, "escape/secret.txt")]) {
+    await assert.rejects(resolveInside(workspaceRoot, p), /path_denied/);
   }
-  await assert.rejects(runtime.exec({ command: "pwd", cwd: path.join(scratchRoot, "escape") }), /path_denied/);
+  await assert.rejects(runtime.exec({ command: "pwd", cwd: path.join(workspaceRoot, "escape") }), /path_denied/);
 });
 
 test("native CLI 支持写 /out、读取 Skill 包指纹与超限检测", async () => {
@@ -56,7 +56,7 @@ test("native CLI 支持写 /out、读取 Skill 包指纹与超限检测", async 
   try {
     const port = server.address().port;
     const src = `import { writeFile } from "node:fs/promises"; const r = await fetch("http://127.0.0.1:${port}/img"); await writeFile(${JSON.stringify(path.join(exportOutRoot, "img.png"))}, new Uint8Array(await r.arrayBuffer()));`;
-    writeFileSync(path.join(scratchRoot, "dl.mjs"), src, "utf8");
+    writeFileSync(path.join(workspaceRoot, "dl.mjs"), src, "utf8");
     const quote = t => "'" + t.replaceAll("'", "'\\''") + "'";
     const res = await runtime.exec({ command: `${quote(process.execPath.replaceAll("\\", "/"))} dl.mjs`, timeoutMs: 10000 });
     assert.equal(res.code, 0, res.stderr);
@@ -67,7 +67,7 @@ test("native CLI 支持写 /out、读取 Skill 包指纹与超限检测", async 
     await new Promise((resolve, reject) => server.close(e => e ? reject(e) : resolve()));
   }
 
-  const draft = path.join(scratchRoot, "skills", "demo");
+  const draft = path.join(workspaceRoot, "skills", "demo");
   mkdirSync(path.join(draft, "scripts"), { recursive: true });
   writeFileSync(path.join(draft, "SKILL.md"), "---\nname: demo\ndescription: 演示技能\n---\n步骤\n", "utf8");
   writeFileSync(path.join(draft, "scripts", "run.py"), "print('v1')\n", "utf8");
@@ -78,11 +78,11 @@ test("native CLI 支持写 /out、读取 Skill 包指纹与超限检测", async 
 });
 
 test("Skill 状态沙箱隔离 /opt/skill-state 与 /opt/skill-out，支持 ESM npm 依赖", async () => {
-  const sBase = path.join(base, "skill-env"), sScratch = path.join(sBase, "scratch"), sOut = path.join(sBase, "out");
+  const sBase = path.join(base, "skill-env"), sWorkspace = path.join(sBase, "workspace"), sOut = path.join(sBase, "out");
   const sState = path.join(sBase, "opt-state"), sSkillOut = path.join(sBase, "opt-out"), sCode = path.join(sBase, "opt-code"), sDeps = path.join(sBase, "opt-deps"), sCache = path.join(sBase, "cache");
-  mkdirSync(sScratch, { recursive: true }); mkdirSync(sOut, { recursive: true });
+  mkdirSync(sWorkspace, { recursive: true }); mkdirSync(sOut, { recursive: true });
   const envPath = process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin";
-  const sr = createSandboxRuntime({ scratchRoot: sScratch, exportOutRoot: sOut, stateRoot: sState, skillOutRoot: sSkillOut, shell, env: { PATH: envPath }, skillCodeRoot: sCode, skillDepsRoot: sDeps, cacheRoot: sCache });
+  const sr = createSandboxRuntime({ workspaceRoot: sWorkspace, exportOutRoot: sOut, stateRoot: sState, skillOutRoot: sSkillOut, shell, env: { PATH: envPath }, skillCodeRoot: sCode, skillDepsRoot: sDeps, cacheRoot: sCache });
   const makeWritable = target => {
     if (!existsSync(target)) return;
     const st = lstatSync(target);
@@ -108,7 +108,7 @@ test("Skill 状态沙箱隔离 /opt/skill-state 与 /opt/skill-out，支持 ESM 
 });
 
 test("workspaceControl 快照、EXDEV 回退、配额校验与符号链接拒收", async () => {
-  const wsBase = await fs.mkdtemp(path.join(tmpdir(), "sandbox-ws-")), root = path.join(wsBase, "scratch");
+  const wsBase = await fs.mkdtemp(path.join(tmpdir(), "sandbox-ws-")), root = path.join(wsBase, "workspace");
   await fs.mkdir(root);
   const ws = workspaceControl({ root, own: async () => {} });
   try {
@@ -150,7 +150,7 @@ test("LayerFS 模式下剥离 LAYERFS_* 敏感变量、在工作区内保留缓�
   await fs.mkdir(work);
   await fs.mkdir(out);
   const rt = createSandboxRuntime({
-    scratchRoot: work,
+    workspaceRoot: work,
     exportOutRoot: out,
     layerfs: true,
     env: { LAYERFS_SIGNING_KEY: "secret-key", LAYERFS_STORE_TOKEN: "secret-tok", KEEP_OK: "1" },
@@ -167,7 +167,6 @@ test("LayerFS 模式下剥离 LAYERFS_* 敏感变量、在工作区内保留缓�
     assert.equal(parsed.keep, "1");
     assert.equal(parsed.uv, path.join(work, ".uv-cache"));
     assert.equal(parsed.cwd, await fs.realpath(work));
-    assert.equal(res.scratch, undefined);
     await assert.rejects(rt.resolve("../outside.txt"), /path_denied/);
   } finally { await fs.rm(base, { recursive: true, force: true }); }
 });
@@ -179,7 +178,7 @@ test("LayerFS 工作区助手以非 root UID 执行时兼容已挂载根目录�
   const skillDir = path.join(work, "skills", "demo");
   await fs.mkdir(skillDir, { recursive: true });
   await fs.writeFile(path.join(skillDir, "SKILL.md"), "---\nname: demo\ndescription: nonroot\n---\nbody\n", "utf8");
-  const rt = createSandboxRuntime({ scratchRoot: work, exportOutRoot: out, layerfs: true, user: { uid: 1000, gid: 1000 } });
+  const rt = createSandboxRuntime({ workspaceRoot: work, exportOutRoot: out, layerfs: true, user: { uid: 1000, gid: 1000 } });
   try {
     const res = await rt.exec({ command: "pwd", timeoutMs: 10_000 });
     assert.equal(res.code, 0, res.stderr);
@@ -192,13 +191,13 @@ test("LayerFS 工作区助手以非 root UID 执行时兼容已挂载根目录�
 
 test("runtime 基于 cgroup oom_kill 计数增量识别子进程 OOM 且不误报普通非零退出", async () => {
   const oomBase = await fs.mkdtemp(path.join(tmpdir(), "sandbox-oom-"));
-  const oomScratch = path.join(oomBase, "scratch"), oomOut = path.join(oomBase, "out");
+  const oomWs = path.join(oomBase, "workspace"), oomOut = path.join(oomBase, "out");
   const oomState = path.join(oomBase, "skill-state"), oomSkillOut = path.join(oomBase, "skill-out");
   const oomCode = path.join(oomBase, "skill-code"), oomDeps = path.join(oomBase, "skill-deps"), oomCache = path.join(oomBase, "cache");
-  await Promise.all([oomScratch, oomOut, oomState, oomSkillOut, oomCache].map(d => fs.mkdir(d, { recursive: true })));
+  await Promise.all([oomWs, oomOut, oomState, oomSkillOut, oomCache].map(d => fs.mkdir(d, { recursive: true })));
   const oomCounts = [0, 0, 0, 1, 1, 1, 1, 2];
   const rt = createSandboxRuntime({
-    scratchRoot: oomScratch,
+    workspaceRoot: oomWs,
     exportOutRoot: oomOut,
     stateRoot: oomState,
     skillOutRoot: oomSkillOut,
@@ -298,7 +297,7 @@ test("layerfsMount reports sanitized sub-stage failures without leaking secrets 
     chmodSync(fakeBin, 0o755);
 
     const makeRuntime = (overrides = {}) => createSandboxRuntime({
-      scratchRoot: workspaceMountRoot,
+      workspaceRoot: workspaceMountRoot,
       exportOutRoot: path.join(base, "out"),
       stateRoot: path.join(base, "skill-state"),
       skillOutRoot: path.join(base, "skill-out"),
@@ -816,7 +815,7 @@ test("layerfsCommit classifies committed, unchanged, legacy unknown, conflicts, 
     chmodSync(fakeBin, 0o755);
 
     const makeRt = (extra = {}) => createSandboxRuntime({
-      scratchRoot: workspaceRoot,
+      workspaceRoot,
       exportOutRoot: path.join(lfsBase, "out"),
       stateRoot: path.join(lfsBase, "skill-state"),
       skillOutRoot: path.join(lfsBase, "skill-out"),
@@ -986,7 +985,7 @@ test("exec with inline commitMessage runs single-call commit across read-only, w
     chmodSync(fakeBin, 0o755);
 
     const rt = createSandboxRuntime({
-      scratchRoot: workspaceRoot,
+      workspaceRoot,
       exportOutRoot: path.join(baseDir, "out"),
       stateRoot: path.join(baseDir, "skill-state"),
       skillOutRoot: path.join(baseDir, "skill-out"),
@@ -1069,7 +1068,6 @@ test("exec with inline commitMessage runs single-call commit across read-only, w
     await assert.rejects(() => rt.exec({ command: "echo hi", timeoutMs: 5000, commitMessage: "   " }), /invalid_request/);
     await assert.rejects(() => rt.exec({ command: "echo hi", cwd: baseDir, timeoutMs: 5000, commitMessage: "op:escape" }), /path_denied/);
 
-    // 7. Single Node CLI entrypoint validates commitMessage & scratch mode ignores commitMessage
     saveState({ ...loadState(), failMode: "none" });
     const cliUrl = new URL("../sandbox/runtime.mjs", import.meta.url).pathname;
     const cliInvalidRes = spawnSync(process.execPath, [cliUrl, "exec"], {
@@ -1080,8 +1078,8 @@ test("exec with inline commitMessage runs single-call commit across read-only, w
     assert.equal(cliInvalidRes.status, 1);
     assert.equal(JSON.parse(cliInvalidRes.stdout).error, "invalid_request");
 
-    const scratchRt = createSandboxRuntime({
-      scratchRoot: workspaceRoot,
+    const nonLayerfsRt = createSandboxRuntime({
+      workspaceRoot,
       exportOutRoot: path.join(baseDir, "out"),
       stateRoot: path.join(baseDir, "skill-state"),
       skillOutRoot: path.join(baseDir, "skill-out"),
@@ -1089,11 +1087,11 @@ test("exec with inline commitMessage runs single-call commit across read-only, w
       layerfsBin: fakeBin,
       shell,
     });
-    const scratchCallsBefore = loadState().commitCalls;
-    const scratchExec = await scratchRt.exec({ command: "echo scratch-only", timeoutMs: 5000, commitMessage: "op:ignored" });
-    assert.equal(scratchExec.code, 0);
-    assert.equal(scratchExec.layerfsCommit, undefined);
-    assert.equal(loadState().commitCalls, scratchCallsBefore);
+    const callsBefore = loadState().commitCalls;
+    const nonLayerfsExec = await nonLayerfsRt.exec({ command: "echo no-commit", timeoutMs: 5000, commitMessage: "op:ignored" });
+    assert.equal(nonLayerfsExec.code, 0);
+    assert.equal(nonLayerfsExec.layerfsCommit, undefined);
+    assert.equal(loadState().commitCalls, callsBefore);
   } finally {
     rmSync(baseDir, { recursive: true, force: true });
   }
@@ -1210,7 +1208,7 @@ test("layerfsCommit separates quota refusals, definite failures, OOM/timeout/unk
 
   const oomCounts = [];
   const makeRt = (extra = {}) => createSandboxRuntime({
-    scratchRoot: workspaceRoot,
+    workspaceRoot,
     exportOutRoot: path.join(lfsBase, "out"),
     stateRoot: path.join(lfsBase, "skill-state"),
     skillOutRoot: path.join(lfsBase, "skill-out"),
@@ -1283,9 +1281,9 @@ test("layerfsCommit separates quota refusals, definite failures, OOM/timeout/unk
 
 test("abortExec targets in-flight operationId process group, prevents queued spawn, and validates PID bounds", async () => {
   const regDir = path.join(base, "exec-registry");
-  const wsDir = path.join(base, "abort-scratch");
+  const wsDir = path.join(base, "abort-workspace");
   mkdirSync(wsDir, { recursive: true });
-  const rt = createSandboxRuntime({ scratchRoot: wsDir, exportOutRoot, stateRoot, skillOutRoot, shell, execRegistryDir: regDir, env: process.platform === "win32" ? { PATH: "/usr/bin:/bin" } : {} });
+  const rt = createSandboxRuntime({ workspaceRoot: wsDir, exportOutRoot, stateRoot, skillOutRoot, shell, execRegistryDir: regDir, env: process.platform === "win32" ? { PATH: "/usr/bin:/bin" } : {} });
 
   // 1. Pre-spawn .abort barrier stops exec before child spawns
   const preAbort = await rt.abortExec({ operationId: "op-pre-aborted" });
@@ -1306,7 +1304,7 @@ test("abortExec targets in-flight operationId process group, prevents queued spa
   writeFileSync(fakeLfsBin, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(fakeLfsJs)} "$@"\n`);
   chmodSync(fakeLfsBin, 0o755);
   const lfsRt = createSandboxRuntime({
-    scratchRoot: wsDir,
+    workspaceRoot: wsDir,
     exportOutRoot,
     stateRoot,
     skillOutRoot,
@@ -1523,7 +1521,7 @@ test("layerfs multi-mount reuse, branch fork/diff/merge/publish/remove, remount,
   chmodSync(fakeBin, 0o755);
 
   const rt = createSandboxRuntime({
-    scratchRoot: wsDir,
+    workspaceRoot: wsDir,
     exportOutRoot,
     stateRoot,
     skillOutRoot,
@@ -1834,7 +1832,7 @@ process.stdout.write(JSON.stringify({ commit: "c_trace_1", unchanged: true, outc
 
     // Deliberately omit daemonRoot so createSandboxRuntime derives <layerfsRoot>/sandbox/host/daemon by default
     const rt = createSandboxRuntime({
-      scratchRoot: path.join(tBase, "ws"),
+      workspaceRoot: path.join(tBase, "ws"),
       exportOutRoot,
       stateRoot,
       skillOutRoot,
@@ -1896,9 +1894,8 @@ process.stdout.write(JSON.stringify({ commit: "c_trace_1", unchanged: true, outc
     assert.equal(execRes.timing?.resources?.daemonRssKb, 18432);
     assert.equal(execRes.timing?.resources?.daemonThreads, 4);
 
-    // Scratch exec also attaches container/cgroup resource telemetry when timing=true
-    const scratchRt = createSandboxRuntime({
-      scratchRoot: path.join(tBase, "ws"),
+    const nonLayerfsRt = createSandboxRuntime({
+      workspaceRoot: path.join(tBase, "ws"),
       exportOutRoot,
       stateRoot,
       skillOutRoot,
@@ -1908,10 +1905,10 @@ process.stdout.write(JSON.stringify({ commit: "c_trace_1", unchanged: true, outc
       procDir: pDir,
       env: process.platform === "win32" ? { PATH: "/usr/bin:/bin" } : {},
     });
-    const scratchExec = await scratchRt.exec({ command: "printf ok", timing: true });
-    assert.equal(scratchExec.code, 0);
-    assert.equal(scratchExec.timing?.resources?.cgroupMemoryBytes, 64 * 1024 * 1024);
-    assert.equal(scratchExec.timing?.resources?.daemonPid, undefined);
+    const nonLayerfsExec = await nonLayerfsRt.exec({ command: "printf ok", timing: true });
+    assert.equal(nonLayerfsExec.code, 0);
+    assert.equal(nonLayerfsExec.timing?.resources?.cgroupMemoryBytes, 64 * 1024 * 1024);
+    assert.equal(nonLayerfsExec.timing?.resources?.daemonPid, undefined);
   } finally {
     rmSync(tBase, { recursive: true, force: true });
   }
@@ -2032,7 +2029,7 @@ process.stdout.write(JSON.stringify({ commit: "c_home_1", unchanged: true, outco
 
     const lateRoot = path.join(tBase, "late-container-lfs");
     const lateRt = createSandboxRuntime({
-      scratchRoot: path.join(tBase, "ws"),
+      workspaceRoot: path.join(tBase, "ws"),
       exportOutRoot,
       stateRoot,
       skillOutRoot,
@@ -2297,7 +2294,7 @@ test("runtime fail-closed unmount, remount safety, strict JSON, mount identity c
     chmodSync(fakeBin, 0o755);
 
     const rt = createSandboxRuntime({
-      scratchRoot: wsDir,
+      workspaceRoot: wsDir,
       exportOutRoot: path.join(fBase, "out"),
       stateRoot: path.join(fBase, "state"),
       skillOutRoot: path.join(fBase, "skill-out"),

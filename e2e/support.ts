@@ -203,21 +203,19 @@ export const controlVal = (browser: Browser, id: string) =>
 const stat = (count: number, p50: number, p95 = p50) => ({ count, windowCount: count, p50, p95, min: p50, max: p95, avg: p50 });
 const zeroCommits = { committed: 0, unchanged: 0, skipped: 0, failed: 0, unknown: 0 };
 
-export function buildLayerfsDiagFixture(borrowed = false, epoch = 0, storage: 'scratch' | 'layerfs' = 'layerfs') {
+export function buildLayerfsDiagFixture(borrowed = false, epoch = 0) {
   return {
     container: 'running',
-    storage,
-    instance: { active: 'basic', configured: 'basic', configuredScratch: 'lite', inlineCommit: true, restartRequired: false },
+    instance: { active: 'basic', configured: 'basic', inlineCommit: true },
     resources: { capturedAt: Date.UTC(2026, 11, 1, 2, 11), cgroupMemoryBytes: 134217728, cgroupMemoryPeakBytes: 201326592, cgroupMemoryLimitBytes: 1073741824, cgroupCpuUsageMs: 420, cgroupPidsCurrent: 6, daemonPid: 102, daemonRssKb: 32768, daemonHwmKb: 49152, daemonThreads: 4 },
     subMounts: [{ mountKey: 'sub:sample-child', mountPath: '/workspaces/m/001122334455', branch: 'sa-sample-child', readOnly: false }],
-    scratch: { hasBackup: false, sizeBytes: 0, updatedAt: null, expiresAt: null },
     lifecycle: {
       phase: 'running_keepalive', keepaliveActive: true, keepaliveArmed: true, prewarmedPending: false, idleTimeoutMs: 600_000, baseExpiresAt: 1000, idleExpiresAt: 2000,
       recentActiveOps: 3, workspaceOpCount: 4, coldStartCount: 1, coldStartRatio: 0.25, warmHitCount: 3, workspaceErrorCount: 0, workspaceErrorRate: 0,
       keepaliveArmedCount: 1, keepaliveHitCount: 1, keepaliveCappedCount: 0, keepaliveExtraSec: 45, prewarmAttempts: 1, prewarmCoalesced: 0, prewarmHits: 1,
       prewarmWasted: 0, prewarmFailures: 0, prewarmErrorRate: 0, prewarmHitRate: 1, prewarmExtraSec: 0, extraContainerSeconds: 45, firstOpCount: 1, lastFirstOpMs: 380, firstOpP50Ms: 380, firstOpP95Ms: 380,
     },
-    layerfs: storage !== 'layerfs' ? null : {
+    layerfs: {
       configured: true, storeEpoch: epoch, ...(borrowed ? { borrowed: true } : {}), objects: epoch > 0 ? 0 : 3, bytes: epoch > 0 ? 0 : 2048, maxBytes: 1048576, truncated: false,
       lastColdStart: {
         startedAt: Date.UTC(2026, 11, 1, 2, 10), operation: 'exec', totalMs: 412, phases: { reset: 8, credentials: 6, mount: 310, execute: 52, commit: 36 },

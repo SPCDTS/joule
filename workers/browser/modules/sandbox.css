@@ -32,8 +32,7 @@
   flex-shrink: 0;
 }
 
-#module-stage[data-module="sandbox"] .sb-pool-seg,
-#module-stage[data-module="sandbox"] .sb-mode-seg {
+#module-stage[data-module="sandbox"] .sb-pool-seg {
   flex-wrap: wrap;
   max-width: 100%;
 }

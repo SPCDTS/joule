@@ -73,7 +73,7 @@ describe("subagent branch/snapshot workspaces, quota, and reclaim guards", () =>
     await seedThreadInput("owner", 10000001, 901);
 
     const resourcesDo = env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner");
-    const parentResource = await resourcesDo.create("owner", "layerfs-parent-branch", { label: "repo", storage: "layerfs" });
+    const parentResource = await resourcesDo.create("owner", "layerfs-parent-branch", { label: "repo" });
     const parentSbx = env.SANDBOX.getByName(parentResource.name);
     const stackId = "31" + "cc".repeat(16);
     const LAYER_0 = "32" + "01".repeat(32);
@@ -276,7 +276,6 @@ describe("subagent branch/snapshot workspaces, quota, and reclaim guards", () =>
       internal.workspace.deps.runtimeReady = () => mounts.has("parent:ws");
       internal.workspace.deps.resetRuntime = async () => { mounts.delete("parent:ws"); return true; };
     });
-    await parentSbx.setStorageMode("layerfs");
     mounts.set("parent:ws", { mountPath: "/workspace", branch: "work", readOnly: false });
 
     // Pre-wire expected isolated child SandboxDOs for 2 writers + 1 reader
@@ -480,7 +479,7 @@ describe("subagent branch/snapshot workspaces, quota, and reclaim guards", () =>
       expect((isoSnapWrite.output?.[0] as { text: string }).text).toContain("readonly_workspace");
 
       // 4) Nested subagents spawned by branch child: autoCommit uses child mountName, and shared grandchild blocks merge/reclaim while running
-      expect(Check(SandboxToolCreateSchema, { label: "ok", storage: "layerfs" })).toBe(true);
+      expect(Check(SandboxToolCreateSchema, { label: "ok" })).toBe(true);
       expect(Check(SandboxToolCreateSchema, { parentSandboxId: parentResource.id, branch: "sa-x", readOnly: true })).toBe(false);
       const childInbound = { ...(inbound as Record<string, unknown>), kind: "agent", agent_from: `sub:owner:${branchId}` };
       const childCallerFn: Parameters<ParentSubagents["tool"]>[0] = (_api, _c, sel) => host.subagentHost.subagentCaller(childInbound as never, sel);
@@ -702,7 +701,7 @@ describe("subagent branch/snapshot workspaces, quota, and reclaim guards", () =>
     await seedThreadInput("owner", 10000001, 902);
 
     const resourcesDo = env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner");
-    const parentResource = await resourcesDo.create("owner", "layerfs-unknown-guard", { label: "unk-repo", storage: "layerfs" });
+    const parentResource = await resourcesDo.create("owner", "layerfs-unknown-guard", { label: "unk-repo" });
     const parentSbx = env.SANDBOX.getByName(parentResource.name);
     const stackId = "31" + "dd".repeat(16);
     let commitThrow = false;
@@ -823,7 +822,6 @@ describe("subagent branch/snapshot workspaces, quota, and reclaim guards", () =>
       internal.workspace.deps.runtime = def;
       internal.workspace.deps.runtimeReady = () => true;
     });
-    await parentSbx.setStorageMode("layerfs");
 
     let subId = "";
     let subForceId = "";
@@ -948,7 +946,7 @@ describe("subagent branch/snapshot workspaces, quota, and reclaim guards", () =>
     await seedThreadInput("owner", 10000001, 903);
 
     const resourcesDo = env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner");
-    const parentResource = await resourcesDo.create("owner", "layerfs-p0-unblock", { label: "p0", storage: "layerfs" });
+    const parentResource = await resourcesDo.create("owner", "layerfs-p0-unblock", { label: "p0" });
     const parentSbx = env.SANDBOX.getByName(parentResource.name);
     const stackId = "31" + "ef".repeat(16);
     const LAYER_0 = "32" + "01".repeat(32);
@@ -1170,7 +1168,6 @@ describe("subagent branch/snapshot workspaces, quota, and reclaim guards", () =>
       internal.workspace.deps.resetRuntime = async () => { parentContainerUp = false; mounts.clear(); return true; };
       internal.createSubClient = rec => makeMockClient({ mountName: rec.mountName, rootPath: rec.mountPath, readOnly: rec.readOnly });
     });
-    await parentSbx.setStorageMode("layerfs");
     mounts.set("ws", { branch: "work", readOnly: false, path: "/workspace" });
     if (sharedCount) {
       await runInDurableObject(parentSbx, async sbx => {
@@ -1429,7 +1426,7 @@ describe("subagent branch/snapshot workspaces, quota, and reclaim guards", () =>
     await seedThreadInput("owner", 10000002, 904);
 
     const resourcesDo = env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner");
-    const parentResource = await resourcesDo.create("owner", "layerfs-239-9tasks", { label: "parent", storage: "layerfs" });
+    const parentResource = await resourcesDo.create("owner", "layerfs-239-9tasks", { label: "parent" });
     const parentSbx = env.SANDBOX.getByName(parentResource.name);
     const stackId = "31" + "77".repeat(16);
     const LAYER_0 = "32" + "01".repeat(32);
@@ -1657,10 +1654,9 @@ describe("subagent branch/snapshot workspaces, quota, and reclaim guards", () =>
       internal.workspace.deps.runtime = mockClient;
       internal.workspace.deps.runtimeReady = () => parentRunning;
     });
-    await parentSbx.setStorageMode("layerfs");
     const realStoreKey = (await parentSbx.layerfsStoreIdentity()).storeKey;
     await parentSbx.inspectBranch({ branch: "work" });
-    const isoBlockedRes = await resourcesDo.create("owner", "iso-keep-on-fail", { label: "keep", storage: "layerfs", parentSandboxId: parentResource.id, branch: "sa-iso-keep" });
+    const isoBlockedRes = await resourcesDo.create("owner", "iso-keep-on-fail", { label: "keep", parentSandboxId: parentResource.id, branch: "sa-iso-keep" });
     const runningChildren = new Set(["ret-merged-2"]);
     for (const id of ["ret-merged-2", "ret-merged-3", "ret-snap-1", "ret-empty-2", "red-iso-keep"]) {
       const name = id === "red-iso-keep" ? isoBlockedRes.name : "resource:" + sha256Hex(id);

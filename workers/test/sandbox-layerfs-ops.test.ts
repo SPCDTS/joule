@@ -297,7 +297,6 @@ describe("sandbox LayerFS inline commit, cancellation, sub-mounts, and spec sele
         resetRuntime: async () => { const prev = containerReady; containerReady = false; overlay = new Map(); return prev; },
       });
     });
-    expect(await sbx.setStorageMode("layerfs")).toEqual({ storage: "layerfs", reset: false });
 
     // Cold read-only exec -> 1 mount + 1 merged exec (0 separate layerfsCommit), unchanged, 0 commits
     const roRes = await sbx.run({ operationId: "e2e-ro-1", operation: { kind: "exec", command: "ro:printf" } });
@@ -536,7 +535,6 @@ describe("sandbox LayerFS inline commit, cancellation, sub-mounts, and spec sele
       });
     });
 
-    expect((await env.SANDBOX.getByName("owner").setStorageMode("layerfs")).storage).toBe("layerfs");
 
     const seen = scriptedModel([
       { name: "codemode", args: { code: 'try { text(await tools.bash({ command: "echo fill" })); } catch (e) { text("Q:" + String(e)); }' } },
@@ -609,7 +607,6 @@ describe("sandbox LayerFS inline commit, cancellation, sub-mounts, and spec sele
           LAYERFS_SIGNING_KEY: "test-signing-key",
         });
       });
-      expect((await sbx.setStorageMode("layerfs")).storage).toBe("layerfs");
 
       const committedStore = new Map<string, string>();
       let uncommittedFs = new Map<string, string>();
@@ -809,7 +806,6 @@ describe("sandbox LayerFS inline commit, cancellation, sub-mounts, and spec sele
         LAYERFS_SIGNING_KEY: "test-signing-key",
       });
     });
-    expect((await sbx.setStorageMode("layerfs")).storage).toBe("layerfs");
 
     const committedStore = new Map<string, string>();
     let uncommittedFs = new Map<string, string>();
@@ -1144,7 +1140,6 @@ describe("sandbox LayerFS inline commit, cancellation, sub-mounts, and spec sele
       };
     });
 
-    await parentSbx.setStorageMode("layerfs");
     mounts.set("ws", { mountPath: "/workspace", branch: "work", readOnly: false });
 
     // DO boundary guards reject 0x refs, CLI flag injection, and invalid branch names before invoking container
@@ -1311,7 +1306,7 @@ describe("sandbox LayerFS inline commit, cancellation, sub-mounts, and spec sele
     expect(await env.ASSETS.get(protectedR2Key)).not.toBeNull();
   });
 
-  it("rotates store_epoch on resetLayerfs() and owning purge() while preserving r2:// and /scratch and blocking borrowed/in-use sandboxes", async () => {
+  it("rotates store_epoch on resetLayerfs() and owning purge() while preserving r2:// and blocking borrowed/in-use sandboxes", async () => {
     const sbx = env.SANDBOX.getByName("owner");
     const setupFailure = {
       failedStep: "branch", subStep: "branch_get", lastCompletedStep: "attach", errorClass: "cli_busy", cliCode: "Busy",
@@ -1404,23 +1399,7 @@ describe("sandbox LayerFS inline commit, cancellation, sub-mounts, and spec sele
       body: body === undefined ? undefined : JSON.stringify(body),
     }), httpEnv);
 
-    // 1. Calling /reset-layerfs on scratch mode returns 400 invalid_request
-    const scratchReject = await adminLfs("POST", "/admin/threads/owner/workspace/reset-layerfs", {});
-    expect(scratchReject.status).toBe(400);
-    expect(await scratchReject.json()).toEqual({ error: "invalid_request" });
-
-    // 2. Preserve r2:// persistent files and /scratch backup across resetLayerfs()
     await sbx.writeObject("home/export/keep.txt", "exported-content");
-    await runInDurableObject(sbx, (_inst, state) => {
-      const ws = (_inst as unknown as { workspace: { ensureTables(): void } }).workspace;
-      ws.ensureTables();
-      state.storage.sql.exec(
-        "INSERT OR REPLACE INTO workspace_scratch(id, record_json, signature, updated_at, expires_at) VALUES (1, ?, 'sig', 100, 9999999999999)",
-        JSON.stringify({ id: "keep-scratch", dir: "/scratch", size: 42 }),
-      );
-    });
-
-    expect((await sbx.setStorageMode("layerfs")).storage).toBe("layerfs");
     const epoch0Key = layerfsStoreKey(`workspace:${sbxId}`);
     expect(await sbx.layerfsSummary()).toMatchObject({ storeKey: epoch0Key, storeEpoch: 0 });
     expect((await sbx.layerfsSummary())?.borrowed).toBeUndefined();
@@ -1475,7 +1454,6 @@ describe("sandbox LayerFS inline commit, cancellation, sub-mounts, and spec sele
       state.storage.sql.exec("UPDATE subagent_workspaces SET reclaim_status='reclaimed' WHERE subagent_id=?", branchSubId);
     });
 
-    // 4. Successful POST /reset-layerfs cleans old R2, marks quota purged, rotates storeKey, preserves r2:// & /scratch
     const destroyBefore = destroyCount;
     const resetRes = await adminLfs("POST", "/admin/threads/owner/workspace/reset-layerfs", {});
     expect(resetRes.status).toBe(200);
@@ -1503,9 +1481,7 @@ describe("sandbox LayerFS inline commit, cancellation, sub-mounts, and spec sele
     expect(afterResetQuota.generation).toBeGreaterThanOrEqual(1);
     expect(afterResetQuota.metrics.deleteRequests).toBeGreaterThanOrEqual(1);
 
-    // Persistent r2:// and /scratch backup are preserved; ops/cancelled/timing/initialized/stackIdCache are cleared
     expect(new TextDecoder().decode(await sbx.readObject("home/export/keep.txt"))).toBe("exported-content");
-    expect((await sbx.scratchStatus()).hasBackup).toBe(true);
     await runInDurableObject(sbx, (inst, state) => {
       const host = inst as unknown as {
         layerfsInitializedFlag: boolean;
@@ -1565,7 +1541,6 @@ describe("sandbox LayerFS inline commit, cancellation, sub-mounts, and spec sele
     // 6. Borrowed child resource rejects HTTP POST /reset-layerfs with 400 and never rotates parent store
     const borrowedRes = await env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner").create("owner", "op-borrowed-reset", {
       label: "borrowed-child",
-      storage: "layerfs",
       parentSandboxId: defId,
       branch: "sa-child",
     });
@@ -1603,7 +1578,7 @@ describe("sandbox LayerFS inline commit, cancellation, sub-mounts, and spec sele
     });
   });
 
-  it("supports scratchInstance cold-restart spec selection, inlineCommit dual-call fallback with immediate ops-settings cache invalidation across isolated pools, unified scratch timing, and ?stats=1 diagnostics", async () => {
+  it("supports inlineCommit dual-call fallback with immediate ops-settings cache invalidation across isolated pools, basic runtime spec, and ?stats=1 diagnostics", async () => {
     resetDiagRateLimiterForTest();
     const encoder = new TextEncoder();
     const lfsEnv = {
@@ -1620,16 +1595,16 @@ describe("sandbox LayerFS inline commit, cancellation, sub-mounts, and spec sele
       body: body === undefined ? undefined : JSON.stringify(body),
     }), lfsEnv);
 
-    const makeMockSandbox = (storageMode: "scratch" | "layerfs") => {
+    const makeMockSandbox = () => {
       let running = false;
       const startedInstances: Array<string | undefined> = [];
       const containerActions: Array<{ action: string; hasCommitMessage: boolean }> = [];
       let resolveMonitor: ((code?: unknown) => void) | null = null;
-      const root = storageMode === "layerfs" ? "/workspace" : "/scratch";
+      const root = "/workspace";
       const fileMap = new Map<string, string>();
 
       const fakeContainer = {
-        images: { sandbox: "img-scratch", sandbox_layerfs: "img-layerfs" },
+        images: { sandbox_layerfs: "img-layerfs" },
         get running() { return running; },
         start(opts?: { instance?: string }) {
           running = true;
@@ -1654,8 +1629,9 @@ describe("sandbox LayerFS inline commit, cancellation, sub-mounts, and spec sele
               capturedAt: 1_700_000_000_000,
               cgroupMemoryBytes: 64 * 1024 * 1024,
               cgroupMemoryPeakBytes: 96 * 1024 * 1024,
-              cgroupMemoryLimitBytes: startedInstances.at(-1) === "basic" ? 1024 * 1024 * 1024 : 256 * 1024 * 1024,
-              ...(storageMode === "layerfs" ? { daemonPid: 42, daemonRssKb: 16384 } : {}),
+              cgroupMemoryLimitBytes: 1024 * 1024 * 1024,
+              daemonPid: 42,
+              daemonRssKb: 16384,
             };
             payload = {
               stdout: "ok\n",
@@ -1663,11 +1639,8 @@ describe("sandbox LayerFS inline commit, cancellation, sub-mounts, and spec sele
               code: 0,
               timedOut: false,
               truncated: false,
-              ...(storageMode === "scratch" ? {
-                scratch: { empty: false, signature: sha256Hex(inp.command ?? "ok"), totalBytes: 12, fileCount: 1, overLimit: false },
-              } : {}),
               ...(inp.timing ? { timing: { helperMs: 4, startupMs: 1.5, commandMs: 2, ...(inp.commitMessage ? {} : { resources }) } } : {}),
-              ...(storageMode === "layerfs" && inp.commitMessage ? {
+              ...(inp.commitMessage ? {
                 layerfsCommit: {
                   status: "unchanged",
                   committed: false,
@@ -1719,7 +1692,7 @@ describe("sandbox LayerFS inline commit, cancellation, sub-mounts, and spec sele
       return { fakeContainer, mockFiles, root, startedInstances, containerActions };
     };
 
-    const wireSandbox = async (stub: DurableObjectStub<SandboxDO>, mock: ReturnType<typeof makeMockSandbox>, storageMode: "scratch" | "layerfs") => {
+    const wireSandbox = async (stub: DurableObjectStub<SandboxDO>, mock: ReturnType<typeof makeMockSandbox>) => {
       await runInDurableObject(stub, inst => {
         Object.assign((inst as unknown as { env: Record<string, unknown> }).env, lfsEnv);
         Object.defineProperty((inst as unknown as { ctx: DurableObjectState }).ctx, "container", { configurable: true, get: () => mock.fakeContainer });
@@ -1727,12 +1700,6 @@ describe("sandbox LayerFS inline commit, cancellation, sub-mounts, and spec sele
           container: () => (inst as unknown as { startRuntime(): Promise<Container> }).startRuntime(),
           files: () => mock.mockFiles,
           workspaceRoot: () => mock.root,
-          ...(storageMode === "scratch" ? {
-            scratchBackup: async () => ({
-              backup: async () => ({ id: "bak-1", dir: "/scratch", size: 16, sha256: sha256Hex("bak"), format: "tar+zstd/1" as const }),
-              restore: async () => {},
-            }),
-          } : {}),
         });
         Object.assign(inst as unknown as { client: typeof client }, { client });
         const wsDeps = (inst as unknown as { workspace: { deps: Record<string, unknown> } }).workspace.deps;
@@ -1740,59 +1707,29 @@ describe("sandbox LayerFS inline commit, cancellation, sub-mounts, and spec sele
       });
     };
 
-    // 1. owner scratch defaults to "lite", collects scratch warm breakdown/resources, then switches to "basic" after cold restart
     const ownerSbx = env.SANDBOX.getByName("owner");
-    const scratchMock = makeMockSandbox("scratch");
-    await wireSandbox(ownerSbx, scratchMock, "scratch");
+    const ownerMock = makeMockSandbox();
+    await wireSandbox(ownerSbx, ownerMock);
 
     expect((await ownerSbx.run({ operationId: "sc-cold-1", operation: { kind: "exec", command: "echo hi" } })).status).toBe("committed");
-    expect(scratchMock.startedInstances).toEqual(["lite"]);
-    expect((await ownerSbx.run({ operationId: "sc-warm-1", operation: { kind: "exec", command: "echo hi" } })).status).toBe("committed");
-
-    const scratchSummaryRes = await adminOpsFetch("GET", "/admin/threads/owner/workspace");
-    expect(scratchSummaryRes.status).toBe(200);
-    const scratchSummary = await scratchSummaryRes.json() as {
-      layerfs: unknown;
-      instance?: { active: string | null; configured: string; configuredScratch: string; inlineCommit: boolean; restartRequired: boolean };
-      resources?: { cgroupMemoryBytes?: number; cgroupMemoryLimitBytes?: number };
-      scratch: { lastColdStart?: { operation: string; commitStatus: string }; warm?: { totalOps: number; byOperation: { exec?: { breakdown: { cgroupMemKb?: { p50: number } } } } } };
-    };
-    expect(scratchSummary.layerfs).toBeNull();
-    expect(scratchSummary.instance).toEqual({ active: "lite", configured: "lite", configuredScratch: "lite", inlineCommit: true, restartRequired: false });
-    expect(scratchSummary.resources?.cgroupMemoryLimitBytes).toBe(256 * 1024 * 1024);
-    expect(scratchSummary.scratch.lastColdStart?.operation).toBe("exec");
-    expect(scratchSummary.scratch.warm?.totalOps).toBe(1);
-    expect(scratchSummary.scratch.warm?.byOperation.exec?.breakdown.cgroupMemKb?.p50).toBe(64 * 1024);
-
-    // Switch scratchInstance to "basic" while running -> marks restartRequired without killing active container
-    const opsSnap1 = await (await adminOpsFetch("GET", "/admin/ops-settings")).json() as { revision: string; value: Record<string, unknown> & { sandbox: Record<string, unknown> } };
-    const putBasic = await adminOpsFetch("PUT", "/admin/ops-settings", {
-      expected: opsSnap1.revision,
-      value: { ...opsSnap1.value, sandbox: { ...opsSnap1.value.sandbox, scratchInstance: "basic", inlineCommit: true } },
-    });
-    expect(putBasic.status).toBe(200);
-    const pendingRestart = await (await adminOpsFetch("GET", "/admin/threads/owner/workspace")).json() as {
-      instance?: { active: string | null; configured: string; restartRequired: boolean };
-    };
-    expect(pendingRestart.instance).toMatchObject({ active: "lite", configured: "basic", restartRequired: true });
-
-    await ownerSbx.resetRuntime();
-    expect((await ownerSbx.run({ operationId: "sc-cold-2", operation: { kind: "exec", command: "echo basic" } })).status).toBe("committed");
-    expect(scratchMock.startedInstances).toEqual(["lite", "basic"]);
-    const afterBasicRestart = await (await adminOpsFetch("GET", "/admin/threads/owner/workspace")).json() as {
-      instance?: { active: string | null; configured: string; restartRequired: boolean };
+    expect(ownerMock.startedInstances).toEqual(["basic"]);
+    const ownerSummaryRes = await adminOpsFetch("GET", "/admin/threads/owner/workspace");
+    expect(ownerSummaryRes.status).toBe(200);
+    const ownerSummary = await ownerSummaryRes.json() as {
+      layerfs: { configured: boolean } | null;
+      instance?: { active: string | null; configured: string; inlineCommit: boolean };
       resources?: { cgroupMemoryLimitBytes?: number };
     };
-    expect(afterBasicRestart.instance).toMatchObject({ active: "basic", configured: "basic", restartRequired: false });
-    expect(afterBasicRestart.resources?.cgroupMemoryLimitBytes).toBe(1024 * 1024 * 1024);
+    expect(ownerSummary.layerfs?.configured).toBe(true);
+    expect(ownerSummary.instance).toEqual({ active: "basic", configured: "basic", inlineCommit: true });
+    expect(ownerSummary.resources?.cgroupMemoryLimitBytes).toBe(1024 * 1024 * 1024);
 
-    // 2. Isolated LayerFS pool runs single-call inline by default, then PUT /admin/ops-settings immediately invalidates its cache and flips to dual-call
-    const createdLfsRes = await adminOpsFetch("POST", "/admin/threads/owner/workspace/resources", { label: "ab-iso", storage: "layerfs" });
+    const createdLfsRes = await adminOpsFetch("POST", "/admin/threads/owner/workspace/resources", { label: "ab-iso" });
     expect(createdLfsRes.status).toBe(201);
     const createdLfs = await createdLfsRes.json() as { id: string; name: string };
     const isoSbx = env.SANDBOX.getByName(createdLfs.name);
-    const lfsMock = makeMockSandbox("layerfs");
-    await wireSandbox(isoSbx, lfsMock, "layerfs");
+    const lfsMock = makeMockSandbox();
+    await wireSandbox(isoSbx, lfsMock);
 
     expect((await isoSbx.run({ operationId: "lfs-inline-cold", operation: { kind: "exec", command: "ls" } })).status).toBe("committed");
     expect((await isoSbx.run({ operationId: "lfs-inline-warm", operation: { kind: "exec", command: "pwd" } })).status).toBe("committed");
@@ -1820,12 +1757,12 @@ describe("sandbox LayerFS inline commit, cancellation, sub-mounts, and spec sele
     const lfsStatsRes = await adminOpsFetch("GET", `/admin/threads/owner/workspace?sandboxId=${encodeURIComponent(createdLfs.id)}&stats=1`);
     expect(lfsStatsRes.status).toBe(200);
     const lfsStats = await lfsStatsRes.json() as {
-      instance?: { active: string | null; configured: string; inlineCommit: boolean; restartRequired: boolean };
+      instance?: { active: string | null; configured: string; inlineCommit: boolean };
       daemonStats?: { daemonPid?: number; poolVacant?: number; overlayBytes?: number };
       resources?: { daemonPid?: number; daemonRssKb?: number };
       layerfs?: { warm?: { commitModes?: { inline: number; separate: number; skipped: number }; byOperation: { exec?: { breakdown: { commitRpcMs?: { p50: number }; storeOpenMs?: { p50: number } } } } } };
     };
-    expect(lfsStats.instance).toEqual({ active: "basic", configured: "basic", configuredScratch: "basic", inlineCommit: false, restartRequired: false });
+    expect(lfsStats.instance).toEqual({ active: "basic", configured: "basic", inlineCommit: false });
     expect(lfsStats.daemonStats).toMatchObject({ daemonPid: 42, poolVacant: 6, poolRunning: 1, overlayBytes: 4096 });
     expect(lfsStats.resources).toMatchObject({ daemonPid: 42, daemonRssKb: 18432 });
     expect(lfsStats.layerfs?.warm?.commitModes).toEqual({ inline: 1, separate: 1, skipped: 0 });

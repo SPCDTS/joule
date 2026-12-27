@@ -12,6 +12,7 @@ import { SandboxDO, createWorkspaceAdminApi } from "../src/sandbox/do";
 import { isRetainedClose, isRetainedCommit, WorkspaceManager } from "../src/sandbox/workspace";
 import { resetDiagRateLimiterForTest } from "../src/shared/diagnostics";
 import { sha256Hex } from "../src/shared/hash";
+import { scopePrefix } from "../src/media/repository";
 import { defaultSandboxId, SANDBOX_RESOURCE_LIMIT } from "../src/sandbox/resources";
 import { createCodingExtension, sandboxResourceTools } from "../src/tools/coding";
 import { createMediaExtension } from "../src/tools/media";
@@ -44,7 +45,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
       vi.spyOn(Date, "now").mockImplementation(() => now);
       Object.defineProperty(state, "container", { configurable: true, value: { running } });
       const { client, workspace } = inst as unknown as { client: SandboxClient; workspace: WorkspaceManager };
-      Object.assign(inst, { isContainerReady: () => true, storeCredsExpiresAt: now + 120_000 });
+      Object.assign(inst, { isContainerReady: () => true, storeCredsExpiresAt: now + 120_000, daemonCredsExpiresAt: now + 120_000 });
       workspace.markHydrated();
       vi.spyOn(client, "layerfsBranchInspect").mockImplementation(async ({ project = "workspace", branch }) => {
         now += 4;
@@ -91,7 +92,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
         const branch = `sa-${index}`;
         const workspace = new WorkspaceManager({
           workspace: branch, opNamespace: branch, runtime: client, bucket: env.ASSETS, storage: state.storage,
-          storageMode: () => "layerfs", runtimeReady: () => false, resetRuntime: async () => false,
+          runtimeReady: () => false, resetRuntime: async () => false,
           layerfsConfig: async () => ({ ...config, branch }), timingTableEnabled: false,
         });
         return workspace.runWithTiming({ operationId: branch, operation: { kind: "read", path: "file.txt" } });
@@ -110,18 +111,18 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
   });
 
   it("validates sandboxPath boundaries and native Container/Files UTF-8 + editFile BOM/CRLF semantics", async () => {
-    expect(sandboxPath("a/b.py")).toBe("/scratch/a/b.py");
-    expect(sandboxPath("/scratch/../out/a.py")).toBe("/out/a.py");
+    expect(sandboxPath("a/b.py")).toBe("/workspace/a/b.py");
+    expect(sandboxPath("/workspace/../out/a.py")).toBe("/out/a.py");
     for (const bad of ["../etc/passwd", "/work/a.py", "/tmp/cache", "/"]) expect(() => sandboxPath(bad)).toThrow("path_denied");
     expect(() => sandboxPath("a\0b")).toThrow("invalid_request");
 
-    const contents = new Map<string, Uint8Array>(), dirs = new Set(["/scratch", "/out"]);
+    const contents = new Map<string, Uint8Array>(), dirs = new Set(["/workspace", "/out"]);
     const missing = (p: string) => Object.assign(new Error("missing"), { name: "SandboxFileError", code: "ENOENT", operation: "stat", path: p, detail: "missing" });
     const container: NativeContainer = {
       async exec(cmd, opts) {
         const inp = await new Response(opts?.stdin as ReadableStream).json() as { path?: string };
         const res = cmd.at(-1) === "exec" ? { stdout: "ok\n", stderr: "", code: 0, timedOut: false, truncated: false }
-          : inp.path?.startsWith("/scratch/escape") ? { error: "path_denied" } : inp.path;
+          : inp.path?.startsWith("/workspace/escape") ? { error: "path_denied" } : inp.path;
         return { stdin: null, stdout: null, stderr: null, pid: 1, isPty: false, exitCode: Promise.resolve(0), kill() {}, resize() {},
           async output() { return { stdout: await new Blob([JSON.stringify(res)]).arrayBuffer(), stderr: new ArrayBuffer(0), exitCode: 0 }; } };
       },
@@ -144,9 +145,9 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     expect(await client.writeFile(".codemode/out/img.bin", slice)).toEqual({ bytes: 3 });
     expect(await client.readBlob(".codemode/out/img.bin")).toEqual(new Uint8Array([0, 255, 128]));
 
-    contents.set("/scratch/a.md", encoder.encode("\uFEFF中文 alpha beta gamma beta\r\n第二行\r\n"));
+    contents.set("/workspace/a.md", encoder.encode("\uFEFF中文 alpha beta gamma beta\r\n第二行\r\n"));
     expect(await client.editFile("a.md", [{ oldText: "alpha", newText: "甲" }, { oldText: "gamma", newText: "丙" }])).toEqual({ replaced: 2 });
-    expect(new TextDecoder("utf-8", { ignoreBOM: true, fatal: false }).decode(contents.get("/scratch/a.md"))).toBe("\uFEFF中文 甲 beta 丙 beta\r\n第二行\r\n");
+    expect(new TextDecoder("utf-8", { ignoreBOM: true, fatal: false }).decode(contents.get("/workspace/a.md"))).toBe("\uFEFF中文 甲 beta 丙 beta\r\n第二行\r\n");
     await expect(client.editFile("a.md", [{ oldText: "beta", newText: "乙" }])).rejects.toThrow("edit_ambiguous");
     await expect(client.editFile("a.md", [{ oldText: "甲 beta", newText: "1" }, { oldText: "beta 丙", newText: "2" }])).rejects.toThrow("edit_overlap");
     await expect(client.readFile("missing.txt")).rejects.toThrow("not_found");
@@ -177,7 +178,11 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     // WorkspaceManager operation_conflict & unknown recovery without re-executing
     await runInDurableObject(fixtureSandbox(), async (_i, state) => {
       const host = sandboxRuntimeFixture();
-      const mgr = new WorkspaceManager({ workspace: "ws:test", bucket: env.ASSETS, storage: state.storage, runtime: host.client, resetRuntime: host.reset, runtimeReady: host.ready });
+      const testLayerfsConfig = async () => ({
+        storeBaseUrl: "https://joule.test/_internal/layerfs", storeKey: "0".repeat(32), r2Endpoint: "https://r2.test", r2Bucket: "b", r2Prefix: "p",
+        storeToken: "tok", r2AccessKey: "ak", r2SecretKey: "sk", project: "workspace", branch: "work", expiresAt: Date.now() + 3_600_000,
+      });
+      const mgr = new WorkspaceManager({ workspace: "ws:test", bucket: env.ASSETS, storage: state.storage, runtime: host.client, resetRuntime: host.reset, runtimeReady: host.ready, layerfsConfig: testLayerfsConfig });
       const execOp = { operationId: "e1", operation: { kind: "exec" as const, command: "create binary" } };
       const res = await mgr.run(execOp);
       expect(res.status).toBe("committed");
@@ -187,61 +192,43 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
       expect((await mgr.readBlob("binary.bin")).bytes).toEqual(new Uint8Array([0, 255, 1]));
 
       host.fail();
-      const mgr2 = new WorkspaceManager({ workspace: "ws:u", bucket: env.ASSETS, storage: state.storage, runtime: host.client, resetRuntime: host.reset, runtimeReady: host.ready });
+      const mgr2 = new WorkspaceManager({ workspace: "ws:u", bucket: env.ASSETS, storage: state.storage, runtime: host.client, resetRuntime: host.reset, runtimeReady: host.ready, layerfsConfig: testLayerfsConfig });
       expect((await mgr2.run({ operationId: "uncertain", operation: { kind: "exec", command: "side" } })).status).toBe("unknown");
       expect((await mgr2.run({ operationId: "uncertain", operation: { kind: "exec", command: "side" } })).status).toBe("unknown");
       expect(host.executions()).toBe(2);
     });
 
-    // SandboxDO /scratch backup + restore + outFiles export + alarm TTL GC + CloudflareWorkspaceResourcesDO legacy filter
-    let outCleared = false, restoredBackupId = "";
+    let outCleared = false;
     const outPayload = new TextEncoder().encode("out-report");
-    await runInDurableObject(sbx, async (inst, state) => {
+    await runInDurableObject(sbx, async inst => {
       const ws = (inst as unknown as { workspace: { deps: Record<string, unknown> } }).workspace;
       const client = sandboxRuntimeFixture().client;
       Object.assign(client, {
-        scratchFingerprint: async () => ({ empty: false, signature: "sig-1", totalBytes: 128, fileCount: 1 }),
-        backupScratch: async () => ({ id: "backup-1", dir: "/scratch", size: 128 } as never),
-        restoreScratch: async (r: { id: string }) => { restoredBackupId = r.id; },
         readOutBlob: async () => outPayload,
         clearOut: async () => { outCleared = true; },
-        exec: async () => ({ stdout: "exported", stderr: "", code: 0, timedOut: false, truncated: false,
+        exec: async () => ({
+          stdout: "exported",
+          stderr: "",
+          code: 0,
+          timedOut: false,
+          truncated: false,
           outFiles: [{ path: "result.txt", bytes: outPayload.byteLength, sha256: sha256Hex(outPayload) }],
-          scratch: { empty: false, signature: "sig-1", totalBytes: 128, fileCount: 1 } }),
+        }),
       });
-      Object.assign(ws.deps, { runtime: client, runtimeReady: () => true, resetRuntime: async () => true });
+      Object.assign(ws.deps, {
+        runtime: client,
+        runtimeReady: () => true,
+        resetRuntime: async () => true,
+        layerfsConfig: async () => ({ storeKey: "0".repeat(32), endpoint: "https://test", token: "tok", project: "workspace", branch: "work", expiresAt: Date.now() + 3_600_000 }),
+      });
       const runOut = await inst.run({ operationId: "exec-with-out", operation: { kind: "exec", command: "build" } });
       expect(runOut.status).toBe("committed");
       expect(outCleared).toBe(true);
       if (runOut.status === "committed" && "outputs" in runOut.result && runOut.result.outputs?.[0]) {
         expect(new TextDecoder().decode(await inst.readObject(runOut.result.outputs[0].path))).toBe("out-report");
       }
-      expect((await inst.scratchStatus()).hasBackup).toBe(true);
-
-      // Force resetRuntime + subsequent real DO eviction restores /scratch backup cleanly
-      await inst.resetRuntime();
-      await inst.run({ operationId: "read-triggers-restore", operation: { kind: "read", path: "a.txt" } });
-      expect(restoredBackupId).toBe("backup-1");
     });
 
-    await evictDurableObject(sbx);
-    let evictedRestoreId = "";
-    await runInDurableObject(sbx, async (inst, state) => {
-      const ws = (inst as unknown as { workspace: { deps: Record<string, unknown> } }).workspace;
-      const client = sandboxRuntimeFixture().client;
-      Object.assign(client, { restoreScratch: async (r: { id: string }) => { evictedRestoreId = r.id; } });
-      Object.assign(ws.deps, { runtime: client, runtimeReady: () => false, resetRuntime: async () => true });
-      await inst.run({ operationId: "after-eviction-read", operation: { kind: "read", path: "a.txt" } });
-      expect(evictedRestoreId).toBe("backup-1");
-
-      // Expire scratch backup and trigger SandboxDO.alarm()
-      state.storage.sql.exec("UPDATE workspace_scratch SET expires_at=1 WHERE id=1");
-      await state.storage.setAlarm(Date.now() + 60_000);
-    });
-    expect(await runDurableObjectAlarm(sbx)).toBe(true);
-    expect((await sbx.scratchStatus()).hasBackup).toBe(false);
-
-    // CloudflareWorkspaceResourcesDO ignores legacy/corrupted records
     const resDo = env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner");
     await runInDurableObject(resDo, async (_i, state) => {
       await state.storage.put("resource:legacy-bad", { kind: "ready", resource: { id: "bad-id" } });
@@ -257,14 +244,19 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     const sbx = env.SANDBOX.getByName("owner");
     const host = sandboxRuntimeFixture();
     await runInDurableObject(sbx, inst => {
-      Object.assign((inst as unknown as { workspace: { deps: Record<string, unknown> } }).workspace.deps, { runtime: host.client, resetRuntime: host.reset, runtimeReady: host.ready });
+      Object.assign((inst as unknown as { workspace: { deps: Record<string, unknown> } }).workspace.deps, {
+        runtime: host.client,
+        resetRuntime: host.reset,
+        runtimeReady: host.ready,
+        layerfsConfig: async () => ({ storeKey: "0".repeat(32), endpoint: "https://test", token: "tok", project: "workspace", branch: "work", expiresAt: Date.now() + 3_600_000 }),
+      });
     });
     const res = await env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner").create("owner", "r2-src", {});
     await env.SANDBOX.getByName(res.name).writeObject("reports/a.txt", "子资源对象");
     const writeSpy = vi.spyOn(host.client, "writeFile");
 
     const seen = scriptedModel([
-      { name: "codemode", args: { code: `text(await tools.write({path:"r2://reports/a.txt",content:"独立对象"})); text(await tools.file_copy({fromSandboxId:${JSON.stringify(res.id)},from:"r2://reports/a.txt",to:"/scratch/local.txt"}));` } }, { name: "", args: {} },
+      { name: "codemode", args: { code: `text(await tools.write({path:"r2://reports/a.txt",content:"独立对象"})); text(await tools.file_copy({fromSandboxId:${JSON.stringify(res.id)},from:"r2://reports/a.txt",to:"/workspace/local.txt"}));` } }, { name: "", args: {} },
       { name: "codemode", args: { code: 'text(JSON.stringify(await tools.read({workspace:"qq:group:200000001",path:"r2://shared.txt"})))' } }, { name: "", args: {} },
       { name: "codemode", args: { code: 'let out = ""; try { out += JSON.stringify(await tools.read({path:"r2://reports/a.txt"})); } catch (e) { out += "rerr:" + String(e); } out += "|" + JSON.stringify(await tools.write({path:"r2://trial.txt",content:"私聊文件"})); text(out);' } }, { name: "", args: {} },
       { name: "codemode", args: { code: 'try { text(await tools.write({path:"r2://blocked.txt",content:"禁用"})); } catch (e) { text(String(e)); }' } },
@@ -273,12 +265,12 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
 
     const owner = env.THREAD.getByName("owner");
     await env.SANDBOX.getByName("group:200000001").writeObject("shared.txt", "跨群只读正文");
-    await owner.submit(input(2, "桥接子资源到scratch", 10000001));
+    await owner.submit(input(2, "桥接子资源到工作区", 10000001));
     await owner.submit(input(20, "跨会话读取群对象", 10000001));
     expect(seen.outputs.join("\n")).toContain("跨群只读正文");
     expect(new TextDecoder().decode(await sbx.readObject("r2://reports/a.txt"))).toBe("独立对象");
     expect(new TextDecoder().decode((await sbx.readBlob("local.txt")).bytes)).toBe("子资源对象");
-    expect(writeSpy).toHaveBeenCalledTimes(1); // Only the explicit copy to /scratch/local.txt touched Linux runtime
+    expect(writeSpy).toHaveBeenCalledTimes(1);
 
     // By default, external private chat isolates writes to ext:<scope> and cannot read owner's R2 objects
     await owner.submit(input(3, "非主人使用隔离工作区", 10000003));
@@ -322,7 +314,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     host.client.editFile = async () => ({ replaced: 1 });
     await runInDurableObject(legacySbx, async (inst, state) => {
       state.storage.sql.exec("CREATE TABLE workspace_ops (op_key TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, state TEXT NOT NULL, revision TEXT NOT NULL, result_json TEXT, error TEXT, issues_json TEXT, updated_at INTEGER NOT NULL);");
-      Object.assign((inst as unknown as { workspace: { deps: Record<string, unknown> } }).workspace.deps, { runtime: host.client, resetRuntime: host.reset, runtimeReady: host.ready });
+      Object.assign((inst as unknown as { workspace: { deps: Record<string, unknown> } }).workspace.deps, { runtime: host.client, resetRuntime: host.reset, runtimeReady: host.ready, layerfsConfig: async () => ({ storeKey: "0".repeat(32), endpoint: "https://test", token: "tok", project: "workspace", branch: "work", expiresAt: Date.now() + 3_600_000 }) });
     });
 
     expect(await legacySbx.writeFile("a.txt", "hello", "legacy-w1")).toEqual({ bytes: 5 });
@@ -348,7 +340,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     host.client.readFile = async () => { throw new Error("not_found"); };
     await runInDurableObject(sbx, async (inst, state) => {
       const ws = (inst as unknown as { workspace: { ensureTables(): void; deps: Record<string, unknown> } }).workspace;
-      Object.assign(ws.deps, { runtime: host.client, resetRuntime: host.reset, runtimeReady: host.ready });
+      Object.assign(ws.deps, { runtime: host.client, resetRuntime: host.reset, runtimeReady: host.ready, layerfsConfig: async () => ({ storeKey: "0".repeat(32), endpoint: "https://test", token: "tok", project: "workspace", branch: "work", expiresAt: Date.now() + 3_600_000 }) });
       ws.ensureTables();
       state.storage.sql.exec("CREATE TRIGGER fail_ws_ops BEFORE INSERT ON workspace_ops BEGIN SELECT RAISE(ABORT, 'NOT NULL constraint failed: workspace_ops.revision'); END;");
     });
@@ -394,19 +386,11 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
   });
 
   it("supports multi-sandbox resource lifecycle, storage reclamation, file PUT/inline preview, and sandbox_delete tool", async () => {
-    // 1. ObjectFiles.deleteAll + SandboxDO.clearScratch + SandboxDO.purge (safe without container binding)
     const purgeTarget = fixtureSandbox();
     await purgeTarget.writeObject("home/notes/a.md", "# Hello");
     await purgeTarget.writeObject("home/projects/b.txt", "data");
-    await runInDurableObject(purgeTarget, async (inst, state) => {
-      const ws = (inst as unknown as { workspace: { ensureTables(): void } }).workspace;
-      ws.ensureTables();
-      state.storage.sql.exec("INSERT INTO workspace_scratch (id, record_json, signature, updated_at, expires_at) VALUES (1, ?, 'sig', 10, 9999999999999)", JSON.stringify({ id: "b-1", dir: "/scratch", size: 64 }));
-    });
-    expect(await purgeTarget.clearScratch()).toEqual({ cleared: true, reset: false });
-    expect((await purgeTarget.scratchStatus()).hasBackup).toBe(false);
     const purged = await purgeTarget.purge();
-    expect(purged).toEqual({ clearedScratch: false, reset: false, deletedObjects: 2 });
+    expect(purged).toEqual({ reset: false, deletedObjects: 2 });
     expect((await purgeTarget.listObjects("", 100)).files).toHaveLength(0);
 
     // 2. CloudflareWorkspaceResourcesDO label & delete semantics
@@ -417,7 +401,6 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     expect(labeled.label).toBe("代码审计");
     await expect((async () => await resDo.create("owner", "op-blank", { label: "   " }))()).rejects.toThrow("invalid_request");
 
-    // 3. Admin HTTP API: resources list/create/delete, PUT file, inline=1 MIME, ?sandboxId= routing, clear-scratch
     const listRes = await adminFetch("GET", "/admin/threads/owner/workspace/resources");
     expect(listRes.status).toBe(200);
     const listJson = await listRes.json() as { assignedSandboxId: string; capacity: number; resources: Array<{ id: string; isDefault: boolean; label?: string; runningSubagents: number }> };
@@ -426,7 +409,11 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     expect(listJson.resources.find(r => r.id === defId)?.isDefault).toBe(true);
     expect(listJson.resources.find(r => r.id === labeled.id)?.label).toBe("代码审计");
 
-    const createHttp = await adminFetch("POST", "/admin/threads/owner/workspace/resources", { label: "网页新建" });
+    const createHttp = await worker.fetch(new Request("https://test/admin/threads/owner/workspace/resources", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ label: "网页新建" }),
+    }), { ...env, ADMIN_TOKEN: TOKEN, LAYERFS_STORE: { fetch: async () => Response.json({ ok: true }) } as unknown as Fetcher, LAYERFS_STORE_TOKEN: "tok", LAYERFS_SIGNING_KEY: "sign" });
     expect(createHttp.status).toBe(201);
     const createdHttp = await createHttp.json() as { id: string; name: string; label?: string };
     expect(createdHttp.label).toBe("网页新建");
@@ -460,8 +447,6 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     }), { ...env, ADMIN_TOKEN: TOKEN });
     expect(putHuge.status).toBe(413);
 
-    // clear-scratch HTTP endpoint
-    expect((await adminFetch("POST", `/admin/threads/owner/workspace/clear-scratch?sandboxId=${encodeURIComponent(createdHttp.id)}`, {})).status).toBe(200);
 
     // Running subagent blocks deletion (409 sandbox_in_use); finishing subagent allows 200 purge + delete
     const owner = env.THREAD.getByName("owner");
@@ -510,14 +495,10 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     expect(await resDo.get("owner", labeled.id)).toBeNull();
   });
 
-  it("supports optional layerfs workspace mode without 48h expiry, scoped GC/purge, and storage switching", async () => {
-    // 1. Unconfigured LayerFS bindings reject switching/creation cleanly
-    const unconfCreate = await adminFetch("POST", "/admin/threads/owner/workspace/resources", { label: "lfs-fail", storage: "layerfs" });
+  it("supports layerfs workspace mode without 48h expiry and scoped GC/purge", async () => {
+    const unconfCreate = await adminFetch("POST", "/admin/threads/owner/workspace/resources", { label: "lfs-fail" });
     expect(unconfCreate.status).toBe(400);
     expect(await unconfCreate.json()).toEqual({ error: "layerfs_unconfigured" });
-    const unconfSwitch = await adminFetch("PUT", "/admin/threads/owner/workspace/storage", { storage: "layerfs" });
-    expect(unconfSwitch.status).toBe(400);
-    expect(await unconfSwitch.json()).toEqual({ error: "layerfs_unconfigured" });
 
     // 2. Configured WorkspaceManager + SandboxDO LayerFS lifecycle
     const sbx = env.SANDBOX.getByName("owner");
@@ -611,8 +592,6 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     });
 
     // Switch default sandbox to layerfs
-    expect(await sbx.setStorageMode("layerfs")).toEqual({ storage: "layerfs", reset: false });
-    expect(await sbx.storageMode()).toBe("layerfs");
 
     // 2a. Cold write -> committed; warm read-only exec -> unchanged with non-empty head; read + /out write -> skipped; legacy -> unknown
     await sbx.writeFile("notes/todo.md", "persistent", "op-lfs-1");
@@ -635,7 +614,6 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
 
     const adminApi = createWorkspaceAdminApi({ sandbox: () => sbx });
     const summary = await adminApi.summary();
-    expect(summary.storage).toBe("layerfs");
     expect(summary.layerfs?.configured).toBe(true);
     expect(summary.layerfs?.maxBytes).toBeGreaterThan(0);
     expect(summary.layerfs?.lastColdStart).toMatchObject({
@@ -734,11 +712,6 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     expect((await adminApi.summary()).layerfs?.lastColdStart).toBeUndefined();
     expect((await adminApi.summary()).layerfs?.warm).toBeUndefined();
 
-    // Switch back to scratch succeeds and persists
-    expect((await sbx.setStorageMode("scratch")).storage).toBe("scratch");
-    expect(await sbx.storageMode()).toBe("scratch");
-
-    // 3. HTTP routes with configured LayerFS env: create resource, PUT /storage (with 409 sandbox_in_use guard), POST /gc
     const lfsEnv = {
       ...env,
       ADMIN_TOKEN: TOKEN,
@@ -752,14 +725,12 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
       body: body === undefined ? undefined : JSON.stringify(body),
     }), lfsEnv);
 
-    const probeRejected = await adminLfsFetch("POST", "/admin/threads/owner/workspace/resources?layerfsProbe=invalid-branch", { label: "探针拒绝", storage: "layerfs" });
+    const probeRejected = await adminLfsFetch("POST", "/admin/threads/owner/workspace/resources?layerfsProbe=invalid-branch", { label: "探针拒绝" });
     expect(probeRejected.status).toBe(400);
 
-    const createdLfsRes = await adminLfsFetch("POST", "/admin/threads/owner/workspace/resources", { label: "持久工程", storage: "layerfs" });
+    const createdLfsRes = await adminLfsFetch("POST", "/admin/threads/owner/workspace/resources", { label: "持久工程" });
     expect(createdLfsRes.status).toBe(201);
-    const createdLfs = await createdLfsRes.json() as { id: string; name: string; storage?: string };
-    expect(createdLfs.storage).toBe("layerfs");
-    expect(await env.SANDBOX.getByName(createdLfs.name).storageMode()).toBe("layerfs");
+    const createdLfs = await createdLfsRes.json() as { id: string; name: string };
     const wsSummaryRes = await adminLfsFetch("GET", `/admin/threads/owner/workspace?sandboxId=${encodeURIComponent(createdLfs.id)}`);
     expect(wsSummaryRes.status).toBe(200);
     expect((await wsSummaryRes.json() as { layerfs?: { configured: boolean } }).layerfs?.configured).toBe(true);
@@ -777,6 +748,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
       savedUnmount = client.layerfsUnmount;
       savedRuntimeReady = wsDeps.runtimeReady;
       client.layerfsUnmount = async () => ({ unmounted: false, ...unmountDiagFailure });
+      (inst as unknown as { layerfsInitializedFlag: boolean }).layerfsInitializedFlag = true;
       wsDeps.runtimeReady = () => true;
     });
     const fetchWithDiag = async (method: string, path: string) => {
@@ -815,24 +787,17 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
         busySub, JSON.stringify({ capabilities: { coding: true, sandboxId: createdLfs.id }, target: { kind: "private", id: "10000001" }, selfId: "1", scopeName: "owner" }),
       );
     });
-    expect((await adminLfsFetch("PUT", `/admin/threads/owner/workspace/storage?sandboxId=${encodeURIComponent(createdLfs.id)}`, { storage: "scratch" })).status).toBe(409);
-
     await runInDurableObject(ownerThread, async (_inst, state) => {
       state.storage.sql.exec("UPDATE subagents SET status='done', ended_at=2 WHERE id=?", busySub);
     });
-    const switchedRes = await adminLfsFetch("PUT", `/admin/threads/owner/workspace/storage?sandboxId=${encodeURIComponent(createdLfs.id)}`, { storage: "scratch" });
-    expect(switchedRes.status).toBe(200);
-    expect(await switchedRes.json()).toEqual({ storage: "scratch", reset: false });
-    expect((await env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner").get("owner", createdLfs.id))?.storage).toBe("scratch");
     expect((await adminLfsFetch("POST", `/admin/threads/owner/workspace/gc?sandboxId=${encodeURIComponent(createdLfs.id)}`, {})).status).toBe(200);
 
-    // Staging-gated layerfsProbe=invalid-branch acceptance (route forwarding + SandboxDO config)
     expect((await adminLfsFetch("DELETE", `/admin/threads/owner/workspace/resources/${encodeURIComponent(createdLfs.id)}`)).status).toBe(200);
-    const probeCalls: Array<{ name: string; storage: string; probe: boolean | undefined }> = [];
+    const probeCalls: string[] = [];
     const stagingProbeRes = await worker.fetch(new Request("https://test/admin/threads/owner/workspace/resources?layerfsProbe=invalid-branch", {
       method: "POST",
       headers: { Authorization: `Bearer ${TOKEN}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ label: "探测分支", storage: "layerfs" }),
+      body: JSON.stringify({ label: "探测分支" }),
     }), {
       ...lfsEnv,
       PUBLIC_ORIGIN: "https://joule-staging.spcdts.dev",
@@ -840,9 +805,9 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
       SANDBOX: {
         getByName(name: string) {
           return {
-            async setStorageMode(storage: string, probe?: boolean) {
-              probeCalls.push({ name, storage, probe });
-              return { storage, reset: false };
+            async armLayerfsMountProbe() {
+              probeCalls.push(name);
+              return { armed: true };
             },
           };
         },
@@ -850,7 +815,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     });
     expect(stagingProbeRes.status).toBe(201);
     const stagingProbe = await stagingProbeRes.json() as { id: string; name: string };
-    expect(probeCalls).toEqual([{ name: stagingProbe.name, storage: "layerfs", probe: true }]);
+    expect(probeCalls).toEqual([stagingProbe.name]);
     await env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner").delete("owner", stagingProbe.id);
 
     const probeDo = fixtureSandbox();
@@ -862,7 +827,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
         PUBLIC_ORIGIN: "https://joule-staging.spcdts.dev",
         SANDBOX_COLD_TIMING: "1",
       });
-      await expect(inst.setStorageMode("layerfs", true)).resolves.toEqual({ storage: "layerfs", reset: false });
+      await expect(inst.armLayerfsMountProbe()).resolves.toEqual({ armed: true });
       const wsDeps = (inst as unknown as { workspace: { deps: { layerfsConfig?: () => Promise<{ invalidMountBranch?: boolean }> } } }).workspace.deps;
       expect((await wsDeps.layerfsConfig?.())?.invalidMountBranch).toBe(true);
       await inst.purge();
@@ -936,7 +901,6 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     expect(inspected.name).toBe("demo");
     expect(skillDirCalls).toEqual(["/workspace/skills/demo"]);
 
-    // 5. Verify nativeSandboxClient uses uid:gid 1000:1000 for LayerFS workspace helper calls while keeping 0:0 for privileged/scratch calls
     const makeHelperHarness = (root: string, opts: { commitMode?: "legacy" | "unchanged"; timing?: boolean; legacyResolveString?: boolean } = {}) => {
       const execUsers: Array<{ action: string; user: string | undefined }> = [];
       const container: NativeContainer = {
@@ -1018,16 +982,6 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
       { action: "layerfsUnmount", user: "0:0" },
     ]);
 
-    const scratchHarness = makeHelperHarness("/scratch");
-    await scratchHarness.client.exec("pwd", { timeoutMs: 5000 });
-    await scratchHarness.client.readFile("a.txt");
-    await scratchHarness.client.readSkillDir!("skills/demo");
-    expect(scratchHarness.execUsers).toEqual([
-      { action: "exec", user: "0:0" },
-      { action: "resolve", user: "0:0" },
-      { action: "readSkillDir", user: "0:0" },
-    ]);
-
     // 6. Verify SandboxDO container.monitor() classifies idle runtime signals as warn (no alert/exitCount) and unexpected exits with code/summary
     resetDiagRateLimiterForTest();
     const exitSbx = env.SANDBOX.getByName("exit-diag-test");
@@ -1039,7 +993,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
       let rejectMonitor: (error: unknown) => void = () => {};
       const fakeContainer = {
         running: false,
-        images: { sandbox: {} },
+        images: { sandbox_layerfs: "basic" },
         start() { fakeContainer.running = true; },
         setInactivityTimeout: async () => {},
         monitor: () => new Promise<void>((_res, rej) => { rejectMonitor = rej; }),
@@ -1139,7 +1093,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
             'const contents = await Promise.all(listed.files.map(f => tools.read({ path: f.path })));',
             'let dirReadErr = "", r2DirErr = "", conflictErr = "", tmpListErr = "";',
             'try { await tools.read({ path: "r2://materials/" }); } catch (e) { dirReadErr = String(e); }',
-            'try { await tools.file_copy({ from: "r2://materials/", to: "/scratch/x" }); } catch (e) { r2DirErr = String(e); }',
+            'try { await tools.file_copy({ from: "r2://materials/", to: "/workspace/x" }); } catch (e) { r2DirErr = String(e); }',
             'try { await tools.r2_list({ prefix: "r2://.tmp/" }); } catch (e) { tmpListErr = String(e); }',
             `const childList = await tools.r2_list({ sandboxId: ${JSON.stringify(childRes.id)}, prefix: "reports/" });`,
             'const groupList = await tools.r2_list({ workspace: "qq:group:200000001", prefix: "shared/" });',
@@ -1269,7 +1223,6 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
 
       const wsDeps = (inst as unknown as { workspace: { deps: Record<string, unknown> } }).workspace.deps;
       Object.assign(wsDeps, {
-        storageMode: () => "layerfs",
         layerfsConfig: async () => ({
           storeBaseUrl: "https://joule.test/_internal/layerfs",
           storeKey: "0".repeat(32),
@@ -1432,7 +1385,6 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     await runInDurableObject(env.SANDBOX.getByName("owner"), async inst => {
       const wsDeps = (inst as unknown as { workspace: { deps: Record<string, unknown> } }).workspace.deps;
       Object.assign(wsDeps, {
-        storageMode: () => "layerfs",
         layerfsConfig: async () => ({
           storeBaseUrl: "https://joule.test/_internal/layerfs", storeKey: "0".repeat(32), r2Endpoint: "https://r2.test", r2Bucket: "b", r2Prefix: "p",
           storeToken: "tok", r2AccessKey: "ak", r2SecretKey: "sk", project: "workspace", branch: "work",
@@ -1572,7 +1524,6 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
         LAYERFS_MAX_BYTES: "30",
       });
     });
-    expect((await sbx.setStorageMode("layerfs")).storage).toBe("layerfs");
     const initialSummary = await sbx.layerfsSummary();
     const storeKey = initialSummary!.storeKey;
     const prefix = layerfsR2Prefix(storeKey);
@@ -1667,7 +1618,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
       let credTtl = 2 * 3600_000;
 
       const fakeContainer = {
-        images: { sandbox: "lite", sandbox_layerfs: "basic" },
+        images: { sandbox_layerfs: "basic" },
         get running() { return running; },
         start() { running = true; },
         monitor() {
@@ -1682,7 +1633,6 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
         Object.defineProperty(state, "container", { configurable: true, get: () => fakeContainer });
         const wsDeps = (inst as unknown as { workspace: { deps: Record<string, unknown> } }).workspace.deps;
         Object.assign(wsDeps, {
-          storageMode: () => "layerfs",
           layerfsConfig: async (opts?: { ttlMs?: number; existingOnly?: boolean }) => {
             if (failConfig) throw new Error("layerfs_unconfigured");
             return {
@@ -1715,6 +1665,9 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
             editFile: async () => ({ replaced: 1 }),
             readBlob: async () => new Uint8Array([1]),
           },
+        });
+        Object.assign((inst as unknown as { client: Record<string, unknown> }).client, {
+          layerfsUnmount: async () => { unmountCalls++; return { unmounted: true, stillMounted: false }; },
         });
       });
 
@@ -1845,9 +1798,8 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
       expect(afterMountFail.prewarmFailures).toBe(2);
       expect(afterMountFail.prewarmWasted).toBe(1);
 
-      // 5b. Prior committed ops on scratch must NOT mark a newly switched layerfs workspace as layerfs-initialized
       await runInDurableObject(sbx, async inst => {
-        const hostInst = inst as unknown as { currentStorage: string; layerfsInitializedFlag: boolean; workspace: { hasPriorCommittedOps(): boolean; deps: Record<string, unknown> } };
+        const hostInst = inst as unknown as { layerfsInitializedFlag: boolean; workspace: { hasPriorCommittedOps(): boolean; deps: Record<string, unknown> } };
         expect(hostInst.workspace.hasPriorCommittedOps()).toBe(true);
         hostInst.layerfsInitializedFlag = false;
         expect((hostInst.workspace.deps.layerfsInitialized as () => boolean)()).toBe(false);
@@ -1877,6 +1829,113 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
       prevPrewarm.open();
       nowSpy.mockRestore();
     }
+  });
+
+  it("handles legacy resource KV records with storage fields and preserves corrupt records on allocate", async () => {
+    const resDo = env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner");
+    const scratchOp = "legacy-scratch-op";
+    const layerfsOp = "legacy-layerfs-op";
+    const corruptOp = "legacy-corrupt-op";
+    const scratchId = "sbx:" + sha256Hex("owner:create:" + scratchOp);
+    const layerfsId = "sbx:" + sha256Hex("owner:create:" + layerfsOp);
+    const corruptId = "sbx:" + sha256Hex("owner:create:" + corruptOp);
+    const scratchName = "resource:" + scratchId.slice(4);
+    const layerfsName = "resource:" + layerfsId.slice(4);
+    await runInDurableObject(resDo, async (_inst, state) => {
+      await state.storage.put(`resource:${scratchId}`, {
+        kind: "ready",
+        resource: { id: scratchId, owner: "owner", createdAt: 1, kind: "cloudflare", providerId: "cloudflare", name: scratchName, storage: "scratch", label: "legacy-s" },
+        fingerprint: JSON.stringify({ providerId: "cloudflare", storage: "scratch", label: "legacy-s" }),
+      });
+      await state.storage.put(`resource:${layerfsId}`, {
+        kind: "ready",
+        resource: { id: layerfsId, owner: "owner", createdAt: 2, kind: "cloudflare", providerId: "cloudflare", name: layerfsName, storage: "layerfs" },
+        fingerprint: JSON.stringify({ providerId: "cloudflare", storage: "layerfs" }),
+      });
+      await state.storage.put(`resource:${corruptId}`, { broken: true });
+    });
+
+    const listed = await resDo.list("owner");
+    const listedIds = listed.resources.map(r => r.id);
+    expect(listedIds).toContain(scratchId);
+    expect(listedIds).toContain(layerfsId);
+    expect("storage" in (listed.resources.find(r => r.id === scratchId) ?? {})).toBe(false);
+    expect("storage" in (listed.resources.find(r => r.id === layerfsId) ?? {})).toBe(false);
+
+    expect(await resDo.get("owner", scratchId)).toMatchObject({ id: scratchId, label: "legacy-s" });
+    expect(await resDo.get("owner", layerfsId)).toMatchObject({ id: layerfsId });
+
+    const page = await resDo.maintenancePage("owner");
+    expect(page.resources.map(r => r.id)).toEqual(expect.arrayContaining([scratchId, layerfsId]));
+
+    const replayedScratch = await resDo.allocate("owner", scratchOp, { label: "legacy-s" });
+    expect(replayedScratch.created).toBe(false);
+    expect(replayedScratch.resource.id).toBe(scratchId);
+
+    const replayedLayerfs = await resDo.allocate("owner", layerfsOp, {});
+    expect(replayedLayerfs.created).toBe(false);
+    expect(replayedLayerfs.resource.id).toBe(layerfsId);
+
+    await expect((async () => await resDo.allocate("owner", corruptOp, {}))()).rejects.toThrow("operation_conflict");
+    const retainedCorrupt = await runInDurableObject(resDo, (_inst, state) => state.storage.get(`resource:${corruptId}`));
+    expect(retainedCorrupt).toEqual({ broken: true });
+
+    expect(await resDo.delete("owner", scratchId)).toMatchObject({ deleted: true });
+    expect(await resDo.get("owner", scratchId)).toBeNull();
+  });
+
+  it("upgrades legacy scratch workspace_config to layerfs and sweeps legacy scratch R2 prefix and table on gc and purge", async () => {
+    const gcSbx = env.SANDBOX.getByName("legacy-scratch-gc");
+    const purgeSbx = env.SANDBOX.getByName("legacy-scratch-purge");
+    const seedLegacy = async (stub: DurableObjectStub<SandboxDO>) => {
+      let legacyKey = "";
+      let mounted = false;
+      await runInDurableObject(stub, async (inst, state) => {
+        legacyKey = `${await scopePrefix("workspace:" + state.id.toString())}/scratch/old.tar.zst`;
+        await env.ASSETS.put(legacyKey, "legacy-archive");
+        state.storage.sql.exec("CREATE TABLE IF NOT EXISTS workspace_scratch (id INTEGER PRIMARY KEY CHECK (id=1), manifest_json TEXT NOT NULL)");
+        state.storage.sql.exec("INSERT OR REPLACE INTO workspace_scratch(id, manifest_json) VALUES (1, '{}')");
+        state.storage.sql.exec("INSERT INTO workspace_config(id, storage, layerfs_initialized, store_epoch) VALUES (1, 'scratch', 0, 0) ON CONFLICT(id) DO UPDATE SET storage='scratch', layerfs_initialized=0");
+        const ws = (inst as unknown as { workspace: { deps: Record<string, unknown> } }).workspace;
+        Object.assign(ws.deps, {
+          layerfsConfig: async () => ({
+            storeBaseUrl: "https://joule.test/_internal/layerfs", storeKey: "0".repeat(32), r2Endpoint: "https://r2.test", r2Bucket: "b", r2Prefix: "p",
+            storeToken: "tok", r2AccessKey: "ak", r2SecretKey: "sk", project: "workspace", branch: "work", expiresAt: Date.now() + 3_600_000,
+          }),
+          runtimeReady: () => mounted,
+          resetRuntime: async () => { const prev = mounted; mounted = false; return prev; },
+          runtime: {
+            ...sandboxRuntimeFixture().client,
+            layerfsMount: async () => { mounted = true; return { mounted: true as const, path: "/workspace" }; },
+            layerfsCommit: async () => ({ committed: true, commit: "c-legacy" }),
+            layerfsUnmount: async () => ({ unmounted: true }),
+            exec: async () => ({ stdout: "ok", stderr: "", code: 0, timedOut: false, truncated: false }),
+          },
+        });
+      });
+      return { legacyKey, wasMounted: () => mounted };
+    };
+
+    const seededGc = await seedLegacy(gcSbx);
+    const execRes = await gcSbx.run({ operationId: "legacy-op-1", operation: { kind: "exec", command: "echo ok" } });
+    expect(execRes.status).toBe("committed");
+    expect(seededGc.wasMounted()).toBe(true);
+
+    const gcRes = await gcSbx.gc({ dryRun: false });
+    expect(gcRes.deleted).toBeGreaterThanOrEqual(1);
+    expect(await env.ASSETS.get(seededGc.legacyKey)).toBeNull();
+    const gcHasTable = await runInDurableObject(gcSbx, (_i, state) =>
+      state.storage.sql.exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type='table' AND name='workspace_scratch'").toArray().length,
+    );
+    expect(gcHasTable).toBe(0);
+
+    const seededPurge = await seedLegacy(purgeSbx);
+    await purgeSbx.purge();
+    expect(await env.ASSETS.get(seededPurge.legacyKey)).toBeNull();
+    const purgeHasTable = await runInDurableObject(purgeSbx, (_i, state) =>
+      state.storage.sql.exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type='table' AND name='workspace_scratch'").toArray().length,
+    );
+    expect(purgeHasTable).toBe(0);
   });
 
 });

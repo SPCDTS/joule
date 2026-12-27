@@ -32,7 +32,6 @@ ensure_dir() {
 
 ensure_dir /var/lib/layerfs 0700
 ensure_dir /workspace 0755
-ensure_dir /scratch 0755
 ensure_dir /out 0755
 ensure_dir /opt/skill-state 0755
 ensure_dir /opt/skill-out 0755

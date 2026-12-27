@@ -471,7 +471,6 @@ export interface ScheduleItemView {
 export interface SandboxResourceView {
   id: string;
   label: string;
-  storage: "scratch" | "layerfs";
   parentSandboxId?: string;
   branch?: string;
   readOnly?: boolean;
@@ -792,12 +791,8 @@ export interface D7State {
 
   sandbox: {
     activeId: string;
-    activeStorage: "scratch" | "layerfs";
     capacity: number;
     totalBytes: number;
-    scratchHasBackup: boolean;
-    scratchUpdatedAt: string;
-    scratchExpiresAt: string;
     layerfsConfigured: boolean;
     layerfsBorrowed: boolean;
     layerfsStoreEpoch: number;
@@ -807,9 +802,6 @@ export interface D7State {
     layerfsLastColdStart: LayerfsColdStartView | null;
     layerfsLastColdStartFailure: LayerfsColdStartView | null;
     layerfsWarm: LayerfsWarmSummaryView | null;
-    scratchLastColdStart: LayerfsColdStartView | null;
-    scratchLastColdStartFailure: LayerfsColdStartView | null;
-    scratchWarm: LayerfsWarmSummaryView | null;
     instanceInfo: import("./types").WorkspaceInstanceView | null;
     resourceSnapshot: import("./types").SandboxResourceSnapshotView | null;
     daemonStats: import("./types").SandboxDaemonStatsView | null;
@@ -820,7 +812,7 @@ export interface D7State {
     selectedKey: string | null;
     editing: boolean;
     draftText: string;
-    confirmAction: "stop" | "clear" | "gc" | "reset_layerfs" | null;
+    confirmAction: "stop" | "gc" | "reset_layerfs" | null;
     containerStatus: string;
     sizeLabel: string;
     lifecycle: import("./types").SandboxLifecycleSnapshot | null;
@@ -919,7 +911,6 @@ export interface D7State {
       keepaliveMinOps: number;
       keepaliveMaxExt: number;
       keepaliveBudgetMin: number;
-      keepaliveScope: "all" | "layerfs";
       prewarmEnabled: boolean;
       prewarmIdleSec: number;
       prewarmTtlMin: number;
@@ -927,9 +918,7 @@ export interface D7State {
       prewarmCooldownSec: number;
       prewarmBudgetMin: number;
       prewarmRecentWindowMin: number;
-      prewarmScope: "all" | "layerfs";
       inlineCommit: boolean;
-      scratchInstance: "lite" | "basic";
       threads: Record<string, { rawDays?: number; summaryDays?: number; consolidate?: boolean }>;
     };
   };
@@ -1225,12 +1214,8 @@ export function createInitialState(): D7State {
 
     sandbox: {
       activeId: initialSandboxId,
-      activeStorage: "scratch",
       capacity: 256,
       totalBytes: 0,
-      scratchHasBackup: false,
-      scratchUpdatedAt: "—",
-      scratchExpiresAt: "—",
       layerfsConfigured: false,
       layerfsBorrowed: false,
       layerfsStoreEpoch: 0,
@@ -1240,15 +1225,12 @@ export function createInitialState(): D7State {
       layerfsLastColdStart: null,
       layerfsLastColdStartFailure: null,
       layerfsWarm: null,
-      scratchLastColdStart: null,
-      scratchLastColdStartFailure: null,
-      scratchWarm: null,
       instanceInfo: null,
       resourceSnapshot: null,
       daemonStats: null,
       subMounts: [],
       resources: [
-        { id: "owner", label: "owner", storage: "scratch", runningSubagents: 0, status: "stopped", size: "0 B", isDefault: true },
+        { id: "owner", label: "owner", runningSubagents: 0, status: "stopped", size: "0 B", isDefault: true },
       ],
       scope: "all",
       query: "",
@@ -1370,7 +1352,6 @@ export function createInitialState(): D7State {
         keepaliveMinOps: 2,
         keepaliveMaxExt: 4,
         keepaliveBudgetMin: 30,
-        keepaliveScope: "all",
         prewarmEnabled: false,
         prewarmIdleSec: 120,
         prewarmTtlMin: 15,
@@ -1378,9 +1359,7 @@ export function createInitialState(): D7State {
         prewarmCooldownSec: 60,
         prewarmBudgetMin: 15,
         prewarmRecentWindowMin: 15,
-        prewarmScope: "all",
         inlineCommit: true,
-        scratchInstance: "lite",
         threads: {},
       },
     },

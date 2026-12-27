@@ -274,7 +274,6 @@ function formatResourceLine(res: import("../types").SandboxResourceSnapshotView 
 }
 
 function renderWorkspaceDiagnosticsHTML(
-  storageMode: "scratch" | "layerfs",
   cold: LayerfsColdStartView | null,
   lastColdStartFailure: LayerfsColdStartView | null,
   warm: LayerfsWarmSummaryView | null,
@@ -284,7 +283,7 @@ function renderWorkspaceDiagnosticsHTML(
   daemonStats: import("../types").SandboxDaemonStatsView | null = null,
 ): string {
   const res = resourceSnapshot ?? warm?.lastResources ?? null;
-  if (!cold && !lastColdStartFailure && !warm && !subMounts.length && !res && !daemonStats && !instanceInfo?.restartRequired) return "";
+  if (!cold && !lastColdStartFailure && !warm && !subMounts.length && !res && !daemonStats) return "";
   const showFailure = lastColdStartFailure && JSON.stringify(lastColdStartFailure) !== JSON.stringify(cold);
   const counts: Record<LayerfsCommitStatus, number> = { committed: 0, unchanged: 0, skipped: 0, failed: 0, unknown: 0 };
   if (warm) {
@@ -306,12 +305,11 @@ function renderWorkspaceDiagnosticsHTML(
   const instanceBadges = instanceInfo
     ? [
         `<span class="hw-sub-pill mono">规格 ${escapeHtml(instanceInfo.active ?? instanceInfo.configured)}${instanceInfo.active ? " (运行中)" : " (目标)"}</span>`,
-        ...(storageMode === "layerfs" ? [`<span class="hw-sub-pill mono">${instanceInfo.inlineCommit ? "内联 exec+commit" : "双调用 exec+commit"}</span>`] : []),
-        ...(instanceInfo.restartRequired ? [`<span class="sb-diag-badge is-warn">配置 ${escapeHtml(instanceInfo.configured)} 将于下次冷启动生效</span>`] : []),
+        `<span class="hw-sub-pill mono">${instanceInfo.inlineCommit ? "内联 exec+commit" : "双调用 exec+commit"}</span>`,
       ].join("")
     : "";
   const resLine = formatResourceLine(res, daemonStats);
-  const title = storageMode === "layerfs" ? "LayerFS 提交与分段计时" : "工作区执行与分段计时 (/scratch)";
+  const title = "LayerFS 提交与分段计时";
   return `
     <section class="fs-card sb-layerfs-diag m-stagger" style="--row-i:1">
       <div class="sb-diag-head">
@@ -345,10 +343,9 @@ export function renderSandbox(el: HTMLElement, state: D7State, ctx: ModCtx): voi
   if (!activeFile || activeFile.key !== renamingKey) renamingKey = null;
 
   const activeRunning = activeWs.status === "运行中";
-  const storageMode = sb.activeStorage || activeWs.storage;
   const isBorrowedLayerfs = Boolean(sb.layerfsBorrowed || activeWs.parentSandboxId || activeWs.branch);
-  const canResetLayerfs = storageMode === "layerfs" && !isBorrowedLayerfs;
-  const storageRoot = storageMode === "layerfs" ? "r2://layerfs" : "/scratch";
+  const canResetLayerfs = !isBorrowedLayerfs;
+  const storageRoot = "r2://layerfs";
   const curDirPath = activeFile
     ? (activeFile.key.includes("/") ? activeFile.key.slice(0, activeFile.key.lastIndexOf("/")) : "/")
     : sb.scope === "home"
@@ -365,29 +362,17 @@ export function renderSandbox(el: HTMLElement, state: D7State, ctx: ModCtx): voi
     <span class="hw-sub-pill sb-head-status">
       <span class="${activeRunning ? "hw-pulse-dot" : "p-pip muted"}"></span>
       <span>${escapeHtml(activeWs.status)}</span>
-      ${
-        storageMode === "layerfs"
-          ? `<span class="muted">· ${sb.layerfsObjects} 对象 (${formatByteCount(sb.layerfsBytes)})</span>`
-          : sb.scratchHasBackup
-            ? `<span class="muted">· 快照 ${escapeHtml(sb.scratchUpdatedAt)}</span>`
-            : ""
-      }
+      <span class="muted">· ${sb.layerfsObjects} 对象 (${formatByteCount(sb.layerfsBytes)})</span>
     </span>
     <button type="button" class="px-btn sm ${sb.confirmAction === "stop" ? "danger" : ""}" id="sb-stop">${sb.confirmAction === "stop" ? "确认停止" : "停止"}</button>
-    ${
-      storageMode === "layerfs"
-        ? `<button type="button" class="px-btn sm ${sb.confirmAction === "gc" ? "danger" : ""}" id="sb-gc">${sb.confirmAction === "gc" ? "确认 GC" : "GC"}</button>${canResetLayerfs ? `<button type="button" class="px-btn sm danger" id="sb-reset-layerfs">重置 LayerFS 存储</button>` : ""}`
-        : `<button type="button" class="px-btn sm ${sb.confirmAction === "clear" ? "danger" : ""}" id="sb-clear">${sb.confirmAction === "clear" ? "确认清理" : "清空"}</button>`
-    }`;
+    <button type="button" class="px-btn sm ${sb.confirmAction === "gc" ? "danger" : ""}" id="sb-gc">${sb.confirmAction === "gc" ? "确认 GC" : "GC"}</button>${canResetLayerfs ? `<button type="button" class="px-btn sm danger" id="sb-reset-layerfs">重置 LayerFS 存储</button>` : ""}`;
 
   const poolSwitcherHTML = sb.resources
     .map((r) => {
       const isAct = r.id === activeWs.id;
       const running = r.status === "运行中";
       const canDel = !r.isDefault && r.runningSubagents === 0 && (r.activeBranches ?? 0) === 0;
-      const modeTag = r.storage === "layerfs"
-        ? (r.branch ? `r2://·${r.branch}${r.readOnly ? "(ro)" : ""}` : "r2://")
-        : "/scratch";
+      const modeTag = r.branch ? `r2://·${r.branch}${r.readOnly ? "(ro)" : ""}` : "r2://";
       return `
         <span class="sb-pool-item">
           <button type="button" class="px-seg-btn sb-pool-btn ${isAct ? "is-on" : ""}" data-ws="${escapeHtml(r.id)}" title="${escapeHtml(`${formatPoolLabel(r)} · ${modeTag}`)}">
@@ -530,12 +515,7 @@ export function renderSandbox(el: HTMLElement, state: D7State, ctx: ModCtx): voi
       <div class="sb-topbar-left">
         <div class="px-seg sb-pool-seg">
           ${poolSwitcherHTML}
-          <button type="button" class="px-seg-btn sb-pool-add" id="sb-new-pool" ${sb.resources.length >= sb.capacity ? "disabled" : ""}>+ 新建池</button>
-          ${sb.layerfsConfigured ? `<button type="button" class="px-seg-btn sb-pool-add" id="sb-new-layerfs" ${sb.resources.length >= sb.capacity ? "disabled" : ""}>+ LayerFS 池</button>` : ""}
-        </div>
-        <div class="px-seg sb-mode-seg">
-          <button type="button" class="px-seg-btn ${storageMode === "scratch" ? "is-on" : ""}" data-sb-mode="scratch">/scratch</button>
-          <button type="button" class="px-seg-btn ${storageMode === "layerfs" ? "is-on" : ""}" data-sb-mode="layerfs">r2:// LayerFS</button>
+          <button type="button" class="px-seg-btn sb-pool-add" id="sb-new-pool" ${!sb.layerfsConfigured || sb.resources.length >= sb.capacity ? "disabled" : ""}>+ 新建池</button>
         </div>
         <div class="sb-path-pill" title="${escapeHtml(`${storageRoot}/${activeWs.id}/${curDirPath}`)}">
           <span class="sb-path-root">${escapeHtml(storageRoot)}</span>
@@ -566,11 +546,10 @@ export function renderSandbox(el: HTMLElement, state: D7State, ctx: ModCtx): voi
         : ""
     }
     ${renderWorkspaceDiagnosticsHTML(
-      storageMode,
-      storageMode === "layerfs" ? sb.layerfsLastColdStart : sb.scratchLastColdStart,
-      storageMode === "layerfs" ? sb.layerfsLastColdStartFailure : sb.scratchLastColdStartFailure,
-      storageMode === "layerfs" ? sb.layerfsWarm : sb.scratchWarm,
-      storageMode === "layerfs" ? sb.subMounts : [],
+      sb.layerfsLastColdStart,
+      sb.layerfsLastColdStartFailure,
+      sb.layerfsWarm,
+      sb.subMounts,
       sb.instanceInfo,
       sb.resourceSnapshot,
       sb.daemonStats,
@@ -599,7 +578,7 @@ export function renderSandbox(el: HTMLElement, state: D7State, ctx: ModCtx): voi
         </section>
       </div>
     </div>
-    ${stageJouleFootHTML("sandbox", [{ label: "查占用", prompt: "检查 r2 与 scratch", reply: `${wsAllFiles.length} 文件 · ${activeWs.size} (${activeWs.storage})` }], ctx.replies)}`,
+    ${stageJouleFootHTML("sandbox", [{ label: "查占用", prompt: "检查 r2 与 workspace", reply: `${wsAllFiles.length} 文件 · ${activeWs.size}` }], ctx.replies)}`,
   );
 
   el.querySelectorAll<HTMLElement>("[data-ws-del]").forEach((delEl) =>
@@ -621,17 +600,8 @@ export function renderSandbox(el: HTMLElement, state: D7State, ctx: ModCtx): voi
     }),
   );
   el.querySelector("#sb-new-pool")?.addEventListener("click", () => {
-    void ctx.sync.createSandboxResource(`沙箱-${sb.resources.length + 1}`, "scratch");
+    void ctx.sync.createSandboxResource(`沙箱-${sb.resources.length + 1}`);
   });
-  el.querySelector("#sb-new-layerfs")?.addEventListener("click", () => {
-    void ctx.sync.createSandboxResource(`LayerFS-${sb.resources.length + 1}`, "layerfs");
-  });
-  el.querySelectorAll<HTMLElement>("[data-sb-mode]").forEach((modeEl) =>
-    modeEl.addEventListener("click", () => {
-      const mode = modeEl.dataset.sbMode;
-      if (mode === "scratch" || mode === "layerfs") void ctx.sync.changeSandboxStorage(mode);
-    }),
-  );
   el.querySelectorAll<HTMLElement>("[data-sb-sc]").forEach((scEl) =>
     scEl.addEventListener("click", () => {
       const nextScope = scEl.dataset.sbSc;
@@ -764,14 +734,6 @@ export function renderSandbox(el: HTMLElement, state: D7State, ctx: ModCtx): voi
       return;
     }
     void ctx.sync.resetSandboxRuntime();
-  });
-  el.querySelector("#sb-clear")?.addEventListener("click", () => {
-    if (sb.confirmAction !== "clear") {
-      sb.confirmAction = "clear";
-      ctx.refresh();
-      return;
-    }
-    void ctx.sync.clearSandboxScratch();
   });
   el.querySelector("#sb-gc")?.addEventListener("click", () => {
     if (sb.confirmAction !== "gc") {

@@ -1,29 +1,26 @@
-import { type DirectoryBackup, type DirectoryBackupRecord, Files, SandboxFileError, SandboxProtocolError } from "@cloudflare/sandbox";
+import { type DirectoryBackup, Files, SandboxFileError, SandboxProtocolError } from "@cloudflare/sandbox";
 import { Type, type Static, type TSchema } from "typebox";
 import { Check } from "typebox/value";
 import { FILE_MAX_BYTES } from "../media/model";
-import { applyTextEdits, decodeFileRead, EXEC_MAX_TIMEOUT_MS, isLayerfsWorkspaceRoot, OUT_ROOT, parseCommitFailure, parseLayerfsCliFailure, parseWorkspaceSetupFailure, relativeSandboxPath, SandboxError, sandboxFailure, sandboxPath, SCRATCH_ROOT, SKILL_OUT_ROOT, type CommitFailure, type InlineLayerfsCommit, type LayerfsBranchDiffResult, type LayerfsBranchForkResult, type LayerfsBranchInspectResult, type LayerfsBranchMergeResult, type LayerfsBranchPublishResult, type LayerfsBranchRemoveResult, type LayerfsBranchStatus, type LayerfsCommitInBranchResult, type LayerfsMountConfig, type LayerfsRepairMountHoldersResult, type LayerfsSnapshotReadResult, type LayerfsUnmountResult, type SandboxClient, type SandboxOpTiming } from "./client";
+import { applyTextEdits, decodeFileRead, EXEC_MAX_TIMEOUT_MS, OUT_ROOT, parseCommitFailure, parseLayerfsCliFailure, parseWorkspaceSetupFailure, relativeSandboxPath, SandboxError, sandboxFailure, sandboxPath, SKILL_OUT_ROOT, WORKSPACE_ROOT, type CommitFailure, type InlineLayerfsCommit, type LayerfsBranchDiffResult, type LayerfsBranchForkResult, type LayerfsBranchInspectResult, type LayerfsBranchMergeResult, type LayerfsBranchPublishResult, type LayerfsBranchRemoveResult, type LayerfsBranchStatus, type LayerfsCommitInBranchResult, type LayerfsMountConfig, type LayerfsRepairMountHoldersResult, type LayerfsSnapshotReadResult, type LayerfsUnmountResult, type SandboxClient, type SandboxOpTiming } from "./client";
 import { ExecLayerfsCommitSchema, LayerfsCommitOutputSchema, MountProfile, OpHelperTimingSchema, SandboxDaemonStatsSchema, SandboxResourceSnapshotSchema } from "./mount-profile";
 
 export type NativeContainer = Pick<Container, "exec">;
 export type NativeFiles = Pick<Files, "readFile" | "writeFile" | "stat" | "mkdir" | "remove">;
-const SCRATCH_EXCLUDES = [".git/", "node_modules/", ".wrangler/", "__pycache__/", ".pytest_cache/", ".mypy_cache/", ".ruff_cache/", ".cache/", ".npm/", ".uv-cache/", ".venv/"] as const;
 type Dependencies = {
   container(): Promise<NativeContainer>;
   workspaceRoot?(): string;
   mountName?(): string | undefined;
   readOnly?(): boolean;
-  scratchBackup?(): Promise<Pick<DirectoryBackup, "backup" | "restore">>;
   dirCache?(): Promise<{ bucket: R2Bucket; prefix: string; backup(): Promise<Pick<DirectoryBackup, "backup" | "restore">> }>;
   files?(container: NativeContainer): NativeFiles;
 };
 const user = "1000:1000", strict = { additionalProperties: false }, sha = Type.String({ pattern: "^[a-f0-9]{64}$" });
 const LAYERFS_COMMIT_TIMEOUT_MS = 60_000;
 const SkillOutput = Type.Object({ path: Type.String(), bytes: Type.Integer({ minimum: 0 }), sha256: sha }, strict);
-const ScratchFingerprint = Type.Object({ empty: Type.Boolean(), signature: sha, totalBytes: Type.Integer({ minimum: 0 }), fileCount: Type.Integer({ minimum: 0 }), overLimit: Type.Boolean() }, strict);
-const Exec = Type.Object({ stdout: Type.String(), stderr: Type.String(), code: Type.Union([Type.Integer(), Type.Null()]), timedOut: Type.Boolean(), aborted: Type.Optional(Type.Boolean()), truncated: Type.Boolean(), oomKilled: Type.Optional(Type.Boolean()), outFiles: Type.Optional(Type.Array(SkillOutput)), outError: Type.Optional(Type.String()), scratch: Type.Optional(ScratchFingerprint), timing: Type.Optional(OpHelperTimingSchema), layerfsCommit: Type.Optional(ExecLayerfsCommitSchema) }, strict);
+const Exec = Type.Object({ stdout: Type.String(), stderr: Type.String(), code: Type.Union([Type.Integer(), Type.Null()]), timedOut: Type.Boolean(), aborted: Type.Optional(Type.Boolean()), truncated: Type.Boolean(), oomKilled: Type.Optional(Type.Boolean()), outFiles: Type.Optional(Type.Array(SkillOutput)), outError: Type.Optional(Type.String()), timing: Type.Optional(OpHelperTimingSchema), layerfsCommit: Type.Optional(ExecLayerfsCommitSchema) }, strict);
 const AbortExec = Type.Object({ status: Type.Union([Type.Literal("killed"), Type.Literal("exited"), Type.Literal("not_started"), Type.Literal("not_found"), Type.Literal("still_running")]), confirmed: Type.Boolean() }, strict);
-const ResolvedPath = Type.String({ pattern: "^/(?:scratch|workspace|workspaces/m/[a-z0-9][a-z0-9._-]{0,63}|out)(?:/|$)" });
+const ResolvedPath = Type.String({ pattern: "^/(?:workspace|workspaces/m/[a-z0-9][a-z0-9._-]{0,63}|out)(?:/|$)" });
 const NullableStr = Type.Union([Type.String(), Type.Null()]);
 const BranchStatusSchema = Type.Object({
   project: Type.String(),
@@ -240,7 +237,7 @@ export function nativeSandboxClient(deps: Dependencies): SandboxClient {
     throw new SandboxError("sandbox_unavailable");
   }
   const boundary = async <T>(work: () => Promise<T>): Promise<T> => { try { return await work(); } catch (e) { return failure(e); } };
-  const resolveRoot = () => deps.workspaceRoot ? deps.workspaceRoot() : SCRATCH_ROOT;
+  const resolveRoot = () => deps.workspaceRoot ? deps.workspaceRoot() : WORKSPACE_ROOT;
   const resolveMountName = () => deps.mountName?.() ?? "ws";
   const isReadOnly = () => Boolean(deps.readOnly?.());
   const targetPath = (path: string) => { const root = resolveRoot(); return sandboxPath(path, root, [root, OUT_ROOT]); };
@@ -327,7 +324,7 @@ export function nativeSandboxClient(deps: Dependencies): SandboxClient {
     }
     return value;
   });
-  const workspaceHelperUser = () => isLayerfsWorkspaceRoot(resolveRoot()) ? user : "0:0";
+  const workspaceHelperUser = () => user;
   const resolve = async (path: string, timing?: boolean): Promise<{ path: string; timing?: SandboxOpTiming }> => {
     if (!timing) {
       return { path: await helper("resolve", { path: targetPath(path) }, ResolvedPath, EXEC_MAX_TIMEOUT_MS, workspaceHelperUser()) };
@@ -389,8 +386,6 @@ export function nativeSandboxClient(deps: Dependencies): SandboxClient {
     readBlob: path => boundary(() => bytes(path)),
     readSkillDir: dirPath => helper("readSkillDir", { path: targetPath(dirPath) }, SkillDirPackage, EXEC_MAX_TIMEOUT_MS, workspaceHelperUser()),
     readSkillStateBlob: relPath => boundary(async () => bytesAt(await helper("resolve", { path: relativeSandboxPath(relPath), scope: "skill-state" }, Type.String({ pattern: "^/opt/skill-state/.+" })))),
-    ...(deps.scratchBackup ? { backupScratch: async () => (await deps.scratchBackup!()).backup({ dir: SCRATCH_ROOT, exclude: SCRATCH_EXCLUDES, gitignore: true }), restoreScratch: async (r: DirectoryBackupRecord) => (await deps.scratchBackup!()).restore(r, { dir: SCRATCH_ROOT }) } : {}),
-    scratchFingerprint: () => helper("scratchFingerprint", {}, ScratchFingerprint),
     readOutBlob: path => boundary(() => { const n = sandboxPath(path.startsWith("/") ? path : `${OUT_ROOT}/${path}`, OUT_ROOT, [OUT_ROOT]); return bytes(n); }),
     clearOut: async () => { await helper("clearOut", {}, Cleared); },
     layerfsRefreshStoreCredentials: async config => {
@@ -550,7 +545,7 @@ export function nativeSandboxClient(deps: Dependencies): SandboxClient {
       if (!Number.isFinite(options.timeoutMs)) return Promise.reject(new SandboxError("invalid_request"));
       if (options.operationId !== undefined && (!options.operationId || options.operationId.length > 240)) return Promise.reject(new SandboxError("invalid_request"));
       const timeoutMs = Math.min(EXEC_MAX_TIMEOUT_MS, Math.max(1, Math.trunc(options.timeoutMs)));
-      const commitMessage = isLayerfsWorkspaceRoot(resolveRoot()) && !isReadOnly() && typeof options.layerfsCommitMessage === "string" && options.layerfsCommitMessage.trim()
+      const commitMessage = !isReadOnly() && typeof options.layerfsCommitMessage === "string" && options.layerfsCommitMessage.trim()
         ? options.layerfsCommitMessage
         : undefined;
       const wantTiming = Boolean(options.timing || options.onTiming);

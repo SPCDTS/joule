@@ -7,11 +7,11 @@ const workspace = thread + '/workspace';
 const resources = workspace + '/resources';
 
 // 只回收本次新建的资源。保留默认工作区和已有实验数据。
-export async function inSandbox(api, storage, run, wait = delay) {
+export async function inSandbox(api, run, wait = delay) {
   const label = 'release-' + randomUUID();
-  const item = await api(resources, 'POST', { label, storage });
+  const item = await api(resources, 'POST', { label });
   assert.match(item.id, /^sbx:[a-f0-9-]{36,64}$/);
-  assert.ok(item.label === label && item.storage === storage && item.isDefault === false);
+  assert.ok(item.label === label && item.isDefault === false);
   const cleanup = async () => {
     const deleteResource = async () => {
       const result = await api(resources + '/' + item.id, 'DELETE');
@@ -178,12 +178,10 @@ export async function delegate(api, id, command, wait = delay, options = {}) {
 }
 
 export async function verifyLayerfs(api, wait = delay, options = {}) {
-  await inSandbox(api, 'layerfs', async id => {
-    // 第一次只回传摘要，重启后必须读到原文。复述提示词或上轮输出无法通过。
+  await inSandbox(api, async id => {
     const digest = await delegate(api, id, `python3 -c 'import hashlib,os,pathlib; b=os.urandom(8); pathlib.Path("check.bin").write_bytes(b); print("J"+hashlib.sha256(b).hexdigest()[:16])'`, wait, options);
     const query = '?sandboxId=' + encodeURIComponent(id);
     const state = await api(workspace + query);
-    assert.equal(state.storage, 'layerfs');
     assert.ok(state.layerfs?.configured && state.layerfs.bytes > 0, 'LayerFS 未落盘');
     await api(workspace + '/reset-runtime' + query, 'POST', {});
     assert.equal((await api(workspace + query)).container, 'stopped');

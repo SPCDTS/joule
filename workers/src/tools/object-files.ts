@@ -101,7 +101,7 @@ export function objectFileTools(
           return { ...reply(JSON.stringify(payload)), structuredOutput: payload };
         }, args.sandboxId, args.prefix) }),
       defineTool({ name: "file_copy", callers: ["tools"], replay: "unsafe", structuredOutputSchema: FileCopyOutput,
-        description: "Losslessly copy a binary or text file between container paths (/scratch, /workspace, /out, or relative) and private R2 storage (r2://...). Writing to r2:// requires a durable path outside reserved r2://.tmp/. Owner turns may pass fromSandboxId and/or sandboxId to copy across authorized workspaces.",
+        description: "Losslessly copy a binary or text file between container paths (/workspace, /out, or relative) and private R2 storage (r2://...). Writing to r2:// requires a durable path outside reserved r2://.tmp/. Owner turns may pass fromSandboxId and/or sandboxId to copy across authorized workspaces.",
         parameters: Type.Object({
           from: Type.String({ minLength: 1, maxLength: 1024, description: "Source path (container path or r2://...)" }),
           to: Type.String({ minLength: 1, maxLength: 1024, description: "Destination path (container path or durable r2://...)" }),

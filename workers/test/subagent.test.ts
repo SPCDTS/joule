@@ -571,11 +571,14 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
       await runInDurableObject(env.SANDBOX.getByName(name), instance => {
         const host = sandboxRuntimeFixture();
         Object.assign((instance as unknown as { workspace: { deps: Record<string, unknown> } }).workspace.deps, {
-          runtime: host.client, runtimeReady: host.ready, resetRuntime: host.reset,
+          runtime: host.client,
+          runtimeReady: host.ready,
+          resetRuntime: host.reset,
+          layerfsConfig: async () => ({ storeKey: "0".repeat(32), endpoint: "https://test", token: "tok", project: "workspace", branch: "work", expiresAt: Date.now() + 3_600_000 }),
         });
       });
     }
-    await env.SANDBOX.getByName("owner").writeFile("/scratch/owner-only-sub.txt", "SECRET_IN_OWNER_SANDBOX");
+    await env.SANDBOX.getByName("owner").writeFile("/workspace/owner-only-sub.txt", "SECRET_IN_OWNER_SANDBOX");
 
     const { outputs } = twoModels([
       spawn("外部群隔离调研与写入", { summary: "外部隔离子任务测试" }),
@@ -595,9 +598,9 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
     expect(childMem).not.toContain("OWNER_PRIVATE_SECRET_MEMORY");
     expect(outputs.child[1] ?? "").not.toContain("SECRET_IN_OWNER_SANDBOX");
 
-    const extBytes = (await env.SANDBOX.getByName(`ext:${TEST_GROUP}`).readBlob("/scratch/ext-sub.txt")).bytes;
+    const extBytes = (await env.SANDBOX.getByName(`ext:${TEST_GROUP}`).readBlob("/workspace/ext-sub.txt")).bytes;
     expect(new TextDecoder().decode(extBytes)).toBe("FROM_EXT_SUBAGENT");
-    const ownerReadExt = await env.SANDBOX.getByName("owner").run({ operationId: "verify-no-leak-sub", operation: { kind: "read", path: "/scratch/ext-sub.txt" } });
+    const ownerReadExt = await env.SANDBOX.getByName("owner").run({ operationId: "verify-no-leak-sub", operation: { kind: "read", path: "/workspace/ext-sub.txt" } });
     expect(JSON.stringify(ownerReadExt)).not.toContain("FROM_EXT_SUBAGENT");
   });
 
@@ -844,7 +847,7 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
       const prewarmCalls: Array<{ threadId?: string; turnId?: string; reason?: string }> = [];
       const prewarmSpy = vi.spyOn(SandboxDO.prototype, "prewarm").mockImplementation(async arg => {
         prewarmCalls.push(arg ?? {});
-        return { status: "warmed" as const, mode: "scratch" as const };
+        return { status: "warmed" as const, mode: "mounted" as const };
       });
       const cancelSpy = vi.spyOn(SandboxDO.prototype, "cancelPrewarm").mockResolvedValue({ cancelled: true, reset: true });
 
