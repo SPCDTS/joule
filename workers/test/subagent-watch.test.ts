@@ -200,6 +200,36 @@ describe("watch formatting helpers", () => {
     });
     expect(summary).toBe("已运行 6 分钟；当前阶段：执行工具 bash（已 28 秒）；最近进度：正在核对嘉年华第 12 抽；最近活动：28 秒前");
 
+    const staleMoving = formatSubagentLiveSummary(BASE + 25 * 60_000, {
+      createdAt: BASE,
+      progress: { kind: "progress", text: "正在读取技能说明", updatedAt: BASE + 60_000 },
+      live: {
+        phase: "tool",
+        toolName: "codemode",
+        toolStartedAt: BASE + 25 * 60_000 - 2_000,
+        lastEventAt: BASE + 25 * 60_000 - 2_000,
+        modelCalls: 90,
+        toolCalls: 301,
+        lastToolName: "android_tap",
+        lastToolAt: BASE + 25 * 60_000 - 2_000,
+      },
+    });
+    expect(staleMoving).toContain("累计活动：模型 90 次、工具 301 次（最近工具：android_tap，2 秒前）");
+    expect(staleMoving).toContain("最近进度（24 分钟前上报，此后仍有工具/模型推进）：正在读取技能说明");
+
+    const staleQuiet = formatSubagentLiveSummary(BASE + 11 * 60_000, {
+      createdAt: BASE,
+      progress: { kind: "progress", text: "等待页面加载", updatedAt: BASE + 60_000 },
+      live: {
+        phase: "model",
+        lastEventAt: BASE + 60_000,
+        modelCalls: 3,
+      },
+    });
+    expect(staleQuiet).toContain("累计活动：模型 3 次；");
+    expect(staleQuiet).toContain("最近进度（10 分钟前上报）：等待页面加载");
+    expect(staleQuiet).not.toContain("此后仍有工具/模型推进");
+
     const text = watchReportText("stall", "s1", "检查 token ghp_1234567890abcdefghij1234567890", "长时间无活动");
     expect(text).toContain("[子 agent 疑似停滞] id=s1");
     expect(text).toContain("[令牌已隐藏]");

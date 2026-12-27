@@ -517,6 +517,17 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
 
       await reports("owner", 2);
 
+      const persistedLive = await runInDurableObject(child("owner", sub.id), async inst => {
+        const s = inst as unknown as { liveStatsLoaded: boolean; liveStats: { modelCalls: number; toolCalls: number }; status(): Promise<{ live?: { modelCalls?: number; toolCalls?: number; lastToolName?: string; lastToolAt?: number } } | undefined> };
+        s.liveStatsLoaded = false;
+        s.liveStats = { modelCalls: 0, toolCalls: 0 };
+        return (await s.status())?.live;
+      });
+      expect(persistedLive?.modelCalls).toBeGreaterThanOrEqual(2);
+      expect(persistedLive?.toolCalls).toBeGreaterThanOrEqual(2);
+      expect(persistedLive?.lastToolName).toBe("agent_send");
+      expect(persistedLive?.lastToolAt).toBeTypeOf("number");
+
       // 3) Hung child inactive >= STALL_THRESHOLD_MS -> triggers [子 agent 疑似停滞]
       expect(await thread("owner").submit(input(3, "派出可能卡死的任务", 10000001))).toEqual({ status: "done" });
       const runningRows = await rows<{ id: string }>("owner", "SELECT id FROM subagents WHERE status='running'");
@@ -864,6 +875,93 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
     } finally {
       childHold.open();
       extHold.open();
+    }
+  });
+
+  it("preserves parent lifecycle turn authority after cancelling the watched child while keeping child and revoked-source access denied", async () => {
+    const hold = gate();
+    const { outputs } = twoModels([
+      spawn("待取消的长任务", { summary: "测试巡检取消后重派" }),
+      { text: "已派出待取消任务" },
+      outs => ({ tool: "subagent", args: { action: "cancel", id: idOf(outs[0]) } }),
+      { tool: "subagent", args: { action: "spawn", task: "重试子任务", summary: "取消后同轮重派" } },
+      { tool: "sendIM", args: { text: "已取消旧子任务并重派重试", final: true } },
+      { text: "巡检处理完毕" },
+      { text: "重试结果已收到" },
+    ], [
+      { text: "不会完成", after: hold.promise },
+      { text: "重试子任务完成" },
+    ]);
+
+    try {
+      const webReq = crypto.randomUUID();
+      await thread("owner").submitWeb("owner", webReq, "启动待取消子任务");
+      await vi.waitFor(async () => {
+        expect(await threadView("owner").subagentList()).toHaveLength(1);
+      }, { timeout: 8_000 });
+      const firstSub = await onlySubagent("owner");
+      await vi.waitFor(async () => expect((await child("owner", firstSub.id).status())?.live?.phase).toBe("model"), { timeout: 8_000 });
+
+      const now = Date.now();
+      await rows(
+        "owner",
+        "UPDATE subagents SET created_at=?, last_progress_at=?, last_watch_at=? WHERE id=?",
+        now - PROGRESS_NUDGE_MS - 1_000,
+        now - PROGRESS_NUDGE_MS - 1_000,
+        now - WATCH_INTERVAL_MS - 1_000,
+        firstSub.id,
+      );
+      await runDurableObjectAlarm(thread("owner"));
+
+      await vi.waitFor(async () => {
+        const watchRows = await rows<{ status: string }>(
+          "owner",
+          "SELECT status FROM inbound WHERE kind='subagent' AND message_id=?",
+          `subagent-report:${firstSub.id}:watch-progress@1`,
+        );
+        expect(watchRows[0]?.status).toBe("done");
+      }, { timeout: 10_000 });
+
+      const joined = outputs.parent.join("\n");
+      expect(joined).not.toContain("principal_denied");
+      expect(joined).not.toContain("permission_denied");
+      expect(joined).toContain("已取消");
+      expect(joined).toContain("已派出子 agent");
+
+      const allSubs = await rows<{ id: string; status: string; revoked: number }>("owner", "SELECT id, status, revoked FROM subagents ORDER BY created_at ASC");
+      expect(allSubs).toHaveLength(2);
+      expect(allSubs[0]).toMatchObject({ id: firstSub.id, status: "cancelled", revoked: 1 });
+      const retrySub = allSubs[1]!;
+
+      await vi.waitFor(async () => {
+        const chat = await threadView("owner").chatView("owner");
+        expect(chat.messages.some(m => m.source === "web" && m.role === "assistant" && m.text.includes("已取消旧子任务并重派重试"))).toBe(true);
+      }, { timeout: 8_000 });
+
+      await vi.waitFor(async () => {
+        const row = await rows<{ status: string }>("owner", "SELECT status FROM subagents WHERE id=?", retrySub.id);
+        expect(row[0]?.status).toBe("done");
+      }, { timeout: 8_000 });
+
+      expect(await thread("owner").validateSubagentAccess(firstSub.id)).toBeUndefined();
+      await expect((async () => await thread("owner").subagentContext(firstSub.id, { query: "测试" }))()).rejects.toThrow("subagent_unknown");
+
+      await runInDurableObject(thread("owner"), async (i, s) => {
+        const host = i as unknown as {
+          subagentHost: { subagentAccess(id: string, completed?: boolean, includeLifecycle?: boolean): Promise<unknown> };
+          policy: { codingPrincipalForInput(input: unknown): Promise<unknown> };
+        };
+        const watchRow = s.storage.sql.exec("SELECT * FROM inbound WHERE message_id=?", `subagent-report:${firstSub.id}:watch-progress@1`).one();
+        expect(await host.subagentHost.subagentAccess(firstSub.id, true)).toBeUndefined();
+        expect(await host.subagentHost.subagentAccess(firstSub.id, true, true)).toBeDefined();
+        expect(await host.policy.codingPrincipalForInput(watchRow)).toBeDefined();
+
+        s.storage.sql.exec("UPDATE inbound SET revoked=1 WHERE message_id=?", `web:${webReq}`);
+        expect(await host.subagentHost.subagentAccess(firstSub.id, true, true)).toBeUndefined();
+        expect(await host.policy.codingPrincipalForInput(watchRow)).toBeUndefined();
+      });
+    } finally {
+      hold.open();
     }
   });
 

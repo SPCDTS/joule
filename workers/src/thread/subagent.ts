@@ -74,9 +74,9 @@ function batchMergeReply(items: BatchMergeItem[], start: number, invalid?: strin
 
 export class ThreadSubagentRuntime {
   constructor(private readonly deps: ThreadSubagentDeps) {}
-  private async verifiedChild(id: string, completed = false, includeTimeout = false) {
+  private async verifiedChild(id: string, completed = false, includeLifecycle = false) {
     await this.deps.initialize();
-    const access = await this.deps.subagents.access(id, completed, includeTimeout), as = access?.identity.as, generation = await this.deps.sessionGeneration();
+    const access = await this.deps.subagents.access(id, completed, includeLifecycle), as = access?.identity.as, generation = await this.deps.sessionGeneration();
     if (!access || access.revoked || !as || access.origin.generation === undefined || access.origin.generation !== generation || !access.origin.sourceInputId) return;
     const scope = await this.deps.namespace(), replyChannel: "qq" | "web" = access.origin.replyChannel === "web" ? "web" : "qq";
     const source = await this.deps.database.get<InboundRow>("SELECT * FROM inbound WHERE message_id=?", access.origin.sourceInputId);
@@ -181,8 +181,8 @@ export class ThreadSubagentRuntime {
     return summary;
   }
   validateSubagentAccess(id: string): ReturnType<SubagentCapabilityHost["validateSubagentAccess"]> { return this.subagentAccess(id); }
-  async subagentAccess(id: string, completed = false, includeTimeout = false) {
-    const v = await this.verifiedChild(id, completed, includeTimeout); if (!v) return;
+  async subagentAccess(id: string, completed = false, includeLifecycle = false) {
+    const v = await this.verifiedChild(id, completed, includeLifecycle); if (!v) return;
     const policy = await this.deps.loadToolPolicy();
     if (!completed && !canUseCapability(v.principal, "subagent", policy)) return;
     const { access, as, scope, replyChannel, principal } = v;
@@ -425,7 +425,8 @@ export class ThreadSubagentRuntime {
     if (sandboxStorage && sandbox !== "isolated") throw new Error("invalid_request");
     if ((sandboxPlacement || commit !== undefined || autoCommit !== undefined) && !isBranchMode) throw new Error("invalid_request");
     if (commit !== undefined && !isValidLayerfsCommitRef(commit)) throw new Error("invalid_request");
-    const sourceAccess = principal.sourceChildId ? await this.subagentAccess(principal.sourceChildId, true) : undefined;
+    const includeLifecycle = input?.kind === "subagent" && isLifecycleSubagentReport(input.message_id);
+    const sourceAccess = principal.sourceChildId ? await this.subagentAccess(principal.sourceChildId, true, includeLifecycle) : undefined;
     const isExt = principal.trust === "sandboxed";
     let capabilities: SubagentCaller["origin"]["capabilities"] = { coding: false };
     let workspaceInit: SubagentWorkspaceInit | undefined;

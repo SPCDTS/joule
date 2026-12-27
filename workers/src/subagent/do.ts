@@ -44,6 +44,7 @@ const SUBAGENT_RULE = "你是主 agent 派出的子 agent，负责独立把任�
   "- 权限边界：不能联系用户、写记忆或安排定时；readIM（仅 history/message）与 mind_recall 只读派出你的会话；获授权时可通过 Code Mode 使用分配的沙箱工作区与 MCP 工具。";
 type InboxStatus = "queued" | "running" | "answered" | "reported" | "cancelled";
 type InboxRow = { request_id: string; text: string; received_at: number; status: InboxStatus; answer: string | null; outcome: "done" | "failed" | null; answered_at?: number; when_busy?: "followUp" | "steer" | null; codemode_usage_json?: string | null };
+type SubagentLiveStats = { modelCalls: number; toolCalls: number; lastToolName?: string; lastToolAt?: number };
 const state = (meta: SubagentMeta): SubagentState => ({ status: meta.status, version: meta.version });
 const parentFollowupText = (m: AgentMessage, paths: string[]) => [m.text, paths.length ? "已保存到私有对象（可用 read 或 file_copy 读取）：\n" + paths.join("\n") : ""].filter(Boolean).join("\n");
 const subagentInputContent = (row: InboxRow) => appendTurnContext(row.text, [{ key: "time", value: `现在是北京时间 ${formatBeijingTime(row.received_at)}。` }]);
@@ -59,15 +60,67 @@ export class SubagentDO extends DurableObject<Env> {
   private steering?: Promise<void>;
   private dirty = false; private steerDirty = false;
   private receiving: Promise<unknown> = Promise.resolve();
-  private readonly activeTools = new Map<string, { name: string; startedAt: number }>();
+  private readonly activeTools = new Map<string, { name: string; startedAt: number; innerSeq: number }>();
   private livePhase: "idle" | "model" | "tool" = "idle";
   private lastEventAt = 0;
+  private liveStatsLoaded = false;
+  private liveStats: SubagentLiveStats = { modelCalls: 0, toolCalls: 0 };
+  private codemodeInnerSeq = 0;
 
-  private liveSnapshot(meta: SubagentMeta): SubagentLiveActivity {
+  private async loadLiveStats(): Promise<SubagentLiveStats> {
+    if (this.liveStatsLoaded) return this.liveStats;
+    const row = await this.database.get<{ value: string }>("SELECT value FROM meta WHERE key='live_stats'");
+    if (row?.value) {
+      try {
+        const parsed = JSON.parse(row.value) as Partial<SubagentLiveStats>;
+        this.liveStats = {
+          modelCalls: typeof parsed.modelCalls === "number" && parsed.modelCalls > 0 ? Math.floor(parsed.modelCalls) : 0,
+          toolCalls: typeof parsed.toolCalls === "number" && parsed.toolCalls > 0 ? Math.floor(parsed.toolCalls) : 0,
+          ...(typeof parsed.lastToolName === "string" && parsed.lastToolName ? { lastToolName: parsed.lastToolName } : {}),
+          ...(typeof parsed.lastToolAt === "number" && parsed.lastToolAt > 0 ? { lastToolAt: parsed.lastToolAt } : {}),
+        };
+      } catch {
+        this.liveStats = { modelCalls: 0, toolCalls: 0 };
+      }
+    }
+    this.liveStatsLoaded = true;
+    return this.liveStats;
+  }
+
+  private async saveLiveStats(): Promise<void> {
+    await this.database.run("INSERT OR REPLACE INTO meta (key, value) VALUES ('live_stats', ?)", JSON.stringify(this.liveStats));
+  }
+
+  private async recordLiveModel(now: number): Promise<void> {
+    await this.loadLiveStats();
+    this.liveStats.modelCalls++;
+    this.lastEventAt = Math.max(this.lastEventAt, now);
+    await this.saveLiveStats();
+  }
+
+  private async recordLiveTool(name: string, now: number, fromCodemode = false): Promise<void> {
+    await this.loadLiveStats();
+    this.liveStats.toolCalls++;
+    if (name) this.liveStats.lastToolName = name;
+    this.liveStats.lastToolAt = Math.max(this.liveStats.lastToolAt ?? 0, now);
+    this.lastEventAt = Math.max(this.lastEventAt, now);
+    if (fromCodemode) this.codemodeInnerSeq++;
+    await this.saveLiveStats();
+  }
+
+  private liveSnapshot(meta: SubagentMeta, stats: SubagentLiveStats = this.liveStats): SubagentLiveActivity {
     let earliest: { name: string; startedAt: number } | undefined;
     for (const tool of this.activeTools.values()) if (!earliest || tool.startedAt < earliest.startedAt) earliest = tool;
-    const lastEventAt = Math.max(this.lastEventAt, meta.activityAt ?? 0, meta.createdAt);
-    return earliest ? { phase: "tool", toolName: earliest.name, toolStartedAt: earliest.startedAt, lastEventAt } : { phase: this.livePhase, lastEventAt };
+    const lastEventAt = Math.max(this.lastEventAt, stats.lastToolAt ?? 0, meta.activityAt ?? 0, meta.createdAt);
+    const counters = {
+      ...(stats.modelCalls > 0 ? { modelCalls: stats.modelCalls } : {}),
+      ...(stats.toolCalls > 0 ? { toolCalls: stats.toolCalls } : {}),
+      ...(stats.lastToolName ? { lastToolName: stats.lastToolName } : {}),
+      ...(stats.lastToolAt ? { lastToolAt: stats.lastToolAt } : {}),
+    };
+    return earliest
+      ? { phase: "tool", toolName: earliest.name, toolStartedAt: earliest.startedAt, lastEventAt, ...counters }
+      : { phase: this.livePhase, lastEventAt, ...counters };
   }
 
   private initialize(): Promise<void> {
@@ -240,7 +293,14 @@ export class SubagentDO extends DurableObject<Env> {
     }
     return { ...state(meta), ...(meta.cancellation ? { cancellation: meta.cancellation } : {}) };
   }
-  async status() { const meta = await this.meta(); if (!meta) return; const rows = await this.database.all<{ status: InboxStatus; n: number }>("SELECT status, COUNT(*) AS n FROM inbox GROUP BY status"); return { meta, inbox: Object.fromEntries(rows.map(r => [r.status, r.n])) as Partial<Record<InboxStatus, number>>, live: this.liveSnapshot(meta) }; }
+  async status() {
+    const meta = await this.meta(); if (!meta) return;
+    const [rows, stats] = await Promise.all([
+      this.database.all<{ status: InboxStatus; n: number }>("SELECT status, COUNT(*) AS n FROM inbox GROUP BY status"),
+      this.loadLiveStats(),
+    ]);
+    return { meta, inbox: Object.fromEntries(rows.map(r => [r.status, r.n])) as Partial<Record<InboxStatus, number>>, live: this.liveSnapshot(meta, stats) };
+  }
   override async alarm(): Promise<void> {
     this.modelAlarm.dispatch();
     const meta = await this.meta();
@@ -248,6 +308,7 @@ export class SubagentDO extends DurableObject<Env> {
     if (meta && Date.now() < (meta.endedAt ?? Infinity) + RETENTION_MS) { await this.update(async () => false); if (meta.status === "cancelled") { if (await this.hasLiveTasks()) await (await this.open()).root.abort(context); return; } this.kick(); return; }
     const runtime = await this.runtime?.catch(() => undefined); await runtime?.harness.close(context).catch(() => {});
     this.runtime = undefined; await this.ctx.storage.deleteAlarm(); await this.ctx.storage.deleteAll(); this.initialized = undefined;
+    this.liveStatsLoaded = false; this.liveStats = { modelCalls: 0, toolCalls: 0 }; this.codemodeInnerSeq = 0;
   }
   private kick() { this.dirty = true; if (this.draining) { this.ctx.waitUntil(this.flushSteers().catch(() => {})); return; } this.draining = this.drain().finally(() => { this.draining = undefined; }); this.ctx.waitUntil(this.draining); }
   private flushSteers(existing?: SharedHarness) { this.steerDirty = true; return this.steering ??= this.flushSteersLoop(existing).finally(() => { this.steering = undefined; }); }
@@ -426,9 +487,11 @@ export class SubagentDO extends DurableObject<Env> {
                 }
               },
               afterResponse: async message => {
-                this.lastEventAt = Date.now();
+                const now = Date.now();
+                this.lastEventAt = Math.max(this.lastEventAt, now);
                 if (this.activeTools.size === 0) this.livePhase = "idle";
-                const progress = responseDescription(message, Date.now()); if (!progress) return;
+                await this.recordLiveModel(now).catch(() => {});
+                const progress = responseDescription(message, now); if (!progress) return;
                 try { await this.update(async cur => { if (cur.status !== "running" || cur.progress?.kind === progress.kind && cur.progress.text === progress.text) return false; cur.progress = progress; return true; }); }
                 catch (error) { logDiag(this.env, this.ctx, { event: "subagent_progress_failed", thread: meta.parent, actor: meta.id, error }); }
               },
@@ -436,9 +499,18 @@ export class SubagentDO extends DurableObject<Env> {
             hook(ToolTask, {
               beforeTool: async call => {
                 if (call.name === "web_page" && policyScope !== undefined && !isCapabilityEnabled(this.toolPolicy, policyScope, "web_page")) return { block: "tool_policy_denied：当前执行域未启用 web_page。" };
-                const now = Date.now(); this.lastEventAt = now; this.activeTools.set(call.id, { name: call.name, startedAt: now }); this.livePhase = "tool";
+                const now = Date.now(); this.lastEventAt = Math.max(this.lastEventAt, now); this.activeTools.set(call.id, { name: call.name, startedAt: now, innerSeq: this.codemodeInnerSeq }); this.livePhase = "tool";
               },
-              afterTool: async call => { const now = Date.now(); this.lastEventAt = now; this.activeTools.delete(call.id); this.livePhase = this.activeTools.size > 0 ? "tool" : "idle"; },
+              afterTool: async call => {
+                const now = Date.now();
+                const active = this.activeTools.get(call.id);
+                this.lastEventAt = Math.max(this.lastEventAt, now);
+                this.activeTools.delete(call.id);
+                this.livePhase = this.activeTools.size > 0 ? "tool" : "idle";
+                if (call.name !== "codemode" || !active || this.codemodeInnerSeq === active.innerSeq) {
+                  await this.recordLiveTool(call.name, now).catch(() => {});
+                }
+              },
             }),
           ],
           tools: [
@@ -461,13 +533,13 @@ export class SubagentDO extends DurableObject<Env> {
           createSubagentCapabilityHost(parent),
           meta.id,
           meta.capabilities ?? {},
-          rankEligible
-            ? {
-                inlineBudget: CODEMODE_RANK_INLINE_BUDGET,
-                getWeights: () => frozenWeights,
-                onToolExecuted: (toolName, now) => this.recordCodemodeUsage(toolName, now),
-              }
-            : undefined,
+          {
+            ...(rankEligible ? { inlineBudget: CODEMODE_RANK_INLINE_BUDGET, getWeights: () => frozenWeights } : {}),
+            onToolExecuted: async (toolName, now) => {
+              await this.recordLiveTool(toolName, now, true).catch(() => {});
+              if (rankEligible) await this.recordCodemodeUsage(toolName, now);
+            },
+          },
         );
       },
       executionEnv: async target => { const a = await parent().validateSubagentAccess(meta.id); if (a?.capabilities.coding) return workspaceExecutionEnv({ id: "cloudflare:" + this.env.SANDBOX.idFromName(a.sandboxName ?? a.sandbox?.name ?? subagentName(meta.parent, meta.id)), cwd: target.cwd ?? a.capabilities.mountPath ?? workspaceRootFor(a.sandbox?.storage ?? "scratch"), readOnly: Boolean(a.capabilities.readOnly), files: async () => files() }); },

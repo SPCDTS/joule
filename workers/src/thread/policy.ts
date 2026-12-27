@@ -6,7 +6,7 @@ import type { Env } from "../env";
 import { isOwnerActor } from "../identity";
 import type { McpAuthority, McpCapabilitySnapshot } from "../mcp/policy";
 import { scopeOf, type Target } from "../policy";
-import { isInboundMail, isWebAdmin, parsePeerMeta, targetOf, type InboundRow } from "./model";
+import { isInboundMail, isLifecycleSubagentReport, isWebAdmin, parsePeerMeta, targetOf, type InboundRow } from "./model";
 
 export interface PolicySubagentAccess {
   sourceInputId: string;
@@ -30,7 +30,7 @@ export interface PolicySubagentAccess {
 export interface PolicyReportSource { sourceId: string; sourceAccess: PolicySubagentAccess; owner: boolean }
 export interface ThreadPolicyDeps {
   env: Env; database: DurableObjectSqliteDatabase; namespace(): Promise<string>; sessionGeneration(): Promise<number>; loadToolPolicy(fresh?: boolean): Promise<ToolPolicyConfig>;
-  subagentAccess(id: string, completed?: boolean): Promise<PolicySubagentAccess | undefined>;
+  subagentAccess(id: string, completed?: boolean, includeLifecycle?: boolean): Promise<PolicySubagentAccess | undefined>;
   subagentReportSource(input: InboundRow | undefined): Promise<PolicyReportSource | undefined>;
 }
 
@@ -120,7 +120,8 @@ export class ThreadPolicy {
   async codingPrincipalForInput(input: InboundRow | undefined): Promise<TurnPrincipal | undefined> {
     const p = await this.resolvePrincipal(input);
     if (!p || !canUseCoding(p, await this.deps.loadToolPolicy()) || p.trust === "readonly" || !p.sourceInputId) return;
-    if (p.delegated && p.sourceChildId && !(await this.deps.subagentAccess(p.sourceChildId, true))?.capabilities.coding) return;
+    const includeLifecycle = input?.kind === "subagent" && isLifecycleSubagentReport(input.message_id);
+    if (p.delegated && p.sourceChildId && !(await this.deps.subagentAccess(p.sourceChildId, true, includeLifecycle))?.capabilities.coding) return;
     return p;
   }
   async mcpAuthority(input: InboundRow | undefined): Promise<McpAuthority | undefined> {
