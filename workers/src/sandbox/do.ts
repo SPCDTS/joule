@@ -900,7 +900,7 @@ export class SandboxDO extends DurableObject<Env> {
     parentSandboxId?: string;
     stackId?: string;
     scopeId?: string;
-  }): Promise<{ configured: true; storage: "layerfs" }> {
+  }): Promise<{ configured: true }> {
     if (!layerfsConfigured(this.env)) throw new Error("layerfs_unconfigured");
     const project = input.project ?? "workspace";
     const role: "branch_rw" | "ro" = input.readOnly || input.role === "ro" ? "ro" : "branch_rw";
@@ -958,7 +958,7 @@ export class SandboxDO extends DurableObject<Env> {
       this.layerfsInitializedFlag = true;
     });
     await this.reconcileAlarm();
-    return { configured: true, storage: "layerfs" };
+    return { configured: true };
   }
   async layerfsStoreIdentity(): Promise<{ storeKey: string; configured: boolean; project: string; branch: string; readOnly: boolean }> {
     return {

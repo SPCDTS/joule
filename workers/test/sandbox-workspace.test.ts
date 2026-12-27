@@ -1618,7 +1618,7 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
       let credTtl = 2 * 3600_000;
 
       const fakeContainer = {
-        images: { sandbox: "lite", sandbox_layerfs: "basic" },
+        images: { sandbox_layerfs: "basic" },
         get running() { return running; },
         start() { running = true; },
         monitor() {

@@ -282,7 +282,7 @@ describe("sandbox idle shutdown, credential refresh, custody recovery, and file_
       let execEntered = false;
 
       const fakeContainer = {
-        images: { sandbox: "lite", sandbox_layerfs: "basic" },
+        images: { sandbox_layerfs: "basic" },
         get running() { return running; },
         start() { running = true; },
         monitor() { return new Promise(resolve => { resolveMonitor = resolve; }); },
@@ -537,7 +537,7 @@ describe("sandbox idle shutdown, credential refresh, custody recovery, and file_
       let recoverResolveMonitor: ((code?: unknown) => void) | null = null;
       const recoverTimeouts: number[] = [];
       const recoverContainer = {
-        images: { sandbox: "lite", sandbox_layerfs: "basic" },
+        images: { sandbox_layerfs: "basic" },
         get running() { return recoverRunning; },
         start() { recoverRunning = true; },
         monitor() { return new Promise(resolve => { recoverResolveMonitor = resolve; }); },

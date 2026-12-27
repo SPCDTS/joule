@@ -1522,7 +1522,7 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
       let running = false;
       let resolveMonitor: ((code?: unknown) => void) | null = null;
       const fakeContainer = {
-        images: { sandbox: "lite", sandbox_layerfs: "basic" },
+        images: { sandbox_layerfs: "basic" },
         get running() { return running; },
         start() { running = true; },
         monitor() { return new Promise(resolve => { resolveMonitor = resolve; }); },
