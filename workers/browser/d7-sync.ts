@@ -400,10 +400,11 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
   const ACTIVE_CHAT_POLL_MS = 10_000;
   const SHORT_READ_TTL_MS = 5_000;
   const CHAT_DISPLAY_LIMIT = 40;
-  const CHAT_DELTA_OVERLAP_MS = 2_000;
+  const CHAT_DELTA_OVERLAP_MS = 5_000;
   const VALID_PENDING_CHAT_ID = /^(?:qq:\d+|internal:[a-f0-9]{64}|web:[A-Za-z0-9-]+|peer:[0-9a-f-]{36})$/;
   const chatServerRevision = new Map<string, number>();
   const chatLastAtMs = new Map<string, number>();
+  const pendingProgressTurns = new Map<string, Set<string>>();
   const SHORT_READ_PATHS = new Set([
     "/admin/overview",
     "/admin/health",
@@ -1156,6 +1157,12 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
   ) => {
     const requestedTurns = turnIds.slice(-8);
     const requestedSet = new Set(requestedTurns);
+    let pendingSet = pendingProgressTurns.get(tKey);
+    if (!pendingSet) {
+      pendingSet = new Set();
+      pendingProgressTurns.set(tKey, pendingSet);
+    }
+    for (const tid of requestedTurns) pendingSet.add(tid);
     const tp = new URLSearchParams();
     for (const tid of requestedTurns) tp.append("turn", tid);
     try {
@@ -1165,6 +1172,11 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         `/admin/threads/${encodeURIComponent(tKey)}/progress?${tp.toString()}`,
       );
       if (myEpoch !== epoch || myEpoch.aborted || chatThreadGen.get(tKey) !== msgGen) return;
+      const livePending = pendingProgressTurns.get(tKey);
+      if (livePending) {
+        for (const tid of requestedTurns) livePending.delete(tid);
+        if (livePending.size === 0) pendingProgressTurns.delete(tKey);
+      }
       const progressMap = new Map<string, ChatStepItem[]>();
       for (const item of prog) {
         if (item.turnId && Array.isArray(item.steps)) {
@@ -1233,6 +1245,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       const view = await readChannel("chatThread", G.chatView, `/admin/threads/${encodeURIComponent(tKey)}/chat?${params.toString()}`);
       myEpoch.throwIfAborted();
       if (!statusOnly && chatThreadGen.get(tKey) !== msgGen) return;
+      const prevTurnRunning = tKey === state.chat.activeThread && state.chat.turnRunning;
       if (tKey === state.chat.activeThread) {
         state.chat.turnRunning = view.active > 0 || (tKey === "owner" && inFlightOptimisticIds.size > 0);
         state.chat.switchCompacting = Boolean(view.switchCompacting);
@@ -1298,10 +1311,29 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         } else if (view.lastReset) {
           chatLastAtMs.set(tKey, view.lastReset.at);
         }
+        const presentTurns = new Set(nextBase.map((m) => m.turnId).filter((x): x is string => Boolean(x)));
         const turnSet = new Set(mapped.map((m) => m.turnId).filter((x): x is string => Boolean(x)));
-        if (view.active > 0) {
-          const lastTurn = nextBase.at(-1)?.turnId;
-          if (lastTurn) turnSet.add(lastTurn);
+        const pendingSet = pendingProgressTurns.get(tKey);
+        if (pendingSet) {
+          for (const tid of [...pendingSet]) {
+            if (presentTurns.has(tid)) turnSet.add(tid);
+            else pendingSet.delete(tid);
+          }
+          if (pendingSet.size === 0) pendingProgressTurns.delete(tKey);
+        }
+        for (const m of nextBase) {
+          if (m.turnId && m.steps?.some((s) => s.status === "pending" || s.status === "in_progress")) {
+            turnSet.add(m.turnId);
+          }
+        }
+        if (view.active > 0 || prevTurnRunning) {
+          for (let i = nextBase.length - 1; i >= 0; i -= 1) {
+            const tid = nextBase[i]?.turnId;
+            if (tid) {
+              turnSet.add(tid);
+              break;
+            }
+          }
         }
         progressTurnIds = [...turnSet];
       } else {
@@ -2922,6 +2954,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     chatSubagentGen.clear();
     chatServerRevision.clear();
     chatLastAtMs.clear();
+    pendingProgressTurns.clear();
     skillsListLoaded = false;
     skillsRuntimeLoaded = false;
     inFlightSkillsLoad = null;
@@ -3224,6 +3257,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         chatThreadGen.set(tKey, (chatThreadGen.get(tKey) ?? 0) + 1);
         chatServerRevision.delete(tKey);
         chatLastAtMs.delete(tKey);
+        pendingProgressTurns.delete(tKey);
         abortChannel("chatThread");
         abortChannel("chatProgress");
         delete state.chat.historyByThread[tKey];

@@ -1960,7 +1960,7 @@ describe("admin d7-sync and api session state machine", () => {
     await sync.loadChatThread("owner");
     await flushAsync();
     expect(chatUrls[1]).toContain("limit=40");
-    expect(chatUrls[1]).toContain("after=13000");
+    expect(chatUrls[1]).toContain("after=10000");
     expect(chatUrls[1]).toContain("revision=3");
     expect(chatUrls[1]).toContain(`pending=web%3A${"a".repeat(8)}`);
     expect(progressUrls).toHaveLength(1);
@@ -1984,6 +1984,83 @@ describe("admin d7-sync and api session state machine", () => {
     await sync.resetChat("owner");
     expect(chatUrls[5]).toBe("GET /admin/threads/owner/chat?limit=40");
     expect(state.chat.messagesByThread.owner).toEqual([]);
+  });
+
+  it("chat 增量同步在 progress 被 WS 中断或活跃回合步骤未完成且无新消息时仍补拉步骤进度", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+    const progressGate1 = Promise.withResolvers<Response>();
+    const progressUrls: string[] = [];
+    let chatRound = 0;
+    let progressRound = 0;
+    let firstSignal: AbortSignal | undefined;
+
+    const { state, sync } = setupHarness("chat", (key, init) => {
+      if (key === "GET /admin/overview") return overviewJson("a".repeat(40), null);
+      if (key === "GET /admin/health") return healthJson("a".repeat(40));
+      if (key.startsWith("GET /admin/threads/owner/chat")) {
+        chatRound += 1;
+        if (chatRound === 1) {
+          return Response.json({
+            active: 1,
+            revision: 1,
+            limit: 40,
+            delta: false,
+            messages: [
+              { id: "qq:10", source: "qq", role: "user", name: "主人", text: "启动任务", at: 10_000, assets: [], status: "done", turnId: "turn:10" },
+              { id: "qq:11", source: "qq", role: "assistant", name: "Joule", text: "执行中回复", at: 11_000, assets: [], status: "done", turnId: "turn:10" },
+              { id: "web:pendingnext", source: "web", role: "user", name: "主人", text: "后续无 turnId 排队消息", at: 12_000, assets: [], status: "queued", turnId: null },
+            ],
+          });
+        }
+        if (chatRound === 2 || chatRound === 3) {
+          return Response.json({ active: 0, revision: 1, limit: 40, delta: true, messages: [] });
+        }
+        return Response.json({ active: 1, revision: 1, limit: 40, delta: true, messages: [] });
+      }
+      if (key === "GET /admin/threads/owner/subagents") return Response.json([]);
+      if (key.startsWith("GET /admin/threads/owner/progress")) {
+        progressUrls.push(key);
+        progressRound += 1;
+        if (progressRound === 1) {
+          firstSignal = init?.signal ?? undefined;
+          return progressGate1.promise;
+        }
+        if (progressRound === 2) {
+          return Response.json([{ turnId: "turn:10", active: true, steps: [{ title: "步骤A", status: "in_progress" }] }]);
+        }
+        return Response.json([{ turnId: "turn:10", active: false, steps: [{ title: "步骤A", status: "done" }] }]);
+      }
+      return undefined;
+    });
+
+    try {
+      await sync.bootSession();
+      await flushAsync();
+      expect(progressRound).toBe(1);
+      expect(firstSignal?.aborted).toBe(false);
+
+      MockWebSocket.instances[0]!.open();
+      MockWebSocket.instances[0]!.emitMessage(JSON.stringify({ type: "invalidate", topics: ["chat"], thread: "owner", at: Date.now() }));
+      expect(firstSignal?.aborted).toBe(true);
+      await vi.advanceTimersByTimeAsync(150);
+      await flushAsync();
+      expect(progressRound).toBe(2);
+      expect(progressUrls[1]).toBe("GET /admin/threads/owner/progress?turn=turn%3A10");
+      expect(state.chat.messagesByThread.owner?.find((m) => m.id === "qq:11")?.steps).toEqual([{ title: "步骤A", status: "in_progress" }]);
+
+      await sync.loadChatThread("owner");
+      await flushAsync();
+      expect(progressRound).toBe(3);
+      expect(state.chat.messagesByThread.owner?.find((m) => m.id === "qq:11")?.steps).toEqual([{ title: "步骤A", status: "done" }]);
+
+      await sync.loadChatThread("owner");
+      await flushAsync();
+      expect(progressRound).toBe(4);
+      expect(progressUrls[3]).toBe("GET /admin/threads/owner/progress?turn=turn%3A10");
+    } finally {
+      progressGate1.resolve(Response.json([]));
+      await sync.performLogout();
+    }
   });
 });
 

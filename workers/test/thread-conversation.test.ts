@@ -1987,5 +1987,20 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
     expect(resetView.messages.some(m => m.text.includes("归档后回复"))).toBe(true);
     expect(resetView.messages.some(m => m.text.includes("第一轮私聊"))).toBe(false);
     expect(resetView.messages.some(m => m.text.includes("第二轮模型直出答案"))).toBe(false);
+
+    await evictDurableObject(t);
+    const directSteps = [1, 2, 3, 4, 5].map(n => ({ text: `直出回复#${n}` }));
+    twoModels(directSteps, []);
+    for (let n = 1; n <= 5; n++) {
+      await t.submitWeb("owner", crypto.randomUUID(), `直出提问#${n}`);
+      await expect.poll(async () => (await threadView("owner").chatView("owner", undefined, 1)).active, { timeout: 8_000 }).toBe(0);
+    }
+    const latestAnswers = await (await admin("GET", "/admin/threads/owner/chat?limit=2")).json<{ messages: { source: string; text: string }[] }>();
+    expect(latestAnswers.messages).toHaveLength(2);
+    expect(latestAnswers.messages.some(m => m.source === "model" && m.text.includes("直出回复#5"))).toBe(true);
+    const directOnly = await (await admin("GET", "/admin/threads/owner/chat?limit=4")).json<{ messages: { source: string; text: string }[] }>();
+    expect(directOnly.messages.filter(m => m.source === "model").map(m => m.text)).toEqual(["直出回复#4", "直出回复#5"]);
+    const nanFallback = await threadView("owner").chatView("owner", undefined, Number.NaN);
+    expect(nanFallback.limit).toBe(100);
   });
 });

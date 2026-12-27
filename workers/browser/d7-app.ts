@@ -2527,7 +2527,11 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
     if (idleWarmupScheduled || !state.authenticated) return;
     idleWarmupScheduled = true;
     const run = () => {
-      if (!state.authenticated || document.hidden) return;
+      if (!state.authenticated) return;
+      if (document.hidden) {
+        idleWarmupScheduled = false;
+        return;
+      }
       void ensureModuleAssetsLoaded();
       prefetchModule("chat");
     };
@@ -3885,6 +3889,7 @@ export function bootD7App(opts: BootD7AppOptions = {}): void {
       setFpsIdle();
     } else {
       if (activeModule === "cron" && cronInterval === null) cronInterval = setInterval(tickCronCountdowns, 1000);
+      if (state.authenticated) scheduleIdleModuleAssetWarmup();
       ensureLoop();
       syncFaultBlinkTimer();
     }

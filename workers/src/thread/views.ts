@@ -74,7 +74,8 @@ export async function transcriptChat(
   reset?: { generation: number; at: number },
   opts?: { limit?: number; preCutoffAt?: number; baseById?: Map<string, ChatRow> },
 ): Promise<ChatRow[]> {
-  const limit = Math.min(100, Math.max(1, Math.trunc(opts?.limit ?? 100)));
+  const rawLimit = opts?.limit ?? 100;
+  const limit = Number.isFinite(rawLimit) ? Math.min(100, Math.max(1, Math.trunc(rawLimit))) : 100;
   const ready = await ensurePiChatIndexes(db), output: ChatRow[] = [], sent = new Map<string, ChatRow>();
   const evAfter = delta && reset ? Math.max(delta.after, reset.at) : delta ? delta.after : reset?.at;
   for (const a of await db.all<{ mid: string; at: number; recipient: string; status: string }>(`SELECT json_extract(detail,'$.messageId') mid,at,json_extract(detail,'$.to') recipient,json_extract(detail,'$.status') status FROM events WHERE kind='agent_send' ${evAfter !== undefined ? "AND at>=?" : ""} ORDER BY at DESC,rowid DESC LIMIT ?`, ...(evAfter !== undefined ? [evAfter] : []), limit)) {
@@ -182,34 +183,48 @@ export async function transcriptChat(
     const minAnswerId = !delta
       ? Math.max(resetEntryId, answerCutoffAt !== undefined ? await seekEntryIdBefore("pi.assistant", answerCutoffAt - 60_000) : 0)
       : 0;
-    const answers = !delta
-      ? await db.all<{ id: string; at: number; body: string | null; turnId: string | null }>(`
-          SELECT id, at, body, turnId FROM (
-            SELECT 'answer:'||CAST(e.id AS INTEGER) id,
-              json_extract(e.record,'$.model[0].timestamp') at,
-              (SELECT ${bounded("group_concat(json_extract(b.value,'$.text'),char(10))")} FROM json_each(e.record,'$.model[0].content') b WHERE json_extract(b.value,'$.type')='text') body,
-              (SELECT i.turn_id FROM pi_submissions s JOIN inbound i ON i.message_id=${reqId} WHERE s.conversation_id=e.conversation_id AND json_extract(s.record,'$.type')='input' AND json_extract(s.record,'$.answer')=e.id AND i.kind IN ('message','agent','subagent','event','schedule') ORDER BY +json_extract(s.record,'$.entry') DESC LIMIT 1) turnId
-            FROM (
-              SELECT DISTINCT json_extract(s.record,'$.answer') AS answer_id
-              FROM pi_submissions s
-              LEFT JOIN inbound i ON i.message_id=${reqId}
-              WHERE s.conversation_id=? AND json_extract(s.record,'$.type')='input' AND json_extract(s.record,'$.answer') IS NOT NULL
-                ${minAnswerId > 0 ? "AND json_extract(s.record,'$.answer')>?" : ""}
-                AND (i.kind IN ('message','agent','subagent','event','schedule') OR (i.message_id IS NULL AND (${legacy} IS NOT NULL OR ${reqId} GLOB 'web:*' OR ${reqId} GLOB '*:private:*' OR ${reqId} GLOB '*:group:*')))
-              ORDER BY answer_id DESC
-            ) c
-            JOIN pi_entries e ON e.id=c.answer_id
-            WHERE e.conversation_id=? AND json_extract(e.record,'$.kind')='pi.assistant' AND json_extract(e.record,'$.model[0].role')='assistant' AND (instr(e.record, '"type":"text"') > 0 OR instr(e.record, '"type": "text"') > 0)
-              ${reset && resetEntryId === 0 ? "AND json_extract(e.record,'$.model[0].timestamp')>=?" : ""}
-          )
-          WHERE body IS NOT NULL
+    const answers: { id: string; at: number; body: string | null; turnId: string | null }[] = [];
+    if (!delta) {
+      const collected = new Set<string>();
+      const batchLimit = Math.max(limit * 2, 40);
+      let beforeAnswerId: number | undefined;
+      while (collected.size < limit) {
+        const page = await db.all<{ id: string; aid: number; at: number; body: string | null; turnId: string | null }>(`
+          SELECT 'answer:'||CAST(e.id AS INTEGER) id,
+            e.id AS aid,
+            json_extract(e.record,'$.model[0].timestamp') at,
+            (SELECT ${bounded("group_concat(json_extract(b.value,'$.text'),char(10))")} FROM json_each(e.record,'$.model[0].content') b WHERE json_extract(b.value,'$.type')='text') body,
+            (SELECT i2.turn_id FROM pi_submissions s2 JOIN inbound i2 ON i2.message_id=json_extract(s2.record,'$.requestId') WHERE s2.conversation_id=e.conversation_id AND json_extract(s2.record,'$.type')='input' AND json_extract(s2.record,'$.answer')=e.id AND i2.kind IN ('message','agent','subagent','event','schedule') ORDER BY +json_extract(s2.record,'$.entry') DESC LIMIT 1) turnId
+          FROM pi_submissions s
+          LEFT JOIN inbound i ON i.message_id=${reqId}
+          CROSS JOIN pi_entries e ON e.id=json_extract(s.record,'$.answer')
+          WHERE s.conversation_id=? AND json_extract(s.record,'$.type')='input' AND json_extract(s.record,'$.answer') IS NOT NULL
+            ${minAnswerId > 0 ? "AND json_extract(s.record,'$.answer')>?" : ""}
+            ${beforeAnswerId !== undefined ? "AND json_extract(s.record,'$.answer')<?" : ""}
+            AND (i.kind IN ('message','agent','subagent','event','schedule') OR (i.message_id IS NULL AND (${legacy} IS NOT NULL OR ${reqId} GLOB 'web:*' OR ${reqId} GLOB '*:private:*' OR ${reqId} GLOB '*:group:*')))
+            AND e.conversation_id=? AND json_extract(e.record,'$.kind')='pi.assistant' AND json_extract(e.record,'$.model[0].role')='assistant' AND (instr(e.record, '"type":"text"') > 0 OR instr(e.record, '"type": "text"') > 0)
+            ${reset && resetEntryId === 0 ? "AND json_extract(e.record,'$.model[0].timestamp')>=?" : ""}
+          ORDER BY json_extract(s.record,'$.answer') DESC
           LIMIT ?`,
           root,
           ...(minAnswerId > 0 ? [minAnswerId] : []),
+          ...(beforeAnswerId !== undefined ? [beforeAnswerId] : []),
           root,
           ...(reset && resetEntryId === 0 ? [reset.at] : []),
-          limit)
-      : await db.all<{ id: string; at: number; body: string | null; turnId: string | null }>(`
+          batchLimit);
+        for (const r of page) {
+          if (collected.has(r.id) || !r.body?.trim()) continue;
+          collected.add(r.id);
+          answers.push(r);
+          if (collected.size >= limit) break;
+        }
+        if (page.length < batchLimit) break;
+        const nextBefore = page.at(-1)!.aid;
+        if (beforeAnswerId !== undefined && nextBefore >= beforeAnswerId) break;
+        beforeAnswerId = nextBefore;
+      }
+    } else {
+      const deltaAnswers = await db.all<{ id: string; at: number; body: string | null; turnId: string | null }>(`
           SELECT 'answer:'||CAST(e.id AS INTEGER) id,json_extract(e.record,'$.model[0].timestamp') at,(SELECT ${bounded("group_concat(json_extract(b.value,'$.text'),char(10))")} FROM json_each(e.record,'$.model[0].content') b WHERE json_extract(b.value,'$.type')='text') body,
             (SELECT i.turn_id FROM pi_submissions s JOIN inbound i ON i.message_id=${reqId} WHERE s.conversation_id=e.conversation_id AND json_extract(s.record,'$.type')='input' AND json_extract(s.record,'$.answer')=e.id AND i.kind IN ('message','agent','subagent','event','schedule') ORDER BY +json_extract(s.record,'$.entry') DESC LIMIT 1) turnId
           FROM pi_entries e WHERE e.conversation_id=? AND json_extract(e.record,'$.kind')='pi.assistant' AND json_extract(e.record,'$.model[0].role')='assistant' AND (instr(e.record, '"type":"text"') > 0 OR instr(e.record, '"type": "text"') > 0) AND body IS NOT NULL
@@ -217,6 +232,8 @@ export async function transcriptChat(
             AND EXISTS(SELECT 1 FROM pi_submissions s LEFT JOIN inbound i ON i.message_id=${reqId} WHERE s.conversation_id=e.conversation_id AND json_extract(s.record,'$.type')='input' AND json_extract(s.record,'$.answer')=e.id
               AND (i.kind IN ('message','agent','subagent','event','schedule') OR (i.message_id IS NULL AND (${legacy} IS NOT NULL OR ${reqId} GLOB 'web:*' OR ${reqId} GLOB '*:private:*' OR ${reqId} GLOB '*:group:*'))))
             AND json_extract(e.record,'$.model[0].timestamp')>=? ORDER BY json_extract(e.record,'$.model[0].timestamp') DESC,e.id DESC LIMIT ?`, root, ...resetParam, delta.after, limit);
+      answers.push(...deltaAnswers);
+    }
     for (const r of answers) {
       if (r.body?.trim()) output.push({ id: r.id, at: r.at, text: safeChatText(r.body), role: "assistant", name: "助手", source: "model", status: null, assets_json: "[]", turnId: r.turnId });
     }
@@ -234,7 +251,8 @@ export async function queryChatView(
   delta?: { after: number; pending: string[]; revision?: number },
   state?: { switchCompacting?: boolean; limit?: number },
 ) {
-  const limit = Math.min(100, Math.max(1, Math.trunc(state?.limit ?? 100)));
+  const rawLimit = state?.limit ?? 100;
+  const limit = Number.isFinite(rawLimit) ? Math.min(100, Math.max(1, Math.trunc(rawLimit))) : 100;
   if (delta?.revision !== undefined && delta.revision !== revision) delta = undefined;
   const latestReset = revision > 0
     ? await db.get<{ generation: number; label: string; at: number; message_id_floor: number | null }>(
