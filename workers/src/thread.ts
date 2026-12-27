@@ -977,7 +977,12 @@ export class ThreadDO extends DurableObject<Env> {
   private async armPump() { await this.ctx.storage.put(AGENT_WAKE, true); await this.wakeBy(Date.now()); }
   private requestPump() { return this.database.transaction(() => this.armPump()); }
   private async runtimeWake(wake: ReturnType<Harness["wake"]>) {
-    await this.database.transaction(async () => { const at = wake.active ? Date.now() + (this.runtimeStarted ? RECOVERY_MS : 0) : wake.at; if (at === undefined) await this.ctx.storage.delete(RUNTIME_WAKE); else { await this.ctx.storage.put(RUNTIME_WAKE, at); await this.wakeBy(at); } });
+    await this.database.transaction(async () => {
+      const recoveryAt = wake.active ? Date.now() + (this.runtimeStarted ? RECOVERY_MS : 0) : undefined;
+      const at = recoveryAt !== undefined && wake.at !== undefined ? Math.min(recoveryAt, wake.at) : (recoveryAt ?? wake.at);
+      if (at === undefined) await this.ctx.storage.delete(RUNTIME_WAKE);
+      else { await this.ctx.storage.put(RUNTIME_WAKE, at); await this.wakeBy(at); }
+    });
     if (this.hadCompaction && !await this.hasActiveCompactionTask()) {
       this.hadCompaction = false;
       const ns = await this.namespace().catch(() => "");

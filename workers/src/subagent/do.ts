@@ -28,7 +28,7 @@ import { workspaceExecutionEnv } from "../sandbox/execution-env";
 import type { ModelSelection } from "../settings";
 import { wakeBy as wakeAlarmBy } from "../shared/alarm";
 import { logDiag } from "../shared/diagnostics";
-import { dropLegacyProjections } from "../thread/model";
+import { dropLegacyProjections, RUNTIME_WAKE } from "../thread/model";
 import { openAgentHarness, readAnswerText, type SharedHarness } from "../thread/runtime";
 import { querySubagentConversation } from "../thread/views";
 import { createWebPageTool } from "../tools/web-page";
@@ -305,10 +305,34 @@ export class SubagentDO extends DurableObject<Env> {
     this.modelAlarm.dispatch();
     const meta = await this.meta();
     if (meta && meta.status !== "cancelled" && Date.now() >= (meta.endedAt ?? Infinity) + RETENTION_MS && await this.database.get("SELECT 1 FROM inbox WHERE status='answered' LIMIT 1") && await this.env.THREAD.getByName(meta.parent).agentChildAllowed(meta.id)) { await this.ctx.storage.setAlarm(Date.now() + HEARTBEAT_MS); this.kick(); return; }
-    if (meta && Date.now() < (meta.endedAt ?? Infinity) + RETENTION_MS) { await this.update(async () => false); if (meta.status === "cancelled") { if (await this.hasLiveTasks()) await (await this.open()).root.abort(context); return; } this.kick(); return; }
+    if (meta && Date.now() < (meta.endedAt ?? Infinity) + RETENTION_MS) {
+      await this.update(async () => false);
+      if (meta.status === "cancelled") { if (await this.hasLiveTasks()) await (await this.open()).root.abort(context); return; }
+      const wakeAt = await this.ctx.storage.get<number>(RUNTIME_WAKE);
+      if (this.runtime || wakeAt !== undefined) {
+        const runtime = await this.open().catch(() => undefined);
+        if (runtime) {
+          runtime.harness.resume();
+          await this.runtimeWake(runtime.harness.wake());
+        }
+      }
+      this.kick();
+      return;
+    }
     const runtime = await this.runtime?.catch(() => undefined); await runtime?.harness.close(context).catch(() => {});
     this.runtime = undefined; await this.ctx.storage.deleteAlarm(); await this.ctx.storage.deleteAll(); this.initialized = undefined;
     this.liveStatsLoaded = false; this.liveStats = { modelCalls: 0, toolCalls: 0 }; this.codemodeInnerSeq = 0;
+  }
+  private async runtimeWake(wake: ReturnType<SharedHarness["harness"]["wake"]>): Promise<void> {
+    await this.database.transaction(async () => {
+      const at = wake.at;
+      if (at === undefined) {
+        await this.ctx.storage.delete(RUNTIME_WAKE);
+      } else {
+        await this.ctx.storage.put(RUNTIME_WAKE, at);
+        await wakeAlarmBy(this.ctx.storage, at);
+      }
+    });
   }
   private kick() { this.dirty = true; if (this.draining) { this.ctx.waitUntil(this.flushSteers().catch(() => {})); return; } this.draining = this.drain().finally(() => { this.draining = undefined; }); this.ctx.waitUntil(this.draining); }
   private flushSteers(existing?: SharedHarness) { this.steerDirty = true; return this.steering ??= this.flushSteersLoop(existing).finally(() => { this.steering = undefined; }); }
@@ -454,6 +478,7 @@ export class SubagentDO extends DurableObject<Env> {
       env: this.env, ctx: this.ctx, storage: this.ctx.storage, thread: meta.parent, actor: meta.id, purpose: "subagent",
       models: openModels(this.env, remoteCredentials(() => this.env.REGISTRY.getByName("main")), this.modelAlarm.fetch, () => this.catalogs), selection: meta.model, switchCompacting: () => Boolean(runtimeRef?.switchCompacting),
       searchEnabled: () => policyScope === undefined || isCapabilityEnabled(this.toolPolicy, policyScope, "web_search"),
+      onWake: wake => this.ctx.waitUntil(this.runtimeWake(wake)),
       getByteCompactKeepTokens: () => runtimeRef?.byteCompactKeepTokens,
       resolveTrace: async (harness, api, callContext) => {
         const live = await api.snapshot(LiveDoc, api.conversationId, callContext), first = live?.run?.inputs[0], last = live?.run?.inputs.at(-1);

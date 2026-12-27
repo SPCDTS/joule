@@ -21,6 +21,7 @@ import { CuaGrants } from "../src/cua/grants";
 import { buildPairingPayload, issuePairingTicket } from "../src/cua/pairing";
 import { createCuaPairingExtension } from "../src/tools/cua-pairing";
 import { subagentName } from "../src/subagent/model";
+import { SandboxDO } from "../src/sandbox/do";
 import { MediaRepository } from "../src/media/repository";
 import worker from "../src/index";
 import { ACCESS, adminEnv, callback, child, ensureNotionServer, fakeRemote, idOf, input, login, reports, sampleTools, scriptedModel, spawn, threadWithBindings, twoModels } from "./helpers";
@@ -1215,5 +1216,31 @@ describe("MCP onboarding, Reverse WS, OAuth, CodeMode, approvals and delegation"
       const latestPolicy = await registry().toolPolicy();
       await registry().putToolPolicy(curPolicy.defaults, latestPolicy.revision);
     }
+  });
+
+  it("runs durable tools.sleep inside ThreadDO codemode without waking SandboxDO and blocks readonly turns", async () => {
+    const execSpy = vi.spyOn(SandboxDO.prototype, "exec");
+    const owner = env.THREAD.getByName("owner");
+    const { outputs } = twoModels([
+      { tool: "codemode", args: { code: "const r = await tools.sleep({ ms: 25 }); text(JSON.stringify(r));" } },
+      { text: "ok1" },
+      { tool: "codemode", args: { code: "const r = await tools.sleep({ ms: 25 }); text(JSON.stringify(r));" } },
+      { text: "ok2" },
+    ], []);
+
+    expect(await owner.submit(input(91, "测试持久休眠", 10000001))).toEqual({ status: "done" });
+    const sleepLine = outputs.parent.find((out) => out.includes("sleptMs"));
+    expect(sleepLine).toBeDefined();
+    const match = /\{[^{}]*"sleptMs"[^{}]*\}/.exec(sleepLine ?? "");
+    expect(match).not.toBeNull();
+    const parsed = JSON.parse(match![0]!) as { sleptMs: number; until: number };
+    expect(parsed.sleptMs).toBeGreaterThanOrEqual(15);
+    expect(parsed.sleptMs).toBeLessThan(5_000);
+    expect(parsed.until).toBeGreaterThan(0);
+    expect(execSpy).not.toHaveBeenCalled();
+
+    expect(await owner.submit({ ...input(92, "只读事件不能休眠", 10000001), kind: "event" })).toEqual({ status: "done" });
+    expect(outputs.parent.some((out) => out.includes("event_turn_readonly"))).toBe(true);
+    expect(execSpy).not.toHaveBeenCalled();
   });
 });

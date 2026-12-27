@@ -51,6 +51,7 @@ import { createMediaExtension, lookupHostMedia } from "../tools/media";
 import { createModelManagementExtension } from "../tools/model";
 import { objectFileTools } from "../tools/object-files";
 import { createOpsExtension } from "../tools/ops";
+import { createSleepExtension } from "../tools/sleep";
 import { clearThreadSteps, createStepsExtension } from "../tools/steps";
 import { createWebPageTool } from "../tools/web-page";
 import { createWorkspaceAdminExtension } from "../tools/workspace-admin";
@@ -789,12 +790,14 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
           audit: detail => host.audit("peer_send", detail),
         }));
       }
+      const codemodeAllowed = async (api: ToolExecutionApi, c: Context) => {
+        if (await codingAllowed(api, c) || await mcp.canUseCodemode(api, c) || (ns === "owner" && await ownerMayManage(api, c)) || (await host.scheduleAccess(await curInput(api, c))).kind !== "none" || await ownerMindAllowed(api, c)) return true;
+        const i = await curInput(api, c), [p, policy] = await Promise.all([i ? host.policyPrincipal(i) : Promise.resolve(undefined), host.loadToolPolicy()]);
+        return Boolean(p?.trust === "sandboxed" && canUseCapability(p, "generate_image", policy));
+      };
+      registry.install(createSleepExtension({ allowed: codemodeAllowed }));
       codemode = installCodemode(registry, {
-        allowed: async (api, c) => {
-          if (await codingAllowed(api, c) || await mcp.canUseCodemode(api, c) || (ns === "owner" && await ownerMayManage(api, c)) || (await host.scheduleAccess(await curInput(api, c))).kind !== "none" || await ownerMindAllowed(api, c)) return true;
-          const i = await curInput(api, c), [p, policy] = await Promise.all([i ? host.policyPrincipal(i) : Promise.resolve(undefined), host.loadToolPolicy()]);
-          return Boolean(p?.trust === "sandboxed" && canUseCapability(p, "generate_image", policy));
-        },
+        allowed: codemodeAllowed,
         ...(ns === "owner"
           ? {
               getWeights: () => host.codemodeWeights(),
