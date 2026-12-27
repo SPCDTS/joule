@@ -399,6 +399,12 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
   const MODULE_FRESH_TTL_MS = 15_000;
   const ACTIVE_CHAT_POLL_MS = 10_000;
   const SHORT_READ_TTL_MS = 5_000;
+  const CHAT_DISPLAY_LIMIT = 40;
+  const CHAT_DELTA_OVERLAP_MS = 5_000;
+  const VALID_PENDING_CHAT_ID = /^(?:qq:\d+|internal:[a-f0-9]{64}|web:[A-Za-z0-9-]+|peer:[0-9a-f-]{36})$/;
+  const chatServerRevision = new Map<string, number>();
+  const chatLastAtMs = new Map<string, number>();
+  const pendingProgressTurns = new Map<string, Set<string>>();
   const SHORT_READ_PATHS = new Set([
     "/admin/overview",
     "/admin/health",
@@ -1149,8 +1155,16 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     msgGen: number,
     myEpoch: AbortSignal,
   ) => {
+    const requestedTurns = turnIds.slice(-8);
+    const requestedSet = new Set(requestedTurns);
+    let pendingSet = pendingProgressTurns.get(tKey);
+    if (!pendingSet) {
+      pendingSet = new Set();
+      pendingProgressTurns.set(tKey, pendingSet);
+    }
+    for (const tid of requestedTurns) pendingSet.add(tid);
     const tp = new URLSearchParams();
-    for (const tid of turnIds.slice(-8)) tp.append("turn", tid);
+    for (const tid of requestedTurns) tp.append("turn", tid);
     try {
       const prog = await readChannel(
         "chatProgress",
@@ -1158,6 +1172,11 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         `/admin/threads/${encodeURIComponent(tKey)}/progress?${tp.toString()}`,
       );
       if (myEpoch !== epoch || myEpoch.aborted || chatThreadGen.get(tKey) !== msgGen) return;
+      const livePending = pendingProgressTurns.get(tKey);
+      if (livePending) {
+        for (const tid of requestedTurns) livePending.delete(tid);
+        if (livePending.size === 0) pendingProgressTurns.delete(tKey);
+      }
       const progressMap = new Map<string, ChatStepItem[]>();
       for (const item of prog) {
         if (item.turnId && Array.isArray(item.steps)) {
@@ -1174,7 +1193,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
       if (!currentMessages) return;
       let changed = false;
       for (const message of currentMessages) {
-        if (message.turnId && message.role === "assistant") {
+        if (message.turnId && requestedSet.has(message.turnId) && message.role === "assistant") {
           const nextSteps = progressMap.get(message.turnId);
           if (JSON.stringify(message.steps ?? null) !== JSON.stringify(nextSteps ?? null)) {
             message.steps = nextSteps;
@@ -1200,10 +1219,33 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         state.chat.loadingThread = tKey;
       }
     }
+    const canDelta =
+      !statusOnly &&
+      Boolean(state.chat.loadedThreads[tKey]) &&
+      chatServerRevision.has(tKey) &&
+      chatLastAtMs.has(tKey);
+    const params = new URLSearchParams({ limit: String(statusOnly ? 1 : CHAT_DISPLAY_LIMIT) });
+    if (canDelta) {
+      params.set("after", String(Math.max(0, chatLastAtMs.get(tKey)! - CHAT_DELTA_OVERLAP_MS)));
+      params.set("revision", String(chatServerRevision.get(tKey)!));
+      let pendingCount = 0;
+      for (const m of state.chat.messagesByThread[tKey] ?? []) {
+        if (pendingCount >= 100) break;
+        if (
+          !m.optimistic &&
+          (m.status === "queued" || m.status === "waiting" || m.status === "sending" || m.status === "unconfirmed") &&
+          VALID_PENDING_CHAT_ID.test(m.id)
+        ) {
+          params.append("pending", m.id);
+          pendingCount += 1;
+        }
+      }
+    }
     try {
-      const view = await readChannel("chatThread", G.chatView, `/admin/threads/${encodeURIComponent(tKey)}/chat?limit=40`);
+      const view = await readChannel("chatThread", G.chatView, `/admin/threads/${encodeURIComponent(tKey)}/chat?${params.toString()}`);
       myEpoch.throwIfAborted();
       if (!statusOnly && chatThreadGen.get(tKey) !== msgGen) return;
+      const prevTurnRunning = tKey === state.chat.activeThread && state.chat.turnRunning;
       if (tKey === state.chat.activeThread) {
         state.chat.turnRunning = view.active > 0 || (tKey === "owner" && inFlightOptimisticIds.size > 0);
         state.chat.switchCompacting = Boolean(view.switchCompacting);
@@ -1212,13 +1254,17 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         syncActiveChatPoll();
       }
       if (statusOnly) return;
+      if (typeof view.revision === "number") {
+        chatServerRevision.set(tKey, view.revision);
+      }
       state.chat.loadedThreads[tKey] = true;
       delete state.chat.loadFailedThreads[tKey];
       if (state.chat.loadingThread === tKey) {
         state.chat.loadingThread = null;
       }
+      const existingNonOptimistic = (state.chat.messagesByThread[tKey] ?? []).filter((m) => !m.optimistic);
       const prevStepsById = new Map<string, ChatStepItem[]>();
-      for (const old of state.chat.messagesByThread[tKey] ?? []) {
+      for (const old of existingNonOptimistic) {
         if (old.steps?.length) prevStepsById.set(old.id, old.steps);
       }
       const mapped = view.messages.map((m): ChatMessageItem => {
@@ -1246,10 +1292,67 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
             : {}),
         };
       });
+      const maxKeep = typeof view.limit === "number" && view.limit > 0 ? view.limit : CHAT_DISPLAY_LIMIT;
+      let nextBase: ChatMessageItem[];
+      let progressTurnIds: string[];
+      if (view.delta && canDelta) {
+        const mergedById = new Map<string, ChatMessageItem>();
+        for (const old of existingNonOptimistic) mergedById.set(old.id, old);
+        for (const inc of mapped) mergedById.set(inc.id, inc);
+        nextBase = [...mergedById.values()]
+          .sort((a, b) => (a.atMs ?? 0) - (b.atMs ?? 0) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+          .slice(-maxKeep);
+        if (nextBase.length > 0) {
+          let maxAt = 0;
+          for (const item of nextBase) {
+            if (typeof item.atMs === "number" && item.atMs > maxAt) maxAt = item.atMs;
+          }
+          chatLastAtMs.set(tKey, maxAt);
+        } else if (view.lastReset) {
+          chatLastAtMs.set(tKey, view.lastReset.at);
+        }
+        const presentTurns = new Set(nextBase.map((m) => m.turnId).filter((x): x is string => Boolean(x)));
+        const turnSet = new Set(mapped.map((m) => m.turnId).filter((x): x is string => Boolean(x)));
+        const pendingSet = pendingProgressTurns.get(tKey);
+        if (pendingSet) {
+          for (const tid of [...pendingSet]) {
+            if (presentTurns.has(tid)) turnSet.add(tid);
+            else pendingSet.delete(tid);
+          }
+          if (pendingSet.size === 0) pendingProgressTurns.delete(tKey);
+        }
+        for (const m of nextBase) {
+          if (m.turnId && m.steps?.some((s) => s.status === "pending" || s.status === "in_progress")) {
+            turnSet.add(m.turnId);
+          }
+        }
+        if (view.active > 0 || prevTurnRunning) {
+          for (let i = nextBase.length - 1; i >= 0; i -= 1) {
+            const tid = nextBase[i]?.turnId;
+            if (tid) {
+              turnSet.add(tid);
+              break;
+            }
+          }
+        }
+        progressTurnIds = [...turnSet];
+      } else {
+        nextBase = mapped;
+        if (mapped.length > 0) {
+          let maxAt = 0;
+          for (const item of mapped) {
+            if (typeof item.atMs === "number" && item.atMs > maxAt) maxAt = item.atMs;
+          }
+          chatLastAtMs.set(tKey, maxAt);
+        } else {
+          chatLastAtMs.set(tKey, view.lastReset?.at ?? 0);
+        }
+        progressTurnIds = [...new Set(view.messages.map((m) => m.turnId).filter((x): x is string => Boolean(x)))];
+      }
       const pendingOptimistic = (state.chat.messagesByThread[tKey] ?? []).filter(
         (m) => Boolean(m.optimistic) && inFlightOptimisticIds.has(m.id),
       );
-      const messages = pendingOptimistic.length ? [...mapped, ...pendingOptimistic] : mapped;
+      const messages = pendingOptimistic.length ? [...nextBase, ...pendingOptimistic] : nextBase;
       state.chat.messagesByThread[tKey] = messages;
       state.chat.lastResetByThread[tKey] = view.lastReset
         ? {
@@ -1261,10 +1364,9 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         : null;
       state.chat.revision += 1;
       cb.renderOpenModule("chat");
-      const turnIds = [...new Set(view.messages.map((m) => m.turnId).filter((x): x is string => Boolean(x)))];
-      if (turnIds.length) {
-        void hydrateChatProgress(tKey, turnIds, msgGen, myEpoch);
-      } else if (tKey === state.chat.activeThread) {
+      if (progressTurnIds.length) {
+        void hydrateChatProgress(tKey, progressTurnIds, msgGen, myEpoch);
+      } else if (!view.delta && tKey === state.chat.activeThread) {
         abortChannel("chatProgress");
       }
     } catch (err) {
@@ -2850,6 +2952,9 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
     inFlightOptimisticIds.clear();
     chatThreadGen.clear();
     chatSubagentGen.clear();
+    chatServerRevision.clear();
+    chatLastAtMs.clear();
+    pendingProgressTurns.clear();
     skillsListLoaded = false;
     skillsRuntimeLoaded = false;
     inFlightSkillsLoad = null;
@@ -3150,6 +3255,9 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
           label: `手动归档 ${fmtClock(Date.now())}`,
         });
         chatThreadGen.set(tKey, (chatThreadGen.get(tKey) ?? 0) + 1);
+        chatServerRevision.delete(tKey);
+        chatLastAtMs.delete(tKey);
+        pendingProgressTurns.delete(tKey);
         abortChannel("chatThread");
         abortChannel("chatProgress");
         delete state.chat.historyByThread[tKey];
