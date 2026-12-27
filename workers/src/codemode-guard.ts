@@ -32,7 +32,7 @@ const MAX_TRAVERSAL_DEPTH = 32;
 const BASE64_PAYLOAD_EXACT = /^[A-Za-z0-9+/]+={0,2}$/;
 const DATA_IMAGE_URI_EXACT = /^data:image\/([a-zA-Z0-9.+-]+);base64,([A-Za-z0-9+/=\s]+)$/i;
 const DATA_IMAGE_URI_GLOBAL =
-  /data:image\/([a-zA-Z0-9.+-]+);base64,([A-Za-z0-9+/=]+(?:\r?\n[A-Za-z0-9+/=]{40,})*(?:\r?\n[A-Za-z0-9+/]+={1,2})?)/gi;
+  /data:image\/([a-zA-Z0-9.+-]+);base64,([A-Za-z0-9+/]+(?:\r?\n[A-Za-z0-9+/]{40,})*(?:={1,2}|\r?\n[A-Za-z0-9+/]+(?:={1,2}(?![A-Za-z0-9+/=])|(?=$|\r|\n|["')\]}>,;])))?)/gi;
 const DATA_IMAGE_PREFIX = /data:image\//i;
 const FLAT_OBJECT_GLOBAL = /\{[^{}]*\}/g;
 
@@ -51,10 +51,15 @@ function isBase64Payload(raw: string): boolean {
   );
 }
 
+function isDataImageBase64Payload(raw: string): boolean {
+  const cleaned = raw.replace(/\s+/g, "");
+  return cleaned.length >= BASE64_MIN_LENGTH && BASE64_PAYLOAD_EXACT.test(cleaned);
+}
+
 function isDataImageUri(value: unknown): value is string {
   if (typeof value !== "string") return false;
   const match = DATA_IMAGE_URI_EXACT.exec(value);
-  return match !== null && isBase64Payload(match[2]!);
+  return match !== null && isDataImageBase64Payload(match[2]!);
 }
 
 function isImageBlock(value: unknown): value is { type: "image"; data: string; mimeType?: string } {
@@ -141,7 +146,7 @@ export function scrubImageText(input: string): { text: string; omitted: number }
   }
   if (DATA_IMAGE_PREFIX.test(next)) {
     next = next.replace(DATA_IMAGE_URI_GLOBAL, (match, _subtype: string, payload: string) => {
-      if (!isBase64Payload(payload)) return match;
+      if (!isDataImageBase64Payload(payload)) return match;
       omitted++;
       return omittedDataUriText(payload);
     });

@@ -447,6 +447,141 @@ describe("codemode nested image guard", () => {
       expect(transformed.error.stack).toContain("image base64 omitted");
     }
   });
+
+  it("scrubs truncated data:image URIs with len % 4 === 1 or partial padding across console output, return values, and errors", () => {
+    const truncatedPayload = `iVBORw0KGgo${"A".repeat(4842)}`;
+    expect(truncatedPayload.length).toBe(4853);
+    expect(truncatedPayload.length % 4).toBe(1);
+    const truncatedUri = `data:image/png;base64,${truncatedPayload}`;
+
+    const partialPadPayload = `${"B".repeat(46)}=`;
+    expect(partialPadPayload.length % 4).toBe(3);
+    const partialPadUri = `data:image/png;base64,${partialPadPayload}`;
+
+    const okResult: CodemodeResult = {
+      ok: true,
+      value: {
+        standalone: truncatedUri,
+        embedded: `prefix ${partialPadUri} suffix`,
+      },
+      output: [{ type: "text", text: `window text ${truncatedUri}`, console: true }],
+      calls: [],
+      storeWrites: { set: {}, delete: [] },
+    };
+    const scrubbedOk = transformCodemodeResult(okResult, { count: 0, tools: new Set() });
+    expect(scrubbedOk.ok).toBe(true);
+    if (scrubbedOk.ok) {
+      const valueJson = JSON.stringify(scrubbedOk.value);
+      expect(valueJson).not.toContain(truncatedPayload.slice(0, 64));
+      expect(valueJson).not.toContain(partialPadPayload);
+      expect(valueJson).toContain("image base64 omitted");
+      expect(valueJson).toContain("prefix ");
+      expect(valueJson).toContain(" suffix");
+    }
+    const consoleItem = scrubbedOk.output[0];
+    expect(consoleItem).toMatchObject({ type: "text", console: true });
+    if (consoleItem?.type === "text") {
+      expect(consoleItem.text).not.toContain(truncatedPayload.slice(0, 64));
+      expect(consoleItem.text).toContain("window text [image base64 omitted");
+    }
+
+    const errResult: CodemodeResult = {
+      ok: false,
+      error: {
+        kind: "script",
+        name: "Error",
+        message: `failed near ${truncatedUri}`,
+        stack: `Error: ${partialPadUri}`,
+      },
+      output: [{ type: "text", text: `dump=${truncatedUri}`, console: true }],
+      calls: [],
+    };
+    const scrubbedErr = transformCodemodeResult(errResult, { count: 0, tools: new Set() });
+    expect(scrubbedErr.ok).toBe(false);
+    if (!scrubbedErr.ok) {
+      expect(scrubbedErr.error.message).not.toContain(truncatedPayload.slice(0, 64));
+      expect(scrubbedErr.error.message).toContain("image base64 omitted");
+      expect(scrubbedErr.error.stack).not.toContain(partialPadPayload);
+      expect(scrubbedErr.error.stack).toContain("image base64 omitted");
+    }
+    const errConsole = scrubbedErr.output[0];
+    expect(errConsole?.type === "text" ? errConsole.text : "").not.toContain(truncatedPayload.slice(0, 64));
+  });
+
+  it("scrubs truncated line-wrapped data:image/jpeg URIs with short trailing lines while preserving adjacent lines", () => {
+    const line1 = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0a";
+    const line2 = "HBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIy";
+    const shortTail = "MjIyMjIyMjIyMjIyM";
+    expect(shortTail.length).toBeLessThan(40);
+    const threeLineTruncated = `data:image/jpeg;base64,${line1}\n${line2}\n${shortTail}`;
+
+    const atEof = scrubImageText(`img=${threeLineTruncated}`);
+    expect(atEof.omitted).toBe(1);
+    expect(atEof.text).not.toContain(line1);
+    expect(atEof.text).not.toContain(line2);
+    expect(atEof.text).not.toContain(shortTail);
+    expect(atEof.text).toContain("image base64 omitted");
+
+    const beforeNextLine = scrubImageText(`${threeLineTruncated}\nstatus: ready`);
+    expect(beforeNextLine.omitted).toBe(1);
+    expect(beforeNextLine.text).not.toContain(shortTail);
+    expect(beforeNextLine.text).toContain("\nstatus: ready");
+
+    const inAttr = scrubImageText(`<img src="${threeLineTruncated}">`);
+    expect(inAttr.omitted).toBe(1);
+    expect(inAttr.text).not.toContain(shortTail);
+    expect(inAttr.text.startsWith('<img src="[image base64 omitted')).toBe(true);
+    expect(inAttr.text.endsWith('">')).toBe(true);
+
+    const twoLineTruncated = `data:image/jpeg;base64,${line1.slice(0, 60)}\n${shortTail.slice(0, 13)}`;
+    expect(countImageBlocks(twoLineTruncated)).toBe(1);
+    const twoLineScrub = scrubImageText(`thumb=${twoLineTruncated}`);
+    expect(twoLineScrub.omitted).toBe(1);
+    expect(twoLineScrub.text).not.toContain(shortTail.slice(0, 13));
+
+    const unpaddedSingleLine = `data:image/png;base64,${"C".repeat(60)}\nHello world\ntitle: Settings`;
+    const preserved = scrubImageText(unpaddedSingleLine);
+    expect(preserved.omitted).toBe(1);
+    expect(preserved.text).toContain("\nHello world\ntitle: Settings");
+
+    const paddedThenLongLine = `${sampleDataUri}\n${"D".repeat(48)}`;
+    const paddedScrub = scrubImageText(paddedThenLongLine);
+    expect(paddedScrub.omitted).toBe(1);
+    expect(paddedScrub.text).not.toContain(sampleBase64);
+    expect(paddedScrub.text).toContain(`\n${"D".repeat(48)}`);
+
+    const adversarialWrapped = `data:image/png;base64,${"A".repeat(44)}${`\n${"B".repeat(39)}:x`.repeat(1000)}`;
+    const advScrub = scrubImageText(adversarialWrapped);
+    expect(advScrub.omitted).toBe(1);
+    expect(advScrub.text).toContain(`\n${"B".repeat(39)}:x`);
+  });
+
+  it("leaves short or non-base64 data:image prefixes untouched and keeps bare image blocks strict", () => {
+    const untouched = [
+      `data:image/png;base64,${"A".repeat(43)}`,
+      "data:image/png;base64,not-valid-base64-payload-with-hyphens-exceeding-44-chars",
+      `data:image/png;base64,${"=".repeat(50)}`,
+    ];
+    for (const text of untouched) {
+      expect(countImageBlocks(text)).toBe(0);
+      expect(scrubImageText(text)).toEqual({ text, omitted: 0 });
+      expect(scrubImageValue(text)).toEqual({ value: text, omitted: 0 });
+    }
+
+    const strictBareRejects = [
+      { type: "image", data: "r2://.tmp/screenshot.png", mimeType: "image/png" },
+      { type: "image", data: "https://example.com/assets/image-long-path-over-44-characters.png", mimeType: "image/png" },
+      { type: "image", data: "A".repeat(45), mimeType: "image/png" },
+      { type: "image", data: "A".repeat(4853), mimeType: "image/png" },
+      { type: "image", data: `${"A".repeat(46)}=`, mimeType: "image/png" },
+    ];
+    for (const block of strictBareRejects) {
+      expect(countImageBlocks(block)).toBe(0);
+      expect(scrubImageValue(block)).toEqual({ value: block, omitted: 0 });
+      const raw = JSON.stringify(block);
+      expect(scrubImageText(raw)).toEqual({ text: raw, omitted: 0 });
+    }
+  });
 });
 
 describe("joule-peer CLI helpers", () => {
