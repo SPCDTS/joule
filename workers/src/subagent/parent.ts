@@ -805,13 +805,15 @@ export class ParentSubagents {
       };
     });
   }
-  async access(id: string, completed = false, includeTimeout = false): Promise<{ scope: string; identity: SubagentIdentity; origin: SubagentOrigin; revoked: boolean } | undefined> {
+  async access(id: string, completed = false, includeLifecycle = false): Promise<{ scope: string; identity: SubagentIdentity; origin: SubagentOrigin; revoked: boolean } | undefined> {
     if (!completed && this.cancellingTools.has(id)) return;
     const row = await this.row(id);
-    if (!row || row.status !== "running" && !(completed && (row.status === "done" || row.status === "failed" || (includeTimeout && row.status === "timeout")))) return;
-    const origin = JSON.parse(row.origin_json) as SubagentOrigin, revoked = Boolean(row.revoked) || !await this.sourceActive(origin);
+    if (!row || row.status !== "running" && !(completed && (row.status === "done" || row.status === "failed" || (includeLifecycle && (row.status === "timeout" || row.status === "cancelled"))))) return;
+    const origin = JSON.parse(row.origin_json) as SubagentOrigin;
+    const active = await this.sourceActive(origin);
+    const revoked = !active || (Boolean(row.revoked) && !(includeLifecycle && completed));
     const fenced = await this.workspaceFenced(id, origin.capabilities);
-    if (fenced && !includeTimeout) return;
+    if (fenced && !includeLifecycle) return;
     const safeOrigin = fenced ? { ...origin, capabilities: { coding: false } } : origin;
     return { scope: scopeOf(safeOrigin.target), origin: safeOrigin, revoked, identity: confirmedIdentity(JSON.parse(row.identity_json) as SubagentIdentity, ownerIds(this.host.env)) };
   }

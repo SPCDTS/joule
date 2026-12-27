@@ -253,7 +253,16 @@ export function isOwnerTrustedSubagent(
   );
 }
 
-export type SubagentLiveActivity = { phase: "idle" | "model" | "tool"; toolName?: string; toolStartedAt?: number; lastEventAt: number };
+export type SubagentLiveActivity = {
+  phase: "idle" | "model" | "tool";
+  toolName?: string;
+  toolStartedAt?: number;
+  lastEventAt: number;
+  modelCalls?: number;
+  toolCalls?: number;
+  lastToolName?: string;
+  lastToolAt?: number;
+};
 export type SubagentWatchChild = { status: SubagentStatus; version: number; progress?: AgentDescription; activityAt?: number; live?: SubagentLiveActivity } | "unreachable";
 export type SubagentWatchConfig = { stallMs?: number; progressNudgeMs?: number; cooldownMs?: number };
 export type SubagentWatchDecision =
@@ -286,7 +295,7 @@ export function mergeValidationError(ids: unknown, opts: { targetBranch?: string
   }
 }
 
-export const WATCH_INTERVAL_MS = 3 * 60_000, STALL_THRESHOLD_MS = 5 * 60_000, PROGRESS_NUDGE_MS = 6 * 60_000, WATCH_ALERT_COOLDOWN_MS = 10 * 60_000;
+export const WATCH_INTERVAL_MS = 3 * 60_000, STALL_THRESHOLD_MS = 5 * 60_000, PROGRESS_NUDGE_MS = 6 * 60_000, WATCH_ALERT_COOLDOWN_MS = 10 * 60_000, PROGRESS_STALE_MS = 3 * 60_000;
 export const subagentName = (parent: string, id: string) => `sub:${parent}:${id}`, reportKey = (id: string, requestId: string) => `subagent-report:${id}:${requestId}`;
 export const clip = (text: string, max: number) => text.length > max ? text.slice(0, max) + `…（截断，共 ${text.length} 字）` : text;
 const cleanTaskTitle = (task: string) => clip(redactInPlace(task.replace(/\s+/g, " ")).text, 80);
@@ -302,7 +311,30 @@ export function formatSubagentLiveSummary(now: number, input: { createdAt: numbe
   const lastEventAt = Math.max(input.live?.lastEventAt ?? 0, input.activityAt ?? 0, input.createdAt);
   const idle = now <= lastEventAt ? "刚刚" : `${formatDurationBrief(now - lastEventAt)}前`;
   const parts = [`已运行 ${ran}`, `当前阶段：${phase}`];
-  if (input.progress?.text) parts.push(`最近进度：${input.progress.text}`);
+  const modelCalls = input.live?.modelCalls ?? 0;
+  const toolCalls = input.live?.toolCalls ?? 0;
+  if (modelCalls > 0 || toolCalls > 0) {
+    const counts: string[] = [];
+    if (modelCalls > 0) counts.push(`模型 ${modelCalls} 次`);
+    if (toolCalls > 0) counts.push(`工具 ${toolCalls} 次`);
+    const lastToolAt = input.live?.lastToolAt;
+    const lastToolText = input.live?.lastToolName
+      ? `（最近工具：${input.live.lastToolName}${lastToolAt ? `，${now <= lastToolAt ? "刚刚" : `${formatDurationBrief(now - lastToolAt)}前`}` : ""}）`
+      : "";
+    parts.push(`累计活动：${counts.join("、")}${lastToolText}`);
+  }
+  if (input.progress?.text) {
+    const progressAgeMs = Math.max(0, now - input.progress.updatedAt);
+    if (progressAgeMs >= PROGRESS_STALE_MS) {
+      const stillMoving = lastEventAt - input.progress.updatedAt >= 60_000;
+      const tag = stillMoving
+        ? `${formatDurationBrief(progressAgeMs)}前上报，此后仍有工具/模型推进`
+        : `${formatDurationBrief(progressAgeMs)}前上报`;
+      parts.push(`最近进度（${tag}）：${input.progress.text}`);
+    } else {
+      parts.push(`最近进度：${input.progress.text}`);
+    }
+  }
   parts.push(`最近活动：${idle}`);
   return parts.join("；");
 }
