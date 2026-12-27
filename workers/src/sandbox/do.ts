@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { DirectoryBackup } from "@cloudflare/sandbox";
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "../env";
-import { ASSET_PREFIX, cleanFileName, imageMime } from "../media/model";
+import { ASSET_PREFIX, imageMime } from "../media/model";
 import { sha256Hex } from "../shared/hash";
 import { MediaRepository, type AssetRef } from "../media/repository";
 import { TokenVault } from "../shared/crypto";
@@ -37,7 +37,7 @@ import {
 } from "./lifecycle";
 import type { MountLockTiming, MountTiming } from "./mount-profile";
 import { nativeSandboxClient } from "./native";
-import { ObjectFiles, persistentFileKey, temporaryFileRef } from "./object-files";
+import { ObjectFiles, persistentFileKey, temporaryOutFileRef } from "./object-files";
 import { layerfsMountProbeEnabled, layerfsTimingEnabled, type ColdStart, type LayerfsWarmSummary } from "./startup";
 import { isWorkspaceRunContended, MountTimingTracker, workspaceQueueWaitMs, type WorkspaceRunTiming, type WorkspaceTimingSummary } from "./timing";
 import { isRetainedClose, isRetainedCommit, isRetainedDetach, sandboxIssueDiagDetail, WorkspaceManager, type RuntimeResetOptions, type WorkspaceCancelInput, type WorkspaceOperation, type WorkspaceOperationResult, type WorkspacePrewarmOutcome, type WorkspaceQueueMeta, type WorkspaceRunResult } from "./workspace";
@@ -627,7 +627,7 @@ export class SandboxDO extends DurableObject<Env> {
         return running;
       },
       exportOutput: async (rel, bytes): Promise<ExportedOutput> => {
-        const ref = temporaryFileRef(`out/${crypto.randomUUID()}-${cleanFileName(rel.split("/").at(-1) ?? rel)}`);
+        const ref = temporaryOutFileRef(rel);
         return { path: ref, name: rel, bytes: (await this.objects.write(ref, bytes)).bytes };
       },
       discardOutput: ref => this.objects.delete(ref),
@@ -770,7 +770,7 @@ export class SandboxDO extends DurableObject<Env> {
     beforeDestroy: opts => this.prepareSubMountsBeforeDestroy(opts),
     runtimeReady: () => this.isContainerReady(), resetRuntime: opts => this.destroyRuntime("explicit_stop", "reset sandbox container", opts),
     exportOutput: async (rel, bytes): Promise<ExportedOutput> => {
-      const ref = temporaryFileRef(`out/${crypto.randomUUID()}-${cleanFileName(rel.split("/").at(-1) ?? rel)}`);
+      const ref = temporaryOutFileRef(rel);
       return { path: ref, name: rel, bytes: (await this.objects.write(ref, bytes)).bytes };
     },
     discardOutput: ref => this.objects.delete(ref),
