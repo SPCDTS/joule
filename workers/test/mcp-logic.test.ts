@@ -4,7 +4,9 @@ import { codemodeSection as upstreamCodemodeSection, offeredToolsLine, type Disc
 import type { CodemodeResult, CodemodeRun, CodemodeRunOptions, CodemodeSandboxBase } from "@earendil-works/pi-codemode/portable";
 import { defineExtension, defineTool, type Extension, type ToolExecutionApi, type ToolRegistration } from "@earendil-works/pi-durable";
 import { Type } from "typebox";
+import { Check } from "typebox/value";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createSleepExtension, createSleepTool, SLEEP_MAX_MS, SLEEP_MIN_MS, SleepOutputSchema, SleepParameters } from "../src/tools/sleep";
 import {
   countImageBlocks,
   scrubImageText,
@@ -131,6 +133,9 @@ describe("MCP config, schema, catalog & result conversion", () => {
       expect(text).toContain("android_get_screen_state(include_screenshot:true)");
       expect(text).toContain("image(block)");
       expect(text).toContain("sendIM.attachments");
+      expect(text).toContain("setTimeout");
+      expect(text).toContain("android_wait_for_idle");
+      expect(text).toContain("tools.sleep");
     }
   });
 });
@@ -1183,5 +1188,64 @@ describe("codemode nightly ranking", () => {
     } finally {
       await sqliteDb.close();
     }
+  });
+});
+
+describe("Durable sleep tool", () => {
+  it("validates bounds, parks with ToolPark on fresh call, resumes with sleptMs on wake, and rejects denied callers", async () => {
+    const ext = createSleepExtension({ allowed: async () => true });
+    expect(ext.name).toBe("cs.sleep");
+    expect(ext.namespace?.name).toBe("runtime");
+    expect(ext.tools).toHaveLength(1);
+    const tool = ext.tools![0]!;
+    expect(tool.name).toBe("sleep");
+    expect(tool.replay).toBe("safe");
+    expect(tool.callers).toEqual(["tools"]);
+
+    expect(Check(SleepParameters, { ms: SLEEP_MIN_MS })).toBe(true);
+    expect(Check(SleepParameters, { ms: SLEEP_MAX_MS })).toBe(true);
+    expect(Check(SleepParameters, { ms: SLEEP_MIN_MS - 1 })).toBe(false);
+    expect(Check(SleepParameters, { ms: SLEEP_MAX_MS + 1 })).toBe(false);
+    expect(Check(SleepParameters, { ms: 25.5 })).toBe(false);
+    expect(Check(SleepParameters, { ms: 50, extra: true })).toBe(false);
+
+    const ctx = {} as Context;
+    const sleepTool = createSleepTool({ allowed: async () => true });
+    const freshApi = {
+      wake: undefined,
+      checkpoint: undefined,
+      now: () => 10_000,
+    } as unknown as Parameters<typeof sleepTool.execute>[1];
+    const parked = await sleepTool.execute({ ms: 250 }, freshApi, ctx);
+    expect(parked).toEqual({
+      kind: "sleep",
+      until: 10_250,
+      checkpoint: { requestedMs: 250, startedAt: 10_000, until: 10_250 },
+    });
+    expect("output" in parked).toBe(false);
+    expect("structuredOutput" in parked).toBe(false);
+    expect("isError" in parked).toBe(false);
+
+    const wakeApi = {
+      wake: { reason: "time" as const },
+      checkpoint: { requestedMs: 250, startedAt: 10_000, until: 10_250 },
+      now: () => 10_275,
+    } as unknown as Parameters<typeof sleepTool.execute>[1];
+    const resumed = await sleepTool.execute({ ms: 250 }, wakeApi, ctx);
+    expect(resumed).toEqual({
+      output: [{ type: "text", text: "slept 275ms" }],
+      structuredOutput: { sleptMs: 275, until: 10_250 },
+    });
+    expect(Check(SleepOutputSchema, resumed.structuredOutput)).toBe(true);
+
+    const deniedTool = createSleepTool({ allowed: async () => false });
+    expect(await deniedTool.execute({ ms: 50 }, freshApi, ctx)).toEqual({
+      isError: true,
+      output: [{ type: "text", text: "denied" }],
+    });
+    expect(await deniedTool.execute({ ms: 50 }, wakeApi, ctx)).toEqual({
+      isError: true,
+      output: [{ type: "text", text: "denied" }],
+    });
   });
 });

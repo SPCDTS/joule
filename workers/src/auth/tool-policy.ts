@@ -337,7 +337,7 @@ export function capabilityForToolName(toolName: string): string | undefined {
 }
 
 export function isToolAllowedInScope(policy: ToolPolicyConfig, scope: PolicyScope, toolName: string): boolean {
-  if (toolName === "codemode") return hasAnyCodemodeCapability(policy, scope);
+  if (toolName === "codemode" || toolName === "sleep") return hasAnyCodemodeCapability(policy, scope);
   const capId = capabilityForToolName(toolName);
   return capId ? isCapabilityEnabled(policy, scope, capId) : false;
 }

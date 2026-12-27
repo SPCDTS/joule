@@ -167,6 +167,8 @@ describe("QQ routing & TurnPrincipal", () => {
     expect(capabilityForToolName("read_skill")).toBe("read_skill");
     expect(capabilityForToolName("r2_list")).toBe("coding");
     expect(isToolAllowedInScope(DEFAULT_TOOL_POLICY, "external", "bash")).toBe(true);
+    expect(isToolAllowedInScope(DEFAULT_TOOL_POLICY, "external", "sleep")).toBe(true);
+    expect(isToolAllowedInScope(DEFAULT_TOOL_POLICY, "background", "sleep")).toBe(true);
     expect(isToolAllowedInScope(DEFAULT_TOOL_POLICY, "external", "r2_list")).toBe(true);
     expect(isToolAllowedInScope(DEFAULT_TOOL_POLICY, "external", "file_copy")).toBe(true);
     expect(isToolAllowedInScope(DEFAULT_TOOL_POLICY, "external", "sendIM")).toBe(true);
@@ -178,6 +180,11 @@ describe("QQ routing & TurnPrincipal", () => {
     expect(isToolAllowedInScope(DEFAULT_TOOL_POLICY, "external", "r2_write")).toBe(false);
     expect(isToolAllowedInScope(DEFAULT_TOOL_POLICY, "external", "mind_remember")).toBe(false);
     expect(isToolAllowedInScope(legacyNormalized, "external", "bash")).toBe(false);
+    expect(isToolAllowedInScope(legacyNormalized, "external", "sleep")).toBe(false);
+    expect(isToolAllowedInScope(legacyNormalized, "background", "sleep")).toBe(false);
+    const partialCodemode = normalizeToolPolicy({ background: ["mcp_tools"], external: ["generate_image"] });
+    expect(isToolAllowedInScope(partialCodemode, "background", "sleep")).toBe(true);
+    expect(isToolAllowedInScope(partialCodemode, "external", "sleep")).toBe(true);
     expect(isToolAllowedInScope(legacyNormalized, "external", "r2_list")).toBe(false);
     expect(isToolAllowedInScope(legacyNormalized, "external", "file_copy")).toBe(false);
     expect(formatExternalTurnCapabilities(DEFAULT_TOOL_POLICY)).toContain("ext:<scope>");

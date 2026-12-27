@@ -10,6 +10,7 @@ import { classifyError } from "../shared/diagnostics";
 import { SkillNameSchema, SkillRuntimeSnapshotSchema } from "../skills";
 import type { SubagentCapabilities } from "../subagent/model";
 import { SandboxReadOutput } from "../tools/coding";
+import { createSleepExtension } from "../tools/sleep";
 import { EnvironmentSnapshotsSchema, MCP_CONFIG, toolNames } from "./config";
 import { McpAuthoritySchema, snapshotCatalogs, type McpAuthority } from "./policy";
 import { boundedJson, compileMcpSchema, cuaMcpInstructions, MCP_RESULT_INSTRUCTIONS, mcpCodemodeResult, mcpCodemodeSchema, mcpFailure } from "./schema";
@@ -73,8 +74,10 @@ export function installDelegatedCapabilities(
     defineTool({ name: "skill_list", description: "List skills authorized for skill_bash in this subagent.", parameters: Type.Object({}, strict), structuredOutputSchema: Type.Record(Type.String(), Type.Unknown()), replay: "safe", execute: () => host.subagentSkillList(id), callers: ["tools"] }),
     defineTool({ name: "skill_bash", description: "Run a bash command in an authorized skill's encrypted state sandbox; report outputs[].path (r2://.tmp/...) back to the parent thread for reading or sendIM.", parameters: Type.Object({ skill: SkillNameSchema, command: str(1, 16384), timeoutSec: Type.Optional(Type.Integer({ minimum: 1, maximum: 120 })) }, strict), structuredOutputSchema: Type.Record(Type.String(), Type.Unknown()), replay: "unsafe", callers: ["tools"], execute: (args, api) => host.subagentSkillBash(id, { ...args, operationId: String(api.taskId) }) }),
   ] }));
+  const allowed = async () => !!(await host.validateSubagentAccess(id));
+  registry.install(createSleepExtension({ allowed }));
   return installCodemode(registry, {
-    allowed: async () => !!(await host.validateSubagentAccess(id)),
+    allowed,
     ...codemodeOptions,
   });
 }

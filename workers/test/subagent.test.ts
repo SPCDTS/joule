@@ -968,4 +968,31 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
     }
   });
 
+  it("runs durable tools.sleep inside SubagentDO codemode via DO alarm onWake without waking SandboxDO", async () => {
+    const execSpy = vi.spyOn(SandboxDO.prototype, "exec");
+    const { outputs } = twoModels([
+      spawn("在 codemode 内调用 tools.sleep"),
+      { text: "已派出休眠子任务" },
+      { text: "子任务已完成" },
+    ], [
+      { tool: "codemode", args: { code: "const r = await tools.sleep({ ms: 25 }); text(JSON.stringify(r));" } },
+      outs => ({ text: `child-slept:${outs[0] ?? ""}` }),
+    ]);
+
+    expect(await thread("owner").submit(input(11, "子任务持久休眠测试", 10000001))).toEqual({ status: "done" });
+    const sub = await onlySubagent("owner");
+    const delivered = await reports("owner", 1);
+    expect(delivered).toHaveLength(1);
+    await expect.poll(async () => (await child("owner", sub.id).status())?.meta.status, { timeout: 5_000 }).toBe("done");
+
+    const childOut = outputs.child.join("\n");
+    const match = /\{[^{}]*"sleptMs"[^{}]*\}/.exec(childOut);
+    expect(match).not.toBeNull();
+    const parsed = JSON.parse(match![0]!) as { sleptMs: number; until: number };
+    expect(parsed.sleptMs).toBeGreaterThanOrEqual(15);
+    expect(parsed.sleptMs).toBeLessThan(5_000);
+    expect(parsed.until).toBeGreaterThan(0);
+    expect(execSpy).not.toHaveBeenCalled();
+  });
+
 });
