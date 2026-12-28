@@ -26,6 +26,7 @@ export const CODEMODE_NEW_MCP_TOOL_CAP = 200;
 export const CODEMODE_NEW_MCP_TOTAL_CAP = 400;
 export const CODEMODE_MAX_TRACKED_TOOLS = 256;
 export const CODEMODE_MAX_KEY_CHARS = 200;
+export const CODEMODE_PINNED_TOOLS: ReadonlySet<string> = new Set(["sleep"]);
 
 export const CODEMODE_RANK_SCHEMA = `CREATE TABLE IF NOT EXISTS codemode_tool_usage (
   tool_key TEXT PRIMARY KEY,
@@ -509,6 +510,16 @@ export function selectRankedCodemodeTools(
   const selected = new Set<string>();
   let remaining = budget;
   let preselectedCost = 0;
+
+  const pinned = allGroups
+    .flat()
+    .filter((entry) => CODEMODE_PINNED_TOOLS.has(entry.name))
+    .sort((a, b) => a.cost - b.cost || a.name.localeCompare(b.name));
+  for (const entry of pinned) {
+    if (entry.cost > remaining) continue;
+    selected.add(entry.name);
+    remaining -= entry.cost;
+  }
 
   for (const ns of namespaces) {
     const isDynamicMcp = dynamicMcpNamespaces.has(ns.name) || ns.name.startsWith(DYNAMIC_MCP_EXT_PREFIX);
