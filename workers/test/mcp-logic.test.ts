@@ -1050,6 +1050,28 @@ describe("codemode nightly ranking", () => {
       const res = renderRankedCodemodeForAgent(agentWithNewMcp, budget, hotWeights);
       expect(sumRenderedToolBlockCosts(res)).toBeLessThanOrEqual(budget);
     }
+
+    const withSleepExtensions: Extension[] = [
+      ...extensions,
+      defineExtension({
+        name: "cs.sleep",
+        namespace: { name: "runtime", description: "Durable codemode runtime utilities" },
+        tools: [makeTool("sleep", 60, true)],
+      }),
+    ];
+    const agentWithSleep = {
+      tools: [offeredTool],
+      callable: withSleepExtensions.flatMap((ext) => ext.tools ?? []),
+      extensions: withSleepExtensions,
+    };
+    const sleepRendered = renderRankedCodemodeForAgent(agentWithSleep, CODEMODE_RANK_INLINE_BUDGET, hotWeights);
+    expect(sumRenderedToolBlockCosts(sleepRendered)).toBeLessThanOrEqual(CODEMODE_RANK_INLINE_BUDGET);
+    expect(inlinedToolNames(sleepRendered)).toContain("sleep");
+    const coldSleepRendered = renderRankedCodemodeForAgent(agentWithSleep, CODEMODE_RANK_INLINE_BUDGET, {});
+    expect(sumRenderedToolBlockCosts(coldSleepRendered)).toBeLessThanOrEqual(CODEMODE_RANK_INLINE_BUDGET);
+    expect(inlinedToolNames(coldSleepRendered)).toContain("sleep");
+    expect(inlinedToolNames(renderRankedCodemodeForAgent(agentWithSleep, 0, hotWeights))).not.toContain("sleep");
+    expect(sumRenderedToolBlockCosts(renderRankedCodemodeForAgent(agentWithSleep, 10, hotWeights))).toBeLessThanOrEqual(10);
   });
 
   it("invokes onToolExecuted hook via wrapCodemodeApi only on non-error results, passes api/context, and swallows recording failures", async () => {

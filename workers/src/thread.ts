@@ -333,7 +333,7 @@ export class ThreadDO extends DurableObject<Env> {
     let whenBusy = row.when_busy;
     if (!whenBusy) {
       const inbox = await harness.snapshot(InboxDoc, root.id, context), active = await this.currentInput(harness, harness, root.id, context);
-      whenBusy = !isWeb(row) && !isInboundMail(row) && row.kind === "message" && active?.kind === "message" && !isWeb(active) && !isInboundMail(active) && active.user_id === row.user_id && active.chat_kind === row.chat_kind && active.chat_id === row.chat_id && !inbox?.items.some(i => i.mode === "followUp") ? "steer" : "followUp";
+      whenBusy = !isWeb(row) && !isInboundMail(row) && row.kind === "message" && active?.kind === "message" && !isWeb(active) && !isInboundMail(active) && active.user_id === row.user_id && active.chat_kind === row.chat_kind && active.chat_id === row.chat_id && !inbox?.items.some(i => i.mode === "followUp" || i.mode === "write") ? "steer" : "followUp";
       await this.database.run("UPDATE inbound SET when_busy=? WHERE message_id=?", whenBusy, row.message_id);
     }
     const content = contentOverride ?? (row.kind === "message" && !isWeb(row) && !isInboundMail(row) ? await withReplyContext(this.database, scopeOf(targetOf(row)), row.platform_message_id, row.text) : row.text);
@@ -515,6 +515,20 @@ export class ThreadDO extends DurableObject<Env> {
         }
         if (rows.some(github) && !await this.idle(runtime)) { waitForIdle(); for (const r of rows) if (github(r)) deferred.add(r.message_id); rows = rows.filter(r => !deferred.has(r.message_id)); }
         const barrier = rows.findIndex(r => profileOf(r, this.env) !== runtime.profile), admissible = rows.slice(0, barrier < 0 ? rows.length : barrier);
+        const steerCandidates = barrier >= 0 ? rows.slice(barrier + 1).filter(r => profileOf(r, this.env) === runtime.profile && !isWeb(r) && !isInboundMail(r) && r.kind === "message") : [];
+        if (steerCandidates.length > 0 && runtime.root && !await this.idle(runtime)) {
+          const [active, inbox] = await Promise.all([
+            this.currentInput(runtime.harness, runtime.harness, runtime.root.id, context),
+            runtime.harness.snapshot(InboxDoc, runtime.root.id, context),
+          ]);
+          if (active?.kind === "message" && !isWeb(active) && !isInboundMail(active) && !inbox?.items.some(i => i.mode === "write")) {
+            for (const row of steerCandidates) {
+              if (row.user_id === active.user_id && row.chat_kind === active.chat_kind && row.chat_id === active.chat_id) {
+                admissible.push(row);
+              }
+            }
+          }
+        }
         if (admissible.length && await this.syncModel(runtime) === "deferred") { waitForIdle(); return; }
         if (admissible.length && await this.maybeByteCompact(runtime) === "deferred") { waitForIdle(); return; }
         for (let idx = 0; idx < admissible.length;) {

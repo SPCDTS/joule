@@ -26,6 +26,7 @@ export const CODEMODE_NEW_MCP_TOOL_CAP = 200;
 export const CODEMODE_NEW_MCP_TOTAL_CAP = 400;
 export const CODEMODE_MAX_TRACKED_TOOLS = 256;
 export const CODEMODE_MAX_KEY_CHARS = 200;
+export const CODEMODE_PINNED_TOOLS: ReadonlySet<string> = new Set(["sleep"]);
 
 export const CODEMODE_RANK_SCHEMA = `CREATE TABLE IF NOT EXISTS codemode_tool_usage (
   tool_key TEXT PRIMARY KEY,
@@ -501,13 +502,26 @@ export function selectRankedCodemodeTools(
     });
   }
   const allGroups: RankedToolEntry[][] = [ungrouped, ...namespaces.map((ns) => groups.get(ns.name)!)];
-  if (Object.keys(weights).length === 0) {
-    const rr = selectRoundRobin(allGroups, budget);
-    return { selected: rr.selected, totalCost: rr.spent };
-  }
-
   const selected = new Set<string>();
   let remaining = budget;
+
+  const pinned = allGroups
+    .flat()
+    .filter((entry) => CODEMODE_PINNED_TOOLS.has(entry.name))
+    .sort((a, b) => a.cost - b.cost || a.name.localeCompare(b.name));
+  for (const entry of pinned) {
+    if (entry.cost > remaining) continue;
+    selected.add(entry.name);
+    remaining -= entry.cost;
+  }
+
+  if (Object.keys(weights).length === 0) {
+    const remainingGroups = allGroups.map((group) => group.filter((entry) => !selected.has(entry.name)));
+    const rr = selectRoundRobin(remainingGroups, remaining);
+    for (const name of rr.selected) selected.add(name);
+    return { selected, totalCost: budget - (remaining - rr.spent) };
+  }
+
   let preselectedCost = 0;
 
   for (const ns of namespaces) {
@@ -568,8 +582,9 @@ export function renderRankedCodemodeCatalog(
   },
 ): string | undefined {
   const budget = Math.max(0, inlineBudget);
+  const hasPinned = catalog.tools.some((tool) => CODEMODE_PINNED_TOOLS.has(tool.name));
   const body =
-    Object.keys(weights).length === 0
+    Object.keys(weights).length === 0 && !hasPinned
       ? renderDiscoverySection(catalog, budget)
       : renderDiscoverySection(
           catalog,

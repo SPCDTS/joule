@@ -796,6 +796,136 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
     }
   });
 
+  it("allows owner QQ steer past queued external event and other-chat barrier while preserving their turn isolation", async () => {
+    const { socket, frames } = await connect(sockets);
+    const hold = gate();
+    const { seen } = twoModels([
+      { tool: "sendIM", args: { text: "准备执行", final: false }, after: hold.promise },
+      { tool: "sendIM", args: { text: "已收到插话并完成", final: true } },
+      { text: "静默跳过事件" },
+      { tool: "sendIM", args: { text: "回复其他会话", final: true } },
+    ], []);
+
+    const t = thread("owner");
+    let r1: Promise<unknown> | undefined;
+    let rOther: Promise<unknown> | undefined;
+    let rSteer: Promise<unknown> | undefined;
+    try {
+      r1 = t.submit(input(501, "开始长任务", 10000001));
+      await vi.waitFor(async () => expect(seen.parent.length).toBeGreaterThanOrEqual(1), { timeout: 5_000 });
+
+      expect(await t.deliverEvent({
+        ...input(502, "[外部事件] gmail · 新邮件提醒", 10000001),
+        kind: "event",
+        messageId: "evt_gmail_steer_test_1",
+      })).toBe("accepted");
+      rOther = t.submit(input(503, "其他会话消息", 10000003));
+      await vi.waitFor(async () => {
+        const queued = await rows<{ message_id: string; status: string; when_busy: string | null }>(
+          "owner",
+          "SELECT message_id, status, when_busy FROM inbound WHERE message_id='evt_gmail_steer_test_1' OR platform_message_id='503'",
+        );
+        expect(queued).toHaveLength(2);
+        expect(queued.every(r => r.status === "queued" && r.when_busy === null)).toBe(true);
+      }, { timeout: 5_000 });
+
+      rSteer = t.submit(input(504, "你看看你，插话能进来吗", 10000001));
+      await vi.waitFor(async () => {
+        const steered = await rows<{ when_busy: string | null }>("owner", "SELECT when_busy FROM inbound WHERE platform_message_id='504'");
+        expect(steered[0]?.when_busy).toBe("steer");
+      }, { timeout: 5_000 });
+      const stillBlocked = await rows<{ status: string; when_busy: string | null }>(
+        "owner",
+        "SELECT status, when_busy FROM inbound WHERE message_id='evt_gmail_steer_test_1' OR platform_message_id='503'",
+      );
+      expect(stillBlocked).toEqual([
+        { status: "queued", when_busy: null },
+        { status: "queued", when_busy: null },
+      ]);
+
+      hold.open();
+      reply(socket, (await action(frames, 0, "send_private_msg")).echo);
+      reply(socket, (await action(frames, 1, "send_private_msg")).echo);
+      reply(socket, (await action(frames, 2, "send_private_msg")).echo);
+      expect(await Promise.all([r1, rOther, rSteer])).toEqual([
+        { status: "done" }, { status: "done" }, { status: "done" },
+      ]);
+      await vi.waitFor(async () => {
+        const ev = await rows<{ status: string }>("owner", "SELECT status FROM inbound WHERE message_id='evt_gmail_steer_test_1'");
+        expect(ev[0]?.status).toBe("done");
+      }, { timeout: 5_000 });
+
+      const turnRows = await rows<{ message_id: string; turn_id: string }>(
+        "owner",
+        "SELECT message_id, turn_id FROM inbound WHERE platform_message_id IN ('501','503','504') OR message_id='evt_gmail_steer_test_1'",
+      );
+      const byId = new Map(turnRows.map(r => [r.message_id, r.turn_id]));
+      const id501 = turnRows.find(r => r.message_id.endsWith(":501"))!.turn_id;
+      const id503 = turnRows.find(r => r.message_id.endsWith(":503"))!.turn_id;
+      const id504 = turnRows.find(r => r.message_id.endsWith(":504"))!.turn_id;
+      const idEvt = byId.get("evt_gmail_steer_test_1")!;
+      expect(id504).toBe(id501);
+      expect(idEvt).not.toBe(id501);
+      expect(id503).not.toBe(id501);
+    } finally {
+      hold.open();
+      await Promise.allSettled([r1, rOther, rSteer].filter(Boolean));
+    }
+  });
+
+  it("keeps distinct turn_ids in group chat when member B queues followUp before member A sends A2 and A1 finishes with final:true", async () => {
+    const { socket, frames } = await connect(sockets);
+    const hold = gate();
+    const { seen } = twoModels([
+      { tool: "sendIM", args: { text: "回复A1", final: true }, after: hold.promise },
+      { tool: "sendIM", args: { text: "回复B1", final: true } },
+      { tool: "sendIM", args: { text: "回复A2", final: true } },
+    ], []);
+
+    const t = thread("owner");
+    let rA1: Promise<unknown> | undefined;
+    let rB1: Promise<unknown> | undefined;
+    let rA2: Promise<unknown> | undefined;
+    try {
+      rA1 = t.submit(input(601, "A1提问", 10000001, 200000001, true));
+      await vi.waitFor(async () => expect(seen.parent.length).toBeGreaterThanOrEqual(1), { timeout: 5_000 });
+
+      rB1 = t.submit(input(602, "B1提问", 10000003, 200000001, true));
+      await vi.waitFor(async () => {
+        const b1 = await rows<{ when_busy: string | null }>("owner", "SELECT when_busy FROM inbound WHERE platform_message_id='602'");
+        expect(b1[0]?.when_busy).toBe("followUp");
+      }, { timeout: 5_000 });
+
+      rA2 = t.submit(input(603, "A2追问", 10000001, 200000001, true));
+      await vi.waitFor(async () => {
+        const a2 = await rows<{ when_busy: string | null }>("owner", "SELECT when_busy FROM inbound WHERE platform_message_id='603'");
+        expect(a2[0]?.when_busy).toBe("followUp");
+      }, { timeout: 5_000 });
+
+      hold.open();
+      reply(socket, (await action(frames, 0, "send_group_msg")).echo);
+      reply(socket, (await action(frames, 1, "send_group_msg")).echo);
+      reply(socket, (await action(frames, 2, "send_group_msg")).echo);
+      expect(await Promise.all([rA1, rB1, rA2])).toEqual([
+        { status: "done" }, { status: "done" }, { status: "done" },
+      ]);
+
+      const turnRows = await rows<{ message_id: string; turn_id: string }>(
+        "owner",
+        "SELECT message_id, turn_id FROM inbound WHERE platform_message_id IN ('601','602','603')",
+      );
+      const idA1 = turnRows.find(r => r.message_id.endsWith(":601"))!.turn_id;
+      const idB1 = turnRows.find(r => r.message_id.endsWith(":602"))!.turn_id;
+      const idA2 = turnRows.find(r => r.message_id.endsWith(":603"))!.turn_id;
+      expect(idB1).not.toBe(idA1);
+      expect(idA2).not.toBe(idA1);
+      expect(idA2).not.toBe(idB1);
+    } finally {
+      hold.open();
+      await Promise.allSettled([rA1, rB1, rA2].filter(Boolean));
+    }
+  });
+
   it("terminates mixed safe rounds in 1 model turn while preserving tool-result turns on query/list/error tools", async () => {
     const { socket, frames } = await connect(sockets);
     await env.REGISTRY.getByName("main").skillPublish({

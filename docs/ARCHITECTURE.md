@@ -28,7 +28,7 @@
 | `MindDO` | 统一大脑单例（`v13` 迁移）：维护 `self_identity`、`owner_profile`、`people`、分级记忆、`external_inbox` 与 Tier 2 `action_proposals` |
 | `BridgeDO` | NapCat 连接、聊天目录、发送规则与投递账本，以及按 Peer 独立的 `PeerWatchHub`（`peer-watch:<id>`）休眠 WebSocket 监听（不运行模型；回执未知保持 `unknown` 不盲目重发） |
 | `RegistryDO` | 运行设置、运维设置、统一告警状态机（含恢复通知与确认/关闭）、模型账号、技能、动态 MCP 服务配置与 `r2_transfer_tokens` 临时直传令牌（写操作使用 revision CAS） |
-| `ThreadDO` | 单一 `owner` 会话执行引擎，承接 Web、QQ 全部私聊/群聊、外部邮箱来信与自主定时回合，管理输入准入、per-chat/per-sender `steer`、`beforeTool` 权限门禁、子任务工作区映射表 `subagent_workspaces` 与工具状态（`thread.ts`、`thread/runtime.ts`、`thread/views.ts`、`thread/subagent.ts`；管理 HTTP 路由在 `admin/routes.ts` 与 `admin/cua-mail-routes.ts`） |
+| `ThreadDO` | 单一 `owner` 会话执行引擎，承接 Web、QQ 全部私聊/群聊、外部邮箱来信与自主定时回合，管理输入准入、per-chat/per-sender `steer`（仅在 `InboxDoc` 无排队 `followUp` / `write` 时触发，防止 `final` 边界跨发送者合并；`pump()` 仍允许同会话同发送者 QQ 消息越过跨 profile 的外部事件或其他会话屏障进入活跃回合）、`beforeTool` 权限门禁、子任务工作区映射表 `subagent_workspaces` 与工具状态（`thread.ts`、`thread/runtime.ts`、`thread/views.ts`、`thread/subagent.ts`；管理 HTTP 路由在 `admin/routes.ts` 与 `admin/cua-mail-routes.ts`） |
 | `RequestsDO` | 集中记录模型请求明细、用量统计、工具执行追踪、回合执行轨迹、分级诊断日志与 `/admin/live` 实时推送中心 |
 | `ScheduleDO` / `EventsDO` | `ScheduleDO` 靠自身 DO alarm 调度定时任务；`EventsDO` 管理外部事件来源（GitHub App / Gmail / Outlook / Joule 邮箱）与投递状态；每 5 分钟 Cron 驱动事件/发送/告警/Cua 轮询及每小时临时文件清理，每日 UTC 19:30 由 Worker `scheduled()` 直接触发 `owner` 线程维护（记忆老化与整理、历史保留清理及 `<codemode>` 工具权重夜间结算，默认 3,000 token 预算、衰减 `0.85`、单日上限见 [云端功能与契约](CLOUD-PARITY.md#33-code-mode-输出文件环境)） |
 | `SubagentDO` | 子任务独立执行（`owner` 非沙箱隔离子任务本地冻结继承 `<codemode>` 权重快照并在汇报时归并工具计数）、接入 Pi `onWake` 持久唤醒闹钟、心跳与结束 14 天后清理 |
