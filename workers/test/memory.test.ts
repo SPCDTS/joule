@@ -1157,8 +1157,14 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
     expect(zedHist.some(m => m.id === edNew.id)).toBe(false);
     expect((await mind.listMemories({ status: "forgotten" })).items.find(i => i.id === edNew.id)?.forgottenReason).toBe("manual");
 
+    const mergeBaseAt = Date.now() - 10 * 86_400_000;
+    const mergeDropAt = mergeBaseAt + 2 * 86_400_000;
     const mergeA = await mind.remember({ domain: "project", visibility: "owner_private", trust: "joule_verified", text: "备份节点部署在法兰克福机房", sourceThread: "owner", author: "extractor" });
     const mergeB = await mind.remember({ domain: "project", visibility: "owner_private", trust: "joule_verified", text: "备份节点法兰克福机房规格 8 核 32G", sourceThread: "owner", author: "extractor" });
+    await runInDurableObject(mind, async (_m, s) => {
+      s.storage.sql.exec("UPDATE memories SET created_at=?, updated_at=? WHERE id=?", mergeBaseAt, mergeBaseAt, mergeB.id);
+      s.storage.sql.exec("UPDATE memories SET created_at=?, updated_at=? WHERE id=?", mergeDropAt, mergeDropAt, mergeA.id);
+    });
     await runInDurableObject(owner(), async (inst, state) => {
       const db = new DurableObjectSqliteDatabase(state.storage);
       const innerMind = () => (inst as unknown as { env: Env }).env.MIND.getByName("main") as unknown as DurableObjectStub<MindDO>;
@@ -1193,8 +1199,31 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
       expect(nextIdle.semantic.status).toBe("unchanged");
       expect(nextIdle.profile).toBe("unchanged");
     });
-    expect((await mind.searchMemories({ query: "法兰克福" }))[0]?.text).toBe("备份节点位于法兰克福机房（8 核 32G）");
+    const mergedRecord = (await mind.searchMemories({ query: "法兰克福" })).find(m => m.id === mergeB.id);
+    expect(mergedRecord?.text).toBe("备份节点位于法兰克福机房（8 核 32G）");
+    expect(mergedRecord?.updatedAt).toBe(mergeDropAt);
     expect((await mind.listMemories({ status: "forgotten" })).items.find(i => i.id === mergeA.id)?.forgottenReason).toBe("merged");
+
+    const revKeepAt = mergeBaseAt + 3 * 86_400_000;
+    const revDropAt = mergeBaseAt + 1 * 86_400_000;
+    const revNewerAt = mergeBaseAt + 5 * 86_400_000;
+    const revKeep = await mind.remember({ domain: "project", visibility: "owner_private", trust: "joule_verified", text: "容灾演练脚本位于 ops/drill.sh", sourceThread: "owner", author: "extractor" });
+    const revDrop = await mind.remember({ domain: "project", visibility: "owner_private", trust: "joule_verified", text: "容灾演练按季度执行验证", sourceThread: "owner", author: "extractor" });
+    const revNewer = await mind.remember({ domain: "project", visibility: "owner_private", trust: "joule_verified", text: "容灾演练脚本迁移到 scripts/drill.mjs", sourceThread: "owner", author: "extractor" });
+    await runInDurableObject(mind, async (_m, s) => {
+      s.storage.sql.exec("UPDATE memories SET created_at=?, updated_at=? WHERE id=?", revKeepAt, revKeepAt, revKeep.id);
+      s.storage.sql.exec("UPDATE memories SET created_at=?, updated_at=? WHERE id=?", revDropAt, revDropAt, revDrop.id);
+      s.storage.sql.exec("UPDATE memories SET created_at=?, updated_at=? WHERE id=?", revNewerAt, revNewerAt, revNewer.id);
+    });
+    const revMerged = await mind.applySemanticConsolidations([
+      { op: "merge", keepId: revKeep.id, dropIds: [revDrop.id], mergedText: "容灾演练脚本位于 ops/drill.sh（按季度验证）" },
+    ]);
+    expect(revMerged).toMatchObject({ merged: 1, forgotten: 1, skipped: 0 });
+    expect((await mind.listMemories({ status: "active" })).items.find(i => i.id === revKeep.id)?.updatedAt).toBe(revKeepAt);
+    const revSuperseded = await mind.applySemanticConsolidations([
+      { op: "supersede", keepId: revNewer.id, dropIds: [revKeep.id] },
+    ]);
+    expect(revSuperseded).toMatchObject({ superseded: 1, forgotten: 1, skipped: 0 });
   });
 
   it("recalls contact names, merges and deduplicates person identities, and guards inbox self-references", async () => {
