@@ -58,6 +58,8 @@ const ERRORS: Record<string, string> = {
   token_exchange: "刷新或换取凭据失败，请查看诊断信息",
   invalid_identity: "账号身份校验失败，请重新授权所选账号",
   catalog_failed: "读取账号模型列表失败，授权已保留，请查看诊断后重试",
+  missing_gemini_key: "未配置 GEMINI_API_KEY，无法刷新 Gemini 模型列表",
+  google_catalog_failed: "刷新 Gemini 模型列表失败，保留当前目录，请稍后重试",
   invalid_name: "技能名只能用小写字母、数字和连字符，以字母或数字开头，最长 64 位",
   missing_frontmatter: "SKILL.md 开头缺少以 --- 包围的 frontmatter",
   name_mismatch: "frontmatter 的 name 与技能名不一致",

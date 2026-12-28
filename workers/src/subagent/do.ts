@@ -187,7 +187,7 @@ export class SubagentDO extends DurableObject<Env> {
   private async message(requestId: string, text: string, nextModel?: ModelSelection, comm?: { hash: string; files: string[] }, steer = false, codemodeWeights?: Record<string, number>): Promise<{ result: "accepted" | "duplicate" | "ended"; state: SubagentState }> {
     if (nextModel && steer) throw new Error("agent_invalid_message");
     await this.initialize();
-    if (nextModel && this.runtime && usesDynamicCatalog(nextModel.provider)) await this.refreshCatalogs();
+    if (nextModel && this.runtime && usesDynamicCatalog(nextModel.provider)) await this.refreshCatalogs(nextModel.provider);
     let result = "duplicate" as "accepted" | "duplicate" | "ended"; const whenBusy = steer ? "steer" : "followUp";
     const meta = await this.update(async (meta, tx) => {
       if (meta.status === "cancelled") { result = "ended"; return false; }
@@ -241,7 +241,7 @@ export class SubagentDO extends DurableObject<Env> {
   }
   async setModel(requestId: string, nextModel: ModelSelection): Promise<{ result: "updated" | "duplicate" | "ended"; state: SubagentState }> {
     await this.initialize();
-    if (this.runtime && usesDynamicCatalog(nextModel.provider)) await this.refreshCatalogs();
+    if (this.runtime && usesDynamicCatalog(nextModel.provider)) await this.refreshCatalogs(nextModel.provider);
     let result = "duplicate" as "updated" | "duplicate" | "ended";
     const meta = await this.update(async meta => {
       if (meta.status === "cancelled") { result = "ended"; return false; }
@@ -374,11 +374,11 @@ export class SubagentDO extends DurableObject<Env> {
     if (meta.status !== "running") return false;
     const next = await this.database.get<InboxRow>("SELECT * FROM inbox WHERE status IN ('running','queued') ORDER BY CASE status WHEN 'running' THEN 0 ELSE 1 END,received_at,rowid LIMIT 1");
     if (!next) return false;
-    if (this.runtime && usesDynamicCatalog(meta.model.provider)) await this.refreshCatalogs();
+    if (this.runtime && usesDynamicCatalog(meta.model.provider)) await this.refreshCatalogs(meta.model.provider);
     await this.answer(next); return true;
   }
   private async switchModel(runtime: SharedHarness, next: ModelSelection, meta: SubagentMeta) {
-    if (usesDynamicCatalog(next.provider)) await this.refreshCatalogs(); else if (usesDynamicCatalog(runtime.selection.provider)) await this.refreshCatalogs().catch(() => {});
+    if (usesDynamicCatalog(next.provider)) await this.refreshCatalogs(next.provider); else if (usesDynamicCatalog(runtime.selection.provider)) await this.refreshCatalogs(runtime.selection.provider).catch(() => {});
     const needsCompact = !(runtime.selection.provider === next.provider && runtime.selection.id === next.id) && shouldSwitchCompact(await runtime.root.context(context));
     if (!needsCompact) { await runtime.root.configure(modelChange(next), context); runtime.selection = next; return; }
     await compactAndSwitchModel(runtime, () => runtime.models, next, {
@@ -472,11 +472,11 @@ export class SubagentDO extends DurableObject<Env> {
       m.reportCount++; return true;
     });
   }
-  private async refreshCatalogs() { this.catalogs = await loadProviderCatalogs(this.env.REGISTRY.getByName("main")); }
+  private async refreshCatalogs(requiredProvider?: string) { this.catalogs = await loadProviderCatalogs(this.env.REGISTRY.getByName("main"), requiredProvider); }
   private open() { return this.runtime ??= this.openRuntime().catch(error => { this.runtime = undefined; throw error; }); }
   private async openRuntime(): Promise<SharedHarness> {
     const meta = await this.meta(); if (!meta) throw new Error("subagent_missing");
-    if (usesDynamicCatalog(meta.model.provider)) await this.refreshCatalogs();
+    if (usesDynamicCatalog(meta.model.provider)) await this.refreshCatalogs(meta.model.provider);
     this.toolPolicy = await this.env.REGISTRY.getByName("main").toolPolicy().then(r => r.value, () => DEFAULT_TOOL_POLICY);
     const policyScope = !meta.identity.as?.owner ? "external"
       : meta.trust === "sandboxed" ? "external"
@@ -587,7 +587,7 @@ export class SubagentDO extends DurableObject<Env> {
       },
       executionEnv: async target => { const a = await parent().validateSubagentAccess(meta.id); if (a?.capabilities.coding) return workspaceExecutionEnv({ id: "cloudflare:" + this.env.SANDBOX.idFromName(a.sandboxName ?? a.sandbox?.name ?? subagentName(meta.parent, meta.id)), cwd: target.cwd ?? a.capabilities.mountPath ?? WORKSPACE_ROOT, readOnly: Boolean(a.capabilities.readOnly), files: async () => files() }); },
     });
-    if (usesDynamicCatalog(shared.selection.provider) && !usesDynamicCatalog(meta.model.provider)) await this.refreshCatalogs().catch(() => {});
+    if (usesDynamicCatalog(shared.selection.provider) && !usesDynamicCatalog(meta.model.provider)) await this.refreshCatalogs(shared.selection.provider).catch(() => {});
     void shared.harness.closed.then(() => { this.runtime = undefined; void delegated.close(); });
     return runtimeRef = shared;
   }

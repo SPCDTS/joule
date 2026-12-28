@@ -2062,6 +2062,69 @@ describe("admin d7-sync and api session state machine", () => {
       await sync.performLogout();
     }
   });
+
+  it("refreshes Google model catalog, reports added count, and surfaces errors without dropping existing models", async () => {
+    const calls: string[] = [];
+    let mode: "ok" | "missing" | "failed" = "ok";
+    let googleModels = [{ id: "gemini-helium", name: "Gemini Helium" }];
+    const responder = (key: string) => {
+      calls.push(key);
+      if (key === "GET /admin/overview") return overviewJson("a".repeat(40), "bot-1");
+      if (key === "GET /admin/health") return healthJson("a".repeat(40));
+      if (key === "GET /admin/settings") {
+        const s = { groupTrigger: "mention_or_reply", allowGroups: [], allowUsers: [], extractNamespaces: ["owner"], replyGuard: true, model: { provider: "google", id: "gemini-helium" } };
+        return Response.json({ revision: "rev-s-1", value: s, defaults: s });
+      }
+      if (key === "GET /admin/model") {
+        return Response.json({
+          revision: "rev-m-1",
+          current: { provider: "google", id: "gemini-helium" },
+          providers: [{ id: "google", name: "Gemini", available: true, models: googleModels }],
+          codex: { status: "logged_out", loggedIn: false, hasCredential: false, accounts: [] },
+        });
+      }
+      if (key === "POST /admin/model/providers/google/catalog") {
+        if (mode === "missing") return Response.json({ error: "missing_gemini_key" }, { status: 400 });
+        if (mode === "failed") return Response.json({ error: "google_catalog_failed" }, { status: 400 });
+        googleModels = [
+          { id: "gemini-helium", name: "Gemini Helium" },
+          { id: "gemini-5-nova", name: "Gemini 5 Nova" },
+        ];
+        return Response.json({
+          revision: "rev-m-1",
+          current: { provider: "google", id: "gemini-helium" },
+          providers: [{ id: "google", name: "Gemini", available: true, models: googleModels }],
+          codex: { status: "logged_out", loggedIn: false, hasCredential: false, accounts: [] },
+        });
+      }
+      return undefined;
+    };
+
+    const h = setupHarness("model", responder);
+    try {
+      await h.sync.bootSession();
+      await flushAsync();
+      await h.sync.loadModuleData("model");
+      expect(h.state.model.providers.find((p) => p.id === "google")?.models.map((m) => m.id)).toEqual(["gemini-helium"]);
+
+      await h.sync.refreshGoogleCatalog();
+      expect(calls).toContain("POST /admin/model/providers/google/catalog");
+      expect(h.state.model.providers.find((p) => p.id === "google")?.models.map((m) => m.id)).toEqual(["gemini-helium", "gemini-5-nova"]);
+      expect(h.toasts.at(-1)).toEqual({ msg: "Gemini 目录已刷新（共 2 个，新增 1 个）", isErr: false });
+
+      mode = "missing";
+      await h.sync.refreshGoogleCatalog();
+      expect(h.toasts.at(-1)).toEqual({ msg: "未配置 GEMINI_API_KEY，无法刷新 Gemini 模型列表", isErr: true });
+      expect(h.state.model.providers.find((p) => p.id === "google")?.models.map((m) => m.id)).toEqual(["gemini-helium", "gemini-5-nova"]);
+
+      mode = "failed";
+      await h.sync.refreshGoogleCatalog();
+      expect(h.toasts.at(-1)).toEqual({ msg: "刷新 Gemini 模型列表失败，保留当前目录，请稍后重试", isErr: true });
+      expect(h.state.model.providers.find((p) => p.id === "google")?.models.map((m) => m.id)).toEqual(["gemini-helium", "gemini-5-nova"]);
+    } finally {
+      await h.sync.performLogout();
+    }
+  });
 });
 
 describe("chat-cards parsers, prose formatter, and archive summarizer", () => {

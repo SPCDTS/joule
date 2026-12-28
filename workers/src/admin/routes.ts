@@ -9,6 +9,7 @@ import { FILE_MAX_BYTES, imageMime } from "../media/model";
 import { MIND_OWNER_SUMMARY_MAX, MIND_SELF_PERSONA_MAX } from "../mind/types";
 import { PROVIDER_SECRET_NAMES } from "../models";
 import { catalogFailure, modelLoginErrorCode, refreshFailure, TokenResponseSchema } from "../models/providers/codex";
+import { googleCatalogError } from "../models/providers/google";
 import { LoginCallback } from "../outlook/auth";
 import type { EventQuery, RequestFilters } from "../requests/types";
 import { sandboxFailure } from "../sandbox/client";
@@ -557,6 +558,17 @@ const ADMIN_ROUTES: AdminRoute[] = [
   { method: "POST", path: "/admin/model/oauth/codex/bridge/complete", public: true, handle: async ({ env, request }) => { const ticket = pairingTicket(request), { callbackUrl, tokens } = await body(request, Type.Object({ callbackUrl: Type.String({ minLength: 1, maxLength: 16384 }), tokens: TokenResponseSchema }, strict), 64 * 1024); return modelLogin(async () => await env.REGISTRY.getByName("main").codexLoginComplete(ticket, callbackUrl, tokens)); } },
   { method: "POST", path: "/admin/model/oauth/codex/select", handle: async ({ env, request }) => { const { accountId } = await body(request, Type.Object({ accountId: Type.String({ format: "uuid" }) }, strict)); return modelLogin(async () => { const r = env.REGISTRY.getByName("main"); await r.codexSelect(accountId); return r.modelView(); }); } },
   { method: "POST", path: "/admin/model/oauth/codex/catalog", handle: ({ env }) => modelLogin(async () => { const r = env.REGISTRY.getByName("main"); await r.codexRefreshCatalog(); return r.modelView(); }) },
+  { method: "POST", path: "/admin/model/providers/google/catalog", handle: async ({ env }) => {
+    try {
+      const r = env.REGISTRY.getByName("main");
+      await r.googleRefreshCatalog();
+      return json(await r.modelView());
+    } catch (e) {
+      const g = googleCatalogError(e);
+      if (g) throw new HttpError(400, g.code, g.diagnostic ? { diagnostic: g.diagnostic } : undefined);
+      throw e;
+    }
+  } },
   { method: "POST", path: "/admin/model/oauth/codex/logout", handle: ({ env }) => modelLogin(() => env.REGISTRY.getByName("main").codexLogout()) },
 
   { method: "GET", path: "/admin/events", handle: async ({ env, url }) => { const { thread, query } = eventQuery(url); return json(await threadView(env, thread).events(query)); } },

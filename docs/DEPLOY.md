@@ -88,7 +88,7 @@ NapCat 独立运行，在其反向 WebSocket 客户端中配置 `wss://<Worker �
 
 ## 模型与 ChatGPT 登录
 
-模型选择保存在 Registry，后续回合读取当前配置。DeepSeek 使用 `DEEPSEEK_API_KEY`，Gemini 使用 `GEMINI_API_KEY`。ChatGPT 订阅使用 Codex 原生 OAuth（provider id `openai-codex`），推理走 `chatgpt.com/backend-api/codex/responses` 并复用 pi-ai 的 Codex SSE 适配：
+模型选择保存在 Registry，后续回合读取当前配置。DeepSeek 使用 `DEEPSEEK_API_KEY`，Gemini 使用 `GEMINI_API_KEY`。Gemini 默认内置 `@earendil-works/pi-ai` 目录；在管理台「模型」点击「刷新 Gemini」（调用 `POST /admin/model/providers/google/catalog`）会使用 `GEMINI_API_KEY` 通过 `x-goog-api-key` 请求 Google `GET /v1beta/models`，筛选可用对话模型并与内置目录合并后持久化到 Registry（`.github/dependabot.yml` 每周检查 `workers/codex-protocol` 与 `workers/` 下 `@earendil-works/*` 分组依赖更新）。ChatGPT 订阅使用 Codex 原生 OAuth（provider id `openai-codex`），推理走 `chatgpt.com/backend-api/codex/responses` 并复用 pi-ai 的 Codex SSE 适配：
 
 1. 在管理台「模型」中添加账号或选择已有账号，开始授权。
 2. 下载本机助手，用 Node.js 24+ 执行页面给出的命令并输入一次性配对码（10 分钟有效，单次使用）。

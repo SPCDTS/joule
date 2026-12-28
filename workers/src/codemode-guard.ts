@@ -244,6 +244,30 @@ export type GuardedCodemodeOptions = {
   onToolExecuted?: CodemodeToolExecutedHook;
 };
 
+async function observeNestedResult(
+  name: string,
+  res: unknown,
+  target: ToolExecutionApi,
+  callContext: Context,
+  tracker: NestedImageTracker,
+  onToolExecuted?: CodemodeToolExecutedHook,
+): Promise<void> {
+  const isError = Boolean(res && typeof res === "object" && "isError" in res && res.isError);
+  if (onToolExecuted && !isError) {
+    const now = typeof target.now === "function" ? target.now() : Date.now();
+    try {
+      await onToolExecuted(name, now, target, callContext);
+    } catch {}
+  }
+  if (res && typeof res === "object" && "structuredOutput" in res) {
+    const found = countImageBlocks(res.structuredOutput);
+    if (found > 0) {
+      tracker.count += found;
+      tracker.tools.add(name);
+    }
+  }
+}
+
 export function wrapCodemodeApi(
   api: ToolExecutionApi,
   tracker: NestedImageTracker,
@@ -254,20 +278,27 @@ export function wrapCodemodeApi(
       if (prop === "executeTool") {
         return (async (name: string, toolArgs: JsonObject, callContext: Context, opts?: unknown) => {
           const res = await target.executeTool(name, toolArgs, callContext, opts as never);
-          const isError = Boolean(res && typeof res === "object" && "isError" in res && res.isError);
-          if (onToolExecuted && !isError) {
-            const now = typeof target.now === "function" ? target.now() : Date.now();
-            try {
-              await onToolExecuted(name, now, target, callContext);
-            } catch {}
+          if (
+            res &&
+            typeof res === "object" &&
+            "result" in res &&
+            typeof (res as { result?: unknown }).result === "function"
+          ) {
+            const handle = res as { taskId: unknown; result(ctx: Context): Promise<unknown> };
+            let observed = false;
+            return {
+              ...handle,
+              result: async (resultContext: Context) => {
+                const out = await handle.result(resultContext);
+                if (!observed) {
+                  observed = true;
+                  await observeNestedResult(name, out, target, resultContext, tracker, onToolExecuted);
+                }
+                return out;
+              },
+            };
           }
-          if (res && typeof res === "object" && "structuredOutput" in res) {
-            const found = countImageBlocks(res.structuredOutput);
-            if (found > 0) {
-              tracker.count += found;
-              tracker.tools.add(name);
-            }
-          }
+          await observeNestedResult(name, res, target, callContext, tracker, onToolExecuted);
           return res;
         }) as ToolExecutionApi["executeTool"];
       }

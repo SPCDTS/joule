@@ -16,9 +16,10 @@ import { MCP_CONFIG, connectionDigest, isOAuthServer, publicOrigin, type McpConf
 import { AgentPeerStore, peerMcpConfigSnippet, type AgentPeerCreateInput, type AgentPeerUpdateInput } from "./mcp/peers";
 import { DiscoverySchema, OAuthFailure, discover, exchange, oauthErrorCode, TokenRejected, type OAuthTokens } from "./mcp/oauth";
 import { McpServerStore, type ServerSelectionInput, type ServerSetupInput } from "./mcp/servers";
-import { MODEL_CREDENTIALS_SCHEMA, SqlCredentialStore, openModels, providerStatuses, selectionProblem, usesDynamicCatalog, type CredentialLease, type ProviderStatus } from "./models";
+import { MODEL_CREDENTIALS_SCHEMA, SqlCredentialStore, openModels, providerStatuses, selectionProblem, type CredentialLease, type ProviderStatus } from "./models";
 import { CODEX_PROVIDER, accountCodexCatalog, fetchCatalog, refreshNeedsReauth, type RefreshFailure } from "./models/providers/codex";
 import { CHATGPT_SCHEMA, ChatGPTAccounts, type ChatGPTView } from "./models/providers/codex/accounts";
+import { GOOGLE_PROVIDER, GoogleCatalogError, GoogleCatalogSchema, fetchGoogleCatalog, googleModel, type GoogleCatalogEntry } from "./models/providers/google";
 import { defaultOpsSettings, defaultSettings, effectiveSandboxLifecyclePolicy, effectiveSettings, normalizeStoredOpsSettings, opsSettingsRevision, OpsSettingsSchema, ModelSelectionSchema, settingsRevision, type ModelSelection, type OpsSettings, type OpsSettingsSnapshot, type Settings, type SettingsSnapshot } from "./settings";
 import { notifyAdmin } from "./requests/live-hub";
 import { TokenVault, randomSecret } from "./shared/crypto";
@@ -56,7 +57,7 @@ export class RegistryDO extends DurableObject<Env> {
     provider => { this.resolveAlert("model_auth", provider, "qq"); this.resolveAlert("model_auth", provider, "web"); },
   );
   private readonly chatgpt = new ChatGPTAccounts(this.ctx.storage.sql, this.vault, this.credentials, c => this.catalogOnAlarm(() => fetchCatalog(c)));
-  private readonly models = openModels(this.env, this.chatgpt.store);
+  private readonly models = openModels(this.env, this.chatgpt.store, undefined, () => ({ [GOOGLE_PROVIDER]: this.googleCatalog().map(googleModel) }));
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -65,6 +66,7 @@ export class RegistryDO extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS mcp_oauth_logins (state TEXT PRIMARY KEY, server_id TEXT NOT NULL, verifier TEXT NOT NULL, nonce_hash TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS mcp_oauth_nonce ON mcp_oauth_logins(nonce_hash);
       CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL, revision TEXT NOT NULL, updated_at INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS provider_catalogs (provider_id TEXT PRIMARY KEY, entries_json TEXT NOT NULL, updated_at INTEGER NOT NULL);
       ${MODEL_CREDENTIALS_SCHEMA}; ${CHATGPT_SCHEMA} ${SKILLS_SCHEMA};`);
     ctx.storage.transactionSync(() => {
       if (this.mcpServers.initialize().purgedLegacyAndroid) this.ctx.storage.sql.exec("DELETE FROM mcp_oauth_tokens WHERE server_id='android'; DELETE FROM mcp_oauth_logins WHERE server_id='android';");
@@ -356,7 +358,31 @@ export class RegistryDO extends DurableObject<Env> {
   }
   private async providers(): Promise<ProviderStatus[]> { return (await providerStatuses(this.models)).map(s => s.id === CODEX_PROVIDER && !this.vault.configured ? { ...s, reason: "unconfigured" } : s); }
   async codexCatalog() { return accountCodexCatalog(await this.chatgpt.store.read(CODEX_PROVIDER)); }
-  async executionSettings() { const { overrides, value } = this.settings(), catalog = this.codexCatalog(); return { overrides, catalog: await (usesDynamicCatalog(value.model.provider) ? catalog : catalog.catch(() => [])) }; }
+  googleCatalog(): GoogleCatalogEntry[] {
+    const raw = this.ctx.storage.sql.exec<{ entries_json: string }>("SELECT entries_json FROM provider_catalogs WHERE provider_id = ?", GOOGLE_PROVIDER).toArray()[0]?.entries_json;
+    if (!raw) return [];
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      return Check(GoogleCatalogSchema, parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+  googleRefreshCatalog(): Promise<void> {
+    return this.lock("catalog:google", async () => {
+      const stored = this.vault.configured ? await this.chatgpt.store.read(GOOGLE_PROVIDER).catch(() => undefined) : undefined;
+      const storedKey = stored?.type === "api_key" && typeof stored.key === "string" && stored.key.trim() ? stored.key.trim() : undefined;
+      const apiKey = storedKey ?? this.env.GEMINI_API_KEY?.trim();
+      if (!apiKey) throw new GoogleCatalogError("missing_gemini_key");
+      const entries = await fetchGoogleCatalog(apiKey);
+      this.ctx.storage.sql.exec("INSERT OR REPLACE INTO provider_catalogs (provider_id, entries_json, updated_at) VALUES (?, ?, ?)", GOOGLE_PROVIDER, JSON.stringify(entries), Date.now());
+    });
+  }
+  async executionSettings() {
+    const { overrides, value } = this.settings(), catalog = this.codexCatalog();
+    const needsCodex = value.model.provider === CODEX_PROVIDER || value.subagentModel?.provider === CODEX_PROVIDER || value.backgroundModel?.provider === CODEX_PROVIDER;
+    return { overrides, catalog: await (needsCodex ? catalog : catalog.catch(() => [])), googleCatalog: this.googleCatalog() };
+  }
   async modelView(): Promise<ModelView> { const s = this.settings(); return { current: s.value.model, ...(s.value.subagentModel ? { subagent: s.value.subagentModel } : {}), ...(s.value.backgroundModel ? { background: s.value.backgroundModel } : {}), revision: s.revision, providers: await this.providers(), codex: this.chatgpt.view() }; }
   async modelStatus(): Promise<ModelStatus> {
     const v = await this.modelView(), p = selectionProblem(v.providers, v.current) ?? (v.current.provider === CODEX_PROVIDER && v.codex.status !== "ready" ? v.codex.status : undefined);

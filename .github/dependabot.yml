@@ -6,3 +6,15 @@ updates:
       interval: weekly
     versioning-strategy: increase
     open-pull-requests-limit: 1
+  - package-ecosystem: npm
+    directory: /workers
+    schedule:
+      interval: weekly
+    versioning-strategy: increase
+    open-pull-requests-limit: 1
+    allow:
+      - dependency-name: "@earendil-works/*"
+    groups:
+      earendil-pi:
+        patterns:
+          - "@earendil-works/*"

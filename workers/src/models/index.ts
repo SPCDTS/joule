@@ -3,7 +3,7 @@ import type { CredentialStore } from "@earendil-works/pi-ai";
 import type { Env } from "../env";
 import type { ModelSelection } from "../settings";
 import { DEEPSEEK_PROVIDER, DEEPSEEK_SPEC } from "./providers/deepseek";
-import { GOOGLE_PROVIDER, GOOGLE_SPEC } from "./providers/google";
+import { GOOGLE_PROVIDER, GOOGLE_SPEC, googleModel, type GoogleCatalogEntry } from "./providers/google";
 import { CODEX_PROVIDER, CODEX_SPEC, codexModel, type CodexCatalogEntry } from "./providers/codex";
 import { FAUX_PROVIDER } from "./providers/faux";
 import type { ProviderCatalogs, ProviderSpec } from "./types";
@@ -27,9 +27,21 @@ export const MODEL_PROVIDERS: Record<string, ProviderSpec> = {
 };
 export const PROVIDER_SECRET_NAMES = Object.values(MODEL_PROVIDERS).flatMap(spec => spec.secretName ? [spec.secretName] : []);
 export const usesDynamicCatalog = (provider: string): boolean => !!MODEL_PROVIDERS[provider]?.dynamicCatalog;
-export const hydrateCatalogs = (snapshot: { catalog: readonly CodexCatalogEntry[] }): ProviderCatalogs => ({ [CODEX_PROVIDER]: snapshot.catalog.map(codexModel) });
-export const loadProviderCatalogs = async (registry: { codexCatalog(): Promise<readonly CodexCatalogEntry[]> }): Promise<ProviderCatalogs> =>
-  hydrateCatalogs({ catalog: await registry.codexCatalog() });
+export const hydrateCatalogs = (snapshot: { catalog?: readonly CodexCatalogEntry[]; googleCatalog?: readonly GoogleCatalogEntry[] }): ProviderCatalogs => ({
+  [CODEX_PROVIDER]: (snapshot.catalog ?? []).map(codexModel),
+  [GOOGLE_PROVIDER]: (snapshot.googleCatalog ?? []).map(googleModel),
+});
+export const loadProviderCatalogs = async (
+  registry: { codexCatalog(): Promise<readonly CodexCatalogEntry[]>; googleCatalog(): Promise<readonly GoogleCatalogEntry[]> },
+  requiredProvider?: string,
+): Promise<ProviderCatalogs> => {
+  const codex = registry.codexCatalog(), google = registry.googleCatalog();
+  const [catalog, googleCatalog] = await Promise.all([
+    requiredProvider === CODEX_PROVIDER ? codex : codex.catch(() => []),
+    requiredProvider === GOOGLE_PROVIDER ? google : google.catch(() => []),
+  ]);
+  return hydrateCatalogs({ catalog, googleCatalog });
+};
 
 export function openModels(env: Env, credentials: CredentialStore, fetch?: typeof globalThis.fetch, catalogs?: () => ProviderCatalogs): MutableModels {
   const models = createModels({

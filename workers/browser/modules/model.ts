@@ -271,6 +271,7 @@ export function renderModel(el: HTMLElement, state: D7State, ctx: ModCtx): Modul
     heroTone: "" as const,
   };
   const codexProvider = providers.find((p) => p.id === "openai-codex");
+  const googleProvider = providers.find((p) => p.id === "google");
   const codexVaultOk =
     "OAUTH_STORE_KEY" in m.configuredSecrets
       ? Boolean(m.configuredSecrets.OAUTH_STORE_KEY)
@@ -435,6 +436,7 @@ export function renderModel(el: HTMLElement, state: D7State, ctx: ModCtx): Modul
           ${fsHeroMetricHTML("Codex 1455", codexMeta.label, activeAcc ? activeAcc.label : codexVaultOk ? "OAUTH_STORE_KEY 就绪" : "缺 OAUTH_STORE_KEY", codexMeta.heroTone)}
         </div>
         <div class="m-hero-actions">
+          ${googleProvider ? `<button type="button" class="px-btn sm" id="m-google-refresh" ${!googleProvider.available ? "disabled" : ""}>刷新 Gemini</button>` : ""}
           ${anyDirty ? `<button type="button" class="px-btn sm" id="m-reset">重置</button>` : ""}
           <button type="button" class="px-btn sm accent" id="m-save">应用 r${m.revNum}</button>
         </div>
@@ -508,6 +510,7 @@ export function renderModel(el: HTMLElement, state: D7State, ctx: ModCtx): Modul
             <span class="m-inspector-title">${escapeHtml(inspectedProvider?.name || "—")}</span>
             <span>${escapeHtml(inspectedMeta.endpoint)}</span>
             <span class="px-badge ${inspectedAuth.badgeClass}">${escapeHtml(inspectedAuth.text)}</span>
+            ${inspectedProvider?.id === "google" ? `<button type="button" class="px-btn sm" data-m-google-refresh ${!inspectedProvider.available ? "disabled" : ""}>刷新目录</button>` : ""}
           </div>
           ${inspectedModelsHTML}
         </div>
@@ -778,6 +781,18 @@ export function renderModel(el: HTMLElement, state: D7State, ctx: ModCtx): Modul
     ctx.burst(ev.currentTarget as Element);
     void ctx.sync.refreshCodexCatalog();
   });
+
+  el.querySelector("#m-google-refresh")?.addEventListener("click", (ev) => {
+    ctx.burst(ev.currentTarget as Element);
+    void ctx.sync.refreshGoogleCatalog();
+  });
+
+  el.querySelectorAll<HTMLElement>("[data-m-google-refresh]").forEach((btn) =>
+    btn.addEventListener("click", (ev) => {
+      ctx.burst(ev.currentTarget as Element);
+      void ctx.sync.refreshGoogleCatalog();
+    }),
+  );
 
   el.querySelector("#m-codex-oauth")?.addEventListener("click", () => void ctx.sync.startCodexLogin(m.codex.activeId || undefined));
   el.querySelector("#m-codex-logout")?.addEventListener("click", () => void ctx.sync.logoutCodex());
