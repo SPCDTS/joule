@@ -63,6 +63,7 @@ type InboxRow = { id: string; channel: "qq" | "email"; source_thread: string; se
 type ProposalRow = { id: string; tier: 0 | 1 | 2; action: string; summary: string; payload_json: string; source_thread: string; status: ActionProposalStatus; result_json: string | null; created_at: number; decided_at: number | null };
 
 const PROFILE_REBUILD_META_KEY = "profile_rebuild_needed";
+const LEGACY_MERGE_TS_REPAIRED_META_KEY = "legacy_merge_updated_at_repaired_v1";
 
 const toProposal = (r: ProposalRow): ActionProposalRecord => ({
   id: r.id, tier: r.tier, action: r.action, summary: r.summary, payloadJson: r.payload_json,
@@ -123,6 +124,30 @@ const normalizeSubjectPerson = (subjectPersonId: string | null | undefined) => s
 
 const memorySearchNorm = (text: string, subject?: string | null) =>
   normalizeMemorySearchText(subject?.trim() ? `${subject.trim()} ${text}` : text);
+
+function matchLegacyMergedDrop(drop: MemoryRow, keeps: readonly MemoryRow[]): string | undefined {
+  const tokens = segmentQueryTokens(drop.text, 16);
+  if (!tokens.length) return undefined;
+  let bestId: string | undefined;
+  let bestScore = 0;
+  let tied = false;
+  for (const keep of keeps) {
+    const norm = keep.text_norm ?? memorySearchNorm(keep.text, keep.subject);
+    let score = 0;
+    for (const token of tokens) {
+      if (norm.includes(token.term)) score += token.weight;
+    }
+    if (score <= 0) continue;
+    if (score > bestScore) {
+      bestScore = score;
+      bestId = keep.id;
+      tied = false;
+    } else if (score === bestScore) {
+      tied = true;
+    }
+  }
+  return tied ? undefined : bestId;
+}
 
 export class MindDO extends DurableObject<Env> {
   private readonly sql = this.ctx.storage.sql;
@@ -241,6 +266,61 @@ export class MindDO extends DurableObject<Env> {
           for (const r of unindexed) {
             this.sql.exec("UPDATE memories SET text_norm=? WHERE id=?", memorySearchNorm(r.text, r.subject), r.id);
           }
+        });
+      }
+      const legacyMergeRepaired = this.sql.exec<{ value: string }>(
+        "SELECT value FROM mind_meta WHERE key=?",
+        LEGACY_MERGE_TS_REPAIRED_META_KEY,
+      ).toArray()[0]?.value === "1";
+      if (!legacyMergeRepaired) {
+        this.ctx.storage.transactionSync(() => {
+          const keeps = this.sql.exec<MemoryRow>(
+            "SELECT * FROM memories WHERE status='active' AND author='extractor' AND updated_at>created_at AND updated_at IN (SELECT DISTINCT updated_at FROM memories WHERE status='forgotten' AND forgotten_reason='merged')",
+          ).toArray();
+          if (keeps.length) {
+            const drops = this.sql.exec<MemoryRow>(
+              "SELECT * FROM memories WHERE status='forgotten' AND forgotten_reason='merged' AND updated_at IN (SELECT DISTINCT updated_at FROM memories WHERE status='active' AND author='extractor' AND updated_at>created_at)",
+            ).toArray();
+            const bucketKey = (r: MemoryRow) =>
+              `${r.updated_at}\0${r.domain}\0${r.visibility}\0${normalizeSubjectPerson(r.subject_person_id) ?? ""}\0${normalizeMemorySearchText(r.subject ?? "")}`;
+            const keepsByBucket = new Map<string, MemoryRow[]>();
+            for (const k of keeps) {
+              const key = bucketKey(k);
+              const list = keepsByBucket.get(key) ?? [];
+              list.push(k);
+              keepsByBucket.set(key, list);
+            }
+            const dropsByBucket = new Map<string, MemoryRow[]>();
+            for (const d of drops) {
+              const key = bucketKey(d);
+              const list = dropsByBucket.get(key) ?? [];
+              list.push(d);
+              dropsByBucket.set(key, list);
+            }
+            for (const [key, bucketKeeps] of keepsByBucket) {
+              const bucketDrops = dropsByBucket.get(key);
+              if (!bucketDrops?.length) continue;
+              const matchedMax = new Map<string, number>();
+              for (const drop of bucketDrops) {
+                const targetId = matchLegacyMergedDrop(drop, bucketKeeps);
+                if (!targetId) continue;
+                const prev = matchedMax.get(targetId) ?? 0;
+                if (drop.created_at > prev) matchedMax.set(targetId, drop.created_at);
+              }
+              for (const keep of bucketKeeps) {
+                const dropMax = matchedMax.get(keep.id);
+                if (dropMax === undefined) continue;
+                const nextUpdatedAt = Math.min(keep.updated_at, Math.max(keep.created_at, dropMax));
+                if (nextUpdatedAt < keep.updated_at) {
+                  this.sql.exec(
+                    "UPDATE memories SET updated_at=? WHERE id=? AND status='active' AND author='extractor' AND updated_at=?",
+                    nextUpdatedAt, keep.id, keep.updated_at,
+                  );
+                }
+              }
+            }
+          }
+          this.sql.exec("INSERT OR REPLACE INTO mind_meta(key,value) VALUES(?,'1')", LEGACY_MERGE_TS_REPAIRED_META_KEY);
         });
       }
     })().catch(e => { this.initialized = undefined; throw e; });

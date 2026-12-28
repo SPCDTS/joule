@@ -1638,4 +1638,78 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
     const unread = await mind.listInbox("unread");
     expect(unread.some(i => i.summary === "Bob 第二条待转达消息")).toBe(true);
   });
+
+  it("repairs legacy merged updated_at timestamps once without affecting dashboard rows or unrelated memories", async () => {
+    const repairStub = env.MIND.getByName("legacy-merge-ts-repair");
+    await repairStub.listMemories({ status: "active" });
+
+    const mergeTs = 1_798_399_895_687;
+    const t1 = 1_793_105_490_000;
+    const t2 = 1_793_278_297_000;
+    const t3 = 1_794_283_394_000;
+    const t4 = 1_794_288_394_000;
+    const keep3Created = 1_798_357_356_017;
+    const drop3Created = 1_798_357_355_868;
+
+    await runInDurableObject(repairStub, async (inst, state) => {
+      state.storage.sql.exec("DELETE FROM mind_meta WHERE key='legacy_merge_updated_at_repaired_v1'");
+      const insertRow = "INSERT INTO memories(id,domain,visibility,trust,subject,text,text_norm,subject_person_id,source_thread,author,valid_from,valid_until,status,forgotten_reason,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,NULL,NULL,?,?,?,?)";
+      state.storage.sql.exec(
+        insertRow,
+        "keep-1", "world", "owner_private", "joule_verified", null, "Dive-Into-Agent 笔记《MCP 工具暴露：deferred、tool_search 与 codemode》状态待读", null, null, "owner", "extractor", "active", null, t1, mergeTs,
+      );
+      state.storage.sql.exec(
+        insertRow,
+        "drop-1", "world", "owner_private", "joule_verified", null, "《MCP 工具暴露：deferred、tool_search 与 codemode》创建于 10 月，状态待读", null, null, "owner", "extractor", "forgotten", "merged", t2, mergeTs,
+      );
+      state.storage.sql.exec(
+        insertRow,
+        "keep-2", "world", "owner_private", "joule_verified", null, "SPCDTS-7950 WSB Windows Sandbox 执行目标配置 Windows x64 内存 6 GiB", null, null, "owner", "extractor", "active", null, t3, mergeTs,
+      );
+      state.storage.sql.exec(
+        insertRow,
+        "drop-2", "world", "owner_private", "joule_verified", null, "SPCDTS-7950 WSB 配置为 Windows x64 内存 6 GiB", null, null, "owner", "extractor", "forgotten", "merged", t4, mergeTs,
+      );
+      state.storage.sql.exec(
+        insertRow,
+        "keep-3", "project", "owner_private", "joule_verified", null, "DNF 活动福利集合页太初之路每日任务通关领取", null, null, "owner", "extractor", "active", null, keep3Created, mergeTs,
+      );
+      state.storage.sql.exec(
+        insertRow,
+        "drop-3", "project", "owner_private", "joule_verified", null, "DNF 太初之路需游戏内达标并在助手领奖", null, null, "owner", "extractor", "forgotten", "merged", drop3Created, mergeTs,
+      );
+      state.storage.sql.exec(
+        insertRow,
+        "dash-1", "world", "owner_private", "owner_direct", null, "SPCDTS-7950 WSB 管理台人工编辑条目", null, null, "owner", "dashboard", "active", null, t3, mergeTs,
+      );
+      state.storage.sql.exec(
+        insertRow,
+        "orphan-keep", "owner", "owner_private", "joule_verified", null, "偏好使用简洁纯文本汇报", null, null, "owner", "extractor", "active", null, t1, mergeTs,
+      );
+      state.storage.sql.exec(
+        insertRow,
+        "orphan-drop", "owner", "owner_private", "joule_verified", null, "zzzzqxxv 毫无关联的旧条目", null, null, "owner", "extractor", "forgotten", "merged", t2, mergeTs,
+      );
+      (inst as unknown as { initialized?: Promise<void> }).initialized = undefined;
+    });
+
+    const active = (await repairStub.listMemories({ status: "active", limit: 20 })).items;
+    expect(active.find(m => m.id === "keep-1")?.updatedAt).toBe(t2);
+    expect(active.find(m => m.id === "keep-2")?.updatedAt).toBe(t4);
+    expect(active.find(m => m.id === "keep-3")?.updatedAt).toBe(keep3Created);
+    expect(active.find(m => m.id === "dash-1")?.updatedAt).toBe(mergeTs);
+    expect(active.find(m => m.id === "orphan-keep")?.updatedAt).toBe(mergeTs);
+
+    await runInDurableObject(repairStub, async (inst, state) => {
+      const flag = state.storage.sql.exec<{ value: string }>(
+        "SELECT value FROM mind_meta WHERE key='legacy_merge_updated_at_repaired_v1'",
+      ).toArray()[0]?.value;
+      expect(flag).toBe("1");
+      state.storage.sql.exec("UPDATE memories SET updated_at=? WHERE id='keep-1'", mergeTs);
+      (inst as unknown as { initialized?: Promise<void> }).initialized = undefined;
+    });
+
+    const afterSecondInit = (await repairStub.listMemories({ status: "active", limit: 20 })).items;
+    expect(afterSecondInit.find(m => m.id === "keep-1")?.updatedAt).toBe(mergeTs);
+  });
 });
