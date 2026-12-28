@@ -51,7 +51,7 @@ Token 不通过聊天或模型工具参数接收，不回显。凭据使用现�
 
 ## 个人设备与 Windows Sandbox
 
-个人设备和持久 VM 共用 `cua`。设备卡默认显示主机名，管理台支持自定义显示名。模型用 `list_spaces` 选择可用设备，再用 `list_tools(service=driver)` 查询该卡的 Driver 工具与参数契约。为目标设备启用对应工具后，可信主人直连回合、启用 `mcp_tools` 的可信后台回合（定时任务与 `trusted` Peer）及其授权子任务均可直接调用通用 `space_bash`（短命令）、`space_job`（Linux/macOS 后台长任务）、`space_write`（设备内写文本文件）和完整 `call_tool(service=driver)`（桌面操作与截图），写操作经持久防重放回执保护。设备隔离、桥安全边界与验证清单见 [Cua 设备接入](DEVICE-MCP.md)。
+个人设备和持久 VM 共用 `cua`。设备卡默认显示主机名，管理台支持自定义显示名。模型先用 `list_spaces` 选择可用设备，再在 `codemode` 中直接调用 `space_bash`（短命令）、`space_job`（Linux/macOS 后台长任务）、`space_write`（设备内写文本文件），或直接调用 `desktop` 命名空间下的 `desktop_*({ space, ... })` 与 `android` 命名空间下的 `android_*({ space, ... })` 一等 Driver 工具（未内联的工具通过 `searchTools()` / `api()` 查询说明与参数，不再暴露 `list_tools` / `call_tool`）。管理台「MCP → MCP」中 `call_tool` 的启用与「只读」标志分别控制是否开放桌面 `desktop_*` 以及是否收敛为仅只读工具，写操作经持久防重放回执保护。设备隔离、桥安全边界与验证清单见 [Cua 设备接入](DEVICE-MCP.md)。
 
 Cloudflare 容器提供会话私有的编码工作区。临时 Windows Sandbox 单独登记为提供 `env_*` 的宿主机服务。[WSB 配置](WINDOWS-MCP.md)
 

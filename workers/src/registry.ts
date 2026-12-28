@@ -10,6 +10,8 @@ import { DEFAULT_TOOL_POLICY, normalizeToolPolicy, POLICY_SCOPES, TOOL_POLICY_CA
 import { CloudflareGrant, type Change, type CloudflareInventory } from "./cloudflare/cloudflare";
 import { CloudflareManagement } from "./cloudflare/cloudflare-management";
 import { CUA_ANDROID_BASE_TOOLS, AndroidDeviceStore, arcServerConfig, arcServerId, arcSpaceFromServerId, normalizeAndroidSpace, virtualCuaServer, type AndroidDevicePutInput } from "./cua/android";
+import { CuaDriverCatalogStore, emptyMergedCuaDriverCatalog, type CuaDriverCatalogBundle, type CuaDriverKind } from "./cua/driver-catalog";
+import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import type { CuaNameInput } from "./cua/contracts";
 import { CuaGrants } from "./cua/grants";
 import { MCP_CONFIG, connectionDigest, isOAuthServer, publicOrigin, type McpConfig, type OAuthServer } from "./mcp/config";
@@ -39,7 +41,7 @@ type PutSettingsResult = { ok: true; current: SettingsSnapshot } | { ok: false; 
 export class RegistryDO extends DurableObject<Env> {
   private readonly alertStore = new AlertStore(this.ctx.storage);
   private readonly vault = new TokenVault(this.env.OAUTH_STORE_KEY); private readonly mcpServers = new McpServerStore(this.ctx.storage, this.vault, this.env.PUBLIC_ORIGIN);
-  private readonly androidDevices = new AndroidDeviceStore(this.ctx.storage, this.vault, this.env.PUBLIC_ORIGIN); private readonly cuaGrants = new CuaGrants(this.ctx.storage); private readonly agentPeers = new AgentPeerStore(this.ctx.storage); private readonly cloudflare = new CloudflareGrant(this.ctx.storage.sql, this.vault, this.env);
+  private readonly androidDevices = new AndroidDeviceStore(this.ctx.storage, this.vault, this.env.PUBLIC_ORIGIN); private readonly cuaDriverCatalog = new CuaDriverCatalogStore(this.ctx.storage); private readonly cuaGrants = new CuaGrants(this.ctx.storage); private readonly agentPeers = new AgentPeerStore(this.ctx.storage); private readonly cloudflare = new CloudflareGrant(this.ctx.storage.sql, this.vault, this.env);
   private readonly cloudManager = new CloudflareManagement(this.ctx.storage.sql, scope => this.lock("cf:grant", async () => {
     if (!this.cloudflare.status().domain) throw new Error("device_cloudflare_denied");
     const s = await this.cloudflare.settings(); if (!this.cloudflare.status().scopes.includes(scope)) throw new Error("device_cloudflare_denied"); return s;
@@ -70,7 +72,7 @@ export class RegistryDO extends DurableObject<Env> {
       ${MODEL_CREDENTIALS_SCHEMA}; ${CHATGPT_SCHEMA} ${SKILLS_SCHEMA};`);
     ctx.storage.transactionSync(() => {
       if (this.mcpServers.initialize().purgedLegacyAndroid) this.ctx.storage.sql.exec("DELETE FROM mcp_oauth_tokens WHERE server_id='android'; DELETE FROM mcp_oauth_logins WHERE server_id='android';");
-      this.androidDevices.initialize(); this.cuaGrants.initialize(); this.agentPeers.initialize(); this.cloudflare.initialize(); this.cloudManager.initialize();
+      this.androidDevices.initialize(); this.cuaDriverCatalog.initialize(); this.cuaGrants.initialize(); this.agentPeers.initialize(); this.cloudflare.initialize(); this.cloudManager.initialize();
       this.ctx.storage.sql.exec("DROP TABLE IF EXISTS grants; DROP TABLE IF EXISTS agent_edges; DROP TABLE IF EXISTS agent_edge_audit; DROP TABLE IF EXISTS skill_runtime_grants; DROP TABLE IF EXISTS cua_device_grants; DELETE FROM settings WHERE key='persona';");
     });
     this.mcpMigration = ctx.blockConcurrencyWhile(async () => this.evictReverseBridges(await this.mcpServers.migrateLegacyExternalAccounts(this.env)));
@@ -119,6 +121,21 @@ export class RegistryDO extends DurableObject<Env> {
   cuaDirectoryToolsJson(scope: string, _rev: string, digestValue: string) {
     if (!isPrivilegedThread(scope) || !MCP_CONFIG.enabled) return;
     return this.mcpServers.cuaDirectoryToolsJson(digestValue) ?? (this.androidDevices.listEnabledSync().devices.length > 0 ? JSON.stringify({ tools: CUA_ANDROID_BASE_TOOLS }) : undefined);
+  }
+  cuaDriverCatalogSave(kind: CuaDriverKind, spaceId: string, tools: readonly Tool[]) {
+    return this.cuaDriverCatalog.save(kind, spaceId, tools, MCP_CONFIG.limits);
+  }
+  cuaDriverCatalogJson(scope: string): string | undefined {
+    if (!isPrivilegedThread(scope) || !MCP_CONFIG.enabled) return;
+    const config = this.mcpServers.config();
+    if (!config.enabled) return;
+    const desktop = config.servers.find(r => r.id === "cua" && r.enabled && r.transport.kind === "reverse-websocket");
+    const enabledAndroid = this.androidDevices.listEnabledSync().devices.map(d => d.space);
+    const bundle: CuaDriverCatalogBundle = {
+      android: this.cuaDriverCatalog.merged("android", enabledAndroid),
+      desktop: desktop ? this.cuaDriverCatalog.merged("desktop") : emptyMergedCuaDriverCatalog(),
+    };
+    return JSON.stringify(bundle);
   }
   cuaRevision() { return this.cuaGrants.revision(); }
   private async disconnectPeerWatch(id: string, reason: string): Promise<void> {
@@ -203,8 +220,18 @@ export class RegistryDO extends DurableObject<Env> {
   cuaAndroidList() { return this.androidDevices.list(s => this.oauthState(s)); }
   cuaAndroidGet(space: string) { return this.androidDevices.get(space, s => this.oauthState(s)); }
   cuaAndroidServer(space: string) { const d = this.androidDevices.listEnabledSync().devices.find(x => x.space === space); return d ? arcServerConfig(d, this.env.PUBLIC_ORIGIN) : undefined; }
-  cuaAndroidPut(input: AndroidDevicePutInput) { return this.lock("cua:android:" + (normalizeAndroidSpace(input.id) ?? input.id), () => this.androidDevices.put(input, s => this.oauthState(s))); }
-  cuaAndroidRemove(space: string, expectedRevision: string) { return this.lock("cua:android:" + (normalizeAndroidSpace(space) ?? space), async () => this.androidDevices.remove(space, expectedRevision)); }
+  cuaAndroidPut(input: AndroidDevicePutInput) {
+    const normalized = normalizeAndroidSpace(input.id);
+    return this.lock("cua:android:" + (normalized ?? input.id), async () => {
+      const prev = normalized ? await this.androidDevices.get(normalized, async () => "unconfigured") : undefined;
+      const res = await this.androidDevices.put(input, s => this.oauthState(s));
+      if (res.status === "ok" && prev && prev.revision !== res.device.revision) {
+        this.cuaDriverCatalog.removeSpace("android", res.device.space);
+      }
+      return res;
+    });
+  }
+  cuaAndroidRemove(space: string, expectedRevision: string) { return this.lock("cua:android:" + (normalizeAndroidSpace(space) ?? space), async () => { const res = this.androidDevices.remove(space, expectedRevision); if (res.status === "ok") { const n = normalizeAndroidSpace(space); if (n) this.cuaDriverCatalog.removeSpace("android", n); } return res; }); }
   async cuaAndroidOAuthStart(space: string): Promise<{ ok: true; url: string } | { ok: false; error: string }> {
     const server = this.androidDevices.oauthServer(space); if (!server) return { ok: false, error: "not_found" };
     try { await discover(server); return { ok: true, url: (await this.loginLink(arcServerId(space))).url }; }
@@ -212,7 +239,7 @@ export class RegistryDO extends DurableObject<Env> {
   }
   cuaNames(ids: string[], desktopRevision?: string) { return this.cuaGrants.names(ids, desktopRevision); }
   cuaRename(input: CuaNameInput, verifiedRevision: string) { return this.cuaGrants.rename(input, verifiedRevision); }
-  cuaSetup(token: string) { return this.lock("cua:setup", async () => { const prev = this.reverseDigest("cua"), res = await this.mcpServers.setupCua(token, () => this.cuaGrants.purgeDesktopOnCredentialChange()); if (prev && this.reverseDigest("cua") !== prev) this.evictReverseBridges([prev]); return res; }); }
+  cuaSetup(token: string) { return this.lock("cua:setup", async () => { const prev = this.reverseDigest("cua"), res = await this.mcpServers.setupCua(token, () => { this.cuaGrants.purgeDesktopOnCredentialChange(); this.cuaDriverCatalog.purgeKind("desktop"); }); if (prev && this.reverseDigest("cua") !== prev) this.evictReverseBridges([prev]); return res; }); }
   cuaSetupState() { return this.mcpServers.cuaSetupState(); }
   cuaPendingSetup() { return this.mcpServers.cuaSetupState() === "pending" ? this.mcpServers.get("cua") : null; }
   cuaFinishSetup(expected: string, tools: Parameters<McpServerStore["finishCuaSetup"]>[1]) { return this.mcpServers.finishCuaSetup(expected, tools); }
@@ -222,7 +249,7 @@ export class RegistryDO extends DurableObject<Env> {
   mcpServerPut(input: ServerSetupInput, expected: string) {
     return this.ctx.storage.transactionSync(() => {
       const prev = expected === "absent" ? undefined : this.reverseDigest(input.id), res = this.mcpServers.put(input, expected);
-      if (input.id === "cua") this.cuaGrants.purgeDesktopOnCredentialChange();
+      if (input.id === "cua") { this.cuaGrants.purgeDesktopOnCredentialChange(); this.cuaDriverCatalog.purgeKind("desktop"); }
       if (prev && this.reverseDigest(input.id) !== prev) this.evictReverseBridges([prev]);
       return res;
     });
@@ -237,6 +264,7 @@ export class RegistryDO extends DurableObject<Env> {
   mcpServerRemove(id: string, expected: string) {
     return this.ctx.storage.transactionSync(() => {
       const prev = this.reverseDigest(id), res = this.mcpServers.remove(id, expected);
+      if (id === "cua") this.cuaDriverCatalog.purgeKind("desktop");
       this.ctx.storage.sql.exec("DELETE FROM mcp_oauth_tokens WHERE server_id=?", id);
       this.ctx.storage.sql.exec("DELETE FROM mcp_oauth_logins WHERE server_id=?", id);
       if (id === "cua") this.cuaGrants.purgeDesktopOnCredentialChange();
@@ -244,7 +272,7 @@ export class RegistryDO extends DurableObject<Env> {
       return res;
     });
   }
-  async mcpCredentialPut(id: string, expected: string, headers: unknown) { const prev = this.reverseDigest(id), res = await this.mcpServers.credentialPut(id, expected, headers, () => this.cuaGrants.purgeDesktopOnCredentialChange()); if (prev && this.reverseDigest(id) !== prev) this.evictReverseBridges([prev]); return res; }
+  async mcpCredentialPut(id: string, expected: string, headers: unknown) { const prev = this.reverseDigest(id), res = await this.mcpServers.credentialPut(id, expected, headers, () => { this.cuaGrants.purgeDesktopOnCredentialChange(); this.cuaDriverCatalog.purgeKind("desktop"); }); if (prev && this.reverseDigest(id) !== prev) this.evictReverseBridges([prev]); return res; }
   mcpReverseRegistration(id: string, bearer: string) { return this.mcpServers.reverseRegistration(id, bearer); }
   mcpCredentialHeaders(id: string, d: string) { const a = arcSpaceFromServerId(id); return a ? this.androidDevices.credentialHeaders(a, d) : this.mcpServers.credentialHeaders(id, d); }
 

@@ -50,13 +50,11 @@ export function arcServerConfig(device: Pick<AndroidDeviceConfig, "space" | "url
 export const arcOAuthServer = (d: Pick<AndroidDeviceConfig, "space" | "url" | "auth" | "scope" | "enabled" | "revision">, origin: string): OAuthServer | undefined => d.auth === "oauth" ? arcServerConfig(d, origin) as OAuthServer : undefined;
 export const CUA_ANDROID_BASE_TOOLS: Tool[] = [
   { name: "list_spaces", description: "列出已连接的桌面与 Android 设备。", inputSchema: { type: "object", properties: {}, additionalProperties: false }, annotations: { readOnlyHint: true } },
-  { name: "list_tools", description: "列出指定设备上的 Driver 工具。", inputSchema: { type: "object", properties: { space: { type: "string", minLength: 1, maxLength: 256 }, service: { type: "string", enum: ["driver"] }, name: { type: "string", maxLength: 128 } }, required: ["space", "service"], additionalProperties: false }, annotations: { readOnlyHint: true } },
-  { name: "call_tool", description: "在指定设备上调用 Driver 工具。", inputSchema: { type: "object", properties: { space: { type: "string", minLength: 1, maxLength: 256 }, service: { type: "string", enum: ["driver"] }, tool: { type: "string", minLength: 1, maxLength: 128 }, arguments: { type: "object", additionalProperties: true } }, required: ["space", "service", "tool"], additionalProperties: false } },
 ];
 export const virtualCuaServer = (revision: string, origin: string): McpServerConfig => ({
   id: "cua", enabled: true, transport: { kind: "streamable-http", url: publicOrigin(origin) + "/cua/virtual", headers: {} },
   credential: { kind: "none" }, access: { kind: "owner-private", revision }, resourceAllow: [],
-  tools: { allow: ["list_spaces", "list_tools", "call_tool"], readOnly: ["list_spaces", "list_tools"] }, replay: "unsafe",
+  tools: { allow: ["list_spaces"], readOnly: ["list_spaces"] }, replay: "unsafe",
 });
 
 type DeviceRow = { space_id: string; name: string; url: string; auth: string; scope: string | null; enabled: number; revision: string; secret: string | null; updated_at: number };

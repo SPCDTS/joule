@@ -1,5 +1,5 @@
 import { copyJson } from '@earendil-works/chord/json';
-import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
+import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js';
 import type { ToolExecutionResult } from '@earendil-works/pi-durable';
 import { Type } from 'typebox';
 import { Check } from 'typebox/value';
@@ -18,12 +18,15 @@ export const cuaTools = ['list_spaces', 'list_tools', 'space_bash', 'space_job',
 const CUA_DRIVER_READ_ONLY_TOOLS = new Set(['list_windows', 'list_apps', 'list_sessions', 'get_window_state', 'get_desktop_state', 'get_browser_state', 'get_screen_size', 'get_cursor_position', 'get_accessibility_tree', 'get_config', 'get_session', 'get_guide', 'get_agent_cursor_state', 'get_recording_state', 'clipboard_read', 'parse_visual_regions', 'verify_state', 'zoom', 'debug_window_info', 'health_report', 'check_for_update']);
 export const isCuaDeviceOperation = (name: string) => name === 'space_bash' || name === 'space_job' || name === 'space_write' || name === 'call_tool';
 export const isCuaTool = (name: string) => cuaTools.some(tool => tool === name);
+export const isCuaVisibleGatewayTool = (name: string) => name === 'list_spaces' || name === 'space_bash' || name === 'space_job' || name === 'space_write';
 export const isCuaReadOnlyTool = (name: string) => name === 'list_spaces' || name === 'list_tools';
+export const isCuaDesktopDriverReadOnly = (remoteToolName: string, args?: unknown) =>
+  CUA_DRIVER_READ_ONLY_TOOLS.has(remoteToolName) || (remoteToolName === 'check_permissions' && isPlainRecord(args) && args.prompt === false);
 export function cuaCallIsReadOnly(name: string, args: Record<string, unknown>) {
   if (isCuaReadOnlyTool(name)) return true;
   if (name === 'space_job') return args.action === 'list' || args.action === 'status' || args.action === 'logs';
   if (name !== 'call_tool' || (typeof args.space === 'string' && args.space.startsWith('android:')) || typeof args.tool !== 'string') return false;
-  return CUA_DRIVER_READ_ONLY_TOOLS.has(args.tool) || (args.tool === 'check_permissions' && isPlainRecord(args.arguments) && args.arguments.prompt === false);
+  return isCuaDesktopDriverReadOnly(args.tool, args.arguments);
 }
 export const cuaSubject = (a: McpAuthority) => a.trust === 'trusted' && a.scope === 'owner';
 export async function cuaDirectory(env: Env) {
@@ -81,36 +84,61 @@ export function cuaQueryAllowed(tool: string, args: unknown, spaces?: readonly s
 const toolList = Type.Array(Type.Object({ name: Type.String(), description: Type.Optional(Type.String()), inputSchema: Type.Optional(Type.Record(Type.String(), Type.Unknown())), outputSchema: Type.Optional(Type.Record(Type.String(), Type.Unknown())), annotations: Type.Optional(Type.Record(Type.String(), Type.Unknown())) }));
 const driverDirectory = Type.Object({ service: Type.Literal('driver'), tools: toolList }), spacesOutput = Type.Object({ spaces: Type.Array(Card) }), toolsOutput = Type.Object({ tools: toolList });
 export const cuaOutput = (server: string, name: string) => server === 'cua' ? (name === 'list_spaces' ? spacesOutput : name === 'list_tools' ? toolsOutput : undefined) : undefined;
+export function parseDesktopDriverDirectory(remote: CallToolResult): Tool[] | undefined {
+  const block = remote.content[0];
+  if (remote.isError || remote.content.length !== 1 || block?.type !== 'text') return undefined;
+  let data: unknown;
+  try { data = JSON.parse(block.text); } catch { return undefined; }
+  if (!Check(driverDirectory, data)) return undefined;
+  return data.tools.map(({ name, description, inputSchema, outputSchema, annotations }) => ({
+    name,
+    description: description ?? '',
+    inputSchema: (inputSchema && inputSchema.type === 'object' ? inputSchema : { ...(inputSchema ?? {}), type: 'object' }) as Tool['inputSchema'],
+    ...(outputSchema && outputSchema.type === 'object' ? { outputSchema: outputSchema as Tool['outputSchema'] } : {}),
+    ...(annotations ? { annotations: annotations as Tool['annotations'] } : {}),
+  }));
+}
+export async function cuaDriverCallResult(
+  remoteToolName: string,
+  remote: CallToolResult,
+  limits: McpLimits,
+  env: Env,
+  scope: string,
+): Promise<ToolExecutionResult> {
+  try {
+    const converted = convertMcpResult(remote, undefined, limits);
+    if (remote.isError || converted.isError || !converted.output) return converted;
+    const nextOutput: NonNullable<ToolExecutionResult['output']> = [], imagePaths: string[] = [];
+    let invalidImages = 0;
+    const sandbox = env.SANDBOX.getByName(scope), label = cleanFileName(remoteToolName || 'screenshot').replace(/\.+$/, '') || 'screenshot';
+    for (const part of converted.output) {
+      if (part.type !== 'image') { nextOutput.push(part); continue; }
+      const raw = Buffer.from(part.data, 'base64'), detected = imageMime(raw);
+      if (!raw.length || !detected || detected !== part.mimeType || raw.toString('base64') !== part.data || (detected === 'image/png' && (raw.length < 33 || raw.toString('ascii', 12, 16) !== 'IHDR'))) { invalidImages++; continue; }
+      const path = temporaryFileRef(`cua/${crypto.randomUUID().slice(0, 8)}-${label}.${detected.split('/')[1] ?? 'png'}`);
+      await sandbox.writeObject(path, raw);
+      imagePaths.push(path);
+      nextOutput.push(part);
+    }
+    if (invalidImages && !imagePaths.length && remote.content.every(p => p.type === 'image') && converted.structuredOutput === undefined) return mcpFailure('cua_result_invalid');
+    if (invalidImages || imagePaths.length) {
+      const suffix = [invalidImages ? '[Cua 图片内容无效，已省略]' : '', imagePaths.length === 1 ? `[已保存截图 path: ${imagePaths[0]}（可用于 sendIM.attachments / generate_image.images / read）]` : imagePaths.length > 1 ? `[已保存截图 paths: ${JSON.stringify(imagePaths)}]` : ''].filter(Boolean).join('\n');
+      const firstText = nextOutput.find(p => p.type === 'text');
+      if (firstText?.type === 'text') firstText.text = !firstText.text ? boundedMcpText(suffix) : firstText.text.length + 1 + suffix.length <= 8000 ? `${firstText.text}\n${suffix}` : boundedMcpText(firstText.text.slice(0, Math.max(0, 7960 - suffix.length)).replace(/[\uD800-\uDBFF]$/, '')) + '\n' + suffix;
+      else nextOutput.unshift({ type: 'text', text: boundedMcpText(suffix) });
+    }
+    const structuredOutput = imagePaths.length ? copyJson(boundedJson({ ...(isPlainRecord(converted.structuredOutput) ? converted.structuredOutput : {}), imagePaths, ...(imagePaths.length === 1 ? { imagePath: imagePaths[0] } : {}) }, limits.structuredBytes, limits.schemaDepth * 3 + 3)) : converted.structuredOutput;
+    return { output: nextOutput, ...(structuredOutput === undefined ? {} : { structuredOutput }) };
+  } catch { return mcpFailure('cua_result_invalid'); }
+}
 export async function cuaResult(tool: string, args: Record<string, unknown>, remote: CallToolResult, spaces: string[] | undefined, limits: McpLimits, env: Env, scope: string, revision: string, caps: readonly AndroidCapability[] = []): Promise<ToolExecutionResult> {
   try {
     if (isCuaDeviceOperation(tool)) {
+      if (tool === 'call_tool') return cuaDriverCallResult(typeof args.tool === 'string' ? args.tool : 'screenshot', remote, limits, env, scope);
       const converted = convertMcpResult(remote, undefined, limits);
       if (remote.isError || converted.isError) return converted;
       if (tool === 'space_job' && converted.structuredOutput === undefined && remote.content.length === 1 && remote.content[0]?.type === 'text' && remote.content[0].text.trimStart().startsWith('{')) {
         try { const parsed: unknown = JSON.parse(remote.content[0].text); if (isPlainRecord(parsed)) return { ...converted, structuredOutput: copyJson(boundedJson(parsed, limits.structuredBytes, limits.schemaDepth * 3 + 3)) }; } catch {}
-      }
-      if (tool === 'call_tool' && converted.output) {
-        const nextOutput: NonNullable<ToolExecutionResult['output']> = [], imagePaths: string[] = [];
-        let invalidImages = 0;
-        const sandbox = env.SANDBOX.getByName(scope), label = cleanFileName(typeof args.tool === 'string' ? args.tool : 'screenshot').replace(/\.+$/, '') || 'screenshot';
-        for (const part of converted.output) {
-          if (part.type !== 'image') { nextOutput.push(part); continue; }
-          const raw = Buffer.from(part.data, 'base64'), detected = imageMime(raw);
-          if (!raw.length || !detected || detected !== part.mimeType || raw.toString('base64') !== part.data || (detected === 'image/png' && (raw.length < 33 || raw.toString('ascii', 12, 16) !== 'IHDR'))) { invalidImages++; continue; }
-          const path = temporaryFileRef(`cua/${crypto.randomUUID().slice(0, 8)}-${label}.${detected.split('/')[1] ?? 'png'}`);
-          await sandbox.writeObject(path, raw);
-          imagePaths.push(path);
-          nextOutput.push(part);
-        }
-        if (invalidImages && !imagePaths.length && remote.content.every(p => p.type === 'image') && converted.structuredOutput === undefined) return mcpFailure('cua_result_invalid');
-        if (invalidImages || imagePaths.length) {
-          const suffix = [invalidImages ? '[Cua 图片内容无效，已省略]' : '', imagePaths.length === 1 ? `[已保存截图 path: ${imagePaths[0]}（可用于 sendIM.attachments / generate_image.images / read）]` : imagePaths.length > 1 ? `[已保存截图 paths: ${JSON.stringify(imagePaths)}]` : ''].filter(Boolean).join('\n');
-          const firstText = nextOutput.find(p => p.type === 'text');
-          if (firstText?.type === 'text') firstText.text = !firstText.text ? boundedMcpText(suffix) : firstText.text.length + 1 + suffix.length <= 8000 ? `${firstText.text}\n${suffix}` : boundedMcpText(firstText.text.slice(0, Math.max(0, 7960 - suffix.length)).replace(/[\uD800-\uDBFF]$/, '')) + '\n' + suffix;
-          else nextOutput.unshift({ type: 'text', text: boundedMcpText(suffix) });
-        }
-        const structuredOutput = imagePaths.length ? copyJson(boundedJson({ ...(isPlainRecord(converted.structuredOutput) ? converted.structuredOutput : {}), imagePaths, ...(imagePaths.length === 1 ? { imagePath: imagePaths[0] } : {}) }, limits.structuredBytes, limits.schemaDepth * 3 + 3)) : converted.structuredOutput;
-        return { output: nextOutput, ...(structuredOutput === undefined ? {} : { structuredOutput }) };
       }
       return converted;
     }
