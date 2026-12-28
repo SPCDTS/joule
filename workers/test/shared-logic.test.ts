@@ -14,7 +14,7 @@ import { buildRruleFromPreset, formatRelativeTime, formatRruleZh, formatSchedule
 import { buildPairingPayload } from "../src/cua/pairing";
 import { BASH_OUTPUT_MAX_BYTES, classifyContainerExit, commitFailureDiagDetail, extractCommitFailure, extractWorkspaceSetupFailure, formatBashOutput, formatSandboxFailure, isLoggableSandboxFailure, parseCommitFailure, parseWorkspaceSetupFailure, SandboxError, workspaceSetupDiagDetail, type CommitFailure, type WorkspaceSetupFailure } from "../src/sandbox/client";
 import { resolveObjectKey, temporaryTransferFileRef } from "../src/sandbox/object-files";
-import { buildTransferUrlAndCommands, contentDispositionAttachment, R2TransferHttpError, streamBodyToR2 } from "../src/sandbox/r2-transfer";
+import { buildTransferUrlAndCommands, contentDispositionAttachment, ifRangeMatchesEtag, parseByteRange, R2TransferHttpError, streamBodyToR2 } from "../src/sandbox/r2-transfer";
 import { createEmptyTimingState, MAX_WARM_BUCKET_SAMPLES, parseLayerfsTimingState, recordColdSample, recordWarmSample, summarizeWarmTiming } from "../src/sandbox/startup";
 import { isWorkspaceRunContended, workspaceQueueWaitMs, WorkspaceTimingTracker } from "../src/sandbox/timing";
 import { appendImStatusLine, formatImStatusLine, IM_MAX_TEXT_CHARS, resolveImSessionFooterState, stripImStatusLine } from "../src/send-clean";
@@ -903,6 +903,23 @@ describe("IM session status footer helpers", () => {
 });
 
 describe("r2 transfer pure helpers", () => {
+  it("parses single byte ranges and compares If-Range entity tags strongly", () => {
+    expect(parseByteRange("bytes=1-3", 5)).toEqual({ start: 1, end: 3, length: 3 });
+    expect(parseByteRange("bytes=2-", 5)).toEqual({ start: 2, end: 4, length: 3 });
+    expect(parseByteRange("bytes=-2", 5)).toEqual({ start: 3, end: 4, length: 2 });
+    expect(parseByteRange("bytes=2-99", 5)).toEqual({ start: 2, end: 4, length: 3 });
+    expect(parseByteRange("bytes=-99", 5)).toEqual({ start: 0, end: 4, length: 5 });
+    for (const header of ["bytes=5-", "bytes=-0", "bytes=4-2", "bytes=0-1,2-3", "items=0-1", "bytes=-", "bytes=9007199254740992-", "bytes=0-9007199254740992"]) {
+      expect(parseByteRange(header, 5)).toBeNull();
+    }
+    expect(parseByteRange("bytes=0-", 0)).toBeNull();
+    expect(ifRangeMatchesEtag(' "abc" ', '"abc"')).toBe(true);
+    expect(ifRangeMatchesEtag('"other"', '"abc"')).toBe(false);
+    expect(ifRangeMatchesEtag('W/"abc"', '"abc"')).toBe(false);
+    expect(ifRangeMatchesEtag('"abc"', 'W/"abc"')).toBe(false);
+    expect(ifRangeMatchesEtag("Wed, 21 Oct 2015 07:28:00 GMT", '"abc"')).toBe(false);
+  });
+
   it("resolves durable and temp object keys, builds curl/powershell snippets, and sanitizes Content-Disposition", () => {
     expect(resolveObjectKey("scope-1", "r2://home/a.m4a")).toBe("joule/v1/object-files/scope-1/home/a.m4a");
     expect(resolveObjectKey("scope-1", "r2://.tmp/1700000000000/transfer/u1/a.m4a")).toBe("joule/v1/temporary-files/1700000000000/scope-1/transfer/u1/a.m4a");

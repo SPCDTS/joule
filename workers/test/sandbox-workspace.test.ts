@@ -2058,6 +2058,8 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     const headRes = await worker.fetch(new Request(parsed.groupDown.url, { method: "HEAD" }), env);
     expect(headRes.status).toBe(200);
     expect(headRes.headers.get("Content-Length")).toBe("3");
+    expect(headRes.headers.get("Accept-Ranges")).toBe("bytes");
+    expect(headRes.headers.get("ETag")).toBeTruthy();
     expect(headRes.headers.get("Content-Disposition")).toContain("group-doc.bin");
     expect(headRes.headers.get("Content-Security-Policy")).toBe("default-src 'none'; sandbox");
 
@@ -2065,12 +2067,55 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     const dl2 = await worker.fetch(new Request(parsed.groupDown.url, { method: "GET" }), env);
     expect(dl1.status).toBe(200);
     expect(dl2.status).toBe(200);
+    expect(dl1.headers.get("Accept-Ranges")).toBe("bytes");
+    expect(dl1.headers.get("ETag")).toBe(headRes.headers.get("ETag"));
     expect(new Uint8Array(await dl1.arrayBuffer())).toEqual(new Uint8Array([10, 20, 30]));
     expect(new Uint8Array(await dl2.arrayBuffer())).toEqual(new Uint8Array([10, 20, 30]));
 
-    const one1 = await worker.fetch(new Request(parsed.groupOneTime.url, { method: "GET" }), env);
+    for (const [range, expected, contentRange] of [
+      ["bytes=1-2", [20, 30], "bytes 1-2/3"],
+      ["bytes=1-", [20, 30], "bytes 1-2/3"],
+      ["bytes=-2", [20, 30], "bytes 1-2/3"],
+      ["bytes=1-99", [20, 30], "bytes 1-2/3"],
+    ] as const) {
+      const ranged = await worker.fetch(new Request(parsed.groupDown.url, { headers: { Range: range } }), env);
+      expect(ranged.status).toBe(206);
+      expect(ranged.headers.get("Content-Range")).toBe(contentRange);
+      expect(ranged.headers.get("Content-Length")).toBe(String(expected.length));
+      expect(new Uint8Array(await ranged.arrayBuffer())).toEqual(new Uint8Array(expected));
+    }
+    for (const range of ["bytes=3-", "bytes=-0", "bytes=2-1", "bytes=0-1,2-3", "bad", "bytes=-"]) {
+      const unsatisfied = await worker.fetch(new Request(parsed.groupDown.url, { headers: { Range: range } }), env);
+      expect(unsatisfied.status).toBe(416);
+      expect(unsatisfied.headers.get("Content-Range")).toBe("bytes */3");
+      expect(unsatisfied.headers.get("Accept-Ranges")).toBe("bytes");
+    }
+    await ownerSbx.writeObject("inbox/empty.bin", new Uint8Array(0));
+    const emptyKey = "joule/v1/object-files/" + env.SANDBOX.idFromName("owner").toString() + "/inbox/empty.bin";
+    const emptyLink = await env.REGISTRY.getByName("main").r2TransferIssue({
+      direction: "download",
+      sandboxScope: env.SANDBOX.idFromName("owner").toString(),
+      r2Path: "r2://inbox/empty.bin",
+      objectKey: emptyKey,
+      filename: "empty.bin",
+    });
+    const emptyRange = await worker.fetch(new Request(`https://agent.example.com/t/d/${emptyLink.token}`, { headers: { Range: "bytes=0-" } }), env);
+    expect(emptyRange.status).toBe(416);
+    expect(emptyRange.headers.get("Content-Range")).toBe("bytes */0");
+    const strongIfRange = await worker.fetch(new Request(parsed.groupDown.url, { headers: { Range: "bytes=1-1", "If-Range": headRes.headers.get("ETag")! } }), env);
+    expect(strongIfRange.status).toBe(206);
+    expect(new Uint8Array(await strongIfRange.arrayBuffer())).toEqual(new Uint8Array([20]));
+    const mismatchIfRange = await worker.fetch(new Request(parsed.groupDown.url, { headers: { Range: "bytes=1-1", "If-Range": '"different"' } }), env);
+    expect(mismatchIfRange.status).toBe(200);
+    expect(new Uint8Array(await mismatchIfRange.arrayBuffer())).toEqual(new Uint8Array([10, 20, 30]));
+    const weakIfRange = await worker.fetch(new Request(parsed.groupDown.url, { headers: { Range: "bytes=1-1", "If-Range": `W/${headRes.headers.get("ETag")}` } }), env);
+    expect(weakIfRange.status).toBe(200);
+    expect(new Uint8Array(await weakIfRange.arrayBuffer())).toEqual(new Uint8Array([10, 20, 30]));
+
+    const one1 = await worker.fetch(new Request(parsed.groupOneTime.url, { method: "GET", headers: { Range: "bytes=0-1" } }), env);
     const one2 = await worker.fetch(new Request(parsed.groupOneTime.url, { method: "GET" }), env);
-    expect(one1.status).toBe(200);
+    expect(one1.status).toBe(206);
+    expect(new Uint8Array(await one1.arrayBuffer())).toEqual(new Uint8Array([10, 20]));
     expect(one2.status).toBe(410);
 
     const childDl = await worker.fetch(new Request(parsed.childDown.url, { method: "GET" }), env);
@@ -2129,6 +2174,30 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     expect(failFinishRes.status).toBe(500);
     expect(finishOutcomes).toEqual(["consumed"]);
     expect((await worker.fetch(new Request(`https://agent.example.com/t/u/${issuedFailFinish.token}`, { method: "PUT", body: new Uint8Array([9]) }), env)).status).toBe(409);
+
+    const recordedDiags: Array<Record<string, unknown>> = [];
+    const failingGetEnv = {
+      ...env,
+      ASSETS: {
+        head: (key: string) => env.ASSETS.head(key),
+        get: async () => { throw new Error("r2_get_boom"); },
+      },
+      REQUESTS: {
+        getByName: () => ({
+          recordDiag: async (record: Record<string, unknown>) => { recordedDiags.push(record); },
+        }),
+      },
+    } as unknown as typeof env;
+    const waitList: Promise<unknown>[] = [];
+    const fakeCtx = { waitUntil: (p: Promise<unknown>) => { waitList.push(p); } } as unknown as ExecutionContext;
+    const dlFailRes = await worker.fetch(new Request(parsed.groupDown.url, { method: "GET", headers: { Range: "bytes=0-1" } }), failingGetEnv, fakeCtx);
+    await Promise.all(waitList);
+    expect(dlFailRes.status).toBe(500);
+    expect(await dlFailRes.json()).toEqual({ ok: false, error: "download_failed" });
+    expect(recordedDiags).toHaveLength(1);
+    expect(recordedDiags[0]).toMatchObject({ event: "r2_transfer_download_failed", subsystem: "sandbox", stage: "range_get", code: "r2_get_boom", detail: { direction: "download", method: "GET", ranged: true, rangeStart: 0, rangeLength: 2, expectedBytes: 3 } });
+    expect(JSON.stringify(recordedDiags[0])).not.toContain(parsed.groupDown.url.split("/").at(-1)!);
+    expect(JSON.stringify(recordedDiags[0])).not.toContain("group-doc.bin");
   });
 
 });
