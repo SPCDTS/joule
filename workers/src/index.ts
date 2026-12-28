@@ -52,7 +52,7 @@ export default {
     if (path.startsWith("/cua/join/")) return devicePairing(request, env);
     const media = await handleMediaRequest(request, { bucket: env.ASSETS, authenticateAdmin: req => authenticatedAdmin(req, env.ADMIN_TOKEN) });
     if (media) return media;
-    const transfer = await handleR2TransferRequest(request, env);
+    const transfer = await handleR2TransferRequest(request, env, ctx);
     if (transfer) return transfer;
     if (request.method === "POST" && path === "/github/webhook") {
       let timer: ReturnType<typeof setTimeout> | undefined;

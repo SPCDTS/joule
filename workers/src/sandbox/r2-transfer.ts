@@ -2,6 +2,7 @@ import type { Env } from "../env";
 import { publicOrigin } from "../mcp/config";
 import { cleanFileName, safeMime } from "../media/model";
 import { randomSecret } from "../shared/crypto";
+import { logDiag } from "../shared/diagnostics";
 import { sha256Hex } from "../shared/hash";
 import { fileKey, persistentFileKey, resolveObjectKey, temporaryTransferFileRef } from "./object-files";
 
@@ -94,6 +95,31 @@ const BASE_HEADERS = {
 };
 const DOWNLOAD_CSP = "default-src 'none'; sandbox";
 
+export function parseByteRange(header: string, size: number): { start: number; end: number; length: number } | null {
+  if (!Number.isSafeInteger(size) || size <= 0) return null;
+  const match = /^bytes=(\d*)-(\d*)$/i.exec(header.trim());
+  if (!match || (!match[1] && !match[2])) return null;
+  if (!match[1]) {
+    const suffix = Number(match[2]);
+    if (!Number.isSafeInteger(suffix) || suffix <= 0) return null;
+    const length = Math.min(suffix, size);
+    return { start: size - length, end: size - 1, length };
+  }
+  const start = Number(match[1]);
+  if (!Number.isSafeInteger(start) || start >= size) return null;
+  if (!match[2]) return { start, end: size - 1, length: size - start };
+  const requestedEnd = Number(match[2]);
+  if (!Number.isSafeInteger(requestedEnd) || requestedEnd < start) return null;
+  const end = Math.min(requestedEnd, size - 1);
+  return { start, end, length: end - start + 1 };
+}
+
+export function ifRangeMatchesEtag(ifRange: string, httpEtag: string): boolean {
+  const candidate = ifRange.trim();
+  const current = httpEtag.trim();
+  return !/^[Ww]\//.test(candidate) && !/^[Ww]\//.test(current) && candidate === current;
+}
+
 function rowToRecord(row: TokenRow): R2TransferRecord {
   return {
     tokenHash: row.token_hash,
@@ -125,6 +151,20 @@ function clampInteger(value: number | undefined, fallback: number, min: number, 
 function jsonError(status: number, error: string, extra?: { hint?: string; allow?: string }): Response {
   const headers: Record<string, string> = { ...BASE_HEADERS, ...(extra?.allow ? { Allow: extra.allow } : {}) };
   return Response.json({ ok: false, error, ...(extra?.hint ? { hint: extra.hint } : {}) }, { status, headers });
+}
+
+function downloadHeaders(input: { contentType: string | undefined; size: number; etag: string; filename: string; range?: string }): Headers {
+  const headers = new Headers({
+    ...BASE_HEADERS,
+    "Content-Security-Policy": DOWNLOAD_CSP,
+    "Content-Type": safeMime(input.contentType),
+    "Content-Length": String(input.size),
+    "Accept-Ranges": "bytes",
+    ETag: input.etag,
+    "Content-Disposition": contentDispositionAttachment(input.filename),
+  });
+  if (input.range) headers.set("Content-Range", input.range);
+  return headers;
 }
 
 function statusForReason(reason: R2TransferFailureReason): number {
@@ -459,7 +499,11 @@ export async function streamBodyToR2(
   return streamChunkedToR2(bucket, objectKey, request.body, { maxBytes: options.maxBytes, contentType: options.contentType, partBytes });
 }
 
-export async function handleR2TransferRequest(request: Request, env: Env): Promise<Response | undefined> {
+export async function handleR2TransferRequest(
+  request: Request,
+  env: Env,
+  ctx?: { waitUntil(p: Promise<unknown>): void },
+): Promise<Response | undefined> {
   const url = new URL(request.url);
   const match = ROUTE_RE.exec(url.pathname);
   if (!match) return undefined;
@@ -499,35 +543,91 @@ export async function handleR2TransferRequest(request: Request, env: Env): Promi
   }
   if (!TOKEN_RE.test(token)) return jsonError(404, "invalid");
   const registry = env.REGISTRY.getByName("main");
+  const logDownloadFailure = (stage: "head" | "get" | "range_get", error: unknown, detail: Record<string, string | number | boolean>) => {
+    logDiag(env, ctx, { event: "r2_transfer_download_failed", subsystem: "sandbox", stage, error, detail: { direction: "download", ...detail } });
+  };
   if (request.method === "HEAD") {
     const check = await registry.r2TransferInspect(token, "download");
     if (!check.ok) return jsonError(statusForReason(check.reason), check.reason);
-    const meta = await env.ASSETS.head(check.record.objectKey);
+    let meta: R2Object | null;
+    try { meta = await env.ASSETS.head(check.record.objectKey); }
+    catch (error) {
+      logDownloadFailure("head", error, { method: "HEAD", ranged: false });
+      return jsonError(500, "download_failed");
+    }
     if (!meta) return jsonError(404, "not_found");
     return new Response(null, {
       status: 200,
-      headers: {
-        ...BASE_HEADERS,
-        "Content-Security-Policy": DOWNLOAD_CSP,
-        "Content-Type": safeMime(meta.httpMetadata?.contentType),
-        "Content-Length": String(meta.size),
-        "Content-Disposition": contentDispositionAttachment(check.record.filename),
-      },
+      headers: downloadHeaders({ contentType: meta.httpMetadata?.contentType, size: meta.size, etag: meta.httpEtag, filename: check.record.filename }),
     });
   }
 
   const claim = await registry.r2TransferClaim(token, "download");
   if (!claim.ok) return jsonError(statusForReason(claim.reason), claim.reason);
-  const object = await env.ASSETS.get(claim.record.objectKey);
-  if (!object) return jsonError(404, "not_found");
-  return new Response(object.body, {
-    status: 200,
-    headers: {
-      ...BASE_HEADERS,
-      "Content-Security-Policy": DOWNLOAD_CSP,
-      "Content-Type": safeMime(object.httpMetadata?.contentType),
-      "Content-Length": String(object.size),
-      "Content-Disposition": contentDispositionAttachment(claim.record.filename),
-    },
-  });
+  const serveFullDownload = async (fallback?: boolean): Promise<Response> => {
+    let fullObject: R2ObjectBody | null;
+    try { fullObject = await env.ASSETS.get(claim.record.objectKey); }
+    catch (error) {
+      logDownloadFailure("get", error, { method: "GET", ranged: Boolean(fallback) });
+      return jsonError(500, "download_failed");
+    }
+    if (!fullObject) return jsonError(404, "not_found");
+    return new Response(fullObject.body, {
+      status: 200,
+      headers: downloadHeaders({ contentType: fullObject.httpMetadata?.contentType, size: fullObject.size, etag: fullObject.httpEtag, filename: claim.record.filename }),
+    });
+  };
+  const rangeHeader = request.headers.get("Range");
+  if (rangeHeader !== null) {
+    let meta: R2Object | null;
+    try { meta = await env.ASSETS.head(claim.record.objectKey); }
+    catch (error) {
+      logDownloadFailure("head", error, { method: "GET", ranged: true });
+      return jsonError(500, "download_failed");
+    }
+    if (!meta) return jsonError(404, "not_found");
+    const ifRange = request.headers.get("If-Range");
+    if (ifRange !== null && !ifRangeMatchesEtag(ifRange, meta.httpEtag)) {
+      return serveFullDownload(true);
+    }
+    const range = parseByteRange(rangeHeader, meta.size);
+    if (!range) {
+      return new Response(null, {
+        status: 416,
+        headers: {
+          ...BASE_HEADERS,
+          "Content-Security-Policy": DOWNLOAD_CSP,
+          "Content-Range": `bytes */${meta.size}`,
+          "Accept-Ranges": "bytes",
+          ETag: meta.httpEtag,
+        },
+      });
+    }
+    let rangedObject: R2ObjectBody | R2Object | null;
+    try {
+      rangedObject = await env.ASSETS.get(claim.record.objectKey, {
+        range: { offset: range.start, length: range.length },
+        onlyIf: { etagMatches: meta.etag },
+      });
+    } catch (error) {
+      logDownloadFailure("range_get", error, { method: "GET", ranged: true, rangeStart: range.start, rangeLength: range.length, expectedBytes: meta.size });
+      return jsonError(500, "download_failed");
+    }
+    if (!rangedObject) return jsonError(404, "not_found");
+    if (!("body" in rangedObject) || !rangedObject.body) {
+      if (ifRange !== null) return serveFullDownload(true);
+      return jsonError(412, "precondition_failed");
+    }
+    return new Response(rangedObject.body, {
+      status: 206,
+      headers: downloadHeaders({
+        contentType: rangedObject.httpMetadata?.contentType,
+        size: range.length,
+        etag: rangedObject.httpEtag,
+        filename: claim.record.filename,
+        range: `bytes ${range.start}-${range.end}/${rangedObject.size}`,
+      }),
+    });
+  }
+  return serveFullDownload(false);
 }
