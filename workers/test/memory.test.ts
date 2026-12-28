@@ -1652,64 +1652,125 @@ describe("unified MindDO memory, extractor, consolidation and projections", () =
     const drop3Created = 1_798_357_355_868;
 
     await runInDurableObject(repairStub, async (inst, state) => {
-      state.storage.sql.exec("DELETE FROM mind_meta WHERE key='legacy_merge_updated_at_repaired_v1'");
-      const insertRow = "INSERT INTO memories(id,domain,visibility,trust,subject,text,text_norm,subject_person_id,source_thread,author,valid_from,valid_until,status,forgotten_reason,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,NULL,NULL,?,?,?,?)";
+      state.storage.sql.exec("DELETE FROM mind_meta WHERE key IN ('legacy_merge_updated_at_repaired_v1','legacy_merge_updated_at_repair_audit_v1')");
+      const insertRow = "INSERT INTO memories(id,domain,visibility,trust,subject,text,text_norm,subject_person_id,source_thread,author,valid_from,valid_until,status,forgotten_reason,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)";
       state.storage.sql.exec(
         insertRow,
-        "keep-1", "world", "owner_private", "joule_verified", null, "Dive-Into-Agent 笔记《MCP 工具暴露：deferred、tool_search 与 codemode》状态待读", null, null, "owner", "extractor", "active", null, t1, mergeTs,
+        "keep-1", "world", "owner_private", "joule_verified", null, "Dive-Into-Agent 笔记《MCP 工具暴露：deferred、tool_search 与 codemode》状态待读", null, null, "owner", "extractor", null, null, "active", null, t1, mergeTs,
       );
       state.storage.sql.exec(
         insertRow,
-        "drop-1", "world", "owner_private", "joule_verified", null, "《MCP 工具暴露：deferred、tool_search 与 codemode》创建于 10 月，状态待读", null, null, "owner", "extractor", "forgotten", "merged", t2, mergeTs,
+        "drop-1", "world", "owner_private", "joule_verified", null, "《MCP 工具暴露：deferred、tool_search 与 codemode》创建于 10 月，状态待读", null, null, "owner", "extractor", null, null, "forgotten", "merged", t2, mergeTs,
       );
       state.storage.sql.exec(
         insertRow,
-        "keep-2", "world", "owner_private", "joule_verified", null, "SPCDTS-7950 WSB Windows Sandbox 执行目标配置 Windows x64 内存 6 GiB", null, null, "owner", "extractor", "active", null, t3, mergeTs,
+        "keep-2", "world", "owner_private", "joule_verified", null, "SPCDTS-7950 WSB Windows Sandbox 执行目标配置 Windows x64 内存 6 GiB", null, null, "owner", "extractor", null, null, "active", null, t3, mergeTs,
       );
       state.storage.sql.exec(
         insertRow,
-        "drop-2", "world", "owner_private", "joule_verified", null, "SPCDTS-7950 WSB 配置为 Windows x64 内存 6 GiB", null, null, "owner", "extractor", "forgotten", "merged", t4, mergeTs,
+        "drop-2", "world", "owner_private", "joule_verified", null, "SPCDTS-7950 WSB 配置为 Windows x64 内存 6 GiB", null, null, "owner", "extractor", null, null, "forgotten", "merged", t4, mergeTs,
       );
       state.storage.sql.exec(
         insertRow,
-        "keep-3", "project", "owner_private", "joule_verified", null, "DNF 活动福利集合页太初之路每日任务通关领取", null, null, "owner", "extractor", "active", null, keep3Created, mergeTs,
+        "keep-3", "project", "owner_private", "joule_verified", null, "DNF 活动福利集合页太初之路每日任务通关领取", null, null, "owner", "extractor", null, null, "active", null, keep3Created, mergeTs,
       );
       state.storage.sql.exec(
         insertRow,
-        "drop-3", "project", "owner_private", "joule_verified", null, "DNF 太初之路需游戏内达标并在助手领奖", null, null, "owner", "extractor", "forgotten", "merged", drop3Created, mergeTs,
+        "drop-3", "project", "owner_private", "joule_verified", null, "DNF 太初之路需游戏内达标并在助手领奖", null, null, "owner", "extractor", null, null, "forgotten", "merged", drop3Created, mergeTs,
       );
       state.storage.sql.exec(
         insertRow,
-        "dash-1", "world", "owner_private", "owner_direct", null, "SPCDTS-7950 WSB 管理台人工编辑条目", null, null, "owner", "dashboard", "active", null, t3, mergeTs,
+        "dash-1", "world", "owner_private", "owner_direct", null, "SPCDTS-7950 WSB 管理台人工编辑条目", null, null, "owner", "dashboard", null, null, "active", null, t3, mergeTs,
       );
       state.storage.sql.exec(
         insertRow,
-        "orphan-keep", "owner", "owner_private", "joule_verified", null, "偏好使用简洁纯文本汇报", null, null, "owner", "extractor", "active", null, t1, mergeTs,
+        "ext-keep", "person", "shared_with_person", "external_unverified", null, "外部联系人偏好使用飞书同步周报和季度计划", null, "p1", "qq:1", "extractor", null, null, "active", null, t1, mergeTs,
       );
       state.storage.sql.exec(
         insertRow,
-        "orphan-drop", "owner", "owner_private", "joule_verified", null, "zzzzqxxv 毫无关联的旧条目", null, null, "owner", "extractor", "forgotten", "merged", t2, mergeTs,
+        "ext-drop", "person", "shared_with_person", "external_unverified", null, "外部联系人偏好使用飞书同步周报和季度计划", null, "p1", "qq:1", "extractor", null, null, "forgotten", "merged", t2, mergeTs,
+      );
+      const futureA = Date.now() + 86_400_000;
+      const futureB = Date.now() + 2 * 86_400_000;
+      state.storage.sql.exec(
+        insertRow,
+        "valid-keep", "project", "owner_private", "joule_verified", "版本", "发布窗口定于周五晚上执行数据库迁移", null, null, "owner", "extractor", t1, futureA, "active", null, t1, mergeTs,
+      );
+      state.storage.sql.exec(
+        insertRow,
+        "valid-drop", "project", "owner_private", "joule_verified", "版本", "发布窗口定于周五晚上执行数据库迁移", null, null, "owner", "extractor", t3, futureB, "forgotten", "merged", t4, mergeTs,
+      );
+      state.storage.sql.exec(
+        insertRow,
+        "ascii-keep", "owner", "owner_private", "joule_verified", null, "project prompt 使用 proxy 代理，支持自动回复", null, null, "owner", "extractor", null, null, "active", null, t1, mergeTs,
+      );
+      state.storage.sql.exec(
+        insertRow,
+        "ascii-drop", "owner", "owner_private", "joule_verified", null, "项目配置默认使用 github pr 自动化审核", null, null, "owner", "extractor", null, null, "forgotten", "merged", t2, mergeTs,
+      );
+      state.storage.sql.exec(
+        insertRow,
+        "char-keep", "world", "owner_private", "joule_verified", "网络", "上周买了个新路由器，网络速度不错", null, null, "owner", "extractor", null, null, "active", null, t1, mergeTs,
+      );
+      state.storage.sql.exec(
+        insertRow,
+        "char-drop", "world", "owner_private", "joule_verified", "网络", "明天需要重启网关服务", null, null, "owner", "extractor", null, null, "forgotten", "merged", t2, mergeTs,
+      );
+      state.storage.sql.exec(
+        insertRow,
+        "subj-keep", "project", "owner_private", "joule_verified", "Cloudflare", "Workers 日志采样率设为百分之十", null, null, "owner", "extractor", null, null, "active", null, t1, mergeTs,
+      );
+      state.storage.sql.exec(
+        insertRow,
+        "subj-drop", "project", "owner_private", "joule_verified", "Cloudflare", "Cloudflare 账单每月一号生成电子发票", null, null, "owner", "extractor", null, null, "forgotten", "merged", t2, mergeTs,
+      );
+      state.storage.sql.exec(
+        insertRow,
+        "tie-keep-a", "world", "owner_private", "joule_verified", "演练", "灰犀牛灾备演练手册记录在 Wiki 首页", null, null, "owner", "extractor", null, null, "active", null, t1, mergeTs,
+      );
+      state.storage.sql.exec(
+        insertRow,
+        "tie-keep-b", "world", "owner_private", "joule_verified", "演练", "灰犀牛灾备演练手册记录在 Wiki 首页", null, null, "owner", "extractor", null, null, "active", null, t1, mergeTs,
+      );
+      state.storage.sql.exec(
+        insertRow,
+        "tie-drop", "world", "owner_private", "joule_verified", "演练", "灰犀牛灾备演练手册记录在 Wiki 首页", null, null, "owner", "extractor", null, null, "forgotten", "merged", t2, mergeTs,
       );
       (inst as unknown as { initialized?: Promise<void> }).initialized = undefined;
     });
 
-    const active = (await repairStub.listMemories({ status: "active", limit: 20 })).items;
+    const active = (await repairStub.listMemories({ status: "active", limit: 50 })).items;
     expect(active.find(m => m.id === "keep-1")?.updatedAt).toBe(t2);
     expect(active.find(m => m.id === "keep-2")?.updatedAt).toBe(t4);
     expect(active.find(m => m.id === "keep-3")?.updatedAt).toBe(keep3Created);
     expect(active.find(m => m.id === "dash-1")?.updatedAt).toBe(mergeTs);
-    expect(active.find(m => m.id === "orphan-keep")?.updatedAt).toBe(mergeTs);
+    expect(active.find(m => m.id === "ext-keep")?.updatedAt).toBe(mergeTs);
+    expect(active.find(m => m.id === "valid-keep")?.updatedAt).toBe(mergeTs);
+    expect(active.find(m => m.id === "ascii-keep")?.updatedAt).toBe(mergeTs);
+    expect(active.find(m => m.id === "char-keep")?.updatedAt).toBe(mergeTs);
+    expect(active.find(m => m.id === "subj-keep")?.updatedAt).toBe(mergeTs);
+    expect(active.find(m => m.id === "tie-keep-a")?.updatedAt).toBe(mergeTs);
+    expect(active.find(m => m.id === "tie-keep-b")?.updatedAt).toBe(mergeTs);
 
     await runInDurableObject(repairStub, async (inst, state) => {
       const flag = state.storage.sql.exec<{ value: string }>(
         "SELECT value FROM mind_meta WHERE key='legacy_merge_updated_at_repaired_v1'",
       ).toArray()[0]?.value;
       expect(flag).toBe("1");
+      const rawAudit = state.storage.sql.exec<{ value: string }>(
+        "SELECT value FROM mind_meta WHERE key='legacy_merge_updated_at_repair_audit_v1'",
+      ).toArray()[0]?.value;
+      expect(rawAudit).toBeDefined();
+      expect(JSON.parse(rawAudit!)).toEqual([
+        { id: "keep-1", from: mergeTs, to: t2, dropIds: ["drop-1"] },
+        { id: "keep-2", from: mergeTs, to: t4, dropIds: ["drop-2"] },
+        { id: "keep-3", from: mergeTs, to: keep3Created, dropIds: ["drop-3"] },
+      ]);
       state.storage.sql.exec("UPDATE memories SET updated_at=? WHERE id='keep-1'", mergeTs);
       (inst as unknown as { initialized?: Promise<void> }).initialized = undefined;
     });
 
-    const afterSecondInit = (await repairStub.listMemories({ status: "active", limit: 20 })).items;
+    const afterSecondInit = (await repairStub.listMemories({ status: "active", limit: 50 })).items;
     expect(afterSecondInit.find(m => m.id === "keep-1")?.updatedAt).toBe(mergeTs);
   });
 });

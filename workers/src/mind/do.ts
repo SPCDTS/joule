@@ -8,7 +8,7 @@ import { containsSecret, redactInPlace } from "../shared/redact";
 import { normalizeMemoryKey } from "./canonical";
 import { buildProjection } from "./projection";
 import { MIND_SCHEMA } from "./schema";
-import type { SemanticConsolidationMutation } from "./semantic";
+import { extractSemanticFeatures, SEMANTIC_MIN_SIMILARITY, type SemanticConsolidationMutation } from "./semantic";
 import {
   DEFAULT_SELF_PERSONA,
   MIND_DOMAINS,
@@ -64,6 +64,7 @@ type ProposalRow = { id: string; tier: 0 | 1 | 2; action: string; summary: strin
 
 const PROFILE_REBUILD_META_KEY = "profile_rebuild_needed";
 const LEGACY_MERGE_TS_REPAIRED_META_KEY = "legacy_merge_updated_at_repaired_v1";
+const LEGACY_MERGE_TS_AUDIT_META_KEY = "legacy_merge_updated_at_repair_audit_v1";
 
 const toProposal = (r: ProposalRow): ActionProposalRecord => ({
   id: r.id, tier: r.tier, action: r.action, summary: r.summary, payloadJson: r.payload_json,
@@ -125,28 +126,52 @@ const normalizeSubjectPerson = (subjectPersonId: string | null | undefined) => s
 const memorySearchNorm = (text: string, subject?: string | null) =>
   normalizeMemorySearchText(subject?.trim() ? `${subject.trim()} ${text}` : text);
 
-function matchLegacyMergedDrop(drop: MemoryRow, keeps: readonly MemoryRow[]): string | undefined {
-  const tokens = segmentQueryTokens(drop.text, 16);
-  if (!tokens.length) return undefined;
-  let bestId: string | undefined;
+type LegacyMergeKeepVector = {
+  id: string;
+  features: Map<string, number>;
+  norm: number;
+};
+
+type LegacyMergeAuditEntry = {
+  id: string;
+  from: number;
+  to: number;
+  dropIds: string[];
+};
+
+function vectorNorm(features: Map<string, number>): number {
+  let sq = 0;
+  for (const w of features.values()) sq += w * w;
+  return Math.sqrt(sq);
+}
+
+function matchLegacyMergedDrop(dropText: string, keeps: readonly LegacyMergeKeepVector[]): string[] {
+  const dropFeatures = extractSemanticFeatures(dropText);
+  const dropNorm = vectorNorm(dropFeatures);
+  if (dropNorm <= 0) return [];
   let bestScore = 0;
-  let tied = false;
+  let bestIds: string[] = [];
   for (const keep of keeps) {
-    const norm = keep.text_norm ?? memorySearchNorm(keep.text, keep.subject);
-    let score = 0;
-    for (const token of tokens) {
-      if (norm.includes(token.term)) score += token.weight;
+    if (keep.norm <= 0) continue;
+    let dot = 0;
+    let sharedNonGeneric = 0;
+    for (const [term, dropW] of dropFeatures) {
+      const keepW = keep.features.get(term);
+      if (keepW === undefined) continue;
+      dot += dropW * keepW;
+      if (dropW > 0.3 && keepW > 0.3) sharedNonGeneric++;
     }
-    if (score <= 0) continue;
-    if (score > bestScore) {
-      bestScore = score;
-      bestId = keep.id;
-      tied = false;
-    } else if (score === bestScore) {
-      tied = true;
+    if (sharedNonGeneric < 2) continue;
+    const cosine = dot / (dropNorm * keep.norm);
+    if (cosine < SEMANTIC_MIN_SIMILARITY) continue;
+    if (cosine > bestScore + 1e-9) {
+      bestScore = cosine;
+      bestIds = [keep.id];
+    } else if (Math.abs(cosine - bestScore) <= 1e-9) {
+      bestIds.push(keep.id);
     }
   }
-  return tied ? undefined : bestId;
+  return bestIds;
 }
 
 export class MindDO extends DurableObject<Env> {
@@ -274,15 +299,24 @@ export class MindDO extends DurableObject<Env> {
       ).toArray()[0]?.value === "1";
       if (!legacyMergeRepaired) {
         this.ctx.storage.transactionSync(() => {
+          const audit: LegacyMergeAuditEntry[] = [];
           const keeps = this.sql.exec<MemoryRow>(
-            "SELECT * FROM memories WHERE status='active' AND author='extractor' AND updated_at>created_at AND updated_at IN (SELECT DISTINCT updated_at FROM memories WHERE status='forgotten' AND forgotten_reason='merged')",
+            "SELECT * FROM memories WHERE status='active' AND author='extractor' AND trust!='external_unverified' AND updated_at>created_at AND updated_at IN (SELECT DISTINCT updated_at FROM memories WHERE status='forgotten' AND forgotten_reason='merged' AND trust!='external_unverified')",
           ).toArray();
           if (keeps.length) {
             const drops = this.sql.exec<MemoryRow>(
-              "SELECT * FROM memories WHERE status='forgotten' AND forgotten_reason='merged' AND updated_at IN (SELECT DISTINCT updated_at FROM memories WHERE status='active' AND author='extractor' AND updated_at>created_at)",
+              "SELECT * FROM memories WHERE status='forgotten' AND forgotten_reason='merged' AND trust!='external_unverified' AND updated_at IN (SELECT DISTINCT updated_at FROM memories WHERE status='active' AND author='extractor' AND trust!='external_unverified' AND updated_at>created_at)",
             ).toArray();
             const bucketKey = (r: MemoryRow) =>
-              `${r.updated_at}\0${r.domain}\0${r.visibility}\0${normalizeSubjectPerson(r.subject_person_id) ?? ""}\0${normalizeMemorySearchText(r.subject ?? "")}`;
+              JSON.stringify([
+                r.updated_at,
+                r.domain,
+                r.visibility,
+                normalizeSubjectPerson(r.subject_person_id) ?? "",
+                normalizeMemorySearchText(r.subject ?? ""),
+                r.valid_from ?? null,
+                r.valid_until ?? null,
+              ]);
             const keepsByBucket = new Map<string, MemoryRow[]>();
             for (const k of keeps) {
               const key = bucketKey(k);
@@ -300,25 +334,47 @@ export class MindDO extends DurableObject<Env> {
             for (const [key, bucketKeeps] of keepsByBucket) {
               const bucketDrops = dropsByBucket.get(key);
               if (!bucketDrops?.length) continue;
-              const matchedMax = new Map<string, number>();
+              const keepVectors: LegacyMergeKeepVector[] = bucketKeeps.map(keep => {
+                const features = extractSemanticFeatures(keep.text);
+                return { id: keep.id, features, norm: vectorNorm(features) };
+              });
+              const matched = new Map<string, { maxCreatedAt: number; dropIds: string[] }>();
+              const ambiguousKeepIds = new Set<string>();
               for (const drop of bucketDrops) {
-                const targetId = matchLegacyMergedDrop(drop, bucketKeeps);
-                if (!targetId) continue;
-                const prev = matchedMax.get(targetId) ?? 0;
-                if (drop.created_at > prev) matchedMax.set(targetId, drop.created_at);
+                const hits = matchLegacyMergedDrop(drop.text, keepVectors);
+                if (hits.length > 1) {
+                  for (const id of hits) ambiguousKeepIds.add(id);
+                  continue;
+                }
+                if (hits.length !== 1) continue;
+                const targetId = hits[0]!;
+                const prev = matched.get(targetId);
+                if (!prev) {
+                  matched.set(targetId, { maxCreatedAt: drop.created_at, dropIds: [drop.id] });
+                } else {
+                  prev.dropIds.push(drop.id);
+                  if (drop.created_at > prev.maxCreatedAt) prev.maxCreatedAt = drop.created_at;
+                }
               }
               for (const keep of bucketKeeps) {
-                const dropMax = matchedMax.get(keep.id);
-                if (dropMax === undefined) continue;
-                const nextUpdatedAt = Math.min(keep.updated_at, Math.max(keep.created_at, dropMax));
+                if (ambiguousKeepIds.has(keep.id)) continue;
+                const hit = matched.get(keep.id);
+                if (!hit) continue;
+                const nextUpdatedAt = Math.min(keep.updated_at, Math.max(keep.created_at, hit.maxCreatedAt));
                 if (nextUpdatedAt < keep.updated_at) {
-                  this.sql.exec(
-                    "UPDATE memories SET updated_at=? WHERE id=? AND status='active' AND author='extractor' AND updated_at=?",
+                  const res = this.sql.exec(
+                    "UPDATE memories SET updated_at=? WHERE id=? AND status='active' AND author='extractor' AND trust!='external_unverified' AND updated_at=?",
                     nextUpdatedAt, keep.id, keep.updated_at,
                   );
+                  if (res.rowsWritten > 0) {
+                    audit.push({ id: keep.id, from: keep.updated_at, to: nextUpdatedAt, dropIds: hit.dropIds });
+                  }
                 }
               }
             }
+          }
+          if (audit.length > 0) {
+            this.sql.exec("INSERT OR REPLACE INTO mind_meta(key,value) VALUES(?,?)", LEGACY_MERGE_TS_AUDIT_META_KEY, JSON.stringify(audit));
           }
           this.sql.exec("INSERT OR REPLACE INTO mind_meta(key,value) VALUES(?,'1')", LEGACY_MERGE_TS_REPAIRED_META_KEY);
         });
