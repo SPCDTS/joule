@@ -1489,6 +1489,7 @@ export class SandboxDO extends DurableObject<Env> {
   async readFile(path: string, options: { offset?: number; limit?: number; turnId?: string; turnFirst?: boolean; mountKey?: string } = {}): Promise<ReadResult> { const r = await this.result({ kind: "read", path, offset: options.offset, limit: options.limit }, undefined, { turnId: options.turnId, turnFirst: options.turnFirst, mountKey: options.mountKey }); if (!("text" in r) && !("kind" in r)) throw new Error("sandbox_error"); return r; }
   async writeFile(path: string, content: string | Uint8Array, operationId?: string, turn?: { turnId?: string; turnFirst?: boolean; mountKey?: string }): Promise<{ bytes: number }> { const r = await this.result(typeof content === "string" ? { kind: "write", path, text: content } : { kind: "writeBytes", path, data: content }, operationId, turn); if (!("bytes" in r)) throw new Error("sandbox_error"); return r; }
   readObject(key: string) { return this.objects.read(key); }
+  headObject(key: string) { return this.objects.head(key); }
   writeObject(key: string, content: string | Uint8Array) { return this.objects.write(key, content); }
   editObject(key: string, edits: FileEdit[]) { return this.objects.edit(key, edits); }
   deleteObject(key: string) { return this.objects.delete(key); }

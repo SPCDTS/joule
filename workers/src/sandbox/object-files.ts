@@ -19,6 +19,22 @@ export function temporaryOutFileRef(rel: string, now = Date.now()): string {
   const safeLeaf = leaf === "." || leaf === ".." ? "attachment" : leaf;
   return temporaryFileRef(`out/${crypto.randomUUID()}/${safeLeaf}`, now);
 }
+export function temporaryTransferFileRef(filename?: string, now = Date.now()): string {
+  const leaf = cleanFileName((filename ?? "").split("/").at(-1) ?? "");
+  const safeLeaf = !leaf || leaf === "." || leaf === ".." ? "upload.bin" : leaf;
+  return temporaryFileRef(`transfer/${crypto.randomUUID()}/${safeLeaf}`, now);
+}
+export function resolveObjectKey(scope: string, value: string): string {
+  const key = fileKey(value);
+  let full = `${ASSET_PREFIX}/object-files/${scope}/${key}`;
+  if (key.startsWith(TEMP)) {
+    const m = /^\.tmp\/(\d{13})\/(.+)$/s.exec(key);
+    if (!m) throw new Error("invalid_request");
+    full = `${ASSET_PREFIX}/temporary-files/${m[1]}/${scope}/${m[2]}`;
+  }
+  if (encoder.encode(full).length > 1024) throw new Error("invalid_request");
+  return full;
+}
 
 export async function cleanupTemporaryObjects(bucket: R2Bucket, now: number): Promise<void> {
   const cutoff = TEMP_ROOT + String(now - OUTPUT_LIFETIME) + "/", page = await bucket.list({ prefix: TEMP_ROOT, limit: 1000 });
@@ -29,15 +45,13 @@ export async function cleanupTemporaryObjects(bucket: R2Bucket, now: number): Pr
 export class ObjectFiles {
   constructor(private bucket: R2Bucket, private scope: string) {}
   private objectKey(value: string): string {
-    const key = fileKey(value);
-    let full = `${ASSET_PREFIX}/object-files/${this.scope}/${key}`;
-    if (key.startsWith(TEMP)) {
-      const m = /^\.tmp\/(\d{13})\/(.+)$/s.exec(key);
-      if (!m) throw new Error("invalid_request");
-      full = `${ASSET_PREFIX}/temporary-files/${m[1]}/${this.scope}/${m[2]}`;
-    }
-    if (encoder.encode(full).length > 1024) throw new Error("invalid_request");
-    return full;
+    return resolveObjectKey(this.scope, value);
+  }
+  async head(key: string): Promise<{ bytes: number; uploadedAt: number; contentType?: string } | null> {
+    const object = await this.bucket.head(this.objectKey(key));
+    if (!object) return null;
+    const contentType = object.httpMetadata?.contentType;
+    return { bytes: object.size, uploadedAt: object.uploaded.getTime(), ...(contentType ? { contentType } : {}) };
   }
   async read(key: string): Promise<Uint8Array> {
     const object = await this.bucket.get(this.objectKey(key));

@@ -136,6 +136,16 @@ export const TOOL_POLICY_CATALOG: readonly ToolCapabilitySpec[] = [
     externalNote: "绑定独立 SandboxDO(\"ext:<scope>\")，完全隔绝主人工作区与 r2://home/",
   },
   {
+    id: "r2_transfer",
+    category: "sandbox",
+    label: "签发 R2 临时直传链接",
+    description: "为私有 r2:// 对象签发短时签名上传或下载直链（供远端脚本流式传输最大 100 MiB 文件）。",
+    tools: ["r2_transfer_link"],
+    codemode: true,
+    defaultBackground: true, defaultExternal: false,
+    externalLocked: true, lockReason: "签发公网临时上传下载直链涉及主人 R2 带宽与存储配额，禁止外部通道调用",
+  },
+  {
     id: "sandbox_manage",
     category: "sandbox",
     label: "管理沙箱资源池",
@@ -348,7 +358,7 @@ export function hasAnyCodemodeCapability(policy: ToolPolicyConfig, scope: Policy
 
 export function formatExternalTurnCapabilities(policy: ToolPolicyConfig): string {
   const enabled: string[] = ["纯文字对话"];
-  const disabled: string[] = ["沙箱池管理", "全局进度卡", "写入主人记忆", "收件箱与提案", "主人邮箱", "个人设备与 MCP", "定时任务", "加密技能登录态与发布", "控制面与运维"];
+  const disabled: string[] = ["R2 临时直传链接", "沙箱池管理", "全局进度卡", "写入主人记忆", "收件箱与提案", "主人邮箱", "个人设备与 MCP", "定时任务", "加密技能登录态与发布", "控制面与运维"];
   if (isCapabilityEnabled(policy, "external", "sendIM")) enabled.push("sendIM(final:true) 回复当前会话文本与附件（仅当前会话且自动脱敏）");
   if (isCapabilityEnabled(policy, "external", "readIM")) enabled.push("readIM 查阅本会话历史、单条消息与附件");
   else disabled.unshift("读取图片/附件与历史");

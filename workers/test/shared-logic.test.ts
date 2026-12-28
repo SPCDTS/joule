@@ -13,6 +13,8 @@ import {
 import { buildRruleFromPreset, formatRelativeTime, formatRruleZh, formatScheduleRuleZh, formatUtcToBeijingInput, parseBeijingInputToUtc, parseRruleToPreset } from "../browser/ops-format";
 import { buildPairingPayload } from "../src/cua/pairing";
 import { BASH_OUTPUT_MAX_BYTES, classifyContainerExit, commitFailureDiagDetail, extractCommitFailure, extractWorkspaceSetupFailure, formatBashOutput, formatSandboxFailure, isLoggableSandboxFailure, parseCommitFailure, parseWorkspaceSetupFailure, SandboxError, workspaceSetupDiagDetail, type CommitFailure, type WorkspaceSetupFailure } from "../src/sandbox/client";
+import { resolveObjectKey, temporaryTransferFileRef } from "../src/sandbox/object-files";
+import { buildTransferUrlAndCommands, contentDispositionAttachment, R2TransferHttpError, streamBodyToR2 } from "../src/sandbox/r2-transfer";
 import { createEmptyTimingState, MAX_WARM_BUCKET_SAMPLES, parseLayerfsTimingState, recordColdSample, recordWarmSample, summarizeWarmTiming } from "../src/sandbox/startup";
 import { isWorkspaceRunContended, workspaceQueueWaitMs, WorkspaceTimingTracker } from "../src/sandbox/timing";
 import { appendImStatusLine, formatImStatusLine, IM_MAX_TEXT_CHARS, resolveImSessionFooterState, stripImStatusLine } from "../src/send-clean";
@@ -897,5 +899,128 @@ describe("IM session status footer helpers", () => {
     expect(stripImStatusLine("✓ 状态：已结束")).toBe("");
     expect(stripImStatusLine("⏳ 状态：后台运行中（1 个子任务）")).toBe("");
     expect(stripImStatusLine("普通文本说明状态：运行中 不是尾注")).toBe("普通文本说明状态：运行中 不是尾注");
+  });
+});
+
+describe("r2 transfer pure helpers", () => {
+  it("resolves durable and temp object keys, builds curl/powershell snippets, and sanitizes Content-Disposition", () => {
+    expect(resolveObjectKey("scope-1", "r2://home/a.m4a")).toBe("joule/v1/object-files/scope-1/home/a.m4a");
+    expect(resolveObjectKey("scope-1", "r2://.tmp/1700000000000/transfer/u1/a.m4a")).toBe("joule/v1/temporary-files/1700000000000/scope-1/transfer/u1/a.m4a");
+    expect(() => resolveObjectKey("scope-1", "r2://../bad")).toThrow("invalid_request");
+    expect(() => resolveObjectKey("scope-1", "r2://.tmp/bad/a.m4a")).toThrow("invalid_request");
+    expect(() => resolveObjectKey("scope-1", "a".repeat(1025))).toThrow("invalid_request");
+
+    const ref = temporaryTransferFileRef("dir/会议录音.m4a", 1700000000000);
+    expect(ref).toMatch(/^r2:\/\/\.tmp\/1700000000000\/transfer\/[0-9a-f-]{36}\/会议录音\.m4a$/);
+    expect(temporaryTransferFileRef("..", 1700000000000)).toMatch(/\/upload\.bin$/);
+
+    const token = "a".repeat(43);
+    const up = buildTransferUrlAndCommands("https://agent.example.com", { token, direction: "upload", filename: "rec.m4a" });
+    expect(up.url).toBe(`https://agent.example.com/t/u/${token}`);
+    expect(up.commands.curl).toBe(`curl -fsS -T "<local-file>" "${up.url}"`);
+    expect(up.commands.powershell).toContain("Invoke-RestMethod -Method Put");
+
+    const down = buildTransferUrlAndCommands("https://agent.example.com", { token, direction: "download", filename: 'bad"$(id).m4a' });
+    expect(down.url).toBe(`https://agent.example.com/t/d/${token}`);
+    expect(down.commands.curl).not.toContain("$(");
+    expect(down.commands.curl).toContain("curl -fsSLo");
+
+    const disp = contentDispositionAttachment('录音 "测试";\r\n.m4a');
+    expect(disp.startsWith('attachment; filename="')).toBe(true);
+    expect(disp).not.toContain("\r");
+    expect(disp).not.toContain("\n");
+    expect(disp).toContain("filename*=UTF-8''");
+  });
+
+  it("streams known-length, empty, chunked single-put, and multipart bodies while rejecting multipart forms and aborting on overflow", async () => {
+    const stored = new Map<string, Uint8Array>();
+    const uploadedParts: Array<{ partNumber: number; bytes: Uint8Array }> = [];
+    let aborted = 0;
+    let completed = 0;
+    const mockBucket = {
+      put: async (key: string, value: Uint8Array | ReadableStream<Uint8Array>) => {
+        if (value instanceof Uint8Array) {
+          stored.set(key, new Uint8Array(value));
+          return {};
+        }
+        const reader = value.getReader();
+        const chunks: Uint8Array[] = [];
+        for (;;) {
+          const part = await reader.read();
+          if (part.done) break;
+          chunks.push(part.value);
+        }
+        const total = chunks.reduce((s, c) => s + c.byteLength, 0);
+        const out = new Uint8Array(total);
+        let offset = 0;
+        for (const c of chunks) { out.set(c, offset); offset += c.byteLength; }
+        stored.set(key, out);
+        return {};
+      },
+      createMultipartUpload: async (key: string) => ({
+        uploadPart: async (partNumber: number, data: Uint8Array) => {
+          uploadedParts.push({ partNumber, bytes: new Uint8Array(data) });
+          return { partNumber, etag: `e${partNumber}` };
+        },
+        complete: async () => {
+          completed++;
+          const total = uploadedParts.reduce((s, p) => s + p.bytes.byteLength, 0);
+          const out = new Uint8Array(total);
+          let offset = 0;
+          for (const p of uploadedParts) { out.set(p.bytes, offset); offset += p.bytes.byteLength; }
+          stored.set(key, out);
+          return {};
+        },
+        abort: async () => { aborted++; },
+      }),
+    } as unknown as R2Bucket;
+
+    const emptyRes = await streamBodyToR2(mockBucket, "k-empty", new Request("https://x/t/u/t", { method: "PUT", headers: { "Content-Length": "0" } }), { maxBytes: 100, contentType: "application/octet-stream" });
+    expect(emptyRes).toEqual({ bytes: 0 });
+    expect(stored.get("k-empty")?.byteLength).toBe(0);
+
+    await expect(streamBodyToR2(mockBucket, "k-form", new Request("https://x/t/u/t", { method: "POST", headers: { "Content-Type": "multipart/form-data; boundary=abc" }, body: "--abc--" }), { maxBytes: 100, contentType: "multipart/form-data" })).rejects.toMatchObject({ status: 415, code: "unsupported_media_type" });
+
+    const smallBody = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array([1, 2, 3]));
+        controller.enqueue(new Uint8Array([4, 5]));
+        controller.close();
+      },
+    });
+    const smallRes = await streamBodyToR2(mockBucket, "k-small", new Request("https://x/t/u/t", { method: "POST", body: smallBody, duplex: "half" } as RequestInit), { maxBytes: 10, contentType: "application/octet-stream", partBytes: 8 });
+    expect(smallRes).toEqual({ bytes: 5 });
+    expect([...stored.get("k-small")!]).toEqual([1, 2, 3, 4, 5]);
+    expect(completed).toBe(0);
+
+    const mpBody = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array([1, 2, 3, 4]));
+        controller.enqueue(new Uint8Array([5, 6, 7, 8, 9, 10]));
+        controller.enqueue(new Uint8Array([11]));
+        controller.close();
+      },
+    });
+    const mpRes = await streamBodyToR2(mockBucket, "k-mp", new Request("https://x/t/u/t", { method: "PUT", body: mpBody, duplex: "half" } as RequestInit), { maxBytes: 20, contentType: "application/octet-stream", partBytes: 4 });
+    expect(mpRes).toEqual({ bytes: 11 });
+    expect(completed).toBe(1);
+    expect(uploadedParts.map(p => p.partNumber)).toEqual([1, 2, 3]);
+    expect([...stored.get("k-mp")!]).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+
+    uploadedParts.length = 0;
+    const overflowBody = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array([1, 2, 3, 4]));
+        controller.enqueue(new Uint8Array([5, 6, 7, 8, 9]));
+        controller.close();
+      },
+    });
+    let caught: unknown;
+    try {
+      await streamBodyToR2(mockBucket, "k-over", new Request("https://x/t/u/t", { method: "PUT", body: overflowBody, duplex: "half" } as RequestInit), { maxBytes: 6, contentType: "application/octet-stream", partBytes: 4 });
+    } catch (e) { caught = e; }
+    expect(caught).toBeInstanceOf(R2TransferHttpError);
+    expect((caught as R2TransferHttpError).status).toBe(413);
+    expect(aborted).toBe(1);
   });
 });

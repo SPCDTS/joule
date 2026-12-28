@@ -166,6 +166,13 @@ describe("QQ routing & TurnPrincipal", () => {
     expect(capabilityForToolName("skill_list")).toBe("skill_bash");
     expect(capabilityForToolName("read_skill")).toBe("read_skill");
     expect(capabilityForToolName("r2_list")).toBe("coding");
+    expect(capabilityForToolName("r2_transfer_link")).toBe("r2_transfer");
+    expect(DEFAULT_TOOL_POLICY.background).toContain("r2_transfer");
+    expect(DEFAULT_TOOL_POLICY.external).not.toContain("r2_transfer");
+    expect(normalizeToolPolicy({ external: ["r2_transfer"] }).external).not.toContain("r2_transfer");
+    expect(isToolAllowedInScope(DEFAULT_TOOL_POLICY, "background", "r2_transfer_link")).toBe(true);
+    expect(isToolAllowedInScope(DEFAULT_TOOL_POLICY, "external", "r2_transfer_link")).toBe(false);
+    expect(isToolAllowedInScope(legacyNormalized, "background", "r2_transfer_link")).toBe(false);
     expect(isToolAllowedInScope(DEFAULT_TOOL_POLICY, "external", "bash")).toBe(true);
     expect(isToolAllowedInScope(DEFAULT_TOOL_POLICY, "external", "sleep")).toBe(true);
     expect(isToolAllowedInScope(DEFAULT_TOOL_POLICY, "background", "sleep")).toBe(true);

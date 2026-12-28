@@ -728,6 +728,43 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
     expect(runSpy).not.toHaveBeenCalled();
   });
 
+  it("allows owner-trusted coding subagent to issue own-workspace r2_transfer_link and blocks cross-workspace and readOnly upload", async () => {
+    await env.SANDBOX.getByName("owner").writeObject("sub-dl/data.txt", "sub-secret");
+    const { outputs } = twoModels([
+      spawn("子任务直传测试"),
+      { text: "已派出" },
+      { text: "完成" },
+    ], [
+      {
+        tool: "codemode",
+        args: {
+          code: [
+            'const up = await tools.r2_transfer_link({ direction: "upload", path: "r2://sub-up/item.txt" });',
+            'const down = await tools.r2_transfer_link({ direction: "download", path: "r2://sub-dl/data.txt" });',
+            'let wsErr = "", sbxErr = "";',
+            'try { await tools.r2_transfer_link({ direction: "download", workspace: "qq:group:200000001", path: "r2://a.txt" }); } catch (e) { wsErr = String(e); }',
+            'try { await tools.r2_transfer_link({ direction: "upload", sandboxId: "sbx:11111111-1111-4111-8111-111111111111" }); } catch (e) { sbxErr = String(e); }',
+            'text(JSON.stringify({ up, down, wsErr, sbxErr }));',
+          ].join("\n"),
+        },
+      },
+      { text: "子任务完成" },
+    ]);
+
+    expect(await thread("owner").submit(input(711, "派子任务测试直传", 10000001))).toEqual({ status: "done" });
+    await reports("owner", 1);
+    const out = JSON.parse(outputs.child[0]!.slice(outputs.child[0]!.indexOf("{"), outputs.child[0]!.lastIndexOf("}") + 1)) as {
+      up: { url: string; path: string };
+      down: { url: string; bytes: number };
+      wsErr: string;
+      sbxErr: string;
+    };
+    expect(out.up.path).toBe("r2://sub-up/item.txt");
+    expect(out.down.bytes).toBe(10);
+    expect(out.wsErr).toBe("Error: permission_denied");
+    expect(out.sbxErr).toBe("Error: permission_denied");
+  });
+
   it("distinguishes subagent workspace_setup_failed, persistence_failed, and operation_unknown without rpc_failed masking", async () => {
     const hold = gate();
     try {

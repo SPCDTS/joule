@@ -25,6 +25,7 @@ import { withTraceInput } from "../requests/capture";
 import { notifyAdmin } from "../requests/live-hub";
 import { WORKSPACE_ROOT } from "../sandbox/client";
 import { workspaceExecutionEnv } from "../sandbox/execution-env";
+import { issueR2TransferLink } from "../sandbox/r2-transfer";
 import type { ModelSelection } from "../settings";
 import { wakeBy as wakeAlarmBy } from "../shared/alarm";
 import { logDiag } from "../shared/diagnostics";
@@ -570,7 +571,36 @@ export class SubagentDO extends DurableObject<Env> {
             defineTool({ name: "mind_recall", description: "在 MindDO 统一大脑中只读检索有效记忆（支持按 domain 或 subject 归属主体过滤，外部会话仅返回公开及对本人可见条目）。", parameters: Type.Object({ query: Type.Optional(Type.String({ maxLength: 500 })), domain: Type.Optional(Type.Union([Type.Literal("self"), Type.Literal("owner"), Type.Literal("person"), Type.Literal("world"), Type.Literal("project")])), subject: Type.Optional(Type.String({ maxLength: 60 })), limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 50 })) }, { additionalProperties: false }), replay: "safe", execute: async args => { const r = await parent().subagentMemory(meta.id, args); return { ...(r.error ? { isError: true } : {}), output: [{ type: "text", text: r.text }] }; } }),
           ].map(tool => ({ ...tool, callers: ["model"] as const })),
         }));
-        if (meta.capabilities?.coding) registry.install(objectFileTools(async (_api, _c, sandboxId) => { if (sandboxId !== undefined) throw new Error("permission_denied"); if (!(await parent().validateSubagentAccess(meta.id))?.capabilities.coding) throw new Error("permission_denied"); return files(); }, undefined, { allowWrite: () => !meta.capabilities?.readOnly }));
+        if (meta.capabilities?.coding) registry.install(objectFileTools(
+          async (_api, _c, sandboxId) => { if (sandboxId !== undefined) throw new Error("permission_denied"); if (!(await parent().validateSubagentAccess(meta.id))?.capabilities.coding) throw new Error("permission_denied"); return files(); },
+          undefined,
+          {
+            allowWrite: () => !meta.capabilities?.readOnly,
+            ...(isOwnerTrustedSubagent(meta) ? {
+              createTransferLink: async input => {
+                if (input.sandboxId !== undefined || input.workspace !== undefined) throw new Error("permission_denied");
+                const access = await parent().validateSubagentAccess(meta.id);
+                if (!access?.capabilities.coding) throw new Error("permission_denied");
+                if (input.direction === "upload" && access.capabilities.readOnly) throw new Error("readonly_workspace");
+                const targetSandboxName = access.sandboxName ?? access.sandbox?.name ?? subagentName(meta.parent, meta.id);
+                const sandboxScope = this.env.SANDBOX.idFromName(targetSandboxName).toString();
+                return issueR2TransferLink({
+                  bucket: this.env.ASSETS,
+                  origin: this.env.PUBLIC_ORIGIN,
+                  issueToken: req => this.env.REGISTRY.getByName("main").r2TransferIssue(req),
+                }, {
+                  direction: input.direction,
+                  sandboxScope,
+                  ...(input.path !== undefined ? { path: input.path } : {}),
+                  ...(input.filename !== undefined ? { filename: input.filename } : {}),
+                  ...(input.ttlSeconds !== undefined ? { ttlSeconds: input.ttlSeconds } : {}),
+                  ...(input.maxBytes !== undefined ? { maxBytes: input.maxBytes } : {}),
+                  ...(input.oneTime !== undefined ? { oneTime: input.oneTime } : {}),
+                });
+              },
+            } : {}),
+          },
+        ));
         delegated = installDelegatedCapabilities(
           registry,
           createSubagentCapabilityHost(parent),

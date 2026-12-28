@@ -10,7 +10,7 @@
 | LayerFS 工作台 `/workspace` | 唯一容器工作区后端：无 48 小时过期；经代理 R2 前缀写入（单对象上限 64 MiB，单工作区默认上限 1 GiB，`LAYERFS_MAX_BYTES` 可配），由按 Store 隔离的 `LayerfsQuotaDO` 执行原子预留与定期对账 |
 | LayerFS 挂载槽位 | 每个容器 17 个。父工作区 `/workspace` 占 1 个，未回收的共享分支和只读快照合计最多 16 个 |
 | 沙箱自动导出 `/out` | 单次最多 10 文件 / 20 MiB；命令退出后自动导出至 7 天 `r2://.tmp/...` |
-| 持久对象 `r2://` | 单文件上限 10 MiB，与容器工作台分离长期保存 |
+| 持久对象 `r2://` | 常规工具单文件上限 10 MiB；`r2_transfer_link` 流式直传上限 100 MiB，与容器工作台分离长期保存 |
 | Skill 加密状态 | `/opt/skill-state` 上限 50 MiB / 单文件 10 MiB / 20,000 项，保留最近 3 版密文 |
 | 子任务 | 不设固定并发、默认期限或模型调用次数；显式设置 `timeoutMs` 才按截止时间取消 |
 | 模型请求体 | 上限 18 MiB；达到 12 MiB 的历史按最近约 4 MiB 字节预算触发追加式压缩，单条大请求超限快速失败 |
@@ -108,7 +108,8 @@ BridgeDO 是 QQ 唯一发送事实源，RegistryDO 保存授权、技能 CAS 与
 
 - `r2_list({prefix?,limit?,sandboxId?,workspace?})` 零唤醒列出有权读取的 `r2://` 持久对象目录（保留目录前缀末尾 `/`，支持 `""`、`r2://`、`/`、`.` 作为根目录，拦截 `.tmp` 与 `.tmp/`），返回 `{files:[{key,path,bytes,uploadedAt}],count,totalBytes,truncated}`。主人直连交互回合及其派生的子任务续跑还可传 `sandboxId` 或 `workspace:"qq:group:<id>"` 列出对应工作区。
 - `write({path:"r2://...",content})` 与 `edit({path:"r2://...",edits})` 直接写入或局部编辑持久 R2 对象（拒绝保留前缀 `r2://.tmp/`，不唤醒容器）。建议长期文档统一保存到 `r2://home/...`。
-- `read({path:"r2://..."})` 直接读取文本或图片；`file_copy({from,to,fromSandboxId?,sandboxId?})` 在 `r2://` 与容器路径（`/workspace`、`/out` 或相对路径）之间无损复制二进制或文本文件。两处副本后续独立修改。
+- `read({path:"r2://..."})` 直接读取文本或图片；`file_copy({from,to,fromSandboxId?,sandboxId?})` 在 `r2://` 与容器路径（`/workspace`、`/out` 或相对路径）之间无损复制二进制或文本文件（单文件上限 10 MiB）。两处副本后续独立修改。
+- `r2_transfer_link({direction:"upload"|"download",path?,filename?,ttlSeconds?,maxBytes?,oneTime?,sandboxId?,workspace?})`（对应 `toolPolicy` 的 `r2_transfer` 能力，默认对可信后台开启、对外部受限回合锁定）为私有 `r2://` 对象签发纯 HTTP API 的短时签名直链（TTL 默认 600 秒、范围 30 至 3,600 秒，流式上限 100 MiB，不经过 DO 内存也不唤醒容器）。上传路由为 `PUT` / 原始 `POST /t/u/<token>`（拒绝 `GET` 与 `multipart/form-data`，固定长度经 `FixedLengthStream` 直写 R2，无 `Content-Length` 的分块流按 8 MiB 分片走 R2 Multipart Upload，超限或失败自动 `abort()` 并释放锁以支持 TTL 内重试，完成后永久消费防二次覆盖；省略 `path` 时写入 7 天 `r2://.tmp/<时间戳>/transfer/<uuid>/<filename>`，传入持久路径时长期保存）。下载路由为 `GET` / `HEAD /t/d/<token>`（默认 TTL 内可重复下载，支持 `oneTime:true` 单次失效，附 `Content-Disposition: attachment` 与 CSP 沙箱头）。对于超过 10 MiB、超出 `file_copy` 上限的 `r2://` 文件，agent 可签发临时下载直链后在容器 `bash` 中用 `curl` 直接落盘到 `/workspace`。`token` 以随机 256 位不透明串的 `SHA-256` 哈希保存在 `RegistryDO` 的 `r2_transfer_tokens` 表中（活跃上限 500 条），绑定目标 `SandboxDO` scope，每次签发和每 5 分钟 `opsTick()` 自动清理过期记录。主人直连回合可传 `sandboxId` 或只读 `workspace:"qq:group:<id>"`（仅限下载）；主人受信任子 agent 仅可为自身工作区签发链接，只读子 agent 禁止签发上传链接。
 - `image(block)` 和超长输出自动写入 `r2://.tmp/<时间戳>/codemode/...`，不唤醒 Linux 容器。系统每小时从 R2 清理一批已超过七天的自动输出和默认 QQ 附件，每批最多 1000 个，资源退出后仍可回收。`write` 写入的自选 key 长期保存；`.tmp/` 为系统保留前缀。要保留自动产物，可用 `file_copy({from:"r2://.tmp/...",to:"r2://home/notes/..."})` 存为持久对象，也可在管理台「沙箱」模块查看或删除。
 - `tools.sleep({ms})`（`runtime` 命名空间，10 至 60,000 毫秒）基于 `pi-durable` 持久挂起机制与 DO alarm 唤醒，在 Code Mode 脚本中执行短时等待而不唤醒 Linux 容器，并保持脚本重放确定性。该工具随 Code Mode 授权开放，`readonly` 回合禁止调用；等待 Android 界面稳定优先使用 `android_wait_for_idle`，超过 1 分钟的定时任务使用 `schedule`。
 - 当嵌套工具（如 MCP/Cua 工具或 `read`）返回图片块时，Code Mode 会在截断和持久化前剥离脚本返回值与文本输出中的原始图片 Base64，同时保留同级文本和 `structuredContent` 字段。若脚本未调用 `image(block)` 展示图片，结果尾部会追加未展示图片提醒。

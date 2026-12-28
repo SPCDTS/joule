@@ -24,6 +24,7 @@ import { CHATGPT_SCHEMA, ChatGPTAccounts, type ChatGPTView } from "./models/prov
 import { GOOGLE_PROVIDER, GoogleCatalogError, GoogleCatalogSchema, fetchGoogleCatalog, googleModel, type GoogleCatalogEntry } from "./models/providers/google";
 import { defaultOpsSettings, defaultSettings, effectiveSandboxLifecyclePolicy, effectiveSettings, normalizeStoredOpsSettings, opsSettingsRevision, OpsSettingsSchema, ModelSelectionSchema, settingsRevision, type ModelSelection, type OpsSettings, type OpsSettingsSnapshot, type Settings, type SettingsSnapshot } from "./settings";
 import { notifyAdmin } from "./requests/live-hub";
+import { R2TransferStore, type R2TransferDirection, type R2TransferIssueInput } from "./sandbox/r2-transfer";
 import { TokenVault, randomSecret } from "./shared/crypto";
 import { createDiagRecord } from "./shared/diagnostics";
 import { sha256Bytes, sha256Hex } from "./shared/hash";
@@ -40,6 +41,7 @@ type PutSettingsResult = { ok: true; current: SettingsSnapshot } | { ok: false; 
 
 export class RegistryDO extends DurableObject<Env> {
   private readonly alertStore = new AlertStore(this.ctx.storage);
+  private readonly r2Transfers = new R2TransferStore(this.ctx.storage);
   private readonly vault = new TokenVault(this.env.OAUTH_STORE_KEY); private readonly mcpServers = new McpServerStore(this.ctx.storage, this.vault, this.env.PUBLIC_ORIGIN);
   private readonly androidDevices = new AndroidDeviceStore(this.ctx.storage, this.vault, this.env.PUBLIC_ORIGIN); private readonly cuaDriverCatalog = new CuaDriverCatalogStore(this.ctx.storage); private readonly cuaGrants = new CuaGrants(this.ctx.storage); private readonly agentPeers = new AgentPeerStore(this.ctx.storage); private readonly cloudflare = new CloudflareGrant(this.ctx.storage.sql, this.vault, this.env);
   private readonly cloudManager = new CloudflareManagement(this.ctx.storage.sql, scope => this.lock("cf:grant", async () => {
@@ -72,7 +74,7 @@ export class RegistryDO extends DurableObject<Env> {
       ${MODEL_CREDENTIALS_SCHEMA}; ${CHATGPT_SCHEMA} ${SKILLS_SCHEMA};`);
     ctx.storage.transactionSync(() => {
       if (this.mcpServers.initialize().purgedLegacyAndroid) this.ctx.storage.sql.exec("DELETE FROM mcp_oauth_tokens WHERE server_id='android'; DELETE FROM mcp_oauth_logins WHERE server_id='android';");
-      this.androidDevices.initialize(); this.cuaDriverCatalog.initialize(); this.cuaGrants.initialize(); this.agentPeers.initialize(); this.cloudflare.initialize(); this.cloudManager.initialize();
+      this.androidDevices.initialize(); this.cuaDriverCatalog.initialize(); this.cuaGrants.initialize(); this.agentPeers.initialize(); this.cloudflare.initialize(); this.cloudManager.initialize(); this.r2Transfers.initialize();
       this.ctx.storage.sql.exec("DROP TABLE IF EXISTS grants; DROP TABLE IF EXISTS agent_edges; DROP TABLE IF EXISTS agent_edge_audit; DROP TABLE IF EXISTS skill_runtime_grants; DROP TABLE IF EXISTS cua_device_grants; DELETE FROM settings WHERE key='persona';");
     });
     this.mcpMigration = ctx.blockConcurrencyWhile(async () => this.evictReverseBridges(await this.mcpServers.migrateLegacyExternalAccounts(this.env)));
@@ -325,7 +327,11 @@ export class RegistryDO extends DurableObject<Env> {
     if (options?.notifyRecovery && options.summary) { this.alertStore.recordRecoveryNotice({ kind, scope, origin, episode: options.episode ?? `recovered:${Date.now()}`, message: options.summary }); this.ctx.waitUntil(this.opsTick().catch(() => {})); }
   }
   recordTurn(input: TurnReport): void { this.alertStore.recordTurn(input); }
-  opsTick(): Promise<void> { if (this.alertDrain) return this.alertDrain; const d = this.drainAlerts(); this.alertDrain = d; return d.finally(() => { if (this.alertDrain === d) this.alertDrain = undefined; }); }
+  r2TransferIssue(input: R2TransferIssueInput) { return this.r2Transfers.issue(input); }
+  r2TransferInspect(token: string, direction: R2TransferDirection) { return this.r2Transfers.inspect(token, direction); }
+  r2TransferClaim(token: string, direction: R2TransferDirection) { return this.r2Transfers.claim(token, direction); }
+  r2TransferFinishUpload(token: string, outcome: "consumed" | "release") { this.r2Transfers.finishUpload(token, outcome); }
+  opsTick(): Promise<void> { this.r2Transfers.purgeExpired(); if (this.alertDrain) return this.alertDrain; const d = this.drainAlerts(); this.alertDrain = d; return d.finally(() => { if (this.alertDrain === d) this.alertDrain = undefined; }); }
   private async drainAlerts(): Promise<void> {
     const owner = ownerIds(this.env)[0]; if (!owner) return;
     const settings = this.opsSettings().value, bridge = this.env.BRIDGE.getByName("napcat"), pending = this.alertStore.pending(settings);
