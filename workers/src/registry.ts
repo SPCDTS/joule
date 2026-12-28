@@ -220,7 +220,17 @@ export class RegistryDO extends DurableObject<Env> {
   cuaAndroidList() { return this.androidDevices.list(s => this.oauthState(s)); }
   cuaAndroidGet(space: string) { return this.androidDevices.get(space, s => this.oauthState(s)); }
   cuaAndroidServer(space: string) { const d = this.androidDevices.listEnabledSync().devices.find(x => x.space === space); return d ? arcServerConfig(d, this.env.PUBLIC_ORIGIN) : undefined; }
-  cuaAndroidPut(input: AndroidDevicePutInput) { return this.lock("cua:android:" + (normalizeAndroidSpace(input.id) ?? input.id), () => this.androidDevices.put(input, s => this.oauthState(s))); }
+  cuaAndroidPut(input: AndroidDevicePutInput) {
+    const normalized = normalizeAndroidSpace(input.id);
+    return this.lock("cua:android:" + (normalized ?? input.id), async () => {
+      const prev = normalized ? await this.androidDevices.get(normalized, async () => "unconfigured") : undefined;
+      const res = await this.androidDevices.put(input, s => this.oauthState(s));
+      if (res.status === "ok" && prev && prev.revision !== res.device.revision) {
+        this.cuaDriverCatalog.removeSpace("android", res.device.space);
+      }
+      return res;
+    });
+  }
   cuaAndroidRemove(space: string, expectedRevision: string) { return this.lock("cua:android:" + (normalizeAndroidSpace(space) ?? space), async () => { const res = this.androidDevices.remove(space, expectedRevision); if (res.status === "ok") { const n = normalizeAndroidSpace(space); if (n) this.cuaDriverCatalog.removeSpace("android", n); } return res; }); }
   async cuaAndroidOAuthStart(space: string): Promise<{ ok: true; url: string } | { ok: false; error: string }> {
     const server = this.androidDevices.oauthServer(space); if (!server) return { ok: false, error: "not_found" };
@@ -262,7 +272,7 @@ export class RegistryDO extends DurableObject<Env> {
       return res;
     });
   }
-  async mcpCredentialPut(id: string, expected: string, headers: unknown) { const prev = this.reverseDigest(id), res = await this.mcpServers.credentialPut(id, expected, headers, () => this.cuaGrants.purgeDesktopOnCredentialChange()); if (prev && this.reverseDigest(id) !== prev) this.evictReverseBridges([prev]); return res; }
+  async mcpCredentialPut(id: string, expected: string, headers: unknown) { const prev = this.reverseDigest(id), res = await this.mcpServers.credentialPut(id, expected, headers, () => { this.cuaGrants.purgeDesktopOnCredentialChange(); this.cuaDriverCatalog.purgeKind("desktop"); }); if (prev && this.reverseDigest(id) !== prev) this.evictReverseBridges([prev]); return res; }
   mcpReverseRegistration(id: string, bearer: string) { return this.mcpServers.reverseRegistration(id, bearer); }
   mcpCredentialHeaders(id: string, d: string) { const a = arcSpaceFromServerId(id); return a ? this.androidDevices.credentialHeaders(a, d) : this.mcpServers.credentialHeaders(id, d); }
 

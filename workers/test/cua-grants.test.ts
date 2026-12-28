@@ -1,3 +1,4 @@
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { abortAllDurableObjects, env, reset, runInDurableObject } from "cloudflare:test";
 import { createRegistry } from "@earendil-works/pi-durable";
 import { DurableObjectSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
@@ -33,7 +34,7 @@ const cuaAdmin = (path: string, body?: unknown, auth = true) => worker.fetch(new
   body: body === undefined ? undefined : JSON.stringify(body),
 }), adminEnv());
 
-function stubArc(endpoints: Record<string, { token: string; offline?: boolean; tools?: { name: string; description?: string; inputSchema?: object }[]; onCall?: (name: string, args: unknown) => unknown }>) {
+function stubArc(endpoints: Record<string, { token: string; offline?: boolean; tools?: { name: string; description?: string; inputSchema?: object }[]; onListTools?: () => unknown | Promise<unknown>; onCall?: (name: string, args: unknown) => unknown }>) {
   return vi.spyOn(globalThis, "fetch").mockImplementation(async (inReq, init) => {
     const req = new Request(inReq, init), url = new URL(req.url), base = url.origin;
     const cfg = endpoints[base];
@@ -45,14 +46,14 @@ function stubArc(endpoints: Record<string, { token: string; offline?: boolean; t
     if (rpc.id === undefined) return new Response(null, { status: 202 });
     let result: unknown;
     if (rpc.method === "initialize") result = { protocolVersion: "2025-03-26", capabilities: { tools: {} }, serverInfo: { name: "arc", version: "1" } };
-    else if (rpc.method === "tools/list") result = { tools: cfg.tools ?? [{ name: "android_get_screen_state", description: "initial-screen-desc", inputSchema: { type: "object", properties: { hold: { type: "boolean" }, include_screenshot: { type: "boolean" } } } }, { name: "android_tap", description: "tap", inputSchema: { type: "object", properties: { x: { type: "number" }, y: { type: "number" } } } }, { name: "android_get_clipboard", description: "clip", inputSchema: { type: "object" } }] };
+    else if (rpc.method === "tools/list") result = await cfg.onListTools?.() ?? { tools: cfg.tools ?? [{ name: "android_get_screen_state", description: "initial-screen-desc", inputSchema: { type: "object", properties: { hold: { type: "boolean" }, include_screenshot: { type: "boolean" } } } }, { name: "android_tap", description: "tap", inputSchema: { type: "object", properties: { x: { type: "number" }, y: { type: "number" } } } }, { name: "android_get_clipboard", description: "clip", inputSchema: { type: "object" } }] };
     else if (rpc.method === "tools/call") result = await cfg.onCall?.(String(rpc.params?.name), rpc.params?.arguments) ?? { content: [{ type: "text", text: "ok" }] };
     else throw new Error("unexpected_arc_rpc: " + rpc.method);
     return Response.json({ jsonrpc: "2.0", id: rpc.id, result }, { headers: { "Mcp-Session-Id": "arc-sess" } });
   });
 }
 
-async function startDesktopCua(bearer: string, options?: { spaceId?: string; calls?: { tool: string; args: unknown }[] }) {
+async function startDesktopCua(bearer: string, options?: { spaceId?: string; calls?: { tool: string; args: unknown }[]; listToolsCount?: { value: number } }) {
   const desktopSpace = options?.spaceId ?? "direct:127.0.0.1:19201";
   const res = await worker.fetch(new Request(`${env.PUBLIC_ORIGIN}/mcp/reverse/cua`, { headers: { Upgrade: "websocket", Authorization: bearer } }), env);
   expect(res.status).toBe(101);
@@ -77,10 +78,13 @@ async function startDesktopCua(bearer: string, options?: { spaceId?: string; cal
           const name = req.params.name;
           const args = (req.params.arguments ?? {}) as Record<string, unknown>;
           if (name === "list_spaces") return { content: [{ type: "text", text: JSON.stringify([{ id: desktopSpace, name: "dev-mac", os: "macos", status: "ready" }]) }] };
-          if (name === "list_tools") return { content: [{ type: "text", text: JSON.stringify({ service: "driver", tools: [
+          if (name === "list_tools") {
+            if (options?.listToolsCount) options.listToolsCount.value++;
+            return { content: [{ type: "text", text: JSON.stringify({ service: "driver", tools: [
             { name: "get_desktop_state", description: "read desktop state", inputSchema: { type: "object", properties: { include_screenshot: { type: "boolean" } } } },
             { name: "click", description: "click coordinate", inputSchema: { type: "object", properties: { x: { type: "number" }, y: { type: "number" } }, required: ["x", "y"] } },
           ] }) }] };
+          }
           if (name === "call_tool") {
             options?.calls?.push({ tool: String(args.tool), args: args.arguments });
             return { content: [{ type: "text", text: `driver-ok:${String(args.tool)}` }] };
@@ -178,6 +182,9 @@ describe("Cua pairing, grants, cap_epochs, Android ARC, and legacy trigger clean
     const space = "android:cap-test";
     const tinyPng = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
     const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+    const listEntered = Promise.withResolvers<void>(), listRelease = Promise.withResolvers<void>();
+    let blockNextList = false;
+    let callsAfterBlock = 0;
     const arcEndpoint = {
       token: "tok-cap",
       offline: false,
@@ -186,7 +193,15 @@ describe("Cua pairing, grants, cap_epochs, Android ARC, and legacy trigger clean
         { name: "android_tap", description: "tap", inputSchema: { type: "object", properties: { x: { type: "number" }, y: { type: "number" } } } },
         { name: "android_get_clipboard", description: "clip", inputSchema: { type: "object" } },
       ],
+      onListTools: async () => {
+        if (blockNextList) {
+          listEntered.resolve();
+          await listRelease.promise;
+        }
+        return undefined;
+      },
       onCall: async (_name: string, args: unknown) => {
+        if (blockNextList) callsAfterBlock++;
         const a = args as { hold?: boolean; with_image?: boolean };
         if (a.hold) { entered.resolve(); await release.promise; }
         if (a.with_image) return { content: [{ type: "text", text: "screen" }, { type: "image", mimeType: "image/png", data: tinyPng }] };
@@ -264,17 +279,49 @@ describe("Cua pairing, grants, cap_epochs, Android ARC, and legacy trigger clean
         await reg().cuaAndroidPut({ id: "cap-test", name: "权限机", url: "https://arc-cap.example.test/mcp", auth: "token", token: "tok-cap", enabled: true, expectedRevision: (d2 as { device: { revision: string } }).device.revision });
         expect((await mcp.invoke({ name: "android_get_screen_state", args: { space }, operationId: "sub-stale-epoch", snapshot: subSnap }, async () => subWho)).isError).toBe(true);
         await mcp.close();
+
+        const freshCfg = await reg().mcpConfig("owner");
+        const ttlCfg = { ...freshCfg, limits: { ...freshCfg.limits, catalogTtlMs: 1 } };
+        const ttlMcp = new ThreadMcp(db, env, createRegistry(), async () => ownerWho, ttlCfg, {
+          scope: "owner",
+          current: ((sid: string, d: string, s: string) => reg().cuaAccessState("owner", sid, d, s)) as never,
+        });
+        await ttlMcp.restore();
+        const ttlSnap = await ttlMcp.captureCapabilities(ownerWho);
+        await new Promise(resolve => setTimeout(resolve, 10));
+        blockNextList = true;
+        callsAfterBlock = 0;
+        const abortCtrl = new AbortController();
+        const abortedCall = ttlMcp.invoke(
+          { name: "android_get_screen_state", args: { space }, operationId: "abort-during-ttl", snapshot: ttlSnap },
+          async () => ownerWho,
+          { ...BACKGROUND_CONTEXT, abortSignal: abortCtrl.signal },
+        ).catch(() => ({ isError: true }));
+        await listEntered.promise;
+        abortCtrl.abort(new Error("cancelled"));
+        listRelease.resolve();
+        expect((await abortedCall).isError).toBe(true);
+        expect(callsAfterBlock).toBe(0);
+        blockNextList = false;
+        await ttlMcp.close();
+
+        const rotBefore = (await reg().cuaAndroidGet(space))!;
+        const rotated = await reg().cuaAndroidPut({ id: "cap-test", name: "权限机", url: "https://arc-cap.example.test/mcp", auth: "token", token: "tok-cap-new", enabled: true, expectedRevision: rotBefore.revision });
+        expect(rotated.status).toBe("ok");
+        const afterRotate = JSON.parse((await reg().cuaDriverCatalogJson("owner"))!) as { android: { tools: unknown[] } };
+        expect(afterRotate.android.tools).toEqual([]);
       });
-    } finally { release.resolve(); }
+    } finally { release.resolve(); listRelease.resolve(); }
   });
 
   it("rejects stale desktop-only Cua catalog in ThreadMcp and runs owner subagent Cua tool with cancel safety", async () => {
     const desktopCalls: { tool: string; args: unknown }[] = [];
+    const listToolsCount = { value: 0 };
     const desktopSpace = "direct:127.0.0.1:19201";
     const bearer = "Bearer " + "g".repeat(43);
     const put = await reg().mcpServerPut({ id: "cua", transport: "reverse-websocket" }, "absent");
     await reg().mcpCredentialPut("cua", put.revision, { Authorization: bearer });
-    await startDesktopCua(bearer, { spaceId: desktopSpace, calls: desktopCalls });
+    await startDesktopCua(bearer, { spaceId: desktopSpace, calls: desktopCalls, listToolsCount });
     const got = await reg().mcpServerGet("cua");
     const probed = await reg().mcpServerProbe("cua", got.revision, {
       tools: [
@@ -328,7 +375,22 @@ describe("Cua pairing, grants, cap_epochs, Android ARC, and legacy trigger clean
       expect((await roMcp.invoke({ name: "desktop_click", args: { space: desktopSpace, x: 1, y: 2 }, operationId: "d-ro-deny" }, async () => ownerWho)).isError).toBe(true);
       await roMcp.close();
     });
-    await reg().mcpServerActivate("cua", (roAct as { revision: string }).revision, { allow: ["list_spaces", "list_tools", "space_bash", "call_tool"] });
+    const noListAct = await reg().mcpServerActivate("cua", (roAct as { revision: string }).revision, { allow: ["list_spaces", "space_bash", "call_tool"] });
+    const noListCfg = await reg().mcpConfig("owner");
+    await runInDurableObject(thread("owner"), async (_i, state) => {
+      const db = new DurableObjectSqliteDatabase(state.storage);
+      await db.exec(MCP_CATALOG_SCHEMA);
+      const ownerWho: McpAuthority = { trust: "trusted", scope: "owner", actor: "10000001", generation: 1, replyChannel: "qq" };
+      const noListMcp = new ThreadMcp(db, env, createRegistry(), async () => ownerWho, { ...noListCfg, limits: { ...noListCfg.limits, catalogTtlMs: 1 } }, { scope: "owner" });
+      await noListMcp.restore();
+      const noListSnap = await noListMcp.captureCapabilities(ownerWho);
+      await new Promise(resolve => setTimeout(resolve, 10));
+      const beforeCount = listToolsCount.value;
+      expect((await noListMcp.invoke({ name: "desktop_get_desktop_state", args: { space: desktopSpace }, operationId: "d-no-list-tools", snapshot: noListSnap }, async () => ownerWho)).isError).not.toBe(true);
+      expect(listToolsCount.value).toBe(beforeCount);
+      await noListMcp.close();
+    });
+    await reg().mcpServerActivate("cua", (noListAct as { revision: string }).revision, { allow: ["list_spaces", "list_tools", "space_bash", "call_tool"] });
 
     const ownerThread = thread("owner"), childHost = createSubagentCapabilityHost(ownerThread);
     const { outputs } = twoModels([spawn("owner-child"), { text: "waiting" }], [
@@ -392,5 +454,13 @@ describe("Cua pairing, grants, cap_epochs, Android ARC, and legacy trigger clean
     expect((await worker.fetch(new Request(`${env.PUBLIC_ORIGIN}/cua/join/claim`, {
       method: "POST", headers: { Authorization: `Bearer ${ticket}`, "X-Cua-Client": "c".repeat(64) },
     }), adminEnv())).status).toBe(401);
+
+    const beforeCredRotate = JSON.parse((await reg().cuaDriverCatalogJson("owner"))!) as { desktop: { tools: unknown[] } };
+    expect(beforeCredRotate.desktop.tools.length).toBeGreaterThan(0);
+    const curForCred = await reg().mcpServerGet("cua");
+    await reg().mcpCredentialPut("cua", curForCred.revision, { Authorization: "Bearer " + "h".repeat(43) });
+    expect(await reg().cuaDriverCatalogJson("owner")).toBeDefined();
+    const afterCredRotate = JSON.parse((await reg().cuaDriverCatalogJson("owner"))!) as { desktop: { tools: unknown[] } };
+    expect(afterCredRotate.desktop.tools).toEqual([]);
   });
 });

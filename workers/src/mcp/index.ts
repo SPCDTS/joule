@@ -271,32 +271,40 @@ export class ThreadMcp {
     })();
     return this.loadingDriverCatalog;
   }
-  private async refreshCuaDriverCatalogsFromRemote(cuaEntry: Entry, scope: string, signal?: AbortSignal): Promise<void> {
+  private async refreshCuaDriverCatalogsFromRemote(cuaEntry: Entry, scope: string, allowed: () => Promise<boolean>, signal?: AbortSignal): Promise<void> {
     const androidDevices = (this.config.cuaAndroid?.devices ?? []).filter(d => d.enabled);
     for (const dev of androidDevices) {
+      if (signal?.aborted) throw signal.reason;
+      if (!await allowed() || !await this.current(cuaEntry)) return;
       try {
         const budget = signal ? AbortSignal.any([signal, AbortSignal.timeout(5_000)]) : AbortSignal.timeout(5_000);
         const tools = await this.queued(cuaEntry, budget, async s => {
           const conn = await this.connectArc(cuaEntry, dev.space, s);
           return conn.listTools(s);
         }, dev.space);
+        if (signal?.aborted) throw signal.reason;
+        if (!await allowed() || !await this.current(cuaEntry)) return;
         await this.env.REGISTRY.getByName("main").cuaDriverCatalogSave("android", dev.space, tools);
-      } catch {}
+      } catch (e) { if (signal?.aborted) throw signal.reason; void e; }
     }
     if (this.config.cuaDesktop === true && cuaEntry.server.tools.allow.includes("call_tool") && cuaEntry.server.tools.allow.includes("list_spaces") && cuaEntry.server.tools.allow.includes("list_tools")) {
+      if (signal?.aborted) throw signal.reason;
+      if (!await allowed() || !await this.current(cuaEntry)) return;
       try {
         const budget = signal ? AbortSignal.any([signal, AbortSignal.timeout(5_000)]) : AbortSignal.timeout(5_000);
         await this.queued(cuaEntry, budget, async s => {
           const conn = await this.connect(cuaEntry, s);
           const cards = cuaCards(await conn.callTool("list_spaces", {}, { scope }, s)).filter(c => !c.id.startsWith("android:"));
           for (const card of cards) {
+            if (s.aborted) throw s.reason;
+            if (!await allowed() || !await this.current(cuaEntry)) return;
             try {
               const dir = parseDesktopDriverDirectory(await conn.callTool("list_tools", { space: card.id, service: "driver" }, { scope }, s));
-              if (dir) await this.env.REGISTRY.getByName("main").cuaDriverCatalogSave("desktop", card.id, dir);
-            } catch {}
+              if (dir && !s.aborted && await allowed() && await this.current(cuaEntry)) await this.env.REGISTRY.getByName("main").cuaDriverCatalogSave("desktop", card.id, dir);
+            } catch (e) { if (s.aborted) throw s.reason; void e; }
           }
         });
-      } catch {}
+      } catch (e) { if (signal?.aborted) throw signal.reason; void e; }
     }
   }
   private async loadGrantedCuaTools() {
@@ -316,7 +324,7 @@ export class ThreadMcp {
           if (entry.server.id === "cua" && !this.config.cuaDesktop && this.config.cuaAndroid?.devices.length) this.bootstrapCuaCatalog(entry); else await this.refresh(entry, budget);
         });
         if (entry.server.id === "cua") {
-          await this.refreshCuaDriverCatalogsFromRemote(entry, this.scope, signal);
+          await this.refreshCuaDriverCatalogsFromRemote(entry, this.scope, allowed, signal);
           await this.loadCuaDriverCatalogs({ bootstrap: false });
         }
         results.push({ server: entry.server.id, status: "ok", tools: entry.catalog?.tools.length ?? 0 });
@@ -384,14 +392,19 @@ export class ThreadMcp {
   private async maybeRefreshDriverCatalogOnConn(kind: CuaDriverKind, space: string, signal: AbortSignal, fetchTools: (refreshSignal: AbortSignal) => Promise<import("@modelcontextprotocol/sdk/types.js").Tool[] | undefined>): Promise<void> {
     const now = Date.now(), last = this.cuaDriverSpaceUpdatedAt[kind][space] ?? 0;
     if (now - last < this.config.limits.catalogTtlMs) return;
-    this.cuaDriverSpaceUpdatedAt[kind][space] = now;
     try {
       const refreshSignal = AbortSignal.any([signal, AbortSignal.timeout(3_000)]);
       const tools = await fetchTools(refreshSignal);
-      if (!tools) return;
+      if (!tools) {
+        this.cuaDriverSpaceUpdatedAt[kind][space] = Math.max(0, Date.now() - this.config.limits.catalogTtlMs + 30_000);
+        return;
+      }
       const saved = await this.env.REGISTRY.getByName("main").cuaDriverCatalogSave(kind, space, tools);
+      this.cuaDriverSpaceUpdatedAt[kind][space] = Date.now();
       if (saved.changed && !this.stopped) await this.loadCuaDriverCatalogs({ bootstrap: false });
-    } catch {}
+    } catch {
+      this.cuaDriverSpaceUpdatedAt[kind][space] = Math.max(0, Date.now() - this.config.limits.catalogTtlMs + 30_000);
+    }
   }
   private async callAndroidDriver(
     binding: DriverToolBinding,
@@ -454,6 +467,8 @@ export class ThreadMcp {
         if (!await currentAccess()) throw new Error("denied");
         signal.throwIfAborted();
         await this.maybeRefreshDriverCatalogOnConn("android", targetSpace, signal, rs => activeArcConn!.listTools(rs));
+        signal.throwIfAborted();
+        if (!await currentAccess()) return failWith("denied");
         dispatched = true;
         const remote = await activeArcConn.callTool(binding.remoteName, remoteArgs, { scope }, signal);
         outputBytes = jsonBytes(remote);
@@ -548,9 +563,15 @@ export class ThreadMcp {
         }
         signal.throwIfAborted();
         const connection = await this.connect(entry, signal);
-        await this.maybeRefreshDriverCatalogOnConn("desktop", targetSpace, signal, async rs =>
-          parseDesktopDriverDirectory(await connection.callTool("list_tools", { space: targetSpace, service: "driver" }, { scope }, rs)),
-        );
+        signal.throwIfAborted();
+        if (!await currentAccess()) return failWith("denied");
+        if (entry.server.tools.allow.includes("list_tools")) {
+          await this.maybeRefreshDriverCatalogOnConn("desktop", targetSpace, signal, async rs =>
+            parseDesktopDriverDirectory(await connection.callTool("list_tools", { space: targetSpace, service: "driver" }, { scope }, rs)),
+          );
+          signal.throwIfAborted();
+          if (!await currentAccess()) return failWith("denied");
+        }
         dispatched = !isReadOnly;
         const remote = await connection.callTool("call_tool", { space: targetSpace, service: "driver", tool: binding.remoteName, arguments: remoteArgs }, { scope }, signal);
         outputBytes = jsonBytes(remote);
@@ -682,7 +703,7 @@ export class ThreadMcp {
         const converted = convertMcpResult(remote, output, this.config.limits);
         classification = remote.isError ? "remote_error" : converted.isError ? "result_rejected" : "ok";
         if (claimId) await this.policy.finish(claimId, converted); return converted;
-      }, );
+      });
     } catch (error) {
       if (error instanceof McpPolicyError) { classification = "operation_" + error.code; return mcpFailure(classification); }
       errorCode = mcpErrorCode(error); classification = dispatched ? "outcome_unknown" : "not_started";

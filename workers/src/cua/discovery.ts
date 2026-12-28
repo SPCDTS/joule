@@ -94,7 +94,7 @@ export function parseDesktopDriverDirectory(remote: CallToolResult): Tool[] | un
     name,
     description: description ?? '',
     inputSchema: (inputSchema && inputSchema.type === 'object' ? inputSchema : { ...(inputSchema ?? {}), type: 'object' }) as Tool['inputSchema'],
-    ...(outputSchema ? { outputSchema: (outputSchema.type === 'object' ? outputSchema : { ...outputSchema, type: 'object' }) as Tool['outputSchema'] } : {}),
+    ...(outputSchema && outputSchema.type === 'object' ? { outputSchema: outputSchema as Tool['outputSchema'] } : {}),
     ...(annotations ? { annotations: annotations as Tool['annotations'] } : {}),
   }));
 }

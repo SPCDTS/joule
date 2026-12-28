@@ -22,7 +22,7 @@ Linux amd64 可从 [Relay 构建工作流](../../.github/workflows/build-cua-rel
 3. 每台设备准备两个独立、随机的秘密。*注册令牌*只给该设备和它的 Relay，放入 `relays/18181.token` 或 `relays/18182.token`，每个文件恰好一行。*设备令牌*供设备验证目录请求，稍后写入对应的 `spaces/<目录端口>.env`。可使用密码管理器分发。令牌应直接写入受保护的文件，避免终端输出和命令行参数。
 4. 按表填写 [Caddyfile](Caddyfile)。域名应直接解析到控制机，公网只开放 443/TCP。若与其他站点共用 Caddy，按下节核对完整配置与监听端口。运行 `systemctl enable --now cua-relay@18181 cua-relay@18182 cua-directory`。
 5. 在 Joule 管理台「MCP → 设备」输入 32～256 位 VPS 桥令牌并点击「保存桥令牌」。首次可用密码管理器生成 64 个随机十六进制字符。管理台会登记 `cua`、保存加密凭据并显示该桥的 Bridge URL（WSS 地址）。此时可关闭页面，启用请求已经保存。
-6. 在 VPS 把页面上的 WSS 地址和同一枚令牌写入 `/etc/cs-agent/cua/bridge.env`，格式如下，再运行 `systemctl enable --now cua-directory-bridge`。桥连接后 Joule 自动检测并启用下表的执行工具以及 `list_spaces`、`list_tools`。首次握手失败会在重连时或五分钟内重试。需要自选工具或只读限制的管理员可在「MCP → MCP → + 添加 MCP Server」手工配置或调整工具权限。
+6. 在 VPS 把页面上的 WSS 地址和同一枚令牌写入 `/etc/cs-agent/cua/bridge.env`，格式如下，再运行 `systemctl enable --now cua-directory-bridge`。桥连接后 Joule 自动检测并启用下表的执行工具以及 `list_spaces`、`list_tools`（模型侧仅看到 `list_spaces`、`space_bash`、`space_job`、`space_write` 与 `desktop_*` 一等工具；`list_tools`、`call_tool` 仅保留为内部桥协议与管理台开关）。首次握手失败会在重连时或五分钟内重试。需要自选工具或只读限制的管理员可在「MCP → MCP → + 添加 MCP Server」手工配置或调整工具权限。
 
 ```ini
 REVERSE_MCP_URL=wss://agent.example.org/mcp/reverse/cua
@@ -151,9 +151,9 @@ http://127.0.0.1:18281 {
 | `space_bash` | 在设备运行任意 Shell 命令（Linux/macOS `/bin/sh -c`，Windows `cmd.exe /C`），默认 30s、最长 50s | `timeout` 在 bridge/Worker 内强限 1–50s；超长命令请改用 `space_job` |
 | `space_job` | 后台长任务管理（`start`/`status`/`logs`/`cancel`/`list`） | **上游仅支持 Linux/macOS**（Windows 由上游拒绝）；已移除跨线程通知参数 `notify`/`wake` |
 | `space_write` | 原子写文本到指定绝对路径并自动创建父目录（底层走 `FilesystemService` 上传） | 单次 `content` UTF-8 ≤ 256 KiB |
-| `call_tool` | 透传 `service="driver"` 的完整桌面工具与参数（查询、截图、点击、键入、窗口控制等） | 返回的截图（PNG/JPEG/WebP/GIF）经魔数校验并自动写入当前会话临时对象存储（`r2://.tmp/...`），返回 `imagePath`/`imagePaths` |
+| `call_tool`（管理台开关） | 内部桥协议开关：启用后将桌面 Driver 工具直接挂载到 `codemode` 的 `desktop` 命名空间（`desktop_*`），不再向模型暴露 `call_tool` | 返回的截图（PNG/JPEG/WebP/GIF）经魔数校验并自动写入当前会话临时对象存储（`r2://.tmp/...`），返回 `imagePath`/`imagePaths` |
 
-先在管理台核对设备在线状态，再进入「MCP → MCP」为 `cua` **重新点击「探测」并启用**所需工具。如果从仅开放目录或只读窗口的旧版本升级，未重新探测直接启用 `space_bash` 或完整 `call_tool` 会返回 `probe_required`。重新探测新契约后启用即可；管理员也可随时为 `call_tool` 或 `space_job` 开启「只读」限制，将已有授权收紧回只读模式（并自动使旧子任务快照失效）。普通 QQ 群聊、外部私聊、外部邮件与被动事件回合不可调用上述设备工具。
+先在管理台核对设备在线状态，再进入「MCP → MCP」为 `cua` **重新点击「探测」并启用**所需工具。如果从仅开放目录或只读窗口的旧版本升级，未重新探测直接启用 `space_bash` 或桌面 Driver 开关（`call_tool`）会返回 `probe_required`。重新探测新契约后启用即可；管理员也可随时为 `call_tool` 或 `space_job` 开启「只读」限制，将 `desktop` 命名空间收紧回只读查询工具（并自动使旧子任务快照失效）。普通 QQ 群聊、外部私聊、外部邮件与被动事件回合不可调用上述设备工具。
 
 为保护控制机（VPS）本地文件系统与系统安全，反向桥刻意拒绝宿主与设备之间搬运 VPS 本地文件的工具（`upload`、`download`、`send_file`）。要回退某台设备回目录模式，只需移除该回环站点的 `import device-execution`，校验并重载 Caddy。
 

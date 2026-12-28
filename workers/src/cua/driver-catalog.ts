@@ -103,7 +103,9 @@ export class CuaDriverCatalogStore {
           },
           limits,
         );
-        if (!withDriverSpaceSchema(kind, validated.inputSchema)) continue;
+        const wrapped = withDriverSpaceSchema(kind, validated.inputSchema);
+        if (!wrapped) continue;
+        validateTool({ ...validated, inputSchema: wrapped }, limits);
         byName.set(validated.name, validated);
       } catch {}
     }
