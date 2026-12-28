@@ -570,7 +570,29 @@ export class SubagentDO extends DurableObject<Env> {
             defineTool({ name: "mind_recall", description: "在 MindDO 统一大脑中只读检索有效记忆（支持按 domain 或 subject 归属主体过滤，外部会话仅返回公开及对本人可见条目）。", parameters: Type.Object({ query: Type.Optional(Type.String({ maxLength: 500 })), domain: Type.Optional(Type.Union([Type.Literal("self"), Type.Literal("owner"), Type.Literal("person"), Type.Literal("world"), Type.Literal("project")])), subject: Type.Optional(Type.String({ maxLength: 60 })), limit: Type.Optional(Type.Integer({ minimum: 1, maximum: 50 })) }, { additionalProperties: false }), replay: "safe", execute: async args => { const r = await parent().subagentMemory(meta.id, args); return { ...(r.error ? { isError: true } : {}), output: [{ type: "text", text: r.text }] }; } }),
           ].map(tool => ({ ...tool, callers: ["model"] as const })),
         }));
-        if (meta.capabilities?.coding) registry.install(objectFileTools(async (_api, _c, sandboxId) => { if (sandboxId !== undefined) throw new Error("permission_denied"); if (!(await parent().validateSubagentAccess(meta.id))?.capabilities.coding) throw new Error("permission_denied"); return files(); }, undefined, { allowWrite: () => !meta.capabilities?.readOnly }));
+        if (meta.capabilities?.coding) registry.install(objectFileTools(
+          async (_api, _c, sandboxId) => { if (sandboxId !== undefined) throw new Error("permission_denied"); if (!(await parent().validateSubagentAccess(meta.id))?.capabilities.coding) throw new Error("permission_denied"); return files(); },
+          undefined,
+          {
+            allowWrite: () => !meta.capabilities?.readOnly,
+            ...(isOwnerTrustedSubagent(meta) ? {
+              createTransferLink: async input => {
+                const res = await parent().subagentTransferLink(meta.id, input);
+                return {
+                  direction: res.direction,
+                  url: res.url,
+                  path: res.path,
+                  filename: res.filename,
+                  expiresAt: res.expiresAt,
+                  ...(res.maxBytes !== undefined ? { maxBytes: res.maxBytes } : {}),
+                  ...(res.bytes !== undefined ? { bytes: res.bytes } : {}),
+                  oneTime: res.oneTime,
+                  commands: { curl: res.commands.curl, powershell: res.commands.powershell },
+                };
+              },
+            } : {}),
+          },
+        ));
         delegated = installDelegatedCapabilities(
           registry,
           createSubagentCapabilityHost(parent),

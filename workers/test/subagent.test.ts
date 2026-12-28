@@ -728,6 +728,92 @@ describe("subagent sandbox coding, MCP scoping, and isolation", () => {
     expect(runSpy).not.toHaveBeenCalled();
   });
 
+  it("allows owner-trusted coding subagent to issue own-workspace r2_transfer_link and blocks cross-workspace, readOnly upload, and disabled background policy", async () => {
+    await env.SANDBOX.getByName("owner").writeObject("sub-dl/data.txt", "sub-secret");
+    const { outputs } = twoModels([
+      spawn("子任务直传测试"),
+      { text: "已派出" },
+      { text: "完成" },
+      spawn("后台禁用策略子任务直传"),
+      { text: "已派出后台" },
+      { text: "后台完成" },
+    ], [
+      {
+        tool: "codemode",
+        args: {
+          code: [
+            'const up = await tools.r2_transfer_link({ direction: "upload", path: "r2://sub-up/item.txt" });',
+            'const down = await tools.r2_transfer_link({ direction: "download", path: "r2://sub-dl/data.txt" });',
+            'let wsErr = "", sbxErr = "";',
+            'try { await tools.r2_transfer_link({ direction: "download", workspace: "qq:group:200000001", path: "r2://a.txt" }); } catch (e) { wsErr = String(e); }',
+            'try { await tools.r2_transfer_link({ direction: "upload", sandboxId: "sbx:11111111-1111-4111-8111-111111111111" }); } catch (e) { sbxErr = String(e); }',
+            'text(JSON.stringify({ up, down, wsErr, sbxErr }));',
+          ].join("\n"),
+        },
+      },
+      { text: "子任务完成" },
+      {
+        tool: "codemode",
+        args: {
+          code: [
+            'let bgErr = "";',
+            'try { await tools.r2_transfer_link({ direction: "download", path: "r2://sub-dl/data.txt" }); } catch (e) { bgErr = String(e); }',
+            'text(JSON.stringify({ bgErr }));',
+          ].join("\n"),
+        },
+      },
+      { text: "后台子任务完成" },
+    ]);
+
+    expect(await thread("owner").submit(input(711, "派子任务测试直传", 10000001))).toEqual({ status: "done" });
+    await reports("owner", 1);
+    expect(outputs.child[0]).toContain("sub-up/item.txt");
+    const out = JSON.parse(outputs.child[0]!.slice(outputs.child[0]!.indexOf("{"), outputs.child[0]!.lastIndexOf("}") + 1)) as {
+      up: { url: string; path: string };
+      down: { url: string; bytes: number };
+      wsErr: string;
+      sbxErr: string;
+    };
+    expect(out.up.path).toBe("r2://sub-up/item.txt");
+    expect(out.down.bytes).toBe(10);
+    expect(out.wsErr).toBe("Error: permission_denied");
+    expect(out.sbxErr).toBe("Error: permission_denied");
+
+    const ownerChildId = (await onlySubagent("owner")).id;
+    const audits = await runInDurableObject(thread("owner"), (_inst, state) =>
+      state.storage.sql.exec<{ detail: string }>("SELECT detail FROM events WHERE kind='r2_transfer_link' ORDER BY rowid").toArray().map(r => JSON.parse(r.detail) as { direction: string; path: string; subagentId?: string }),
+    );
+    expect(audits).toEqual(expect.arrayContaining([
+      expect.objectContaining({ direction: "upload", path: "r2://sub-up/item.txt", subagentId: ownerChildId }),
+      expect.objectContaining({ direction: "download", path: "r2://sub-dl/data.txt", subagentId: ownerChildId }),
+    ]));
+
+    await runInDurableObject(thread("owner"), (_inst, state) => {
+      const row = state.storage.sql.exec<{ origin_json: string }>("SELECT origin_json FROM subagents WHERE id=?", ownerChildId).one();
+      const origin = JSON.parse(row.origin_json) as { capabilities: { coding: boolean; readOnly?: boolean } };
+      origin.capabilities.readOnly = true;
+      state.storage.sql.exec("UPDATE subagents SET status='running', ended_at=NULL, origin_json=? WHERE id=?", JSON.stringify(origin), ownerChildId);
+    });
+    let roErr = "";
+    try {
+      await thread("owner").subagentTransferLink(ownerChildId, { direction: "upload", path: "r2://ro-up.txt" });
+    } catch (error) {
+      roErr = error instanceof Error ? error.message : String(error);
+    }
+    expect(roErr).toContain("readonly_workspace");
+    expect((await thread("owner").subagentTransferLink(ownerChildId, { direction: "download", path: "r2://sub-dl/data.txt" })).bytes).toBe(10);
+    await runInDurableObject(thread("owner"), (_inst, state) => {
+      state.storage.sql.exec("UPDATE subagents SET status='done', ended_at=? WHERE id=?", Date.now(), ownerChildId);
+    });
+
+    const pol = await env.REGISTRY.getByName("main").toolPolicy();
+    await env.REGISTRY.getByName("main").putToolPolicy({ ...pol.value, background: pol.value.background.filter(id => id !== "r2_transfer") }, pol.revision);
+    expect(await thread("owner").deliverAutonomous({ messageId: "schedule:r2-transfer:1", text: "后台派子任务直传" })).toBe("accepted");
+    await reports("owner", 2);
+    const bgOut = JSON.parse(outputs.child[1]!.slice(outputs.child[1]!.indexOf("{"), outputs.child[1]!.lastIndexOf("}") + 1)) as { bgErr: string };
+    expect(bgOut.bgErr).toBe("Error: permission_denied");
+  });
+
   it("distinguishes subagent workspace_setup_failed, persistence_failed, and operation_unknown without rpc_failed masking", async () => {
     const hold = gate();
     try {

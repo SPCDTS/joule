@@ -958,6 +958,7 @@ export const TOOL_POLICY_CATALOG_DEFAULT: ToolPolicyCatalogItem[] = [
   { id: "web_page", category: "web", label: "读取公开网页", defaultBg: true, defaultExt: true },
   { id: "read_skill", category: "web", label: "查阅已启用技能", defaultBg: true, defaultExt: true },
   { id: "coding", category: "sandbox", label: "编码沙箱与文件", defaultBg: true, defaultExt: true, externalIsolated: true },
+  { id: "r2_transfer", category: "sandbox", label: "签发 R2 临时直传链接", defaultBg: true, defaultExt: false, extLocked: true },
   { id: "sandbox_manage", category: "sandbox", label: "管理沙箱资源池", defaultBg: false, defaultExt: false, bgLocked: true, extLocked: true },
   { id: "subagent", category: "orchestration", label: "派发异步子任务", defaultBg: true, defaultExt: true, externalIsolated: true },
   { id: "update_steps", category: "orchestration", label: "维护任务进度卡", defaultBg: false, defaultExt: false, extLocked: true },

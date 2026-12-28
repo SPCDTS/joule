@@ -1,6 +1,6 @@
 import type { DurableObjectSqliteDatabase } from "@earendil-works/pi-durable/storage/sqlite/cloudflare";
-import { canOrchestrateSubagents, canUseCapability, canUseCoding, canUseMcp, canUseSkillRuntime, isTrustedDirect, type TurnPrincipal } from "../auth/policy";
-import { type ToolPolicyConfig } from "../auth/tool-policy";
+import { canOrchestrateSubagents, canUseCapability, canUseCoding, canUseMcp, canUseSkillRuntime, isTrustedBackground, isTrustedDirect, type TurnPrincipal } from "../auth/policy";
+import { isCapabilityEnabled, type ToolPolicyConfig } from "../auth/tool-policy";
 import { recordCodemodeToolUsageBatch, sanitizeCodemodeWeights, type CodemodeWeights } from "../codemode-rank";
 import { childAddress, fingerprint, importFiles, incomingText, sendAgent, verifyMessage, type AgentMessage, type AgentReceipt, type AgentSend } from "../communication/service";
 import { recall, turnInboundMessageIds, type RecallOptions } from "../context";
@@ -16,6 +16,7 @@ import { layerfsConfigured } from "../sandbox/layerfs-gateway";
 import { isValidLayerfsCommitRef, snapshotBranchName, subagentBranchName } from "../sandbox/layerfs-identity";
 import { resourceSandboxName } from "../sandbox/resources";
 import { fileKey, persistentFileKey } from "../sandbox/object-files";
+import { issueR2TransferLink, type R2TransferDirection } from "../sandbox/r2-transfer";
 import type { WorkspaceOperation, WorkspaceRunResult } from "../sandbox/workspace";
 import { classifyError, logDiag } from "../shared/diagnostics";
 import { sha256Hex } from "../shared/hash";
@@ -406,6 +407,37 @@ export class ThreadSubagentRuntime {
     return { bytes: (await (await this.subagentWorkspaceFiles(id)).writeObject(key, content)).bytes };
   }
   async subagentListObjects(id: string, prefix?: string, limit?: number) { return (await this.subagentWorkspaceFiles(id)).listObjects(prefix, limit); }
+  async subagentTransferLink(
+    id: string,
+    input: { direction: R2TransferDirection; path?: string; filename?: string; ttlSeconds?: number; maxBytes?: number; oneTime?: boolean; sandboxId?: string; workspace?: string },
+  ) {
+    if (input.sandboxId !== undefined || input.workspace !== undefined) throw new Error("permission_denied");
+    const verified = await this.verifiedChild(id);
+    if (!verified || verified.principal.trust !== "trusted") throw new Error("permission_denied");
+    const access = await this.subagentAccess(id);
+    if (!access?.capabilities.coding) throw new Error("permission_denied");
+    if (isTrustedBackground(verified.principal) && !isCapabilityEnabled(await this.deps.loadToolPolicy(true), "background", "r2_transfer")) {
+      throw new Error("permission_denied");
+    }
+    if (input.direction === "upload" && access.capabilities.readOnly) throw new Error("readonly_workspace");
+    const targetSandboxName = access.sandboxName ?? access.sandbox?.name ?? subagentName(verified.scope, id);
+    const sandboxScope = this.deps.env.SANDBOX.idFromName(targetSandboxName).toString();
+    const result = await issueR2TransferLink({
+      bucket: this.deps.env.ASSETS,
+      origin: this.deps.env.PUBLIC_ORIGIN,
+      issueToken: req => this.deps.env.REGISTRY.getByName("main").r2TransferIssue(req),
+    }, {
+      direction: input.direction,
+      sandboxScope,
+      ...(input.path !== undefined ? { path: input.path } : {}),
+      ...(input.filename !== undefined ? { filename: input.filename } : {}),
+      ...(input.ttlSeconds !== undefined ? { ttlSeconds: input.ttlSeconds } : {}),
+      ...(input.maxBytes !== undefined ? { maxBytes: input.maxBytes } : {}),
+      ...(input.oneTime !== undefined ? { oneTime: input.oneTime } : {}),
+    });
+    await this.deps.audit("r2_transfer_link", { direction: result.direction, path: result.path, sandbox: targetSandboxName, expiresAt: result.expiresAt, oneTime: result.oneTime, subagentId: id });
+    return result;
+  }
   async subagentReportSource(input: InboundRow | undefined) {
     if (input?.kind !== "subagent" || input.revoked || !input.turn_id || (Boolean(input.self_id) && input.user_id === input.self_id) || input.session_generation !== await this.deps.sessionGeneration()) return;
     const sourceId = subagentIdOfReport(input.message_id), sourceAccess = sourceId ? await this.subagentAccess(sourceId, true, isLifecycleSubagentReport(input.message_id)) : undefined;

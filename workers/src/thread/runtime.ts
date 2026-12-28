@@ -7,7 +7,7 @@ import { openDurableObjectSqliteStorage, type DurableObjectSqliteDatabase } from
 import { Type } from "typebox";
 import { classifyToolAction, requiresProposal } from "../agency/policy";
 import { canManageControlPlane, canManageSkillState, canReadCrossScope, canUseCapability, canUseMedia, canUseOwnerSandboxPool, canUseSkillRuntime, canUseSteps, isTrustedBackground, isTrustedDirect, shouldRedactOutbound, type TurnPrincipal } from "../auth/policy";
-import { isToolAllowedInScope, type ToolPolicyConfig } from "../auth/tool-policy";
+import { isCapabilityEnabled, isToolAllowedInScope, type ToolPolicyConfig } from "../auth/tool-policy";
 import { createAccessExtension } from "../auth/tools";
 import { installCodemode } from "../codemode";
 import { recordCodemodeToolUsage, type CodemodeWeights } from "../codemode-rank";
@@ -34,6 +34,7 @@ import { commitFailureDiagDetail, decodeFileRead, extractCommitFailure, extractW
 import { workspaceExecutionEnv } from "../sandbox/execution-env";
 import { layerfsConfigured } from "../sandbox/layerfs-gateway";
 import { fileKey } from "../sandbox/object-files";
+import { issueR2TransferLink } from "../sandbox/r2-transfer";
 import { ResourceIdSchema } from "../sandbox/resources";
 import { createScheduleExtension, type ScheduleAccess } from "../schedule/tools";
 import { appendImStatusLine, cleanOutgoing, resolveImSessionFooterState, stripProviderMarkup } from "../send-clean";
@@ -705,6 +706,36 @@ export async function openThreadRuntime(host: ThreadRuntimeHost): Promise<Runtim
           listWorkspace: async ({ workspace, prefix, limit }, api, c) => {
             if (!await ownerTaskAllowed(api, c)) throw new Error("permission_denied");
             return host.env.SANDBOX.getByName(normalizeGroupWorkspace(workspace)).listObjects(prefix, limit);
+          },
+          createTransferLink: async (input, api, c) => {
+            const row = await curInput(api, c);
+            const principal = row ? await host.policyPrincipal(row) : undefined;
+            if (ns !== "owner" || principal?.trust !== "trusted") throw new Error("permission_denied");
+            if (isTrustedBackground(principal) && !isCapabilityEnabled(await host.loadToolPolicy(), "background", "r2_transfer")) {
+              throw new Error("permission_denied");
+            }
+            if ((input.sandboxId !== undefined || input.workspace !== undefined) && !await ownerTaskAllowed(api, c)) {
+              throw new Error("permission_denied");
+            }
+            const targetSandboxName = input.workspace !== undefined
+              ? normalizeGroupWorkspace(input.workspace)
+              : await sandboxNameForInput(row, input.sandboxId);
+            const sandboxScope = host.env.SANDBOX.idFromName(targetSandboxName).toString();
+            const result = await issueR2TransferLink({
+              bucket: host.env.ASSETS,
+              origin: host.env.PUBLIC_ORIGIN,
+              issueToken: req => host.env.REGISTRY.getByName("main").r2TransferIssue(req),
+            }, {
+              direction: input.direction,
+              sandboxScope,
+              ...(input.path !== undefined ? { path: input.path } : {}),
+              ...(input.filename !== undefined ? { filename: input.filename } : {}),
+              ...(input.ttlSeconds !== undefined ? { ttlSeconds: input.ttlSeconds } : {}),
+              ...(input.maxBytes !== undefined ? { maxBytes: input.maxBytes } : {}),
+              ...(input.oneTime !== undefined ? { oneTime: input.oneTime } : {}),
+            });
+            await host.audit("r2_transfer_link", { direction: result.direction, path: result.path, sandbox: targetSandboxName, expiresAt: result.expiresAt, oneTime: result.oneTime });
+            return result;
           },
         },
       ));

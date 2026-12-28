@@ -1954,4 +1954,181 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     expect(stored.bytes).toEqual(payload);
   });
 
+  it("issues pure-HTTP signed upload/download links via r2_transfer_link and streams directly to/from R2 with strict lifecycle and permissions", async () => {
+    const ownerSbx = env.SANDBOX.getByName("owner");
+    const childRes = await env.CLOUDFLARE_WORKSPACE_RESOURCES.getByName("owner").create("owner", "r2-transfer-child", {});
+    const groupSbx = env.SANDBOX.getByName("group:200000001");
+    await Promise.all([
+      groupSbx.writeObject("shared/group-doc.bin", new Uint8Array([10, 20, 30])),
+      env.SANDBOX.getByName(childRes.name).writeObject("sub/item.txt", "child-data"),
+    ]);
+
+    const runSpy = vi.spyOn(SandboxDO.prototype, "run");
+    const seen = scriptedModel([
+      {
+        name: "codemode",
+        args: {
+          code: [
+            'const tmpUp = await tools.r2_transfer_link({ direction: "upload", filename: "voice.m4a", maxBytes: 1024 });',
+            'const durableUp = await tools.r2_transfer_link({ direction: "upload", path: "r2://inbox/demo.bin" });',
+            'const groupDown = await tools.r2_transfer_link({ direction: "download", workspace: "qq:group:200000001", path: "r2://shared/group-doc.bin" });',
+            'const groupOneTime = await tools.r2_transfer_link({ direction: "download", workspace: "qq:group:200000001", path: "r2://shared/group-doc.bin", oneTime: true });',
+            'const childDown = await tools.r2_transfer_link({ direction: "download", sandboxId: ' + JSON.stringify(childRes.id) + ', path: "r2://sub/item.txt" });',
+            'let groupUpErr = "", missingErr = "", dirErr = "", tmpPathErr = "";',
+            'try { await tools.r2_transfer_link({ direction: "upload", workspace: "qq:group:200000001", path: "r2://shared/x" }); } catch (e) { groupUpErr = String(e); }',
+            'try { await tools.r2_transfer_link({ direction: "download", path: "r2://missing.bin" }); } catch (e) { missingErr = String(e); }',
+            'try { await tools.r2_transfer_link({ direction: "download", path: "r2://inbox/" }); } catch (e) { dirErr = String(e); }',
+            'try { await tools.r2_transfer_link({ direction: "upload", path: "r2://.tmp/1700000000000/x" }); } catch (e) { tmpPathErr = String(e); }',
+            'text(JSON.stringify({ tmpUp, durableUp, groupDown, groupOneTime, childDown, groupUpErr, missingErr, dirErr, tmpPathErr }));',
+          ].join("\n"),
+        },
+      },
+      { name: "", args: {} },
+      {
+        name: "codemode",
+        args: {
+          code: 'try { text(JSON.stringify(await tools.r2_transfer_link({ direction: "upload" }))); } catch (e) { text(String(e)); }',
+        },
+      },
+      { name: "", args: {} },
+    ]);
+
+    const owner = env.THREAD.getByName("owner");
+    await owner.submit(input(701, "签发直传链接", 10000001));
+    expect(runSpy).not.toHaveBeenCalled();
+
+    const parsed = JSON.parse(seen.outputs[0]!.slice(seen.outputs[0]!.indexOf("{"), seen.outputs[0]!.lastIndexOf("}") + 1)) as {
+      tmpUp: { url: string; path: string; oneTime: boolean; maxBytes: number; commands: { curl: string; powershell: string } };
+      durableUp: { url: string; path: string; oneTime: boolean };
+      groupDown: { url: string; bytes: number; oneTime: boolean };
+      groupOneTime: { url: string; bytes: number; oneTime: boolean };
+      childDown: { url: string; bytes: number };
+      groupUpErr: string;
+      missingErr: string;
+      dirErr: string;
+      tmpPathErr: string;
+    };
+
+    expect(parsed.tmpUp.path).toMatch(/^r2:\/\/\.tmp\/\d{13}\/transfer\/[0-9a-f-]{36}\/voice\.m4a$/);
+    expect(parsed.tmpUp.oneTime).toBe(true);
+    expect(parsed.tmpUp.maxBytes).toBe(1024);
+    expect(parsed.tmpUp.commands.curl).toContain("curl -fsS -T");
+    expect(parsed.durableUp.path).toBe("r2://inbox/demo.bin");
+    expect(parsed.groupDown.bytes).toBe(3);
+    expect(parsed.groupDown.oneTime).toBe(false);
+    expect(parsed.groupOneTime.oneTime).toBe(true);
+    expect(parsed.childDown.bytes).toBe(10);
+    expect(parsed.groupUpErr).toContain("permission_denied");
+    expect(parsed.missingErr).toContain("not_found");
+    expect(parsed.dirErr).toContain("is_directory");
+    expect(parsed.tmpPathErr).toContain("invalid_request");
+
+    const getUpload = await worker.fetch(new Request(parsed.tmpUp.url, { method: "GET" }), env);
+    expect(getUpload.status).toBe(405);
+    expect(getUpload.headers.get("Allow")).toBe("PUT, POST");
+
+    const tooLargeRes = await worker.fetch(new Request(parsed.tmpUp.url, { method: "PUT", body: new Uint8Array(2048), headers: { "Content-Length": "2048" } }), env);
+    expect(tooLargeRes.status).toBe(413);
+
+    const formRes = await worker.fetch(new Request(parsed.tmpUp.url, { method: "POST", body: "--x--", headers: { "Content-Type": "multipart/form-data; boundary=x" } }), env);
+    expect(formRes.status).toBe(415);
+
+    const audioBytes = new Uint8Array([0, 1, 2, 3, 255, 128, 64]);
+    const uploadOk = await worker.fetch(new Request(parsed.tmpUp.url, { method: "PUT", body: audioBytes, headers: { "Content-Type": "audio/mp4", "Content-Length": String(audioBytes.byteLength) } }), env);
+    expect(uploadOk.status).toBe(200);
+    expect(await uploadOk.json()).toEqual({ ok: true, path: parsed.tmpUp.path, bytes: audioBytes.byteLength });
+    expect(await ownerSbx.readObject(parsed.tmpUp.path)).toEqual(audioBytes);
+
+    const replayUp = await worker.fetch(new Request(parsed.tmpUp.url, { method: "PUT", body: new Uint8Array([9]) }), env);
+    expect(replayUp.status).toBe(410);
+
+    const chunkedBody = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode("hello "));
+        controller.enqueue(encoder.encode("world"));
+        controller.close();
+      },
+    });
+    const durableRes = await worker.fetch(new Request(parsed.durableUp.url, { method: "POST", body: chunkedBody, duplex: "half" } as RequestInit), env);
+    expect(durableRes.status).toBe(200);
+    expect(await durableRes.json()).toEqual({ ok: true, path: "r2://inbox/demo.bin", bytes: 11 });
+    expect((await ownerSbx.listObjects("inbox/")).files.map(f => f.key)).toEqual(["inbox/demo.bin"]);
+    expect(new TextDecoder().decode(await ownerSbx.readObject("inbox/demo.bin"))).toBe("hello world");
+
+    const headRes = await worker.fetch(new Request(parsed.groupDown.url, { method: "HEAD" }), env);
+    expect(headRes.status).toBe(200);
+    expect(headRes.headers.get("Content-Length")).toBe("3");
+    expect(headRes.headers.get("Content-Disposition")).toContain("group-doc.bin");
+    expect(headRes.headers.get("Content-Security-Policy")).toBe("default-src 'none'; sandbox");
+
+    const dl1 = await worker.fetch(new Request(parsed.groupDown.url, { method: "GET" }), env);
+    const dl2 = await worker.fetch(new Request(parsed.groupDown.url, { method: "GET" }), env);
+    expect(dl1.status).toBe(200);
+    expect(dl2.status).toBe(200);
+    expect(new Uint8Array(await dl1.arrayBuffer())).toEqual(new Uint8Array([10, 20, 30]));
+    expect(new Uint8Array(await dl2.arrayBuffer())).toEqual(new Uint8Array([10, 20, 30]));
+
+    const one1 = await worker.fetch(new Request(parsed.groupOneTime.url, { method: "GET" }), env);
+    const one2 = await worker.fetch(new Request(parsed.groupOneTime.url, { method: "GET" }), env);
+    expect(one1.status).toBe(200);
+    expect(one2.status).toBe(410);
+
+    const childDl = await worker.fetch(new Request(parsed.childDown.url, { method: "GET" }), env);
+    expect(childDl.status).toBe(200);
+    expect(await childDl.text()).toBe("child-data");
+
+    expect((await worker.fetch(new Request("https://agent.example.com/t/d/bad", { method: "GET" }), env)).status).toBe(404);
+    expect((await worker.fetch(new Request(parsed.groupDown.url, { method: "PUT", body: "x" }), env)).status).toBe(405);
+
+    await owner.submit(input(702, "外部通道尝试签发直传链接", 10000003));
+    expect(seen.outputs[1]).toContain("external_turn_denied");
+    expect(runSpy).not.toHaveBeenCalled();
+
+    let registryCalls = 0;
+    const countingEnv = {
+      ...env,
+      REGISTRY: {
+        getByName: () => ({
+          r2TransferClaim: () => { registryCalls++; throw new Error("unexpected_call"); },
+          r2TransferInspect: () => { registryCalls++; throw new Error("unexpected_call"); },
+          r2TransferFinishUpload: () => { registryCalls++; throw new Error("unexpected_call"); },
+        }),
+      },
+    } as unknown as typeof env;
+    expect((await worker.fetch(new Request("https://agent.example.com/t/u/bad", { method: "PUT", body: "x" }), countingEnv)).status).toBe(404);
+    expect((await worker.fetch(new Request("https://agent.example.com/t/d/bad", { method: "GET" }), countingEnv)).status).toBe(404);
+    expect((await worker.fetch(new Request("https://agent.example.com/t/d/bad", { method: "HEAD" }), countingEnv)).status).toBe(404);
+    expect(registryCalls).toBe(0);
+
+    const realRegistry = env.REGISTRY.getByName("main");
+    const finishOutcomes: string[] = [];
+    const failingFinishEnv = {
+      ...env,
+      REGISTRY: {
+        getByName: () => ({
+          r2TransferClaim: (token: string, direction: "upload" | "download") => realRegistry.r2TransferClaim(token, direction),
+          r2TransferInspect: (token: string, direction: "upload" | "download") => realRegistry.r2TransferInspect(token, direction),
+          r2TransferFinishUpload: async (_token: string, outcome: "consumed" | "release") => {
+            finishOutcomes.push(outcome);
+            if (outcome === "consumed") throw new Error("finish_failed");
+          },
+        }),
+      },
+    } as unknown as typeof env;
+    const issuedFailFinish = await realRegistry.r2TransferIssue({
+      direction: "upload",
+      sandboxScope: env.SANDBOX.idFromName("owner").toString(),
+      r2Path: "r2://inbox/finish-fail.bin",
+      objectKey: "joule/v1/object-files/" + env.SANDBOX.idFromName("owner").toString() + "/inbox/finish-fail.bin",
+      filename: "finish-fail.bin",
+    });
+    const failFinishRes = await worker.fetch(
+      new Request(`https://agent.example.com/t/u/${issuedFailFinish.token}`, { method: "PUT", body: new Uint8Array([1, 2, 3]), headers: { "Content-Length": "3" } }),
+      failingFinishEnv,
+    );
+    expect(failFinishRes.status).toBe(500);
+    expect(finishOutcomes).toEqual(["consumed"]);
+    expect((await worker.fetch(new Request(`https://agent.example.com/t/u/${issuedFailFinish.token}`, { method: "PUT", body: new Uint8Array([9]) }), env)).status).toBe(409);
+  });
+
 });
