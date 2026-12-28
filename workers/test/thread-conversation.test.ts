@@ -873,6 +873,59 @@ describe("thread lifecycle, read-only views, stop, reset & legacy cleanup", () =
     }
   });
 
+  it("keeps distinct turn_ids in group chat when member B queues followUp before member A sends A2 and A1 finishes with final:true", async () => {
+    const { socket, frames } = await connect(sockets);
+    const hold = gate();
+    const { seen } = twoModels([
+      { tool: "sendIM", args: { text: "回复A1", final: true }, after: hold.promise },
+      { tool: "sendIM", args: { text: "回复B1", final: true } },
+      { tool: "sendIM", args: { text: "回复A2", final: true } },
+    ], []);
+
+    const t = thread("owner");
+    let rA1: Promise<unknown> | undefined;
+    let rB1: Promise<unknown> | undefined;
+    let rA2: Promise<unknown> | undefined;
+    try {
+      rA1 = t.submit(input(601, "A1提问", 10000001, 200000001, true));
+      await vi.waitFor(async () => expect(seen.parent.length).toBeGreaterThanOrEqual(1), { timeout: 5_000 });
+
+      rB1 = t.submit(input(602, "B1提问", 10000003, 200000001, true));
+      await vi.waitFor(async () => {
+        const b1 = await rows<{ when_busy: string | null }>("owner", "SELECT when_busy FROM inbound WHERE platform_message_id='602'");
+        expect(b1[0]?.when_busy).toBe("followUp");
+      }, { timeout: 5_000 });
+
+      rA2 = t.submit(input(603, "A2追问", 10000001, 200000001, true));
+      await vi.waitFor(async () => {
+        const a2 = await rows<{ when_busy: string | null }>("owner", "SELECT when_busy FROM inbound WHERE platform_message_id='603'");
+        expect(a2[0]?.when_busy).toBe("followUp");
+      }, { timeout: 5_000 });
+
+      hold.open();
+      reply(socket, (await action(frames, 0, "send_group_msg")).echo);
+      reply(socket, (await action(frames, 1, "send_group_msg")).echo);
+      reply(socket, (await action(frames, 2, "send_group_msg")).echo);
+      expect(await Promise.all([rA1, rB1, rA2])).toEqual([
+        { status: "done" }, { status: "done" }, { status: "done" },
+      ]);
+
+      const turnRows = await rows<{ message_id: string; turn_id: string }>(
+        "owner",
+        "SELECT message_id, turn_id FROM inbound WHERE platform_message_id IN ('601','602','603')",
+      );
+      const idA1 = turnRows.find(r => r.message_id.endsWith(":601"))!.turn_id;
+      const idB1 = turnRows.find(r => r.message_id.endsWith(":602"))!.turn_id;
+      const idA2 = turnRows.find(r => r.message_id.endsWith(":603"))!.turn_id;
+      expect(idB1).not.toBe(idA1);
+      expect(idA2).not.toBe(idA1);
+      expect(idA2).not.toBe(idB1);
+    } finally {
+      hold.open();
+      await Promise.allSettled([rA1, rB1, rA2].filter(Boolean));
+    }
+  });
+
   it("terminates mixed safe rounds in 1 model turn while preserving tool-result turns on query/list/error tools", async () => {
     const { socket, frames } = await connect(sockets);
     await env.REGISTRY.getByName("main").skillPublish({

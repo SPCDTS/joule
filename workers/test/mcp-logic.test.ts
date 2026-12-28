@@ -1067,6 +1067,9 @@ describe("codemode nightly ranking", () => {
     const sleepRendered = renderRankedCodemodeForAgent(agentWithSleep, CODEMODE_RANK_INLINE_BUDGET, hotWeights);
     expect(sumRenderedToolBlockCosts(sleepRendered)).toBeLessThanOrEqual(CODEMODE_RANK_INLINE_BUDGET);
     expect(inlinedToolNames(sleepRendered)).toContain("sleep");
+    const coldSleepRendered = renderRankedCodemodeForAgent(agentWithSleep, CODEMODE_RANK_INLINE_BUDGET, {});
+    expect(sumRenderedToolBlockCosts(coldSleepRendered)).toBeLessThanOrEqual(CODEMODE_RANK_INLINE_BUDGET);
+    expect(inlinedToolNames(coldSleepRendered)).toContain("sleep");
     expect(inlinedToolNames(renderRankedCodemodeForAgent(agentWithSleep, 0, hotWeights))).not.toContain("sleep");
     expect(sumRenderedToolBlockCosts(renderRankedCodemodeForAgent(agentWithSleep, 10, hotWeights))).toBeLessThanOrEqual(10);
   });

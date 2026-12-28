@@ -502,14 +502,8 @@ export function selectRankedCodemodeTools(
     });
   }
   const allGroups: RankedToolEntry[][] = [ungrouped, ...namespaces.map((ns) => groups.get(ns.name)!)];
-  if (Object.keys(weights).length === 0) {
-    const rr = selectRoundRobin(allGroups, budget);
-    return { selected: rr.selected, totalCost: rr.spent };
-  }
-
   const selected = new Set<string>();
   let remaining = budget;
-  let preselectedCost = 0;
 
   const pinned = allGroups
     .flat()
@@ -520,6 +514,15 @@ export function selectRankedCodemodeTools(
     selected.add(entry.name);
     remaining -= entry.cost;
   }
+
+  if (Object.keys(weights).length === 0) {
+    const remainingGroups = allGroups.map((group) => group.filter((entry) => !selected.has(entry.name)));
+    const rr = selectRoundRobin(remainingGroups, remaining);
+    for (const name of rr.selected) selected.add(name);
+    return { selected, totalCost: budget - (remaining - rr.spent) };
+  }
+
+  let preselectedCost = 0;
 
   for (const ns of namespaces) {
     const isDynamicMcp = dynamicMcpNamespaces.has(ns.name) || ns.name.startsWith(DYNAMIC_MCP_EXT_PREFIX);
@@ -579,8 +582,9 @@ export function renderRankedCodemodeCatalog(
   },
 ): string | undefined {
   const budget = Math.max(0, inlineBudget);
+  const hasPinned = catalog.tools.some((tool) => CODEMODE_PINNED_TOOLS.has(tool.name));
   const body =
-    Object.keys(weights).length === 0
+    Object.keys(weights).length === 0 && !hasPinned
       ? renderDiscoverySection(catalog, budget)
       : renderDiscoverySection(
           catalog,

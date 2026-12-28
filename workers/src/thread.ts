@@ -333,17 +333,7 @@ export class ThreadDO extends DurableObject<Env> {
     let whenBusy = row.when_busy;
     if (!whenBusy) {
       const inbox = await harness.snapshot(InboxDoc, root.id, context), active = await this.currentInput(harness, harness, root.id, context);
-      const canSteerCandidate = !isWeb(row) && !isInboundMail(row) && row.kind === "message" && active?.kind === "message" && !isWeb(active) && !isInboundMail(active) && active.user_id === row.user_id && active.chat_kind === row.chat_kind && active.chat_id === row.chat_id && !inbox?.items.some(i => i.mode === "write");
-      if (canSteerCandidate) {
-        const hasAnyQueuedFollowUp = Boolean(inbox?.items.some(i => i.mode === "followUp"));
-        const hasSameChatFollowUp = hasAnyQueuedFollowUp && Boolean(await this.database.get(
-          "SELECT 1 FROM inbound WHERE status='queued' AND revoked=0 AND when_busy='followUp' AND message_id!=? AND (?='' OR COALESCE(turn_id,'')!=?) AND kind='message' AND reply_channel='qq' AND mail_meta IS NULL AND user_id=? AND chat_kind=? AND chat_id=? LIMIT 1",
-          active.message_id, active.turn_id ?? "", active.turn_id ?? "", row.user_id, row.chat_kind, row.chat_id,
-        ));
-        whenBusy = hasSameChatFollowUp ? "followUp" : "steer";
-      } else {
-        whenBusy = "followUp";
-      }
+      whenBusy = !isWeb(row) && !isInboundMail(row) && row.kind === "message" && active?.kind === "message" && !isWeb(active) && !isInboundMail(active) && active.user_id === row.user_id && active.chat_kind === row.chat_kind && active.chat_id === row.chat_id && !inbox?.items.some(i => i.mode === "followUp" || i.mode === "write") ? "steer" : "followUp";
       await this.database.run("UPDATE inbound SET when_busy=? WHERE message_id=?", whenBusy, row.message_id);
     }
     const content = contentOverride ?? (row.kind === "message" && !isWeb(row) && !isInboundMail(row) ? await withReplyContext(this.database, scopeOf(targetOf(row)), row.platform_message_id, row.text) : row.text);
