@@ -1041,9 +1041,10 @@ export class MindDO extends DurableObject<Env> {
         }
         keptInTx.add(keep.id);
         if (action.op === "merge" && mergedText) {
+          const mergedUpdatedAt = validDrops.reduce((max, drop) => Math.max(max, drop.updated_at), keep.updated_at);
           this.sql.exec(
             "UPDATE memories SET text=?,text_norm=?,updated_at=? WHERE id=? AND status='active'",
-            mergedText, memorySearchNorm(mergedText, keep.subject), now, keep.id,
+            mergedText, memorySearchNorm(mergedText, keep.subject), mergedUpdatedAt, keep.id,
           );
           if (keep.visibility === "owner_private") touchedOwnerPrivate = true;
         }
