@@ -371,8 +371,8 @@ async function streamChunkedToR2(
           mpu = await bucket.createMultipartUpload(objectKey, { httpMetadata: { contentType: options.contentType } });
         }
         const merged = concatChunks(chunks, bufferedBytes);
-        const slice = merged.slice(0, options.partBytes);
-        const remainder = merged.slice(options.partBytes);
+        const slice = merged.subarray(0, options.partBytes);
+        const remainder = merged.byteLength > options.partBytes ? merged.slice(options.partBytes) : new Uint8Array(0);
         parts.push(await mpu.uploadPart(partNumber++, slice));
         chunks = remainder.byteLength > 0 ? [remainder] : [];
         bufferedBytes = remainder.byteLength;
@@ -444,10 +444,13 @@ export async function streamBodyToR2(
     const results = await Promise.allSettled([pipe, put]);
     const pipeResult = results[0];
     const putResult = results[1];
-    if (pipeResult.status === "rejected" || putResult.status === "rejected") {
-      const err = pipeResult.status === "rejected" ? pipeResult.reason : putResult.status === "rejected" ? putResult.reason : undefined;
-      if (err instanceof R2TransferHttpError) throw err;
+    if (pipeResult.status === "rejected") {
+      if (pipeResult.reason instanceof R2TransferHttpError) throw pipeResult.reason;
       throw new R2TransferHttpError(400, "invalid_body_length");
+    }
+    if (putResult.status === "rejected") {
+      if (putResult.reason instanceof R2TransferHttpError) throw putResult.reason;
+      throw new R2TransferHttpError(500, "upload_failed");
     }
     return { bytes: declaredLength };
   }
@@ -462,25 +465,28 @@ export async function handleR2TransferRequest(request: Request, env: Env): Promi
   if (!match) return undefined;
   const direction: R2TransferDirection = match[1] === "u" ? "upload" : "download";
   const token = match[2]!;
-  const registry = env.REGISTRY.getByName("main");
 
   if (direction === "upload") {
     if (request.method !== "PUT" && request.method !== "POST") {
       return jsonError(405, "method_not_allowed", { allow: "PUT, POST" });
     }
+    if (!TOKEN_RE.test(token)) return jsonError(404, "invalid");
+    const registry = env.REGISTRY.getByName("main");
     const claim = await registry.r2TransferClaim(token, "upload");
     if (!claim.ok) {
       return jsonError(statusForReason(claim.reason), claim.reason);
     }
+    let uploaded = false;
     try {
       const result = await streamBodyToR2(env.ASSETS, claim.record.objectKey, request, {
         maxBytes: claim.record.maxBytes,
         contentType: safeMime(request.headers.get("Content-Type") ?? undefined),
       });
+      uploaded = true;
       await registry.r2TransferFinishUpload(token, "consumed");
       return Response.json({ ok: true, path: claim.record.r2Path, bytes: result.bytes }, { status: 200, headers: BASE_HEADERS });
     } catch (error) {
-      await registry.r2TransferFinishUpload(token, "release").catch(() => {});
+      if (!uploaded) await registry.r2TransferFinishUpload(token, "release").catch(() => {});
       if (error instanceof R2TransferHttpError) {
         return jsonError(error.status, error.code, error.hint ? { hint: error.hint } : undefined);
       }
@@ -491,6 +497,8 @@ export async function handleR2TransferRequest(request: Request, env: Env): Promi
   if (request.method !== "GET" && request.method !== "HEAD") {
     return jsonError(405, "method_not_allowed", { allow: "GET, HEAD" });
   }
+  if (!TOKEN_RE.test(token)) return jsonError(404, "invalid");
+  const registry = env.REGISTRY.getByName("main");
   if (request.method === "HEAD") {
     const check = await registry.r2TransferInspect(token, "download");
     if (!check.ok) return jsonError(statusForReason(check.reason), check.reason);

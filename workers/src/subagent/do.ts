@@ -25,7 +25,6 @@ import { withTraceInput } from "../requests/capture";
 import { notifyAdmin } from "../requests/live-hub";
 import { WORKSPACE_ROOT } from "../sandbox/client";
 import { workspaceExecutionEnv } from "../sandbox/execution-env";
-import { issueR2TransferLink } from "../sandbox/r2-transfer";
 import type { ModelSelection } from "../settings";
 import { wakeBy as wakeAlarmBy } from "../shared/alarm";
 import { logDiag } from "../shared/diagnostics";
@@ -578,25 +577,18 @@ export class SubagentDO extends DurableObject<Env> {
             allowWrite: () => !meta.capabilities?.readOnly,
             ...(isOwnerTrustedSubagent(meta) ? {
               createTransferLink: async input => {
-                if (input.sandboxId !== undefined || input.workspace !== undefined) throw new Error("permission_denied");
-                const access = await parent().validateSubagentAccess(meta.id);
-                if (!access?.capabilities.coding) throw new Error("permission_denied");
-                if (input.direction === "upload" && access.capabilities.readOnly) throw new Error("readonly_workspace");
-                const targetSandboxName = access.sandboxName ?? access.sandbox?.name ?? subagentName(meta.parent, meta.id);
-                const sandboxScope = this.env.SANDBOX.idFromName(targetSandboxName).toString();
-                return issueR2TransferLink({
-                  bucket: this.env.ASSETS,
-                  origin: this.env.PUBLIC_ORIGIN,
-                  issueToken: req => this.env.REGISTRY.getByName("main").r2TransferIssue(req),
-                }, {
-                  direction: input.direction,
-                  sandboxScope,
-                  ...(input.path !== undefined ? { path: input.path } : {}),
-                  ...(input.filename !== undefined ? { filename: input.filename } : {}),
-                  ...(input.ttlSeconds !== undefined ? { ttlSeconds: input.ttlSeconds } : {}),
-                  ...(input.maxBytes !== undefined ? { maxBytes: input.maxBytes } : {}),
-                  ...(input.oneTime !== undefined ? { oneTime: input.oneTime } : {}),
-                });
+                const res = await parent().subagentTransferLink(meta.id, input);
+                return {
+                  direction: res.direction,
+                  url: res.url,
+                  path: res.path,
+                  filename: res.filename,
+                  expiresAt: res.expiresAt,
+                  ...(res.maxBytes !== undefined ? { maxBytes: res.maxBytes } : {}),
+                  ...(res.bytes !== undefined ? { bytes: res.bytes } : {}),
+                  oneTime: res.oneTime,
+                  commands: { curl: res.commands.curl, powershell: res.commands.powershell },
+                };
               },
             } : {}),
           },

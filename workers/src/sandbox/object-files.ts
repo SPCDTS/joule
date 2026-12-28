@@ -47,12 +47,6 @@ export class ObjectFiles {
   private objectKey(value: string): string {
     return resolveObjectKey(this.scope, value);
   }
-  async head(key: string): Promise<{ bytes: number; uploadedAt: number; contentType?: string } | null> {
-    const object = await this.bucket.head(this.objectKey(key));
-    if (!object) return null;
-    const contentType = object.httpMetadata?.contentType;
-    return { bytes: object.size, uploadedAt: object.uploaded.getTime(), ...(contentType ? { contentType } : {}) };
-  }
   async read(key: string): Promise<Uint8Array> {
     const object = await this.bucket.get(this.objectKey(key));
     if (!object) throw new Error("not_found");

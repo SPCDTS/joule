@@ -2083,6 +2083,52 @@ describe("sandbox native client, workspace persistence, r2:// and admin API", ()
     await owner.submit(input(702, "外部通道尝试签发直传链接", 10000003));
     expect(seen.outputs[1]).toContain("external_turn_denied");
     expect(runSpy).not.toHaveBeenCalled();
+
+    let registryCalls = 0;
+    const countingEnv = {
+      ...env,
+      REGISTRY: {
+        getByName: () => ({
+          r2TransferClaim: () => { registryCalls++; throw new Error("unexpected_call"); },
+          r2TransferInspect: () => { registryCalls++; throw new Error("unexpected_call"); },
+          r2TransferFinishUpload: () => { registryCalls++; throw new Error("unexpected_call"); },
+        }),
+      },
+    } as unknown as typeof env;
+    expect((await worker.fetch(new Request("https://agent.example.com/t/u/bad", { method: "PUT", body: "x" }), countingEnv)).status).toBe(404);
+    expect((await worker.fetch(new Request("https://agent.example.com/t/d/bad", { method: "GET" }), countingEnv)).status).toBe(404);
+    expect((await worker.fetch(new Request("https://agent.example.com/t/d/bad", { method: "HEAD" }), countingEnv)).status).toBe(404);
+    expect(registryCalls).toBe(0);
+
+    const realRegistry = env.REGISTRY.getByName("main");
+    const finishOutcomes: string[] = [];
+    const failingFinishEnv = {
+      ...env,
+      REGISTRY: {
+        getByName: () => ({
+          r2TransferClaim: (token: string, direction: "upload" | "download") => realRegistry.r2TransferClaim(token, direction),
+          r2TransferInspect: (token: string, direction: "upload" | "download") => realRegistry.r2TransferInspect(token, direction),
+          r2TransferFinishUpload: async (_token: string, outcome: "consumed" | "release") => {
+            finishOutcomes.push(outcome);
+            if (outcome === "consumed") throw new Error("finish_failed");
+          },
+        }),
+      },
+    } as unknown as typeof env;
+    const issuedFailFinish = await realRegistry.r2TransferIssue({
+      direction: "upload",
+      sandboxScope: env.SANDBOX.idFromName("owner").toString(),
+      r2Path: "r2://inbox/finish-fail.bin",
+      objectKey: "joule/v1/object-files/" + env.SANDBOX.idFromName("owner").toString() + "/inbox/finish-fail.bin",
+      filename: "finish-fail.bin",
+    });
+    const failFinishRes = await worker.fetch(
+      new Request(`https://agent.example.com/t/u/${issuedFailFinish.token}`, { method: "PUT", body: new Uint8Array([1, 2, 3]), headers: { "Content-Length": "3" } }),
+      failingFinishEnv,
+    );
+    expect(failFinishRes.status).toBe(500);
+    expect(finishOutcomes).toEqual(["consumed"]);
+    expect((await worker.fetch(new Request(`https://agent.example.com/t/u/${issuedFailFinish.token}`, { method: "PUT", body: new Uint8Array([9]) }), env)).status).toBe(409);
   });
 
 });

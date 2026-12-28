@@ -77,7 +77,7 @@ const formatObjectToolError = (tool: ObjectToolName, code: SandboxFailure, error
     if (code === "not_found") return `${code}：要生成下载链接的目标 r2:// 文件不存在；请先用 r2_list({prefix}) 核对路径。`;
     if (raw === "transfer_token_limit") return "transfer_token_limit：当前未过期的临时直传链接已达上限（500），请稍后重试。";
     if (raw === "readonly_workspace") return "readonly_workspace：当前只读工作区不允许签发上传链接。";
-    if (raw === "invalid_media_origin" || raw === "unconfigured") return "unconfigured：PUBLIC_ORIGIN 未配置合法 HTTPS 域名，无法签发临时直传链接。";
+    if (raw === "invalid_media_origin" || raw === "unconfigured" || raw === "invalid_url" || error instanceof TypeError) return "unconfigured：PUBLIC_ORIGIN 未配置合法 HTTPS 域名，无法签发临时直传链接。";
   }
   if (isUnexpectedSandboxFailure(code) || code === "workspace_quota" || code === "layerfs_unconfigured") {
     return formatSandboxFailure(code, error);
