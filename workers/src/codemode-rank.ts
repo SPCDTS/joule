@@ -408,6 +408,10 @@ export function declaredNamespacesOf(extensions: readonly Extension[]): ToolName
 function isDynamicMcpExtensionName(name: string): boolean {
   return (
     name.startsWith(DYNAMIC_MCP_EXT_PREFIX) ||
+    name === "cs.cua.android" ||
+    name === "cs.cua.desktop" ||
+    name === "cs.subagent.cua.android" ||
+    name === "cs.subagent.cua.desktop" ||
     (name.startsWith(SUBAGENT_DYNAMIC_MCP_EXT_PREFIX) && name !== SUBAGENT_MCP_RESOURCES_EXT)
   );
 }

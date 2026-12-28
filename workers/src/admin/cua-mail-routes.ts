@@ -109,6 +109,7 @@ export const CUA_MAIL_ROUTES: AdminRoute[] = [
       const tools = await conn.listTools(signal), byCap = { screen: 0, interaction: 0, sensitive: 0 };
       let supportedTools = 0;
       for (const t of tools) { const cap = androidCapability(t.name); if (cap) { byCap[cap]++; supportedTools++; } }
+      await env.REGISTRY.getByName("main").cuaDriverCatalogSave("android", params.space!, tools).catch(() => {});
       return json({ ok: true, totalTools: tools.length, supportedTools, byCap });
     } catch (e) { return json({ ok: false, code: safeError(e).code }); }
     finally { await conn?.close(); }

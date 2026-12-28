@@ -4,6 +4,7 @@ import { Check } from "typebox/value";
 import { installCodemode } from "../codemode";
 import type { GuardedCodemodeOptions } from "../codemode-guard";
 import { cuaOutput, CuaSnapshot } from "../cua/discovery";
+import { CUA_ANDROID_CATALOG_SERVER_ID, CUA_DESKTOP_CATALOG_SERVER_ID, SUBAGENT_CUA_ANDROID_EXT_NAME, SUBAGENT_CUA_DESKTOP_EXT_NAME } from "../cua/driver-catalog";
 import { CLOUDFLARE_DELEGATED_INSTRUCTIONS, EXEC_MAX_TIMEOUT_MS } from "../sandbox/client";
 import { SandboxResourceSchema, type SandboxResource } from "../sandbox/resources";
 import { classifyError } from "../shared/diagnostics";
@@ -64,8 +65,30 @@ export function installDelegatedCapabilities(
   }));
   if (catalogs.length) {
     registry.install(defineExtension({ name: "cs.subagent.mcp", sections: [section("mcp-delegation", () => "MCP 只能使用派出目录、环境范围与父线程当前授权的交集。网页来源保持网页，不得另行通知 QQ。" + MCP_RESULT_INSTRUCTIONS + (snapshot?.cua ? " " + cuaMcpInstructions(true) : ""))] }));
-    for (const catalog of catalogs) registry.install(defineExtension({ name: `cs.subagent.mcp.${catalog.serverId}`, ...(catalog.tools.length ? { namespace: { name: catalog.serverId, description: "" } } : {}),
-      tools: catalog.tools.map(tool => { const name = toolNames(catalog, tool).nativeName, input = compileMcpSchema(tool.inputSchema, MCP_CONFIG.limits), output = tool.outputSchema ? compileMcpSchema(tool.outputSchema, MCP_CONFIG.limits) : undefined; return defineTool({ name, description: tool.description, parameters: input.schema, structuredOutputSchema: mcpCodemodeSchema(cuaOutput(catalog.serverId, tool.name) ?? output?.schema), replay: "unsafe", callers: ["tools"], execute: async (args, api) => mcpCodemodeResult(await host.subagentMcp(id, { name, args, operationId: String(api.taskId) })) }); }) }));
+    for (const catalog of catalogs) {
+      if (catalog.serverId === CUA_ANDROID_CATALOG_SERVER_ID) {
+        registry.install(defineExtension({
+          name: SUBAGENT_CUA_ANDROID_EXT_NAME,
+          ...(catalog.tools.length ? { namespace: { name: "android", description: "Android device control via ARC (pass space='android:<id>' from list_spaces)" } } : {}),
+          tools: catalog.tools.map(tool => {
+            const input = compileMcpSchema(tool.inputSchema, MCP_CONFIG.limits), output = tool.outputSchema ? compileMcpSchema(tool.outputSchema, MCP_CONFIG.limits) : undefined;
+            return defineTool({ name: tool.name, description: tool.description, parameters: input.schema, structuredOutputSchema: mcpCodemodeSchema(output?.schema), replay: "unsafe", callers: ["tools"], execute: async (args, api) => mcpCodemodeResult(await host.subagentMcp(id, { name: tool.name, args, operationId: String(api.taskId) })) });
+          }),
+        }));
+      } else if (catalog.serverId === CUA_DESKTOP_CATALOG_SERVER_ID) {
+        registry.install(defineExtension({
+          name: SUBAGENT_CUA_DESKTOP_EXT_NAME,
+          ...(catalog.tools.length ? { namespace: { name: "desktop", description: "Desktop GUI driver tools via Cua (pass space from list_spaces)" } } : {}),
+          tools: catalog.tools.map(tool => {
+            const input = compileMcpSchema(tool.inputSchema, MCP_CONFIG.limits), output = tool.outputSchema ? compileMcpSchema(tool.outputSchema, MCP_CONFIG.limits) : undefined;
+            return defineTool({ name: tool.name, description: tool.description, parameters: input.schema, structuredOutputSchema: mcpCodemodeSchema(output?.schema), replay: "unsafe", callers: ["tools"], execute: async (args, api) => mcpCodemodeResult(await host.subagentMcp(id, { name: tool.name, args, operationId: String(api.taskId) })) });
+          }),
+        }));
+      } else {
+        registry.install(defineExtension({ name: `cs.subagent.mcp.${catalog.serverId}`, ...(catalog.tools.length ? { namespace: { name: catalog.serverId, description: "" } } : {}),
+          tools: catalog.tools.map(tool => { const name = toolNames(catalog, tool).nativeName, input = compileMcpSchema(tool.inputSchema, MCP_CONFIG.limits), output = tool.outputSchema ? compileMcpSchema(tool.outputSchema, MCP_CONFIG.limits) : undefined; return defineTool({ name, description: tool.description, parameters: input.schema, structuredOutputSchema: mcpCodemodeSchema(cuaOutput(catalog.serverId, tool.name) ?? output?.schema), replay: "unsafe", callers: ["tools"], execute: async (args, api) => mcpCodemodeResult(await host.subagentMcp(id, { name, args, operationId: String(api.taskId) })) }); }) }));
+      }
+    }
     if (snapshot?.resourceAllow?.some(r => r.prefixes.length)) registry.install(defineExtension({ name: "cs.subagent.mcp.resources", tools: (["list", "templates", "read"] as const).map(action => defineTool({
       name: `mcp_resources_${action}`, description: "List or read resources from an authorized MCP server.", parameters: Type.Object({ server: str(1, 64), uri: Type.Optional(Type.String({ maxLength: 4096 })) }, strict),
       structuredOutputSchema: mcpCodemodeSchema(), replay: "safe", callers: ["tools"], execute: async (args, api) => mcpCodemodeResult(await host.subagentMcp(id, { name: `mcp_resources_${action}`, args, operationId: String(api.taskId) })) })) }));

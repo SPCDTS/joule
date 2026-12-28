@@ -45,6 +45,8 @@ import {
 import { fingerprint, type AgentMessage } from "../src/communication/service";
 import { isOwnerTrustedSubagent } from "../src/subagent/model";
 import { ANDROID_CAPABILITIES, androidCapability, arcServerConfig, arcServerId, arcSpaceFromServerId, CUA_ANDROID_BASE_TOOLS, normalizeAndroidSpace, virtualCuaServer } from "../src/cua/android";
+import { buildExposedDriverTools, desktopDriverToolName, isDesktopDriverRemoteName, withDriverSpaceSchema } from "../src/cua/driver-catalog";
+import { isCuaDesktopDriverReadOnly, isCuaVisibleGatewayTool, parseDesktopDriverDirectory } from "../src/cua/discovery";
 import { DEFAULT_MCP_LIMITS, MCP_CONFIG, parseMcpConfig, toolNames } from "../src/mcp/config";
 import { compileMcpSchema, convertMcpResult, cuaMcpInstructions, makeCatalog } from "../src/mcp/schema";
 import { boundedFetch } from "../src/mcp/transport";
@@ -129,8 +131,9 @@ describe("MCP config, schema, catalog & result conversion", () => {
       expect(text).toContain("android_press_back");
       expect(text).not.toMatch(/(?<!android_)press_back/);
       expect(text).toContain("android_tap");
-      expect(text).toContain("android_get_screen_state(annotate:true)");
-      expect(text).toContain("android_get_screen_state(include_screenshot:true)");
+      expect(text).toContain("android_get_screen_state 默认 include_screenshot:false");
+      expect(text).toContain("annotate:true");
+      expect(text).toContain("android_get_screen_state({ space, include_screenshot:true })");
       expect(text).toContain("image(block)");
       expect(text).toContain("sendIM.attachments");
       expect(text).toContain("setTimeout");
@@ -177,8 +180,39 @@ describe("Cua Android pure helpers", () => {
     expect(() => arcServerConfig({ space: "android:phone-1", url: "https://127.0.0.1/mcp", auth: "token", enabled: true, revision: "r1" }, "https://agent.example.test")).toThrow("mcp_setup:invalid");
     const oauthCfg = arcServerConfig({ space: "android:phone-2", url: "https://phone2.example.test/mcp", auth: "oauth", scope: "mcp:tools", enabled: true, revision: "r2" }, "https://agent.example.test");
     expect(oauthCfg.credential).toMatchObject({ kind: "oauth", registration: "cimd", clientMetadataUrl: "https://agent.example.test/oauth/client-metadata.json" });
-    expect(CUA_ANDROID_BASE_TOOLS.map(t => t.name)).toEqual(["list_spaces", "list_tools", "call_tool"]);
-    expect(virtualCuaServer("android", "https://agent.example.test").tools.readOnly).toEqual(["list_spaces", "list_tools"]);
+    expect(CUA_ANDROID_BASE_TOOLS.map(t => t.name)).toEqual(["list_spaces"]);
+    expect(virtualCuaServer("android", "https://agent.example.test").tools.readOnly).toEqual(["list_spaces"]);
+    expect(isCuaVisibleGatewayTool("list_spaces")).toBe(true);
+    expect(isCuaVisibleGatewayTool("space_bash")).toBe(true);
+    expect(isCuaVisibleGatewayTool("list_tools")).toBe(false);
+    expect(isCuaVisibleGatewayTool("call_tool")).toBe(false);
+    expect(isCuaDesktopDriverReadOnly("get_desktop_state")).toBe(true);
+    expect(isCuaDesktopDriverReadOnly("click")).toBe(false);
+    expect(desktopDriverToolName("window.get-state")).toBe("desktop_window_get_state");
+    expect(isDesktopDriverRemoteName("window.get-state")).toBe(true);
+    expect(isDesktopDriverRemoteName("bad tool!")).toBe(false);
+    expect(withDriverSpaceSchema("android", { type: "object", properties: { include_screenshot: { type: "boolean" } } })).toMatchObject({
+      type: "object",
+      required: ["space"],
+      properties: { include_screenshot: { type: "boolean" }, space: { type: "string" } },
+    });
+    expect(withDriverSpaceSchema("desktop", { type: "object", properties: { space: { type: "string" } } })).toBeUndefined();
+    const exposed = buildExposedDriverTools("desktop", [
+      { name: "foo-bar", description: "first", inputSchema: { type: "object" } },
+      { name: "foo.bar", description: "second", inputSchema: { type: "object" } },
+      { name: "bad", description: "conflict", inputSchema: { type: "object", properties: { space: { type: "string" } } } },
+    ], DEFAULT_MCP_LIMITS);
+    expect(exposed.map(e => [e.exposed.name, e.remoteName])).toEqual([["desktop_foo_bar", "foo-bar"]]);
+    expect(parseDesktopDriverDirectory({ content: [{ type: "text", text: JSON.stringify({ service: "driver", tools: [{ name: "get_desktop_state", description: "d" }] }) }] })).toEqual([
+      { name: "get_desktop_state", description: "d", inputSchema: { type: "object" } },
+    ]);
+    const instructions = cuaMcpInstructions(false);
+    expect(instructions).toContain("android_*");
+    expect(instructions).toContain("desktop_*");
+    expect(instructions).toContain("include_screenshot:false");
+    expect(instructions).toContain("android_wait_for_idle");
+    expect(instructions).not.toContain("list_tools(service='driver')");
+    expect(instructions).not.toContain("call_tool(service='driver')");
   });
 });
 
@@ -1086,8 +1120,24 @@ describe("codemode nightly ranking", () => {
         namespace: { name: "tickets", description: "" },
         tools: [makeTool("mcp_tickets_ticket_lookup_abcdef012345", 40, true)],
       }),
+      defineExtension({
+        name: "cs.subagent.cua.android",
+        namespace: { name: "android", description: "" },
+        tools: [makeTool("android_get_screen_state", 40, true)],
+      }),
+      defineExtension({
+        name: "cs.subagent.cua.desktop",
+        namespace: { name: "desktop", description: "" },
+        tools: [makeTool("desktop_get_desktop_state", 40, true)],
+      }),
     ];
-    expect([...dynamicMcpNamespacesOf(subagentExtensions)]).toEqual(["tickets"]);
+    expect([...dynamicMcpNamespacesOf(subagentExtensions)].sort()).toEqual(["android", "desktop", "tickets"]);
+    expect([...dynamicMcpNamespacesOf([
+      defineExtension({ name: "cs.cua.android", namespace: { name: "android", description: "" }, tools: [makeTool("android_tap", 40, true)] }),
+      defineExtension({ name: "cs.cua.desktop", namespace: { name: "desktop", description: "" }, tools: [makeTool("desktop_click", 40, true)] }),
+    ])].sort()).toEqual(["android", "desktop"]);
+    expect(normalizeCodemodeToolKey("android_get_screen_state")).toBe("android_get_screen_state");
+    expect(normalizeCodemodeToolKey("desktop_get_desktop_state")).toBe("desktop_get_desktop_state");
 
     expect(sanitizeCodemodeWeights({
       "mcp_cua_call_tool_0c65854e870f": 12.5,
