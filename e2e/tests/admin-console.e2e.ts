@@ -983,8 +983,11 @@ test('模型预设与推理强度、MCP 与 Cua Android ARC 真实增删改、�
   const modelPuts: Array<Record<string, unknown>> = [], codexCalls: string[] = [];
   let subModel: Record<string, unknown> | undefined = { provider: 'openai-codex', id: 'gpt-6-astra', reasoningEffort: 'high' };
   let replyGuard = true;
-  const providers = [
+  let googleRefreshed = false;
+  const baseGoogleModels = [{ id: 'gemini-helium', name: 'Gemini Helium' }];
+  const currentProviders = () => [
     { id: 'deepseek', name: 'DeepSeek', available: true, models: [{ id: 'deepseek-chat', name: 'DeepSeek Chat' }, { id: 'deepseek-reasoner', name: 'DeepSeek Reasoner', efforts: ['low', 'medium', 'high'] }] },
+    { id: 'google', name: 'Gemini', available: true, models: googleRefreshed ? [...baseGoogleModels, { id: 'gemini-5-nova', name: 'Gemini 5 Nova' }] : baseGoogleModels },
     { id: 'openai-codex', name: 'ChatGPT 订阅', available: false, reason: 'reauth_required', models: [] },
   ];
 
@@ -992,17 +995,22 @@ test('模型预设与推理强度、MCP 与 Cua Android ARC 真实增删改、�
     await browser.route(/\/admin\/model(?:\/|\?|$)/, async route => {
       const url = new URL(route.request.url);
       if (url.pathname === '/admin/model' && route.request.method === 'GET') {
-        return route.fulfill({ status: 200, json: { revision: '0123456789abcdef', current: { provider: 'deepseek', id: 'deepseek-chat' }, ...(subModel ? { subagent: subModel } : {}), providers, codex: { status: 'reauth_required', loggedIn: false, needsReauth: true, hasCredential: true, accounts: [{ accountId: '11111111-1111-4111-8111-111111111111', email: 'owner@example.test', active: true }] } } });
+        return route.fulfill({ status: 200, json: { revision: '0123456789abcdef', current: { provider: 'deepseek', id: 'deepseek-chat' }, ...(subModel ? { subagent: subModel } : {}), providers: currentProviders(), codex: { status: 'reauth_required', loggedIn: false, needsReauth: true, hasCredential: true, accounts: [{ accountId: '11111111-1111-4111-8111-111111111111', email: 'owner@example.test', active: true }] } } });
       }
       if (url.pathname === '/admin/model' && route.request.method === 'PUT') {
         const parsed: unknown = JSON.parse(route.request.postData ?? '{}');
         if (isRecord(parsed)) { modelPuts.push(parsed); if ('subagentModel' in parsed) subModel = isRecord(parsed.subagentModel) ? parsed.subagentModel : undefined; }
-        return route.fulfill({ status: 200, json: { revision: 'fedcba9876543210', current: { provider: 'deepseek', id: 'deepseek-chat' }, ...(subModel ? { subagent: subModel } : {}), providers, codex: { status: 'logged_out', loggedIn: false, needsReauth: false, hasCredential: true, accounts: [] } } });
+        return route.fulfill({ status: 200, json: { revision: 'fedcba9876543210', current: { provider: 'deepseek', id: 'deepseek-chat' }, ...(subModel ? { subagent: subModel } : {}), providers: currentProviders(), codex: { status: 'logged_out', loggedIn: false, needsReauth: false, hasCredential: true, accounts: [] } } });
+      }
+      if (url.pathname === '/admin/model/providers/google/catalog' && route.request.method === 'POST') {
+        codexCalls.push(url.pathname);
+        googleRefreshed = true;
+        return route.fulfill({ status: 200, json: { revision: 'fedcba9876543210', current: { provider: 'deepseek', id: 'deepseek-chat' }, ...(subModel ? { subagent: subModel } : {}), providers: currentProviders(), codex: { status: 'reauth_required', loggedIn: false, needsReauth: true, hasCredential: true, accounts: [] } } });
       }
       if (url.pathname.startsWith('/admin/model/oauth/codex/')) {
         codexCalls.push(url.pathname);
         if (url.pathname.endsWith('/start')) return route.fulfill({ status: 200, json: { ticket: 'b'.repeat(43), expiresAt: Date.now() + 600_000 } });
-        return route.fulfill({ status: 200, json: { revision: '2233445566778899', current: { provider: 'deepseek', id: 'deepseek-chat' }, providers, codex: { status: 'ready', loggedIn: true, needsReauth: false, hasCredential: true, accounts: [] } } });
+        return route.fulfill({ status: 200, json: { revision: '2233445566778899', current: { provider: 'deepseek', id: 'deepseek-chat' }, providers: currentProviders(), codex: { status: 'ready', loggedIn: true, needsReauth: false, hasCredential: true, accounts: [] } } });
       }
       await route.continue();
     });
@@ -1019,6 +1027,12 @@ test('模型预设与推理强度、MCP 与 Cua Android ARC 真实增删改、�
     await browser.setViewport({ width: 1440, height: 960 });
     await app.open('/admin/#v=model');
     await waitForModuleReady(browser, 'model');
+    await clickWait(browser, '#m-google-refresh', 'POST', '**/admin/model/providers/google/catalog');
+    await expect(async () => {
+      const hasNova = await browser.evaluate(() => Boolean(document.querySelector('#m-main-sel option[value="google/gemini-5-nova"]')));
+      assert.equal(hasNova, true);
+    }).toPass();
+    assert.ok(codexCalls.includes('/admin/model/providers/google/catalog'));
     await openDrawerFor(browser, '[data-m-preset="follow"]');
     await browser.locator('[data-m-preset="follow"]').click();
     await clickWait(browser, '#m-save', 'PUT', '**/admin/model');

@@ -3,26 +3,179 @@ import type { Provider } from "@earendil-works/pi-ai/models";
 import { lazyStream } from "@earendil-works/pi-ai/api/lazy";
 import { googleProvider } from "@earendil-works/pi-ai/providers/google";
 import { GOOGLE_MODELS } from "@earendil-works/pi-ai/providers/google.models";
+import { Type, type Static } from "typebox";
+import { Check } from "typebox/value";
 import { isRecord } from "../../shared/guards";
+import { readBoundedJson } from "../../shared/http-body";
 import type { SearchItem, SearchMessage, SearchOptions } from "../hosted-search";
 import { withProviderFetch, type ProviderSpec } from "../types";
 
 type UserBlock = Exclude<UserMessage["content"], string>[number];
 export const GOOGLE_PROVIDER = "google";
-const GOOGLE_EXTRA_MODELS = [
-  { id: "gemini-4-carbon", name: "Gemini 4 Carbon", maxTokens: 32_768 },
-  { id: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen", maxTokens: 65_536 },
-  { id: "gemini-4-neon", name: "Gemini 4 Neon", maxTokens: 65_536 },
-] as const;
+export const GOOGLE_MODELS_URL = "https://generativelanguage.googleapis.com/v1beta/models";
 const SKIP_THOUGHT_SIGNATURE = "skip_thought_signature_validator";
+const MODEL_ID_PATTERN = /^[A-Za-z0-9._-]{1,128}$/;
+const MAX_CATALOG_PAGES = 10;
+const MAX_CATALOG_ITEMS = 256;
+const MAX_CATALOG_BYTES = 2 * 1024 * 1024;
 
-function geminiModels(): readonly Model<"google-generative-ai">[] {
-  const base = GOOGLE_MODELS["gemini-4-argon"];
-  const builtin = Object.values(GOOGLE_MODELS)
-    .filter(m => !m.id.startsWith("gemini-2.5-") && !m.id.startsWith("deep-research-") && !m.id.endsWith("-image") && !m.id.includes("-live"))
-    .map(m => m.id === "gemini-flash-latest" && base ? { ...m, thinkingLevelMap: base.thinkingLevelMap } : m);
-  const known = new Set<string>(builtin.map(m => m.id));
-  return [...builtin, ...(base ? GOOGLE_EXTRA_MODELS.filter(e => !known.has(e.id)).map(e => ({ ...base, ...e })) : [])];
+export const GoogleCatalogEntrySchema = Type.Object({
+  id: Type.String({ pattern: "^[A-Za-z0-9._-]{1,128}$" }),
+  name: Type.String({ minLength: 1, maxLength: 200 }),
+  inputTokenLimit: Type.Optional(Type.Integer({ minimum: 1 })),
+  outputTokenLimit: Type.Optional(Type.Integer({ minimum: 1 })),
+  thinking: Type.Optional(Type.Boolean()),
+}, { additionalProperties: false });
+export const GoogleCatalogSchema = Type.Array(GoogleCatalogEntrySchema, { maxItems: MAX_CATALOG_ITEMS });
+export type GoogleCatalogEntry = Static<typeof GoogleCatalogEntrySchema>;
+
+const GoogleCatalogDiagnosticSchema = Type.Union([
+  Type.Object({ at: Type.Number(), kind: Type.Union([Type.Literal("network"), Type.Literal("timeout"), Type.Literal("aborted")]) }, { additionalProperties: false }),
+  Type.Object({ at: Type.Number(), kind: Type.Union([Type.Literal("http"), Type.Literal("invalid_json"), Type.Literal("invalid_catalog")]), status: Type.Optional(Type.Integer({ minimum: 100, maximum: 599 })) }, { additionalProperties: false }),
+]);
+export type GoogleCatalogDiagnostic = Static<typeof GoogleCatalogDiagnosticSchema>;
+export type GoogleCatalogErrorCode = "missing_gemini_key" | "google_catalog_failed";
+
+export class GoogleCatalogError extends Error {
+  constructor(readonly code: GoogleCatalogErrorCode, readonly diagnostic?: GoogleCatalogDiagnostic) {
+    super(diagnostic ? `${code}: ${JSON.stringify(diagnostic)}` : code);
+  }
+}
+
+export function googleCatalogError(error: unknown): { code: GoogleCatalogErrorCode; diagnostic?: GoogleCatalogDiagnostic } | undefined {
+  if (error instanceof GoogleCatalogError) return { code: error.code, ...(error.diagnostic ? { diagnostic: error.diagnostic } : {}) };
+  if (!(error instanceof Error)) return undefined;
+  if (error.message === "missing_gemini_key") return { code: "missing_gemini_key" };
+  if (error.message === "google_catalog_failed") return { code: "google_catalog_failed" };
+  if (error.message.startsWith("google_catalog_failed: ")) {
+    try {
+      const parsed: unknown = JSON.parse(error.message.slice("google_catalog_failed: ".length));
+      if (Check(GoogleCatalogDiagnosticSchema, parsed)) return { code: "google_catalog_failed", diagnostic: parsed };
+    } catch {}
+    return { code: "google_catalog_failed" };
+  }
+  return undefined;
+}
+
+function isListedGeminiChatModel(id: string): boolean {
+  const lower = id.toLowerCase();
+  if (!lower.startsWith("gemini-") && !lower.startsWith("gemma-4-")) return false;
+  if (lower === "gemini-pro" || lower.startsWith("gemini-pro-vision")) return false;
+  if (/^gemini-(?:1(?:\.\d+)?|2(?:\.\d+)?)(?:-|$)/.test(lower)) return false;
+  if (lower.startsWith("deep-research-")) return false;
+  return !lower.includes("-image") && !lower.includes("-live") && !lower.includes("-tts") && !lower.includes("-audio") && !lower.includes("-embedding") && !lower.includes("-computer-use");
+}
+
+function builtinGeminiModels(): readonly Model<"google-generative-ai">[] {
+  const base = GOOGLE_MODELS["gemini-helium"] ?? GOOGLE_MODELS["gemini-4-argon"];
+  return Object.values(GOOGLE_MODELS)
+    .filter(m => isListedGeminiChatModel(m.id))
+    .map(m => m.id === "gemini-flash-latest" && base && !m.thinkingLevelMap ? { ...m, thinkingLevelMap: base.thinkingLevelMap } : m);
+}
+
+export function googleModel(entry: GoogleCatalogEntry): Model<"google-generative-ai"> {
+  const known = (GOOGLE_MODELS as Record<string, Model<"google-generative-ai"> | undefined>)[entry.id];
+  if (known) return known;
+  const base = GOOGLE_MODELS["gemini-helium"] ?? GOOGLE_MODELS["gemini-4-argon"] ?? Object.values(GOOGLE_MODELS)[0]!;
+  const isGemma = entry.id.toLowerCase().startsWith("gemma-");
+  const reasoning = entry.thinking ?? true;
+  const thinkingLevelMap = reasoning
+    ? isGemma
+      ? { off: null, minimal: "MINIMAL", low: null, medium: null, high: "HIGH" }
+      : { off: null, minimal: "minimal", low: "low", medium: "medium", high: "high", xhigh: null, max: null }
+    : undefined;
+  return {
+    ...base,
+    id: entry.id,
+    name: entry.name,
+    provider: GOOGLE_PROVIDER,
+    api: "google-generative-ai",
+    baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+    input: ["text", "image"],
+    contextWindow: entry.inputTokenLimit ?? base.contextWindow ?? 1_048_576,
+    maxTokens: entry.outputTokenLimit ?? base.maxTokens ?? 65_536,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    reasoning,
+    thinkingLevelMap,
+    compat: { ...(reasoning ? { thinkingConfig: "level" as const } : {}), requiresToolCallId: !isGemma, supportsStrictMode: !isGemma },
+  };
+}
+
+function mergeGoogleModels(builtin: readonly Model<"google-generative-ai">[], dynamic: readonly Model<"google-generative-ai">[] | undefined): readonly Model<"google-generative-ai">[] {
+  if (!dynamic?.length) return builtin;
+  const seen = new Set(builtin.map(m => m.id));
+  const extra = dynamic.filter(m => {
+    if (seen.has(m.id)) return false;
+    seen.add(m.id);
+    return true;
+  });
+  return extra.length ? [...builtin, ...extra] : builtin;
+}
+
+const catalogErrorKind = (err: unknown) => err instanceof Error && err.name === "TimeoutError" ? "timeout" as const : err instanceof Error && err.name === "AbortError" ? "aborted" as const : "network" as const;
+const positiveInt = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : undefined;
+
+export async function fetchGoogleCatalog(apiKey: string, fetchImpl: typeof globalThis.fetch = globalThis.fetch): Promise<GoogleCatalogEntry[]> {
+  const byId = new Map<string, GoogleCatalogEntry>();
+  const seenTokens = new Set<string>();
+  let pageToken: string | undefined;
+  for (let page = 0; page < MAX_CATALOG_PAGES; page++) {
+    const url = new URL(GOOGLE_MODELS_URL);
+    url.searchParams.set("pageSize", "1000");
+    if (pageToken) url.searchParams.set("pageToken", pageToken);
+    let response: Response;
+    try {
+      response = await fetchImpl(url.href, {
+        headers: { "x-goog-api-key": apiKey },
+        redirect: "manual",
+        signal: AbortSignal.timeout(15_000),
+      });
+    } catch (error) {
+      throw new GoogleCatalogError("google_catalog_failed", { at: Date.now(), kind: catalogErrorKind(error) });
+    }
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {});
+      throw new GoogleCatalogError("google_catalog_failed", { at: Date.now(), kind: "http", status: response.status });
+    }
+    let value: unknown;
+    try {
+      value = await readBoundedJson(response, { maxBytes: MAX_CATALOG_BYTES, checkContentLength: false, requireBody: true });
+    } catch {
+      throw new GoogleCatalogError("google_catalog_failed", { at: Date.now(), kind: "invalid_json", status: response.status });
+    }
+    if (!isRecord(value) || (value.models !== undefined && !Array.isArray(value.models))) {
+      throw new GoogleCatalogError("google_catalog_failed", { at: Date.now(), kind: "invalid_catalog", status: response.status });
+    }
+    for (const item of value.models ?? []) {
+      if (byId.size >= MAX_CATALOG_ITEMS) break;
+      if (!isRecord(item) || typeof item.name !== "string") continue;
+      const methods = item.supportedGenerationMethods;
+      if (!Array.isArray(methods) || !methods.includes("generateContent")) continue;
+      const id = item.name.startsWith("models/") ? item.name.slice("models/".length) : item.name;
+      if (!MODEL_ID_PATTERN.test(id) || !isListedGeminiChatModel(id) || byId.has(id)) continue;
+      const displayName = typeof item.displayName === "string" && item.displayName.trim() ? item.displayName.trim().slice(0, 200) : id;
+      const inputTokenLimit = positiveInt(item.inputTokenLimit);
+      const outputTokenLimit = positiveInt(item.outputTokenLimit);
+      const thinking = typeof item.thinking === "boolean" ? item.thinking : undefined;
+      byId.set(id, {
+        id,
+        name: displayName,
+        ...(inputTokenLimit !== undefined ? { inputTokenLimit } : {}),
+        ...(outputTokenLimit !== undefined ? { outputTokenLimit } : {}),
+        ...(thinking !== undefined ? { thinking } : {}),
+      });
+    }
+    if (byId.size >= MAX_CATALOG_ITEMS) break;
+    const nextToken = typeof value.nextPageToken === "string" && value.nextPageToken.length > 0 ? value.nextPageToken : undefined;
+    if (!nextToken || seenTokens.has(nextToken)) break;
+    seenTokens.add(nextToken);
+    pageToken = nextToken;
+  }
+  const entries = [...byId.values()];
+  if (!entries.length) {
+    throw new GoogleCatalogError("google_catalog_failed", { at: Date.now(), kind: "invalid_catalog" });
+  }
+  return entries;
 }
 function normalizeGoogleContents(contents: unknown): unknown {
   if (!Array.isArray(contents)) return contents;
@@ -149,6 +302,10 @@ export function withGoogleSearch(regular: ProviderStreams): ProviderStreams {
   return { stream: (m, c, o) => send("stream", m, c, o), streamSimple: (m, c, o) => send("streamSimple", m, c, o) };
 }
 export const GOOGLE_SPEC: ProviderSpec = {
-  name: "Gemini", listed: () => true, unavailable: "missing_gemini_key", secretName: "GEMINI_API_KEY",
-  create: ({ fetch } = {}): Provider => { const p = googleProvider(), catalog = geminiModels(); return { ...p, getModels: () => catalog, getAllModels: () => catalog, ...withProviderFetch(withGoogleSearch(p), fetch) }; },
+  name: "Gemini", listed: () => true, unavailable: "missing_gemini_key", secretName: "GEMINI_API_KEY", dynamicCatalog: true,
+  create: ({ fetch, catalogs } = {}): Provider => {
+    const p = googleProvider(), builtin = builtinGeminiModels();
+    const current = () => mergeGoogleModels(builtin, catalogs?.()[GOOGLE_PROVIDER] as readonly Model<"google-generative-ai">[] | undefined);
+    return { ...p, getModels: current, getAllModels: current, ...withProviderFetch(withGoogleSearch(p), fetch) };
+  },
 };

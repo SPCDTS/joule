@@ -97,6 +97,7 @@ export interface D7SyncController {
   startCodexLogin(accountId?: string): Promise<void>;
   selectCodexAccount(accountId: string): Promise<void>;
   refreshCodexCatalog(): Promise<void>;
+  refreshGoogleCatalog(): Promise<void>;
   logoutCodex(): Promise<void>;
   loadUsage(): Promise<void>;
   openRequestDetail(reqId: string): Promise<void>;
@@ -252,6 +253,8 @@ const ERROR_TEXT: Record<string, string> = {
   sandbox_in_use: "沙箱仍有运行中子任务或未回收分支/快照，暂不能变更或重置",
   cannot_delete_default_sandbox: "默认 owner 工作区不可删除",
   cannot_reset_borrowed_store: "借用父存储的子沙箱不支持重置 LayerFS 存储",
+  missing_gemini_key: "未配置 GEMINI_API_KEY，无法刷新 Gemini 模型列表",
+  google_catalog_failed: "刷新 Gemini 模型列表失败，保留当前目录，请稍后重试",
   unavailable: "当前服务暂不可用",
 };
 
@@ -1108,6 +1111,7 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
 
   let pendingCfOAuth: { state: string; code: string } | null = null;
   let pendingOutlookOAuth: { state: string; code: string; error?: string } | null = null;
+  let googleCatalogRefreshing = false;
 
   const captureOAuthCallbacks = () => {
     if (typeof location === "undefined") return;
@@ -3422,6 +3426,29 @@ export function createD7Sync(state: D7State, cb: D7SyncCallbacks): D7SyncControl
         cb.showToast("模型目录已刷新");
       } catch (err) {
         notifyError(err);
+      }
+    },
+
+    async refreshGoogleCatalog() {
+      if (googleCatalogRefreshing) return;
+      googleCatalogRefreshing = true;
+      const beforeCount = state.model.providers.find((p) => p.id === "google")?.models.length ?? 0;
+      try {
+        await readApi(G.modelView, "POST", "/admin/model/providers/google/catalog");
+        await loadModel();
+        const afterCount = state.model.providers.find((p) => p.id === "google")?.models.length ?? 0;
+        const delta = afterCount - beforeCount;
+        cb.flashCore();
+        cb.renderOpenModule("model");
+        cb.showToast(
+          delta > 0
+            ? `Gemini 目录已刷新（共 ${afterCount} 个，新增 ${delta} 个）`
+            : `Gemini 目录已刷新（共 ${afterCount} 个）`,
+        );
+      } catch (err) {
+        notifyError(err);
+      } finally {
+        googleCatalogRefreshing = false;
       }
     },
 

@@ -13,7 +13,7 @@ import { isOutboundPrivacyGuardPrompt } from "../src/mind/privacy-guard";
 import * as models from "../src/models";
 import { BYTE_COMPACT_KEEP_RECENT_BYTES, BYTE_COMPACT_THRESHOLD_BYTES, ModelAlarm, MODEL_PROVIDERS, MAX_MODEL_REQUEST_BYTES, compactWithTimeout, estimateContextBytes, estimateMessageBytes, estimateMessagesBytes, planByteCompaction, remoteCredentials, withAlarmWaitObserver } from "../src/models";
 import { CODEX_BASE_URL, CODEX_CLIENT_ID, CODEX_MODELS_URL, CODEX_SPEC, OAuthRefreshError, codexFetch, codexModel, isChatGPTCredential, isCloudflareEdgeBlock403 } from "../src/models/providers/codex";
-import { preserveGooglePrefixCache, withGoogleSearch } from "../src/models/providers/google";
+import { GOOGLE_MODELS_URL, preserveGooglePrefixCache, withGoogleSearch } from "../src/models/providers/google";
 import { RegistryDO, type ModelView } from "../src/registry";
 import { ThreadDO } from "../src/thread";
 import { sha256Bytes } from "../src/shared/hash";
@@ -605,6 +605,133 @@ describe("models, OAuth, providers, compaction and model_manage", () => {
     expect(model.compat).toMatchObject({
       supportsMidConvoEffort: false, supportsLongCacheRetention: false, supportsExplicitPromptCacheMode: false, supportsMaxOutputTokens: false,
       supportsOpenAIGrammarTools: false, supportsAdditionalTools: false, supportsToolSearch: false, supportsMidConvoSystemMessages: false,
+    });
+  });
+
+  it("exposes built-in gemini-helium and refreshes, merges, persists, and routes dynamic Gemini models", async () => {
+    const builtinIds = models.openModels(env, store()).getModels("google").map(m => m.id);
+    expect(builtinIds).toContain("gemini-helium");
+    expect(builtinIds).toContain("gemini-4-carbon");
+    expect(builtinIds).toContain("gemini-4-hydrogen");
+    expect(builtinIds).toContain("gemini-4-neon");
+
+    const missingRes = await admin("POST", "/admin/model/providers/google/catalog");
+    expect(missingRes.status).toBe(400);
+    expect(await missingRes.json()).toEqual({ error: "missing_gemini_key" });
+
+    await store().modify("google", async () => ({ type: "api_key", key: "synthetic-gemini-refresh" }));
+    const catalogRequests: { url: string; apiKey: string | null }[] = [];
+    let novaCalls = 0;
+    const isCatalogEndpoint = (url: string) => {
+      const parsed = new URL(url);
+      return parsed.origin + parsed.pathname === GOOGLE_MODELS_URL;
+    };
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+      const req = new Request(url, init);
+      if (isCatalogEndpoint(req.url)) {
+        catalogRequests.push({ url: req.url, apiKey: req.headers.get("x-goog-api-key") });
+        const parsed = new URL(req.url);
+        if (!parsed.searchParams.get("pageToken")) {
+          return Response.json({
+            models: [
+              { name: "models/gemini-helium", displayName: "Gemini Helium", supportedGenerationMethods: ["generateContent"] },
+              { name: "models/gemini-2.5-flash", displayName: "Gemini 2.5 Flash", supportedGenerationMethods: ["generateContent"] },
+              { name: "models/gemini-embedding-001", displayName: "Gemini Embedding", supportedGenerationMethods: ["embedContent"] },
+              { name: "models/gemini-5-nova", displayName: "Gemini 5 Nova", inputTokenLimit: 2_000_000, outputTokenLimit: 32_768, thinking: true, supportedGenerationMethods: ["generateContent"] },
+            ],
+            nextPageToken: "p2",
+          });
+        }
+        return Response.json({
+          models: [
+            { name: "models/gemini-5-nova-tts", displayName: "Gemini 5 Nova TTS", supportedGenerationMethods: ["generateContent"] },
+            { name: "models/gemini-5-flash", displayName: "Gemini 5 Flash", thinking: false, supportedGenerationMethods: ["generateContent"] },
+          ],
+        });
+      }
+      if (req.url.includes("generativelanguage.googleapis.com/v1beta/models/gemini-5-nova")) {
+        novaCalls += 1;
+        return new Response("data: " + JSON.stringify({
+          candidates: [{ content: { role: "model", parts: [{ text: "来自新模型" }] }, finishReason: "STOP" }],
+          usageMetadata: { promptTokenCount: 3, candidatesTokenCount: 2, totalTokenCount: 5 },
+        }) + "\n\n", { headers: { "Content-Type": "text/event-stream" } });
+      }
+      throw new Error("unexpected network: " + req.url);
+    });
+
+    const refreshed = await adminJson<ModelView>("POST", "/admin/model/providers/google/catalog");
+    expect(catalogRequests).toHaveLength(2);
+    for (const r of catalogRequests) {
+      expect(r.apiKey).toBe("synthetic-gemini-refresh");
+      expect(r.url).not.toContain("key=");
+    }
+    const gAfter = refreshed.providers.find(p => p.id === "google")!;
+    const gIds = gAfter.models.map(m => m.id);
+    expect(gIds).toContain("gemini-helium");
+    expect(gIds).toContain("gemini-5-nova");
+    expect(gIds).toContain("gemini-5-flash");
+    expect(gIds.filter(id => id === "gemini-helium")).toHaveLength(1);
+    expect(gIds).not.toContain("gemini-2.5-flash");
+    expect(gIds).not.toContain("gemini-embedding-001");
+    expect(gIds).not.toContain("gemini-5-nova-tts");
+
+    await runInDurableObject(registry(), async (_i, state) => {
+      const reloaded = new RegistryDO(state, env);
+      expect(reloaded.googleCatalog().map(m => m.id)).toContain("gemini-5-nova");
+    });
+    expect((await registry().googleCatalog()).map(m => m.id)).toContain("gemini-5-nova");
+    expect((await adminJson<ModelView>("GET", "/admin/model")).providers.find(p => p.id === "google")!.models.map(m => m.id)).toContain("gemini-5-nova");
+
+    const loaded = await models.loadProviderCatalogs(registry(), "google");
+    const subModel = models.openModels(env, store(), undefined, () => loaded).getModel("google", "gemini-5-nova")!;
+    expect(subModel).toMatchObject({
+      id: "gemini-5-nova",
+      name: "Gemini 5 Nova",
+      contextWindow: 2_000_000,
+      maxTokens: 32_768,
+      reasoning: true,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      compat: { thinkingConfig: "level", requiresToolCallId: true, supportsStrictMode: true },
+    });
+
+    expect((await selectModel({ provider: "google", id: "gemini-5-nova" })).status).toBe(200);
+    expect(await env.THREAD.getByName("owner").submit(input(91, "你好", 10000001))).toEqual({ status: "done" });
+    expect(novaCalls).toBeGreaterThanOrEqual(1);
+
+    fetchSpy.mockImplementation(async (url, init) => {
+      const req = new Request(url, init);
+      if (isCatalogEndpoint(req.url)) return new Response("boom", { status: 500 });
+      throw new Error("unexpected network: " + req.url);
+    });
+    const failedRes = await admin("POST", "/admin/model/providers/google/catalog");
+    expect(failedRes.status).toBe(400);
+    expect(await failedRes.json()).toMatchObject({ error: "google_catalog_failed", diagnostic: { kind: "http", status: 500 } });
+    expect((await registry().googleCatalog()).map(m => m.id)).toEqual(expect.arrayContaining(["gemini-5-nova", "gemini-5-flash"]));
+
+    fetchSpy.mockImplementation(async (url, init) => {
+      const req = new Request(url, init);
+      if (isCatalogEndpoint(req.url)) {
+        return Response.json({ models: [{ name: "models/gemini-embedding-001", supportedGenerationMethods: ["embedContent"] }] });
+      }
+      throw new Error("unexpected network: " + req.url);
+    });
+    const emptyRes = await admin("POST", "/admin/model/providers/google/catalog");
+    expect(emptyRes.status).toBe(400);
+    expect(await emptyRes.json()).toMatchObject({ error: "google_catalog_failed", diagnostic: { kind: "invalid_catalog" } });
+    expect((await registry().googleCatalog()).map(m => m.id)).toEqual(expect.arrayContaining(["gemini-5-nova", "gemini-5-flash"]));
+
+    fetchSpy.mockImplementation(async (url, init) => {
+      const req = new Request(url, init);
+      if (isCatalogEndpoint(req.url)) {
+        expect(req.headers.get("x-goog-api-key")).toBe("env-gemini-key");
+        return Response.json({ models: [{ name: "models/gemini-5-pro", displayName: "Gemini 5 Pro", supportedGenerationMethods: ["generateContent"] }] });
+      }
+      throw new Error("unexpected network: " + req.url);
+    });
+    await runInDurableObject(registry(), async (_i, state) => {
+      const noVault = new RegistryDO(state, { ...env, OAUTH_STORE_KEY: undefined, GEMINI_API_KEY: "env-gemini-key" });
+      await noVault.googleRefreshCatalog();
+      expect(noVault.googleCatalog().map(m => m.id)).toEqual(["gemini-5-pro"]);
     });
   });
 });
