@@ -127,6 +127,6 @@ export class ThreadPolicy {
   async mcpAuthority(input: InboundRow | undefined): Promise<McpAuthority | undefined> {
     const p = await this.resolvePrincipal(input);
     if (!p || p.trust !== "trusted" || !canUseMcp(p, await this.deps.loadToolPolicy())) return;
-    return { trust: "trusted", scope: "owner", actor: p.actor, generation: p.generation, replyChannel: p.replyChannel, ...(p.sourceChildId ? { subagentId: p.sourceChildId, continuationInputId: p.inputId } : {}) };
+    return { trust: "trusted", scope: "owner", actor: p.actor, generation: p.generation, replyChannel: p.replyChannel, ...(p.sourceChildId ? { continuationInputId: p.inputId } : {}) };
   }
 }

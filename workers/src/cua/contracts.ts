@@ -24,7 +24,15 @@ export const CuaDirectory = Type.Object({
 });
 export type CuaDirectory = Static<typeof CuaDirectory>;
 const RawCard = Type.Object({ id: str(1, 256), name: Type.String(), display_name: Type.Optional(Type.String()), os: Type.Optional(Type.String()), phase: Type.Optional(Type.String()), power_state: Type.Optional(Type.String()), status: Type.Optional(Type.String()) });
-export function cuaCards(result: CallToolResult, allowed?: readonly string[]): CuaCard[] {
+export type CuaSpaceFilter = { spaces: readonly string[]; desktop?: boolean };
+export function cuaSpacePermitted(space: string, filter?: readonly string[] | CuaSpaceFilter): boolean {
+  if (!filter) return true;
+  if (Array.isArray(filter)) return filter.includes(space);
+  const f = filter as CuaSpaceFilter;
+  if (space.startsWith('android:')) return f.spaces.includes(space);
+  return Boolean(f.desktop) || f.spaces.includes(space);
+}
+export function cuaCards(result: CallToolResult, allowed?: readonly string[] | CuaSpaceFilter): CuaCard[] {
   const block = result.content[0];
   if (result.isError || result.content.length !== 1 || block?.type !== 'text') throw new Error('cua_directory_invalid');
   const rows: unknown = JSON.parse(block.text);
@@ -33,7 +41,7 @@ export function cuaCards(result: CallToolResult, allowed?: readonly string[]): C
   for (const row of rows) {
     if (seen.has(row.id)) throw new Error('cua_directory_ambiguous');
     seen.add(row.id);
-    if (!allowed || allowed.includes(row.id)) cards.push({ id: row.id, name: row.name || row.display_name || row.id, os: row.os ?? '', status: row.status || row.power_state || row.phase || '' });
+    if (cuaSpacePermitted(row.id, allowed)) cards.push({ id: row.id, name: row.name || row.display_name || row.id, os: row.os ?? '', status: row.status || row.power_state || row.phase || '' });
   }
   return cards;
 }
