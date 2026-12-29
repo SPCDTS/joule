@@ -14,13 +14,13 @@ export const McpAuthoritySchema = Type.Object({
 export type McpAuthority = Static<typeof McpAuthoritySchema>;
 export const isTrustedMcpAuthority = (a: McpAuthority) => a.trust === "trusted" && isPrivilegedThread(a.scope);
 export type McpCapabilitySnapshot = {
-  cua?: { revision: string; spaces: string[]; native?: 1; caps?: Record<string, Record<string, string>> };
+  cua?: { revision: string; spaces: string[]; desktop?: 1; native?: 1; caps?: Record<string, Record<string, string>> };
   scope: string; actor: string; generation: number; replyChannel: "web" | "qq"; catalogJson: string; tools: string[];
   resourceAllow?: { server: string; prefixes: string[] }[]; environments?: { server: string; access: EnvironmentAccess }[];
 };
 export const McpToolSelectionSchema = Type.Array(Type.Object({ server: Type.String({ minLength: 1, maxLength: 64 }), tools: Type.Array(Type.String({ minLength: 1, maxLength: 256 }), { minItems: 1, maxItems: 200, uniqueItems: true }) }, { additionalProperties: false }), { maxItems: 100 });
 export type McpToolSelection = Static<typeof McpToolSelectionSchema>;
-export const mcpCallerScope = (a: McpAuthority, thread: string): string => digest(["cs-agent/caller:v1", thread, a.scope, a.actor, a.generation, a.replyChannel, a.subagentId ?? null]);
+export const mcpCallerScope = (a: McpAuthority, thread: string): string => digest(["cs-agent/caller:v1", thread, a.scope, a.actor, a.generation, a.replyChannel, a.subagentId ?? null, ...(a.continuationInputId ? [a.continuationInputId] : [])]);
 export const sameMcpOrigin = (a: McpAuthority, s: Pick<McpCapabilitySnapshot, "scope" | "actor" | "generation" | "replyChannel">): boolean =>
   a.scope === s.scope && a.actor === s.actor && a.generation === s.generation && a.replyChannel === s.replyChannel;
 
@@ -63,8 +63,8 @@ export class McpPolicyStore {
     Promise<{ kind: "execute"; id: string } | { kind: "result"; result: ToolExecutionResult }> {
     await this.initialize(); const a = call.authority;
     if (!call.operationId || call.operationId.length > 256) throw new McpPolicyError("invalid");
-    const id = digest(["mcp-operation", a.scope, a.actor, a.generation, a.replyChannel, a.subagentId ?? null, call.operationId]);
-    const payload = digest([a.scope, a.actor, a.generation, a.replyChannel, a.subagentId ?? null, call.server, call.name, call.contract, call.args]);
+    const id = digest(["mcp-operation", a.scope, a.actor, a.generation, a.replyChannel, a.subagentId ?? null, call.operationId, ...(a.continuationInputId ? [a.continuationInputId] : [])]);
+    const payload = digest([a.scope, a.actor, a.generation, a.replyChannel, a.subagentId ?? null, call.server, call.name, call.contract, call.args, ...(a.continuationInputId ? [a.continuationInputId] : [])]);
     return this.db.transaction(async tx => {
       const inv = await tx.get<{ payload_digest: string; status: string; result_json: string | null }>("SELECT * FROM mcp_invocations WHERE id=?", id);
       if (inv) { if (inv.payload_digest !== payload) throw new McpPolicyError("conflict"); return { kind: "result", result: inv.status === "succeeded" && inv.result_json ? parseResult(inv.result_json, this.config.limits) : mcpFailure("outcome_unknown") }; }

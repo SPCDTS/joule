@@ -12,7 +12,7 @@ import { cleanFileName, imageMime } from '../media/model';
 import { temporaryFileRef } from '../sandbox/object-files';
 import { HttpError } from '../shared/http';
 import { androidCapability, type AndroidCapability } from './android';
-import { Card, CuaDeviceId, cuaCards, deviceAlias, type CuaCard } from './contracts';
+import { Card, CuaDeviceId, cuaCards, cuaSpacePermitted, deviceAlias, type CuaCard, type CuaSpaceFilter } from './contracts';
 
 export const cuaTools = ['list_spaces', 'list_tools', 'space_bash', 'space_job', 'space_write', 'call_tool'] as const;
 const CUA_DRIVER_READ_ONLY_TOOLS = new Set(['list_windows', 'list_apps', 'list_sessions', 'get_window_state', 'get_desktop_state', 'get_browser_state', 'get_screen_size', 'get_cursor_position', 'get_accessibility_tree', 'get_config', 'get_session', 'get_guide', 'get_agent_cursor_state', 'get_recording_state', 'clipboard_read', 'parse_visual_regions', 'verify_state', 'zoom', 'debug_window_info', 'health_report', 'check_for_update']);
@@ -50,7 +50,7 @@ export async function cuaDirectory(env: Env) {
   } finally { await connection?.close(); }
 }
 export const CuaSnapshot = Type.Object({
-  revision: Type.String(), spaces: Type.Array(Type.String({ minLength: 1, maxLength: 256 }), { maxItems: 1024 }), native: Type.Optional(Type.Literal(1)),
+  revision: Type.String(), spaces: Type.Array(Type.String({ minLength: 1, maxLength: 256 }), { maxItems: 1024 }), desktop: Type.Optional(Type.Literal(1)), native: Type.Optional(Type.Literal(1)),
   caps: Type.Optional(Type.Record(CuaDeviceId, Type.Record(Type.String({ pattern: '^(screen|interaction|sensitive)$' }), Type.String({ pattern: '^[a-f0-9]{32}$' })), { maxProperties: 64 })),
   grants: Type.Optional(Type.Record(CuaDeviceId, Type.String({ pattern: '^[a-f0-9]{32}$' }), { maxProperties: 64 })),
 });
@@ -71,15 +71,19 @@ function validJobStart(args: Record<string, unknown>): boolean {
   }
   return !args.env || Object.entries(args.env).every(([k, v]) => /^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(k) && !v.includes('\0'));
 }
-export function cuaQueryAllowed(tool: string, args: unknown, spaces?: readonly string[]) {
-  if (spaces?.length === 0) return false;
+export function cuaQueryAllowed(tool: string, args: unknown, allowed?: readonly string[] | CuaSpaceFilter) {
+  if (Array.isArray(allowed) && allowed.length === 0) return false;
+  if (allowed && !Array.isArray(allowed)) {
+    const f = allowed as CuaSpaceFilter;
+    if (!f.desktop && f.spaces.length === 0) return false;
+  }
   if (tool === 'list_spaces') return Check(Type.Object({}, strict), args);
   if (isPlainRecord(args) && typeof args.space === 'string' && args.space.startsWith('android:') && tool !== 'list_tools' && tool !== 'call_tool') return false;
   const valid = tool === 'list_tools' ? Check(toolQuery, args) : tool === 'space_bash' ? Check(bashQuery, args) && !args.command.includes('\0')
     : tool === 'space_write' ? Check(writeQuery, args) && !args.path.includes('\0') && Buffer.byteLength(args.content, 'utf8') <= 256 * 1024
     : tool === 'space_job' ? isPlainRecord(args) && (args.action === 'list' ? Check(jobListQuery, args) : args.action === 'status' || args.action === 'cancel' ? Check(jobTargetQuery, args) : args.action === 'logs' ? Check(jobLogsQuery, args) : args.action === 'start' && validJobStart(args))
     : tool === 'call_tool' && Check(driverCallQuery, args) && (args.arguments === undefined || isPlainRecord(args.arguments));
-  return valid && isPlainRecord(args) && typeof args.space === 'string' && (!spaces || spaces.includes(args.space));
+  return valid && isPlainRecord(args) && typeof args.space === 'string' && cuaSpacePermitted(args.space, allowed);
 }
 const toolList = Type.Array(Type.Object({ name: Type.String(), description: Type.Optional(Type.String()), inputSchema: Type.Optional(Type.Record(Type.String(), Type.Unknown())), outputSchema: Type.Optional(Type.Record(Type.String(), Type.Unknown())), annotations: Type.Optional(Type.Record(Type.String(), Type.Unknown())) }));
 const driverDirectory = Type.Object({ service: Type.Literal('driver'), tools: toolList }), spacesOutput = Type.Object({ spaces: Type.Array(Card) }), toolsOutput = Type.Object({ tools: toolList });
@@ -131,7 +135,7 @@ export async function cuaDriverCallResult(
     return { output: nextOutput, ...(structuredOutput === undefined ? {} : { structuredOutput }) };
   } catch { return mcpFailure('cua_result_invalid'); }
 }
-export async function cuaResult(tool: string, args: Record<string, unknown>, remote: CallToolResult, spaces: string[] | undefined, limits: McpLimits, env: Env, scope: string, revision: string, caps: readonly AndroidCapability[] = []): Promise<ToolExecutionResult> {
+export async function cuaResult(tool: string, args: Record<string, unknown>, remote: CallToolResult, spaces: readonly string[] | CuaSpaceFilter | undefined, limits: McpLimits, env: Env, scope: string, revision: string, caps: readonly AndroidCapability[] = []): Promise<ToolExecutionResult> {
   try {
     if (isCuaDeviceOperation(tool)) {
       if (tool === 'call_tool') return cuaDriverCallResult(typeof args.tool === 'string' ? args.tool : 'screenshot', remote, limits, env, scope);

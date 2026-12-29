@@ -45,9 +45,11 @@ import {
 import { fingerprint, type AgentMessage } from "../src/communication/service";
 import { isOwnerTrustedSubagent } from "../src/subagent/model";
 import { ANDROID_CAPABILITIES, androidCapability, arcServerConfig, arcServerId, arcSpaceFromServerId, CUA_ANDROID_BASE_TOOLS, normalizeAndroidSpace, virtualCuaServer } from "../src/cua/android";
+import { cuaCards, cuaSpacePermitted } from "../src/cua/contracts";
 import { buildExposedDriverTools, desktopDriverToolName, isDesktopDriverRemoteName, withDriverSpaceSchema } from "../src/cua/driver-catalog";
-import { isCuaDesktopDriverReadOnly, isCuaVisibleGatewayTool, parseDesktopDriverDirectory } from "../src/cua/discovery";
+import { cuaQueryAllowed, isCuaDesktopDriverReadOnly, isCuaVisibleGatewayTool, parseDesktopDriverDirectory } from "../src/cua/discovery";
 import { DEFAULT_MCP_LIMITS, MCP_CONFIG, parseMcpConfig, toolNames } from "../src/mcp/config";
+import { mcpCallerScope, type McpAuthority } from "../src/mcp/policy";
 import { compileMcpSchema, convertMcpResult, cuaMcpInstructions, makeCatalog } from "../src/mcp/schema";
 import { boundedFetch } from "../src/mcp/transport";
 import { AGENT_PEER_TOKEN_PATTERN, cleanAgentPeerName, generateAgentPeerToken, peerMcpConfigSnippet } from "../src/mcp/peers";
@@ -1454,5 +1456,67 @@ describe("Durable sleep tool", () => {
       isError: true,
       output: [{ type: "text", text: "denied" }],
     });
+  });
+});
+
+describe("Cua space filter and continuation caller scope", () => {
+  it("filters desktop and Android spaces with CuaSpaceFilter and preserves legacy array behavior", () => {
+    const desktop = "direct:127.0.0.1:19201";
+    expect(cuaSpacePermitted(desktop)).toBe(true);
+    expect(cuaSpacePermitted("android:a")).toBe(true);
+
+    expect(cuaSpacePermitted("android:a", ["android:a"])).toBe(true);
+    expect(cuaSpacePermitted(desktop, ["android:a"])).toBe(false);
+
+    const mixed = { spaces: ["android:a"], desktop: true };
+    expect(cuaSpacePermitted(desktop, mixed)).toBe(true);
+    expect(cuaSpacePermitted("android:a", mixed)).toBe(true);
+    expect(cuaSpacePermitted("android:b", mixed)).toBe(false);
+
+    const desktopOnly = { spaces: [], desktop: true };
+    expect(cuaSpacePermitted(desktop, desktopOnly)).toBe(true);
+    expect(cuaSpacePermitted("android:a", desktopOnly)).toBe(false);
+
+    const androidOnly = { spaces: ["android:a"], desktop: false };
+    expect(cuaSpacePermitted("android:a", androidOnly)).toBe(true);
+    expect(cuaSpacePermitted(desktop, androidOnly)).toBe(false);
+
+    const rawCards = {
+      content: [{
+        type: "text" as const,
+        text: JSON.stringify([
+          { id: desktop, name: "mbp", os: "macos", status: "ready" },
+          { id: "android:a", name: "phone-a", os: "android", status: "ready" },
+          { id: "android:b", name: "phone-b", os: "android", status: "ready" },
+        ]),
+      }],
+    };
+    expect(cuaCards(rawCards, mixed).map(c => c.id)).toEqual([desktop, "android:a"]);
+    expect(cuaCards(rawCards, desktopOnly).map(c => c.id)).toEqual([desktop]);
+    expect(cuaCards(rawCards, androidOnly).map(c => c.id)).toEqual(["android:a"]);
+
+    expect(cuaQueryAllowed("list_spaces", {}, mixed)).toBe(true);
+    expect(cuaQueryAllowed("space_bash", { space: desktop, command: "echo ok" }, mixed)).toBe(true);
+    expect(cuaQueryAllowed("call_tool", { space: "android:a", service: "driver", tool: "android_get_screen_state" }, mixed)).toBe(true);
+    expect(cuaQueryAllowed("call_tool", { space: "android:b", service: "driver", tool: "android_get_screen_state" }, mixed)).toBe(false);
+
+    expect(cuaQueryAllowed("list_spaces", {}, desktopOnly)).toBe(true);
+    expect(cuaQueryAllowed("space_bash", { space: desktop, command: "echo ok" }, desktopOnly)).toBe(true);
+    expect(cuaQueryAllowed("call_tool", { space: "android:a", service: "driver", tool: "android_get_screen_state" }, desktopOnly)).toBe(false);
+
+    expect(cuaQueryAllowed("call_tool", { space: "android:a", service: "driver", tool: "android_get_screen_state" }, androidOnly)).toBe(true);
+    expect(cuaQueryAllowed("space_bash", { space: desktop, command: "echo ok" }, androidOnly)).toBe(false);
+
+    expect(cuaQueryAllowed("list_spaces", {}, { spaces: [], desktop: false })).toBe(false);
+    expect(cuaQueryAllowed("list_spaces", {}, [])).toBe(false);
+  });
+
+  it("isolates mcpCallerScope per continuationInputId", () => {
+    const base: McpAuthority = { trust: "trusted", scope: "owner", actor: "10000001", generation: 1, replyChannel: "qq" };
+    const contA: McpAuthority = { ...base, continuationInputId: "subagent-report:child:1" };
+    const contB: McpAuthority = { ...base, continuationInputId: "subagent-report:child:2" };
+    expect(mcpCallerScope(base, "owner")).toBe(mcpCallerScope({ ...base }, "owner"));
+    expect(mcpCallerScope(contA, "owner")).not.toBe(mcpCallerScope(base, "owner"));
+    expect(mcpCallerScope(contA, "owner")).not.toBe(mcpCallerScope(contB, "owner"));
   });
 });

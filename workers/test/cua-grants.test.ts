@@ -10,9 +10,12 @@ import type { CuaDirectory } from "../src/cua/contracts";
 import { CuaGrants } from "../src/cua/grants";
 import { buildPairingPayload, issuePairingTicket } from "../src/cua/pairing";
 import { createCuaPairingExtension } from "../src/tools/cua-pairing";
+import { DEFAULT_TOOL_POLICY } from "../src/auth/tool-policy";
+import { ThreadPolicy, type PolicySubagentAccess } from "../src/thread/policy";
+import type { InboundRow } from "../src/thread/model";
 import { MediaRepository } from "../src/media/repository";
 import { ThreadMcp, type McpAuthority } from "../src/mcp";
-import { MCP_CONFIG, toolNames } from "../src/mcp/config";
+import { MCP_CONFIG } from "../src/mcp/config";
 import { createSubagentCapabilityHost } from "../src/mcp/delegated";
 import { MCP_CATALOG_SCHEMA, makeCatalog, restoreCatalog, saveCatalog } from "../src/mcp/schema";
 import { RegistryDO } from "../src/registry";
@@ -327,7 +330,7 @@ describe("Cua pairing, grants, cap_epochs, Android ARC, and legacy trigger clean
       tools: [
         { name: "list_spaces", inputSchema: { type: "object" } },
         { name: "list_tools", inputSchema: { type: "object" } },
-        { name: "space_bash", inputSchema: { type: "object", properties: { space: { type: "string", pattern: "^direct:[^:]+:\\d+$" }, command: { type: "string" } }, required: ["space", "command"] } },
+        { name: "space_bash", inputSchema: { type: "object", properties: { space: { type: "string", pattern: "^(?:relay:[a-z0-9-]+|direct:[^:]+:\\d+)$" }, command: { type: "string" } }, required: ["space", "command"] } },
         { name: "call_tool", inputSchema: { type: "object" } },
       ],
     });
@@ -462,5 +465,198 @@ describe("Cua pairing, grants, cap_epochs, Android ARC, and legacy trigger clean
     expect(await reg().cuaDriverCatalogJson("owner")).toBeDefined();
     const afterCredRotate = JSON.parse((await reg().cuaDriverCatalogJson("owner"))!) as { desktop: { tools: unknown[] } };
     expect(afterCredRotate.desktop.tools).toEqual([]);
+  });
+
+  it("allows parent continuation turns via continuationInputId while denying sandboxed continuations and snapshotless subagents", async () => {
+    const desktopSpace = "direct:127.0.0.1:19201";
+    const bearer = "Bearer " + "k".repeat(43);
+    const put = await reg().mcpServerPut({ id: "cua", transport: "reverse-websocket" }, "absent");
+    await reg().mcpCredentialPut("cua", put.revision, { Authorization: bearer });
+    await startDesktopCua(bearer, { spaceId: desktopSpace });
+    const got = await reg().mcpServerGet("cua");
+    const probed = await reg().mcpServerProbe("cua", got.revision, {
+      tools: [
+        { name: "list_spaces", inputSchema: { type: "object" } },
+        { name: "list_tools", inputSchema: { type: "object" } },
+        { name: "space_bash", inputSchema: { type: "object", properties: { space: { type: "string", pattern: "^(?:relay:[a-z0-9-]+|direct:[^:]+:\\d+)$" }, command: { type: "string" } }, required: ["space", "command"] } },
+        { name: "call_tool", inputSchema: { type: "object" } },
+      ],
+    });
+    await reg().mcpServerActivate("cua", probed.revision, { allow: ["list_spaces", "list_tools", "space_bash", "call_tool"] });
+
+    const cfg = await reg().mcpConfig("owner");
+    await thread("owner").stats();
+    await runInDurableObject(thread("owner"), async (_i, state) => {
+      const db = new DurableObjectSqliteDatabase(state.storage);
+      await db.exec(MCP_CATALOG_SCHEMA);
+      const trustedChildId = "11111111-1111-4111-8111-111111111111";
+      const sandboxedChildId = "22222222-2222-4222-8222-222222222222";
+      const trustedAccess: PolicySubagentAccess = {
+        sourceInputId: "qq:100",
+        origin: { replyChannel: "qq", trust: "trusted", mode: "direct", target: { kind: "private", userId: "10000001" }, generation: 1 },
+        identity: { as: { userId: "10000001", owner: true } },
+        principal: { trust: "trusted", mode: "direct", scope: "owner", actor: "10000001", delegated: false, generation: 1, replyChannel: "qq", sourceInputId: "qq:100", turnId: "turn:0", inputId: "qq:100" },
+        capabilities: { coding: true },
+      };
+      const sandboxedAccess: PolicySubagentAccess = {
+        sourceInputId: "qq:200",
+        origin: { replyChannel: "qq", trust: "sandboxed", channel: "qq", externalScope: "group:999", target: { kind: "group", groupId: "999" }, generation: 1 },
+        identity: { as: { userId: "20000002", owner: false } },
+        principal: { trust: "sandboxed", channel: "qq", scope: "owner", externalScope: "group:999", actor: "20000002", delegated: false, generation: 1, replyChannel: "qq", sourceInputId: "qq:200", turnId: "turn:0", inputId: "qq:200" },
+        capabilities: { coding: false },
+      };
+      const policy = new ThreadPolicy({
+        env,
+        database: db,
+        namespace: async () => "owner",
+        sessionGeneration: async () => 1,
+        loadToolPolicy: async () => DEFAULT_TOOL_POLICY,
+        subagentAccess: async id => id === trustedChildId ? trustedAccess : id === sandboxedChildId ? sandboxedAccess : undefined,
+        subagentReportSource: async row => row?.message_id.includes(trustedChildId)
+          ? { sourceId: trustedChildId, sourceAccess: trustedAccess, owner: true }
+          : row?.message_id.includes(sandboxedChildId)
+            ? { sourceId: sandboxedChildId, sourceAccess: sandboxedAccess, owner: false }
+            : undefined,
+      });
+
+      const baseRow: Omit<InboundRow, "message_id" | "kind" | "agent_from"> = {
+        platform_message_id: "",
+        user_id: "10000001",
+        self_id: "",
+        text: "done",
+        received_at: 1,
+        status: "queued",
+        chat_kind: "private",
+        chat_id: "10000001",
+        nickname: "owner",
+        session_generation: 1,
+        reply_channel: "qq",
+        scope_name: "owner",
+        turn_id: "turn:cont",
+        when_busy: "followUp",
+      };
+      const reportRow: InboundRow = { ...baseRow, kind: "subagent", message_id: `subagent-report:${trustedChildId}:r1`, agent_from: null };
+      const agentMsgRow: InboundRow = { ...baseRow, kind: "agent", message_id: "agent-msg:1", agent_from: `sub:owner:${trustedChildId}` };
+      const sandboxedReportRow: InboundRow = { ...baseRow, kind: "subagent", message_id: `subagent-report:${sandboxedChildId}:r1`, agent_from: null };
+
+      const reportAuth = await policy.mcpAuthority(reportRow);
+      expect(reportAuth).toBeDefined();
+      expect(reportAuth?.continuationInputId).toBe(reportRow.message_id);
+      expect(reportAuth?.subagentId).toBeUndefined();
+
+      const agentMsgAuth = await policy.mcpAuthority(agentMsgRow);
+      expect(agentMsgAuth).toBeDefined();
+      expect(agentMsgAuth?.continuationInputId).toBe(agentMsgRow.message_id);
+      expect(agentMsgAuth?.subagentId).toBeUndefined();
+
+      expect(await policy.mcpAuthority(sandboxedReportRow)).toBeUndefined();
+
+      const mcp = new ThreadMcp(db, env, createRegistry(), async () => reportAuth, cfg, { scope: "owner" });
+      await mcp.restore();
+      const snap = await mcp.captureCapabilities(reportAuth!);
+      const listName = snap.tools.find(n => n.startsWith("mcp_cua_list_spaces_"))!;
+      const bashName = snap.tools.find(n => n.startsWith("mcp_cua_space_bash_"))!;
+      expect(listName).toBeDefined();
+      expect(bashName).toBeDefined();
+      expect(snap.tools).toContain("desktop_get_desktop_state");
+
+      const listRes = await mcp.invoke({ name: listName, args: {}, operationId: "cont-list" }, async () => reportAuth);
+      expect(listRes.isError).not.toBe(true);
+      expect((listRes.structuredOutput as { spaces: { id: string }[] }).spaces.map(s => s.id)).toContain(desktopSpace);
+
+      const bashRes = await mcp.invoke({ name: bashName, args: { space: desktopSpace, command: "echo ok" }, operationId: "cont-bash" }, async () => reportAuth);
+      expect(bashRes.isError, JSON.stringify(bashRes)).not.toBe(true);
+
+      const driverRes = await mcp.invoke({ name: "desktop_get_desktop_state", args: { space: desktopSpace }, operationId: "cont-driver" }, async () => reportAuth);
+      expect(driverRes.isError).not.toBe(true);
+
+      const subNoSnap: McpAuthority = { trust: "trusted", scope: "owner", actor: "10000001", generation: 1, replyChannel: "qq", subagentId: trustedChildId };
+      expect((await mcp.invoke({ name: listName, args: {}, operationId: "sub-nosnap-list" }, async () => subNoSnap)).isError).toBe(true);
+      expect((await mcp.invoke({ name: bashName, args: { space: desktopSpace, command: "echo ok" }, operationId: "sub-nosnap-bash" }, async () => subNoSnap)).isError).toBe(true);
+      expect((await mcp.invoke({ name: "desktop_get_desktop_state", args: { space: desktopSpace }, operationId: "sub-nosnap-driver" }, async () => subNoSnap)).isError).toBe(true);
+      await mcp.close();
+    });
+  });
+
+  it("keeps desktop Cua authorized in subagent snapshot when bridge is offline at spawn, isolates new Android devices, and revokes on credential rotation", async () => {
+    const desktopSpace = "direct:127.0.0.1:19201";
+    const bearer = "Bearer " + "m".repeat(43);
+    const put = await reg().mcpServerPut({ id: "cua", transport: "reverse-websocket" }, "absent");
+    await reg().mcpCredentialPut("cua", put.revision, { Authorization: bearer });
+    const got = await reg().mcpServerGet("cua");
+    const probed = await reg().mcpServerProbe("cua", got.revision, {
+      tools: [
+        { name: "list_spaces", inputSchema: { type: "object" } },
+        { name: "list_tools", inputSchema: { type: "object" } },
+        { name: "space_bash", inputSchema: { type: "object", properties: { space: { type: "string", pattern: "^(?:relay:[a-z0-9-]+|direct:[^:]+:\\d+)$" }, command: { type: "string" } }, required: ["space", "command"] } },
+        { name: "call_tool", inputSchema: { type: "object" } },
+      ],
+    });
+    await reg().mcpServerActivate("cua", probed.revision, { allow: ["list_spaces", "list_tools", "space_bash", "call_tool"] });
+    await reg().cuaDriverCatalogSave("desktop", desktopSpace, [
+      { name: "get_desktop_state", description: "read desktop state", inputSchema: { type: "object", properties: { include_screenshot: { type: "boolean" } } } },
+    ]);
+
+    stubArc({
+      "https://arc-a.example.test": { token: "tok-a", onCall: () => ({ content: [{ type: "text", text: "arc-a-ok" }] }) },
+      "https://arc-b.example.test": { token: "tok-b", onCall: () => ({ content: [{ type: "text", text: "arc-b-ok" }] }) },
+    });
+    await reg().cuaAndroidPut({ id: "android-a", name: "手机A", url: "https://arc-a.example.test/mcp", auth: "token", token: "tok-a", enabled: true });
+
+    const cfg = await reg().mcpConfig("owner");
+    await thread("owner").stats();
+    await runInDurableObject(thread("owner"), async (_i, state) => {
+      const db = new DurableObjectSqliteDatabase(state.storage);
+      await db.exec(MCP_CATALOG_SCHEMA);
+      const subWho: McpAuthority = { trust: "trusted", scope: "owner", actor: "10000001", generation: 1, replyChannel: "qq", subagentId: "33333333-3333-4333-8333-333333333333" };
+      const mcp = new ThreadMcp(db, env, createRegistry(), async () => subWho, cfg, { scope: "owner" });
+      await mcp.restore();
+
+      const snap = await mcp.captureCapabilities(subWho);
+      const listName = snap.tools.find(n => n.startsWith("mcp_cua_list_spaces_"))!;
+      const bashName = snap.tools.find(n => n.startsWith("mcp_cua_space_bash_"))!;
+      expect(snap.cua?.desktop).toBe(1);
+      expect(snap.cua?.native).toBe(1);
+      expect(snap.cua?.spaces).toEqual(["android:android-a"]);
+      expect(listName).toBeDefined();
+      expect(bashName).toBeDefined();
+      expect(snap.tools).toContain("desktop_get_desktop_state");
+
+      const androidOnlySnap = await mcp.captureCapabilities(subWho, [{ server: "android", tools: ["android_get_screen_state"] }]);
+      expect(androidOnlySnap.cua?.desktop).toBeUndefined();
+      expect(androidOnlySnap.cua?.spaces).toEqual(["android:android-a"]);
+      expect(androidOnlySnap.tools).not.toContain(bashName);
+      expect(androidOnlySnap.tools).not.toContain("desktop_get_desktop_state");
+
+      await startDesktopCua(bearer, { spaceId: desktopSpace });
+
+      const listed = await mcp.invoke({ name: listName, args: {}, operationId: "off-list-1", snapshot: snap }, async () => subWho);
+      expect(listed.isError).not.toBe(true);
+      expect((listed.structuredOutput as { spaces: { id: string }[] }).spaces.map(s => s.id)).toEqual(expect.arrayContaining([desktopSpace, "android:android-a"]));
+
+      const offBash = await mcp.invoke({ name: bashName, args: { space: desktopSpace, command: "echo ok" }, operationId: "off-bash-1", snapshot: snap }, async () => subWho);
+      expect(offBash.isError, JSON.stringify(offBash)).not.toBe(true);
+      expect((await mcp.invoke({ name: "desktop_get_desktop_state", args: { space: desktopSpace }, operationId: "off-driver-1", snapshot: snap }, async () => subWho)).isError).not.toBe(true);
+
+      await reg().cuaAndroidPut({ id: "android-b", name: "手机B", url: "https://arc-b.example.test/mcp", auth: "token", token: "tok-b", enabled: true });
+      await mcp.syncConfig(await reg().mcpConfig("owner"));
+
+      const listedAfterB = await mcp.invoke({ name: listName, args: {}, operationId: "off-list-2", snapshot: snap }, async () => subWho);
+      expect(listedAfterB.isError).not.toBe(true);
+      const idsAfterB = (listedAfterB.structuredOutput as { spaces: { id: string }[] }).spaces.map(s => s.id);
+      expect(idsAfterB).toContain(desktopSpace);
+      expect(idsAfterB).toContain("android:android-a");
+      expect(idsAfterB).not.toContain("android:android-b");
+
+      expect((await mcp.invoke({ name: "android_get_screen_state", args: { space: "android:android-b" }, operationId: "off-android-b-deny", snapshot: snap }, async () => subWho)).isError).toBe(true);
+
+      const curForRotate = await reg().mcpServerGet("cua");
+      await reg().mcpCredentialPut("cua", curForRotate.revision, { Authorization: "Bearer " + "n".repeat(43) });
+      await mcp.syncConfig(await reg().mcpConfig("owner"));
+
+      expect((await mcp.invoke({ name: bashName, args: { space: desktopSpace, command: "echo ok" }, operationId: "off-bash-revoked", snapshot: snap }, async () => subWho)).isError).toBe(true);
+      expect((await mcp.invoke({ name: "desktop_get_desktop_state", args: { space: desktopSpace }, operationId: "off-driver-revoked", snapshot: snap }, async () => subWho)).isError).toBe(true);
+      await mcp.close();
+    });
   });
 });
